@@ -49,12 +49,12 @@ The papers also confirm the danger with thin walls (next section of the technica
 
 **What I need from you.**
 
-1. Yes or no on this plan.
+1. Yes or no on this plan. **Answered 2026-11-28 ~20:25Z: "Yes, approve".** Questions 2 to 4 stay open; they block nothing yet.
 2. Should "Reduce" and "Strengthen" become one search in the engine, "lightest strong part"? The app's buttons stay as they are until stage 9 (one button). I recommend yes: the new search can both add and remove plastic, so one search covers both.
 3. "Finish fast, then keep going finer" (your idea of 11-26): I propose building it as a second half, 6b. It waits for smooth surfaces (stage 3) and the faster solver (stage 5), because it needs both. The search itself (6a) comes first.
 4. The "pick a shape, then carry on" screen is app work for #362. The plan puts it in stage 9 (one button), which is weeks later. Pull it forward as a small job of its own right after 6a? I recommend yes. Without it, the first release shows one shape at three strengths.
 
-**How long, start to finish.** Section 9 has the full breakdown. In short: the new search in the app, one shape at three strengths, most likely around New Year (late December to the first week of January). The shapes screen follows one to two weeks later if it is pulled forward. "Keep going finer" comes mid to late January. The date that moves everything is when stage 3 (smooth surfaces) is released. This is an estimate, not a promise.
+**How long (his request: days of actual work on this stage only).** The new search is about 12.5 to 20 working days. "Keep going finer" adds 5 to 8, so all of stage 6 is about 17.5 to 28 working days. That counts only work on generative. Waiting is not counted: most of it waits for smooth surfaces (stage 3) to be released, and nobody can date that yet. Section 9 has the breakdown. An earlier version gave "around New Year"; that rested on an unconfirmed stage 3 date, so it is withdrawn.
 
 ---
 
@@ -132,7 +132,9 @@ Cost per design step: one primal solve and one adjoint solve per scenario (k = 1
 
 **The danger.** The constraint is normalised to stage 2's reading. On a wall 2 voxels through in bending, that reading is about one third of the true stress (0.33; 0.68 at 4 through, 0.80 at 6, 0.91 at 12: the A-06 table). So a thin bending wall looks three times stronger than it is. The optimiser removes plastic wherever the reading has room, so it is drawn towards exactly those walls. Normalisation does not save it. It scales the whole aggregate to the largest reading, and that largest reading is the low one.
 
-**What the constraint takes instead, best first.**
+**The working rule (TOReview, 2026-11-28 20:24Z).** On his real parts (Top Motor Mount, the stand) the thin regions are PLATES (walls and floors), not rods. The member finder reads a plate as a winding curve with arbitrary cuts, so the section-force route (1 below) fits strut-like parts only. Route (2), the bending factor by thickness, is the working rule for walls. TOReview is having the finder tell plate from rod and report wall thickness, which gives (2) a clean input; until then (2) uses the local thickness from `local_thickness_voxels`.
+
+**What the constraint can take, in order of accuracy.**
 
 1. **Stage 4's section-force reading** (`member_find.hpp`: `find_members`, then `section_force_stress`; within 0.4 % at 2.5 voxels through on the statically indeterminate case). Every K iterations (K = 10 to start, the same rhythm as c), the loop finds the members on its own fraction field and fixes their cuts. Between finds, each member's voxels leave the norm, and the member's section stress enters it once, weighted by the member's volume. So it stays ONE aggregate per scenario and ONE adjoint, with no extra solve. The section stress is |N| / A + |g| c: N and the moment are sums of internal nodal forces on the cut, so the adjoint picks up a right-hand side on the cut nodes, plus explicit terms through A, I and c on the cut's fills. The |·| is smoothed. Members and cuts are held fixed between finds and treated as constants, as Le treats c. A member that appears or vanishes at a find is a jump like a change of c; it is to be watched in U2. Limits carried over from `member_find.hpp`: curved and tapered members are read as straight prisms, and junctions are not read. The cost of a find (distance transform and thinning, serial) is unknown until timed.
 2. **Until (1) passes on a general shape (stage 4a's open item)**, the loop reads each thin voxel at the A-06 bending value: the voxel reading divided by the table's ratio at its local thickness (`local_thickness_voxels`, the same header), interpolated, held fixed between finds. That is ×3 at 2 through and ×1.25 at 6. It is conservative: an axial member reads too high, so the result is heavier than it needs to be, never weaker. It needs no new reading, so it can ship first.
@@ -230,25 +232,24 @@ The gate (needs the heavy slot; all reference parts):
 - **Stage 4**: the m-constraint update (built, not yet called from the loop); the hook shared with its rules; the load-path rule (4a piece 5) so that removing plastic cannot cut a path; the member notice for A-06. Stage 6's constraints and stage 4's rules run in the same update, so the order of landing in the hook is to be agreed.
 - **Stage 5 (TOSolver)**: run time. The adjoint doubles the solves per step. The second-right-hand-side question in section 4.3.
 
-## 9. Time to release, the whole path (estimate of 2026-11-28; not a promise)
+## 9. Days of work on stage 6 alone (his request of 2026-11-28: "a timeline of work in days of actual work on THIS stage")
 
-Assumes: his yes on 2026-11-29; one heavy job at a time on the Mac; the weekly usage pace he set (about 15 % a day); each release through #362's full gate (about 8 hours) and combined with other work, as he ruled. Machine time for one pass of today's path over the five reference parts, from stage 2's final build: stand 433 s, Top Motor Mount 2,776 s, bracket 1,712 s, beam 157 s, hook 6,498 s, about 3.2 hours in all.
+Working days on generative and nothing else. NOT counted: waiting for stage 3's release (the hook, section 4.2, cannot land before it, and TOReview cannot date it yet: stage 3's speed test still fails), waiting for the heavy-job slot, pauses for the weekly usage limit, and other lanes' work (#362's release gate of about 8 hours, the shape-pick screen). Machine time for one pass of today's path over the five reference parts, from stage 2's final build: about 3.2 hours (stand 433 s, Top Motor Mount 2,776 s, bracket 1,712 s, beam 157 s, hook 6,498 s).
 
-| # | step | who | waits for | work | done, earliest to likely |
-|---|---|---|---|---|---|
-| 1 | his yes on this plan | maintainer | - | - | 11-29 |
-| 2 | 6a.1: the strength check and its adjoint, standalone, tiny shapes (U1) | me | step 1 | 2 to 3 days | 12-01 to 12-02 |
-| 3 | the hook in the optimiser (section 4.2), the dispatch (4.4), the switch | TOSurface, TOReview | stage 3 released | not mine to size; my guess, 1 to 2 weeks | 12-05 to 12-12 |
-| 4 | 6a.2: one shape, three levels heaviest first, tiny checks (U2, U3) | me | step 3 | 3 to 4 days | 12-09 to 12-16 |
-| 5 | 6a.3: shapes (two recipes, overlap, "the same as shape k", carry on; U4) and 6a.4, the movement limit | me | step 4 | 4 to 5 days | 12-13 to 12-21 |
-| 6 | the gate on the five reference parts against today (G1 to G5), with one or two rounds of fixes | me, heavy slot | the Mac free | 2 to 4 days of machine time, plus 3 to 7 days of fixes | 12-19 to 01-03 |
-| 7 | review, his OK, release by #362 | TOReview, reviewer, maintainer, #362 | step 6 | 2 to 4 days | 12-22 to 01-07 |
-| | **6a in the app** (today's Reduce / Strengthen buttons; one shape at three strengths) | | | | **late December to the first week of January** |
-| 8 | the "pick a shape, then carry on" screen, if pulled forward (question 4) | #362 | step 7 | 3 to 5 days, plus a release | 01-05 to 01-16 |
-| 9 | 6b: finish fast, then keep going finer | me | stages 3 and 5 released | 1 to 2 weeks, plus a release | mid to late January |
-| 10 | the rest of the rebuild (stages 7 to 10: both lattice modes, one button, clean-out) | all lanes | stage 6 | the lead's estimate (02-plan section 7) | the lead to restate |
+| # | piece | working days |
+|---|---|---|
+| 1 | 6a.1: the strength check and its adjoint, standalone, tiny check U1 (started 2026-11-28) | 1 |
+| 2 | 6a.2: one shape, three levels heaviest first; start from the ceiling, accept and tighten, the A-06 wall factor, the report; tiny checks U2, U3 | 3 to 4 |
+| 3 | 6a.3: shapes: the two recipes, the overlap measure, "the same as shape k", carry on from a finished design; tiny check U4 | 3 to 4 |
+| 4 | 6a.4: the movement limit wired in (the function exists from 6a.1) | 0.5 to 1 |
+| 5 | the gate on the five reference parts against today (G1 to G5): running and reading | 2 to 4 |
+| 6 | fixes the gate finds, one or two rounds | 2 to 5 |
+| 7 | the closing report for him in plain words, and the hand-over to #362 | 1 |
+| | **6a, the new search, done** | **12.5 to 20** |
+| 8 | 6b: finish fast, then keep going finer | 5 to 8 |
+| | **all of stage 6** | **17.5 to 28** |
 
-What can stretch it, largest first: (a) the release date of stage 3, which is the critical path, and TOReview should confirm it; (b) the gate finding the new search slower or heavier than today (G1, G2), which sends it back for rework or the second setting, local constraints, about 1 to 2 weeks more; (c) waits for the heavy-job slot; (d) the weekly usage limit; (e) shapes that come out nearly the same, which needs the "keep away" recipe and more measuring.
+What can add days, largest first: (a) the gate finds the new search slower or heavier than today, which means building the second setting (local constraints), about 5 to 10 days more; (b) shapes that come out nearly the same, which means more work on the "keep away" recipe, about 2 to 3 days more.
 
 ## 10. Risks and open questions
 
