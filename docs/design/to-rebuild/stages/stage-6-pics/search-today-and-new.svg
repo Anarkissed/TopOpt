@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 860 330" font-family="Helvetica, Arial, sans-serif" font-size="14">
+  <rect width="860" height="330" fill="#ffffff"/>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#555"/></marker>
+  </defs>
+
+  <text x="20" y="30" font-size="17" font-weight="bold" fill="#222">Today: for EACH of the three versions</text>
+  <g stroke="#b5651d" stroke-width="1.5" fill="#fdf1e6">
+    <rect x="20" y="45" width="190" height="62" rx="8"/>
+    <rect x="250" y="45" width="150" height="62" rx="8"/>
+    <rect x="440" y="45" width="150" height="62" rx="8"/>
+    <rect x="630" y="45" width="210" height="62" rx="8"/>
+  </g>
+  <g fill="#222" text-anchor="middle">
+    <text x="115" y="70">up to 6 quick tries</text><text x="115" y="90" font-size="12" fill="#555">at half detail, guessing the weight</text>
+    <text x="325" y="70">1 full run</text><text x="325" y="90" font-size="12" fill="#555">best for stiffness</text>
+    <text x="515" y="70">check the file</text><text x="515" y="90" font-size="12" fill="#555">strong enough?</text>
+    <text x="735" y="70">missed? +25 % plastic</text><text x="735" y="90" font-size="12" fill="#555">and run again (up to 2 times)</text>
+  </g>
+  <g stroke="#555" stroke-width="1.5" marker-end="url(#a)">
+    <line x1="210" y1="76" x2="248" y2="76"/><line x1="400" y1="76" x2="438" y2="76"/><line x1="590" y1="76" x2="628" y2="76"/>
+  </g>
+  <text x="20" y="132" font-size="13" fill="#8a3b00">Up to 9 whole designs per version, 27 for three. The quick tries can mislead: one part read 1.85 at half detail and 1.07 at full.</text>
+
+  <text x="20" y="180" font-size="17" font-weight="bold" fill="#222">New: one run per version, each starting from the last</text>
+  <g stroke="#2e7d32" stroke-width="1.5" fill="#e9f5ea">
+    <rect x="20" y="195" width="250" height="62" rx="8"/>
+    <rect x="310" y="195" width="150" height="62" rx="8"/>
+    <rect x="500" y="195" width="160" height="62" rx="8"/>
+    <rect x="700" y="195" width="140" height="62" rx="8"/>
+  </g>
+  <g fill="#222" text-anchor="middle">
+    <text x="145" y="220">remove plastic WHILE watching</text><text x="145" y="240" font-size="12" fill="#555">strength, at your margin (e.g. 150 %)</text>
+    <text x="385" y="220">check the file</text><text x="385" y="240" font-size="12" fill="#555">a small miss: tighten, go on</text>
+    <text x="580" y="220">version 2 at 175 %</text><text x="580" y="240" font-size="12" fill="#555">starts from version 1</text>
+    <text x="770" y="220">version 3</text><text x="770" y="240" font-size="12" fill="#555">at 200 %</text>
+  </g>
+  <g stroke="#555" stroke-width="1.5" marker-end="url(#a)">
+    <line x1="270" y1="226" x2="308" y2="226"/><line x1="460" y1="226" x2="498" y2="226"/><line x1="660" y1="226" x2="698" y2="226"/>
+  </g>
+  <text x="20" y="282" font-size="13" fill="#1b5e20">Your own number comes first. Each step costs about twice a step today (one extra calculation per load scenario),</text>
+  <text x="20" y="300" font-size="13" fill="#1b5e20">but there are far fewer whole runs. The measurement on your parts decides whether it is faster overall.</text>
+</svg>
