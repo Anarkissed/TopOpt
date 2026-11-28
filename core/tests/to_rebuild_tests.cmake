@@ -207,4 +207,14 @@ if(Eigen3_FOUND)
   add_executable(test_to_stage6_stress tests/unit/test_to_stage6_stress.cpp)
   target_link_libraries(test_to_stage6_stress PRIVATE topopt)
   add_test(NAME to_stage6_stress COMMAND test_to_stage6_stress)
+  # Stage 6, shapes first: recipes repeat bit for bit, holes touch only Active
+  # voxels, the overlap and its gradient, "the same as shape k" at 0.9. Milliseconds.
+  add_executable(test_to_stage6_shapes tests/unit/test_to_stage6_shapes.cpp)
+  target_link_libraries(test_to_stage6_shapes PRIVATE topopt)
+  add_test(NAME to_stage6_shapes COMMAND test_to_stage6_shapes)
+  # Stage 6, continue from a finished design: the saved state round-trips bit for
+  # bit and a damaged file is refused. Milliseconds.
+  add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
+  target_link_libraries(test_to_stage6_state PRIVATE topopt)
+  add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
 endif()

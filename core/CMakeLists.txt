@@ -359,6 +359,10 @@ if(Eigen3_FOUND)
   # sensitivity (one adjoint solve on the graded fea_solve_cg). Standalone: called
   # from nothing in the run path. Eigen-gated with simp.cpp.
   target_sources(topopt PRIVATE src/simp/stress_constraint.cpp)
+  # TO rebuild stage 6: shape recipes and overlap ("shapes first"), and saving a
+  # finished design ("continue from a finished design"). Standalone, Eigen-free,
+  # listed here beside the stage's other file.
+  target_sources(topopt PRIVATE src/simp/shape_recipe.cpp src/simp/design_state.cpp)
   # minimize_plastic end-to-end driver (M5.3): self-weight + volume-fraction
   # ladder stopping at margin < 1.5. Drives simp_optimize / simp_compliance, so
   # it is gated on Eigen like simp.cpp. CI has Eigen (DEPS=ON), so it always
