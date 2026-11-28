@@ -24,6 +24,7 @@
 #include "topopt/analyze.hpp"
 #include "topopt/fea.hpp"
 #include "topopt/materials.hpp"
+#include "topopt/member_find.hpp"
 #include "topopt/simp.hpp"
 #include "topopt/stress_measure.hpp"
 
@@ -154,22 +155,12 @@ Out bend(int core, double fill, double skin_density, double penalty, bool tensio
     const topopt::SimpCompliance own = topopt::simp_compliance(
         g, params, density, bcs, loads, 1e-9, 60000, nullptr, nullptr,
         topopt::SolverKind::MultigridCG_Matfree);
-    std::vector<double> youngs(n, 0.0);
-    for (std::size_t v = 0; v < n; ++v)
-      if (g.tags[v] != topopt::VoxelTag::Empty) youngs[v] = topopt::simp_youngs(params, density[v]);
+    // (The arm's maths now lives in topopt/member_find.hpp, section_force_stress.)
     const int i_cut = g.nx / 2;
-    VoxelGrid left = g;
-    for (int k = 0; k < g.nz; ++k)
-      for (int j = 0; j < g.ny; ++j)
-        for (int i = i_cut; i < g.nx; ++i) left.tags[g.index(i, j, k)] = topopt::VoxelTag::Empty;
-    const std::vector<double> Ku = topopt::fea_matfree_apply(left, youngs, params.poisson, own.solution.u);
-    double N = 0.0, M = 0.0;
-    for (int k = 0; k <= g.nz; ++k)
-      for (int j = 0; j <= g.ny; ++j) {
-        const double F = Ku[3 * static_cast<std::size_t>(topopt::fea_node_index(g, i_cut, j, k))];
-        N += F;
-        M += F * (j * kH - mid);
-      }
+    const topopt::SectionStress ss = topopt::section_force_stress(
+        g, density, params, own.solution.u, {Vec3{i_cut * kH, mid, 0.5 * g.nz * kH}, Vec3{1.0, 0.0, 0.0}});
+    const double N = ss.force.x;
+    const double M = -ss.moment_about(Vec3{i_cut * kH, mid, 0.0}).z;  // = sum F (y - mid)
     // The TRUE section: (core + 2 fill) voxels through about the mid-plane, the beam's width.
     const double width = g.nz * kH;
     const double A = thick * width, I = width * thick * thick * thick / 12.0, c = 0.5 * thick;
@@ -386,15 +377,7 @@ Result measure(const Model& md) {
   const topopt::SimpCompliance own = topopt::simp_compliance(
       g, params, md.density, md.bcs, md.loads, 1e-9, 60000, nullptr, nullptr,
       topopt::SolverKind::MultigridCG_Matfree);
-  std::vector<double> youngs(n, 0.0);
-  for (std::size_t v = 0; v < n; ++v)
-    if (g.tags[v] != topopt::VoxelTag::Empty) youngs[v] = topopt::simp_youngs(params, md.density[v]);
   const int i_cut = g.nx / 2;
-  VoxelGrid left = g;
-  for (int k = 0; k < g.nz; ++k)
-    for (int j = 0; j < g.ny; ++j)
-      for (int i = i_cut; i < g.nx; ++i) left.tags[g.index(i, j, k)] = topopt::VoxelTag::Empty;
-  const std::vector<double> Ku = topopt::fea_matfree_apply(left, youngs, params.poisson, own.solution.u);
   const double h = md.h, width = g.nz * h;
   const double ya[2] = {kY1a * kH, kY2a * kH}, yb[2] = {kY1b * kH, kY2b * kH};  // mm
   const bool have_mat = res.von_mises_material_field.size() == n;
@@ -402,44 +385,22 @@ Result measure(const Model& md) {
     Member& mb = r.m[q];
     const int jlo = static_cast<int>(std::floor(ya[q] / h + 1e-9));
     const int jhi = static_cast<int>(std::ceil(yb[q] / h - 1e-9)) - 1;  // voxels jlo..jhi
-    // Section forces at the cut nodes of this member (nodes jlo..jhi+1).
-    double N = 0.0, Fy = 0.0;
-    for (int k = 0; k <= g.nz; ++k)
-      for (int j = jlo; j <= jhi + 1; ++j) {
-        const double F = Ku[3 * static_cast<std::size_t>(topopt::fea_node_index(g, i_cut, j, k))];
-        N += F;
-        Fy += F * j * h;
-      }
-    // (2) the TRUE section.
+    // Section forces at the cut nodes of this member (the shared function's flood from
+    // the member's own mid-point picks this member's nodes, jlo..jhi+1).
     const double t = yb[q] - ya[q], yt = 0.5 * (ya[q] + yb[q]);
+    const topopt::SectionStress ss = topopt::section_force_stress(
+        g, md.density, params, own.solution.u, {Vec3{i_cut * h, yt, 0.5 * width}, Vec3{1.0, 0.0, 0.0}});
+    const double N = ss.force.x;
+    // (2) the TRUE section.
     const double At = t * width, It = width * t * t * t / 12.0;
     mb.N = N;
-    mb.M_true = Fy - N * yt;
+    mb.M_true = -ss.moment_about(Vec3{i_cut * h, yt, 0.0}).z;  // = sum F (y - yt)
     mb.true_section = std::fabs(N) / At + std::fabs(mb.M_true) * (0.5 * t) / It;
     // (1) the section FROM THE MODEL'S OWN FILLS on the cut (the voxel slab at i_cut):
-    // area = sum fill x voxel area; centroid and second moment of each voxel's fill
-    // smeared over its height; the extreme fibre = the outermost voxel's inner edge
-    // plus its fill x h (the fill taken against the material).
-    double A = 0.0, Ay = 0.0;
-    for (int j = jlo; j <= jhi; ++j)
-      for (int k = 0; k < g.nz; ++k) {
-        const double f = md.density[g.index(i_cut, j, k)];
-        A += f * h * h;
-        Ay += f * h * h * (j + 0.5) * h;
-      }
-    const double ym = Ay / A;
-    double I = 0.0;
-    for (int j = jlo; j <= jhi; ++j)
-      for (int k = 0; k < g.nz; ++k) {
-        const double f = md.density[g.index(i_cut, j, k)];
-        const double d = (j + 0.5) * h - ym;
-        I += f * h * h * (d * d + h * h / 12.0);
-      }
-    const double ftop = md.density[g.index(i_cut, jhi, 0)], fbot = md.density[g.index(i_cut, jlo, 0)];
-    const double top = jhi * h + ftop * h, bot = (jlo + 1) * h - fbot * h;
-    const double cm = std::max(top - ym, ym - bot);
-    const double Mm = Fy - N * ym;
-    mb.model_section = std::fabs(N) / A + std::fabs(Mm) * cm / I;
+    // section_force_stress's node-plane section (area = sum fill x voxel area; each
+    // voxel's fill smeared over its height; extreme fibre = the outermost voxel's
+    // inner edge plus its fill x h).
+    mb.model_section = ss.stress;
     // (3) and (4): mid-span, inside the side margin, this member's voxels only.
     std::vector<double> mf(have_mat ? n : 0, 0.0);
     for (int k = 2 * md.s; k < g.nz - 2 * md.s; ++k)

@@ -193,6 +193,14 @@ add_executable(test_to_stage4_load_path tests/unit/test_to_stage4_load_path.cpp)
 target_link_libraries(test_to_stage4_load_path PRIVATE topopt)
 add_test(NAME to_stage4_load_path COMMAND test_to_stage4_load_path)
 
+# Stage 4a, member finding: find_members (skeleton, thin members, their cut planes)
+# and section_force_stress (topopt/member_find.hpp) on a bar, an L-bracket, a block,
+# the two-member indeterminate case (found planes against hand-placed), a quarter
+# ring (print only), plus a 128 x 128 x 64 timing print. Seconds.
+add_executable(test_to_stage4_members tests/unit/test_to_stage4_members.cpp)
+target_link_libraries(test_to_stage4_members PRIVATE topopt)
+add_test(NAME to_stage4_members COMMAND test_to_stage4_members)
+
 # Stage 4b, overhang: overhang_measure and Langelaar's layer filter
 # (topopt/overhang_rule.hpp) on made 24^3 shapes against today's
 # support_overhang_voxels, plus a 128 x 128 x 64 timing print. Seconds.

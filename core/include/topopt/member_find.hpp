@@ -1,0 +1,819 @@
+#pragma once
+
+// TO rebuild, stage 4a: FIND a part's thin members, and read the SECTION-FORCE
+// stress on one. Header-only; standalone (called by nothing in the run path).
+//
+// Why: on a voxel grid the per-voxel stress in a member 2 to 4 voxels thick reads
+// far too low. The section-force reading (cut the member with a plane, sum the
+// nodal internal forces across the cut into a force and a moment, then
+// stress = N / A + M c / I with A and I from the model's own fills on the cut) was
+// within 0.4 % at 2.5 voxels through on the statically indeterminate case
+// (stage-4 file, "Section-force stress on a STATICALLY INDETERMINATE case"). It
+// needed hand-placed cut planes; this finds them.
+//
+// find_members, in four steps:
+//  (a) LOCAL THICKNESS per solid voxel: the exact Euclidean distance transform
+//      (Felzenszwalb & Huttenlocher's separable one) from each voxel centre to the
+//      nearest air voxel centre, d; the largest ball centred there has radius
+//      d - 1/2 voxel, and the thickness is its diameter, 2 d - 1. On the medial
+//      ridge this is the member's thickness: exact for an odd count of voxels
+//      through, one voxel LOW for an even count (the ridge sits half a voxel off
+//      the middle). The existing measure (local_member_thickness_mm, voxel.hpp)
+//      was not reused: it reads EVEN counts only (3 through reads 4), which would
+//      put a 5-voxel member above a threshold of 6. Here (a) only pre-filters;
+//      the thickness a member is judged by is (c)'s chord.
+//  (b) MEDIAL SKELETON: topology-preserving CURVE thinning, six directional
+//      sub-iterations (-z, +z, -y, +y, -x, +x), each removing the border voxels
+//      that are SIMPLE (26-connected solid, 6-connected air: removing one changes
+//      no component, cavity or tunnel; checked in its 3x3x3 neighbourhood) and are
+//      not curve ends (more than one solid 26-neighbour); candidates are gathered
+//      first, then re-checked one at a time in index order. Chosen because it is
+//      exactly deterministic (serial, index order), keeps the topology (a bar
+//      stays one curve, a frame keeps its loops), centres the curve (opposite
+//      directions alternate) and thins plates to curves, not sheets (a member
+//      12 wide and 3 thick gives ONE curve down its middle). A distance-ridge
+//      method was not chosen: its ridges are not connected curves on a staircase.
+//  (c) RUNS AND MEMBERS: skeleton voxels with other than two skeleton neighbours
+//      are junctions or ends; runs are the chains between them (a closed loop is
+//      one run). Along a run, at each point: the tangent (the chord over
+//      +/- `tangent_half_window` points), and the THICKNESS = the shortest chord
+//      through the point across the plane normal to the tangent (36 directions;
+//      the fills summed along each line at 1/8-voxel steps, so a cut face 2.5
+//      voxels apart reads 2.5). A point is thin when that chord is under
+//      `max_thickness_voxels`; a point where the run turns by more than
+//      `kink_degrees` across the window is a corner (not part of a member: it
+//      separates two). Members = maximal stretches of thin, non-corner points
+//      of at least `min_member_points` points.
+//  (d) THE CUT: at the member's thinnest point (ties within `tie_voxels` go to
+//      the point nearest the stretch's middle), normal = the smoothed tangent,
+//      sign fixed so its largest component is positive.
+//
+// NOT SOLVED (stated): curved or tapered members (the cut is read as a straight
+// prismatic section); junction regions (excluded, not read); thickness at a
+// member's very ends (chord across a junction reads thick, which only shortens
+// the member).
+//
+// section_force_stress: the measuring arm's maths of test_to_strength_cut_skin,
+// moved here unchanged for a cut on a node plane, and generalised (sampled
+// section) for any other cut. See its comment.
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <vector>
+
+#include "topopt/fea.hpp"
+#include "topopt/mesh.hpp"
+#include "topopt/simp.hpp"
+#include "topopt/voxel.hpp"
+
+namespace topopt {
+
+struct MemberFindOptions {
+  double max_thickness_voxels = 6.0;  // a member is thinner than this (chord, voxels)
+  double iso = 0.5;                   // skeleton/thickness mask: tag != Empty and density >= iso
+  double fill_floor = 0.05;           // the chord counts voxels with density >= this, by their fill
+  int tangent_half_window = 3;        // tangent smoothing, points either side
+  int min_member_points = 4;          // shorter thin stretches are not members
+  double kink_degrees = 45.0;         // a sharper turn across the window is a corner
+  double tie_voxels = 0.1;            // thinnest-point ties: nearest the middle wins
+};
+
+struct FoundMember {
+  std::vector<Vec3> points;              // skeleton points in order (voxel centres, model units)
+  std::vector<double> thickness_voxels;  // the chord thickness at each point
+  int cut_index = 0;                     // index into points of the thinnest point
+  Vec3 cut_point;                        // = points[cut_index]
+  Vec3 cut_normal;                       // unit, smoothed tangent there
+  double thickness_voxels_at_cut = 0.0;
+  double thickness_mm = 0.0;
+  double length_mm = 0.0;                // along the skeleton points
+};
+
+struct MemberFind {
+  std::vector<double> local_thickness_voxels;  // (a), 0 off the mask
+  std::vector<std::uint8_t> skeleton;          // (b), 1 on the skeleton
+  std::size_t skeleton_voxels = 0;
+  int runs = 0;
+  std::vector<FoundMember> members;            // (c), (d)
+};
+
+namespace member_detail {
+
+inline Vec3 v_add(Vec3 a, Vec3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3 v_sub(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3 v_mul(Vec3 a, double s) { return {a.x * s, a.y * s, a.z * s}; }
+inline double v_dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline Vec3 v_cross(Vec3 a, Vec3 b) {
+  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+}
+inline double v_norm(Vec3 a) { return std::sqrt(v_dot(a, a)); }
+inline Vec3 v_unit(Vec3 a) {
+  const double n = v_norm(a);
+  return n > 0.0 ? v_mul(a, 1.0 / n) : Vec3{0.0, 0.0, 0.0};
+}
+inline double v_comp(Vec3 a, int axis) { return axis == 0 ? a.x : axis == 1 ? a.y : a.z; }
+// Sign fixed so the largest component is positive (deterministic orientation).
+inline Vec3 v_canonical(Vec3 a) {
+  const double ax = std::fabs(a.x), ay = std::fabs(a.y), az = std::fabs(a.z);
+  const double big = ax >= ay && ax >= az ? a.x : ay >= az ? a.y : a.z;
+  return big < 0.0 ? v_mul(a, -1.0) : a;
+}
+// Two unit vectors spanning the plane normal to the unit n (deterministic).
+inline void v_plane_basis(Vec3 n, Vec3& e1, Vec3& e2) {
+  const double ax = std::fabs(n.x), ay = std::fabs(n.y), az = std::fabs(n.z);
+  const Vec3 a = ax <= ay && ax <= az ? Vec3{1, 0, 0} : ay <= az ? Vec3{0, 1, 0} : Vec3{0, 0, 1};
+  e1 = v_unit(v_cross(n, a));
+  e2 = v_cross(n, e1);
+}
+
+// 1-D squared distance transform (Felzenszwalb & Huttenlocher 2012), in place on f[0..n).
+inline void dt1(std::vector<double>& f, int n, std::vector<double>& d, std::vector<int>& v,
+                std::vector<double>& z) {
+  const double inf = std::numeric_limits<double>::infinity();
+  int k = 0;
+  v[0] = 0;
+  z[0] = -inf;
+  z[1] = inf;
+  for (int q = 1; q < n; ++q) {
+    double s;
+    for (;;) {
+      const int p = v[k];
+      s = ((f[q] + double(q) * q) - (f[p] + double(p) * p)) / (2.0 * q - 2.0 * p);
+      if (s <= z[k]) {
+        --k;
+        continue;
+      }
+      break;
+    }
+    ++k;
+    v[k] = q;
+    z[k] = s;
+    z[k + 1] = inf;
+  }
+  k = 0;
+  for (int q = 0; q < n; ++q) {
+    while (z[k + 1] < q) ++k;
+    const double dq = double(q - v[k]);
+    d[q] = dq * dq + f[v[k]];
+  }
+  for (int q = 0; q < n; ++q) f[q] = d[q];
+}
+
+// Squared distance (voxel units) from each voxel centre to the nearest AIR voxel
+// centre; outside the grid is air (one air layer padded on every line, every pass).
+inline std::vector<double> edt_to_air_squared(const VoxelGrid& g, const std::vector<std::uint8_t>& solid) {
+  const int nx = g.nx, ny = g.ny, nz = g.nz;
+  const double big = 1e12;  // "no air on this line yet": far above any squared distance, q^2 still exact beside it
+  std::vector<double> out(g.voxel_count(), 0.0);
+  for (std::size_t i = 0; i < out.size(); ++i) out[i] = solid[i] ? big : 0.0;
+  const int nmax = std::max(nx, std::max(ny, nz)) + 2;
+  std::vector<double> f(nmax), d(nmax), z(nmax + 1);
+  std::vector<int> v(nmax);
+  auto pass = [&](int n, int count_a, int count_b, auto index) {
+    for (int b = 0; b < count_b; ++b)
+      for (int a = 0; a < count_a; ++a) {
+        f[0] = 0.0;
+        f[n + 1] = 0.0;
+        for (int q = 0; q < n; ++q) f[q + 1] = out[index(q, a, b)];
+        dt1(f, n + 2, d, v, z);
+        for (int q = 0; q < n; ++q) out[index(q, a, b)] = f[q + 1];
+      }
+  };
+  pass(nx, ny, nz, [&](int q, int a, int b) { return g.index(q, a, b); });
+  pass(ny, nx, nz, [&](int q, int a, int b) { return g.index(a, q, b); });
+  pass(nz, nx, ny, [&](int q, int a, int b) { return g.index(a, b, q); });
+  return out;
+}
+
+// The 3x3x3 neighbourhood's adjacency tables, built once.
+struct CubeTables {
+  std::array<std::vector<int>, 27> adj26, adj6_n18;
+  std::array<bool, 27> in_n18{}, face{};
+  CubeTables() {
+    auto off = [](int c, int& x, int& y, int& z) {
+      x = c % 3 - 1;
+      y = (c / 3) % 3 - 1;
+      z = c / 9 - 1;
+    };
+    for (int c = 0; c < 27; ++c) {
+      int x, y, z;
+      off(c, x, y, z);
+      const int nz0 = (x != 0) + (y != 0) + (z != 0);
+      in_n18[c] = c != 13 && nz0 <= 2;
+      face[c] = nz0 == 1;
+    }
+    for (int a = 0; a < 27; ++a)
+      for (int b = 0; b < 27; ++b) {
+        if (a == b || a == 13 || b == 13) continue;
+        int ax, ay, az, bx, by, bz;
+        off(a, ax, ay, az);
+        off(b, bx, by, bz);
+        const int dx = std::abs(ax - bx), dy = std::abs(ay - by), dz = std::abs(az - bz);
+        if (dx <= 1 && dy <= 1 && dz <= 1) adj26[a].push_back(b);
+        if (dx + dy + dz == 1 && in_n18[a] && in_n18[b]) adj6_n18[a].push_back(b);
+      }
+  }
+};
+
+inline const CubeTables& cube_tables() {
+  static const CubeTables t;
+  return t;
+}
+
+// Simple point, (26, 6): one 26-component of solid in N26*, and one 6-component of
+// air in N18* that is 6-adjacent to the centre.
+inline bool simple_point(const std::array<std::uint8_t, 27>& nb) {
+  const CubeTables& t = cube_tables();
+  std::array<std::uint8_t, 27> seen{};
+  int stack[27];
+  int comps = 0;
+  for (int s = 0; s < 27; ++s) {
+    if (s == 13 || !nb[s] || seen[s]) continue;
+    if (++comps > 1) return false;
+    int top = 0;
+    stack[top++] = s;
+    seen[s] = 1;
+    while (top) {
+      const int c = stack[--top];
+      for (int n : t.adj26[c])
+        if (nb[n] && !seen[n]) {
+          seen[n] = 1;
+          stack[top++] = n;
+        }
+    }
+  }
+  if (comps != 1) return false;
+  seen.fill(0);
+  int air = 0;
+  for (int s = 0; s < 27; ++s) {
+    if (!t.face[s] || nb[s] || seen[s]) continue;
+    if (++air > 1) return false;
+    int top = 0;
+    stack[top++] = s;
+    seen[s] = 1;
+    while (top) {
+      const int c = stack[--top];
+      for (int n : t.adj6_n18[c])
+        if (!nb[n] && !seen[n]) {
+          seen[n] = 1;
+          stack[top++] = n;
+        }
+    }
+  }
+  return air == 1;
+}
+
+inline void gather(const VoxelGrid& g, const std::vector<std::uint8_t>& s, int i, int j, int k,
+                   std::array<std::uint8_t, 27>& nb, int& count26) {
+  count26 = 0;
+  for (int dz = -1; dz <= 1; ++dz)
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) {
+        const int c = (dz + 1) * 9 + (dy + 1) * 3 + (dx + 1);
+        const int a = i + dx, b = j + dy, e = k + dz;
+        const bool in = a >= 0 && a < g.nx && b >= 0 && b < g.ny && e >= 0 && e < g.nz;
+        nb[c] = in && s[g.index(a, b, e)] ? 1 : 0;
+        if (c != 13) count26 += nb[c];
+      }
+}
+
+// (b) curve thinning, in place on `s` (1 = solid).
+inline void thin_to_curves(const VoxelGrid& g, std::vector<std::uint8_t>& s) {
+  static const int dirs[6][3] = {{0, 0, -1}, {0, 0, 1}, {0, -1, 0}, {0, 1, 0}, {-1, 0, 0}, {1, 0, 0}};
+  const int nx = g.nx, ny = g.ny;
+  std::vector<std::size_t> alive, cand;
+  for (std::size_t v = 0; v < s.size(); ++v)
+    if (s[v]) alive.push_back(v);
+  std::array<std::uint8_t, 27> nb;
+  for (;;) {
+    std::size_t removed = 0;
+    for (const auto& d : dirs) {
+      cand.clear();
+      for (std::size_t v : alive) {
+        if (!s[v]) continue;
+        const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+        const int a = i + d[0], b = j + d[1], e = k + d[2];
+        const bool in = a >= 0 && a < g.nx && b >= 0 && b < g.ny && e >= 0 && e < g.nz;
+        if (in && s[g.index(a, b, e)]) continue;  // not a border voxel in this direction
+        int c26;
+        gather(g, s, i, j, k, nb, c26);
+        if (c26 <= 1) continue;  // a curve end (or alone): kept
+        if (simple_point(nb)) cand.push_back(v);
+      }
+      for (std::size_t v : cand) {
+        const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+        int c26;
+        gather(g, s, i, j, k, nb, c26);
+        if (c26 <= 1 || !simple_point(nb)) continue;
+        s[v] = 0;
+        ++removed;
+      }
+    }
+    if (removed == 0) break;
+    std::size_t w = 0;
+    for (std::size_t v : alive)
+      if (s[v]) alive[w++] = v;
+    alive.resize(w);
+  }
+}
+
+// The fill a chord counts at a point (voxel coordinates: voxel (i,j,k) spans [i, i+1) ...).
+inline double fill_at(const VoxelGrid& g, const std::vector<double>& density, double x, double y, double z,
+                      double floor) {
+  const int i = int(std::floor(x)), j = int(std::floor(y)), k = int(std::floor(z));
+  if (i < 0 || j < 0 || k < 0 || i >= g.nx || j >= g.ny || k >= g.nz) return -1.0;
+  const std::size_t v = g.index(i, j, k);
+  if (g.tags[v] == VoxelTag::Empty) return -1.0;
+  const double f = density[v];
+  return f >= floor ? std::min(f, 1.0) : -1.0;
+}
+
+// The chord through p (voxel coordinates) along +/- dir, fills summed at 1/8-voxel
+// steps; +inf if it runs past `cap` voxels either way.
+inline double chord(const VoxelGrid& g, const std::vector<double>& density, Vec3 p, Vec3 dir,
+                    double floor, double cap) {
+  constexpr double step = 0.125;
+  double total = 0.0;
+  for (int sgn : {1, -1}) {
+    for (int m = 0;; ++m) {
+      const double t = step * (m + 0.5);
+      if (t > cap) return std::numeric_limits<double>::infinity();
+      const double f = fill_at(g, density, p.x + sgn * t * dir.x, p.y + sgn * t * dir.y,
+                               p.z + sgn * t * dir.z, floor);
+      if (f < 0.0) break;
+      total += f * step;
+    }
+  }
+  return total;
+}
+
+}  // namespace member_detail
+
+// (a) only: the diameter of the largest ball centred at each voxel of the mask
+// (tag != Empty and density >= iso), in voxels; 0 off the mask. See the header.
+inline std::vector<double> local_thickness_voxels(const VoxelGrid& grid, const std::vector<double>& density,
+                                                  double iso = 0.5) {
+  if (density.size() != grid.voxel_count())
+    throw std::invalid_argument("local_thickness_voxels: density size != grid.voxel_count()");
+  std::vector<std::uint8_t> solid(grid.voxel_count(), 0);
+  for (std::size_t v = 0; v < solid.size(); ++v)
+    solid[v] = grid.tags[v] != VoxelTag::Empty && density[v] >= iso ? 1 : 0;
+  std::vector<double> t = member_detail::edt_to_air_squared(grid, solid);
+  for (std::size_t v = 0; v < t.size(); ++v) t[v] = solid[v] ? 2.0 * std::sqrt(t[v]) - 1.0 : 0.0;
+  return t;
+}
+
+inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>& density,
+                               const MemberFindOptions& opt = {}) {
+  using namespace member_detail;
+  MemberFind out;
+  const std::size_t n = grid.voxel_count();
+  if (density.size() != n) throw std::invalid_argument("find_members: density size != grid.voxel_count()");
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const double h = grid.spacing;
+  // (a)
+  out.local_thickness_voxels = local_thickness_voxels(grid, density, opt.iso);
+  // (b)
+  out.skeleton.assign(n, 0);
+  for (std::size_t v = 0; v < n; ++v) out.skeleton[v] = out.local_thickness_voxels[v] > 0.0 ? 1 : 0;
+  thin_to_curves(grid, out.skeleton);
+  const std::vector<std::uint8_t>& sk = out.skeleton;
+  std::vector<std::size_t> pts;
+  for (std::size_t v = 0; v < n; ++v)
+    if (sk[v]) pts.push_back(v);
+  out.skeleton_voxels = pts.size();
+  // (c) runs
+  auto neighbours = [&](std::size_t v, std::size_t* nbr) {
+    const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+    int c = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+          if (!dx && !dy && !dz) continue;
+          const int a = i + dx, b = j + dy, e = k + dz;
+          if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
+          const std::size_t w = grid.index(a, b, e);
+          if (sk[w]) nbr[c++] = w;
+        }
+    return c;
+  };
+  std::vector<std::uint8_t> visited(n, 0);  // degree-2 voxels already in a run
+  std::vector<std::vector<std::size_t>> runs;
+  std::vector<bool> closed;
+  std::size_t nb[26], nb2[26];
+  for (std::size_t b : pts) {  // runs from each junction or end
+    const int deg = neighbours(b, nb);
+    if (deg == 2) continue;
+    for (int q = 0; q < deg; ++q) {
+      std::size_t prev = b, cur = nb[q];
+      std::vector<std::size_t> run{b};
+      if (neighbours(cur, nb2) == 2) {
+        if (visited[cur]) continue;
+      } else if (cur < b) {
+        continue;  // a direct junction-to-junction step: taken once, from the lower index
+      }
+      for (;;) {
+        run.push_back(cur);
+        const int d = neighbours(cur, nb2);
+        if (d != 2) break;
+        visited[cur] = 1;
+        const std::size_t next = nb2[0] == prev ? nb2[1] : nb2[0];
+        prev = cur;
+        cur = next;
+      }
+      runs.push_back(std::move(run));
+      closed.push_back(false);
+    }
+  }
+  for (std::size_t b : pts) {  // closed loops: every voxel of degree 2
+    if (visited[b] || neighbours(b, nb) != 2) continue;
+    std::vector<std::size_t> run{b};
+    visited[b] = 1;
+    std::size_t prev = b, cur = nb[0];
+    while (cur != b) {
+      run.push_back(cur);
+      visited[cur] = 1;
+      neighbours(cur, nb2);
+      const std::size_t next = nb2[0] == prev ? nb2[1] : nb2[0];
+      prev = cur;
+      cur = next;
+    }
+    runs.push_back(std::move(run));
+    closed.push_back(true);
+  }
+  out.runs = int(runs.size());
+  // (c) members on each run, (d) their cuts
+  const double cos_kink = std::cos(opt.kink_degrees * M_PI / 180.0);
+  const double cap = 2.0 * opt.max_thickness_voxels + 2.0;
+  for (std::size_t r = 0; r < runs.size(); ++r) {
+    const std::vector<std::size_t>& run = runs[r];
+    const int m = int(run.size());
+    if (m < opt.min_member_points) continue;
+    std::vector<Vec3> P(m);  // voxel coordinates of the centres
+    for (int q = 0; q < m; ++q) {
+      const std::size_t v = run[q];
+      P[q] = {int(v % nx) + 0.5, int((v / nx) % ny) + 0.5, int(v / (std::size_t(nx) * ny)) + 0.5};
+    }
+    const int w = std::max(1, opt.tangent_half_window);
+    auto at = [&](int q) {
+      if (closed[r]) return P[((q % m) + m) % m];
+      return P[std::min(std::max(q, 0), m - 1)];
+    };
+    std::vector<Vec3> tangent(m);
+    std::vector<double> thick(m, std::numeric_limits<double>::infinity());
+    std::vector<bool> thin(m, false);
+    for (int q = 0; q < m; ++q) {
+      const Vec3 back = v_sub(at(q), at(q - w)), fwd = v_sub(at(q + w), at(q));
+      tangent[q] = v_unit(v_add(back, fwd));
+      const bool corner = v_norm(back) > 0.0 && v_norm(fwd) > 0.0 &&
+                          v_dot(v_unit(back), v_unit(fwd)) < cos_kink;
+      if (corner || out.local_thickness_voxels[run[q]] >= opt.max_thickness_voxels + 1.0) continue;
+      Vec3 e1, e2;
+      v_plane_basis(tangent[q], e1, e2);
+      double best = std::numeric_limits<double>::infinity();
+      for (int a = 0; a < 36; ++a) {
+        const double ang = M_PI * a / 36.0;
+        const Vec3 dir = v_add(v_mul(e1, std::cos(ang)), v_mul(e2, std::sin(ang)));
+        best = std::min(best, chord(grid, density, P[q], dir, opt.fill_floor, cap));
+      }
+      thick[q] = best;
+      thin[q] = best < opt.max_thickness_voxels;
+    }
+    // A closed loop starts its scan at a non-thin point, so no member wraps the seam.
+    int start = 0;
+    if (closed[r])
+      for (int q = 0; q < m; ++q)
+        if (!thin[q]) {
+          start = q;
+          break;
+        }
+    // (a loop thin all round: start stays 0, one member)
+    int q = 0;
+    while (q < m) {
+      if (!thin[(start + q) % m]) {
+        ++q;
+        continue;
+      }
+      int e = q;
+      while (e < m && thin[(start + e) % m]) ++e;
+      if (e - q >= opt.min_member_points) {
+        FoundMember fm;
+        double tmin = std::numeric_limits<double>::infinity();
+        for (int s = q; s < e; ++s) tmin = std::min(tmin, thick[(start + s) % m]);
+        const double mid = 0.5 * (q + e - 1);
+        int cut = -1;
+        for (int s = q; s < e; ++s)
+          if (thick[(start + s) % m] <= tmin + opt.tie_voxels &&
+              (cut < 0 || std::fabs(s - mid) < std::fabs(cut - mid)))
+            cut = s;
+        for (int s = q; s < e; ++s) {
+          const int idx = (start + s) % m;
+          fm.points.push_back({grid.origin.x + P[idx].x * h, grid.origin.y + P[idx].y * h,
+                               grid.origin.z + P[idx].z * h});
+          fm.thickness_voxels.push_back(thick[idx]);
+          if (s > q) fm.length_mm += v_norm(v_sub(fm.points.back(), fm.points[fm.points.size() - 2]));
+        }
+        fm.cut_index = cut - q;
+        fm.cut_point = fm.points[fm.cut_index];
+        fm.cut_normal = v_canonical(tangent[(start + cut) % m]);
+        fm.thickness_voxels_at_cut = thick[(start + cut) % m];
+        fm.thickness_mm = fm.thickness_voxels_at_cut * h;
+        out.members.push_back(std::move(fm));
+      }
+      q = e;
+    }
+  }
+  return out;
+}
+
+// ── SECTION-FORCE STRESS AT A CUT ───────────────────────────────────────────────
+// The measuring arm of test_to_strength_cut_skin, as a shared function.
+//   The negative side L = solid voxels (tag != Empty) whose centre is on the
+//   negative side of the plane (normal . (centre - point) < 0). The CUT NODES =
+//   nodes touching both a solid voxel of L and a solid voxel on the positive side,
+//   flood-filled (node 26-neighbours) from the cut node nearest `point`, so a plane
+//   that also crosses another part reads only this one. The section's force F and
+//   moment = the sum over the cut nodes of (K_L u), the unconstrained operator over
+//   L's elements alone (E from simp_youngs of the voxel's density, as the solve),
+//   i.e. the force the positive side puts on L across the cut (a staircase cut is a
+//   valid cut). N = F . normal (+ = tension).
+//   The SECTION from the model's own fills, about its own centroid:
+//   * a cut on a NODE PLANE (the normal within `snap_degrees` of a grid axis: then
+//     exactly that axis, and the point moved to the nearest node plane): the voxel
+//     slab on the positive side touching the cut nodes; area = sum fill x h^2;
+//     second moments with each voxel's fill smeared over it (+ h^2/12); the extreme
+//     fibre = the outermost voxel's inner edge plus fill x h. This is the arm's
+//     maths unchanged (test_to_strength_cut_skin, (1) "model section").
+//   * any other cut: the plane sampled at `sample_voxels` spacing; a sample counts
+//     with its voxel's fill when the voxel is solid and touches a cut node; the
+//     extreme fibre = the outermost strip's edge moved in by each strip's empty
+//     share. NOT checked against a reference (the quarter ring prints only).
+//   Bending: the in-plane moment m about the centroid (torsion dropped), the stress
+//   gradient g with J g = n x m (J the section's 2 x 2 second-moment tensor: biaxial
+//   bending, no principal axes needed); stress = |N| / A + |g| c, c the extreme
+//   fibre along g (the arm's |N| / A + |M| c / I when the bending is about one axis).
+struct SectionCut {
+  Vec3 point;   // model units
+  Vec3 normal;  // need not be unit
+};
+
+struct SectionStress {
+  bool ok = false;
+  bool on_node_plane = false;  // the slab (arm's) section was used
+  std::size_t cut_nodes = 0;
+  Vec3 point, normal;          // as used (snapped onto a node plane when on_node_plane)
+  Vec3 force;                  // sum of the cut nodes' forces
+  Vec3 moment_at_point;        // sum (r - point) x F
+  double axial = 0.0;          // N = force . normal
+  double area = 0.0;           // model's own fills
+  Vec3 centroid;
+  double bending_moment = 0.0; // |in-plane moment about the centroid|
+  double extreme_fibre = 0.0;  // c, along the stress gradient
+  double stress = 0.0;         // |N| / A + |g| c
+  Vec3 moment_about(const Vec3& c) const {
+    using namespace member_detail;
+    return v_sub(moment_at_point, v_cross(v_sub(c, point), force));
+  }
+};
+
+inline SectionStress section_force_stress(const VoxelGrid& g, const std::vector<double>& density,
+                                          const SimpParams& params, const std::vector<double>& u,
+                                          const SectionCut& cut, double snap_degrees = 10.0,
+                                          double sample_voxels = 0.25) {
+  using namespace member_detail;
+  SectionStress out;
+  const std::size_t nvox = g.voxel_count();
+  if (density.size() != nvox) throw std::invalid_argument("section_force_stress: density size != grid.voxel_count()");
+  if (u.size() != 3 * static_cast<std::size_t>(fea_node_count(g)))
+    throw std::invalid_argument("section_force_stress: u size != 3 * fea_node_count");
+  const double h = g.spacing;
+  const int nx = g.nx, ny = g.ny, nz = g.nz, nxn = nx + 1, nyn = ny + 1, nzn = nz + 1;
+  Vec3 n = v_unit(cut.normal);
+  Vec3 p = cut.point;
+  if (!(v_norm(n) > 0.0)) return out;
+  // Snap onto a node plane.
+  int axis = 0;
+  for (int a = 1; a < 3; ++a)
+    if (std::fabs(v_comp(n, a)) > std::fabs(v_comp(n, axis))) axis = a;
+  int plane = 0;  // the node-plane index along `axis`
+  if (std::fabs(v_comp(n, axis)) >= std::cos(snap_degrees * M_PI / 180.0)) {
+    out.on_node_plane = true;
+    const double sgn = v_comp(n, axis) < 0.0 ? -1.0 : 1.0;
+    n = {axis == 0 ? sgn : 0.0, axis == 1 ? sgn : 0.0, axis == 2 ? sgn : 0.0};
+    const double o = v_comp(g.origin, axis);
+    plane = int(std::lround((v_comp(p, axis) - o) / h));
+    const double snapped = o + plane * h;
+    if (axis == 0) p.x = snapped;
+    else if (axis == 1) p.y = snapped;
+    else p.z = snapped;
+  }
+  out.point = p;
+  out.normal = n;
+  // Sides, and node bits: 1 = touches a solid negative voxel, 2 = a solid positive one.
+  const std::size_t nnodes = std::size_t(nxn) * nyn * nzn;
+  std::vector<std::uint8_t> bits(nnodes, 0);
+  std::vector<std::uint8_t> negative(nvox, 0);
+  auto node_id = [&](int a, int b, int c) { return std::size_t(a) + std::size_t(nxn) * (std::size_t(b) + std::size_t(nyn) * c); };
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t v = g.index(i, j, k);
+        if (g.tags[v] == VoxelTag::Empty) continue;
+        const Vec3 c{g.origin.x + (i + 0.5) * h, g.origin.y + (j + 0.5) * h, g.origin.z + (k + 0.5) * h};
+        const bool neg = v_dot(n, v_sub(c, p)) < 0.0;
+        negative[v] = neg ? 1 : 0;
+        for (int dk = 0; dk < 2; ++dk)
+          for (int dj = 0; dj < 2; ++dj)
+            for (int di = 0; di < 2; ++di) bits[node_id(i + di, j + dj, k + dk)] |= neg ? 1 : 2;
+      }
+  // The cut node nearest the point, then the flood (bit 4).
+  std::size_t seed = nnodes;
+  double best = std::numeric_limits<double>::infinity();
+  for (int c = 0; c < nzn; ++c)
+    for (int b = 0; b < nyn; ++b)
+      for (int a = 0; a < nxn; ++a) {
+        const std::size_t id = node_id(a, b, c);
+        if ((bits[id] & 3) != 3) continue;
+        const Vec3 r{g.origin.x + a * h, g.origin.y + b * h, g.origin.z + c * h};
+        const Vec3 d = v_sub(r, p);
+        const double d2 = v_dot(d, d);
+        if (d2 < best) {
+          best = d2;
+          seed = id;
+        }
+      }
+  if (seed == nnodes) return out;
+  std::vector<std::size_t> stack{seed}, cutnodes;
+  bits[seed] |= 4;
+  while (!stack.empty()) {
+    const std::size_t id = stack.back();
+    stack.pop_back();
+    cutnodes.push_back(id);
+    const int a = int(id % nxn), b = int((id / nxn) % nyn), c = int(id / (std::size_t(nxn) * nyn));
+    for (int dc = -1; dc <= 1; ++dc)
+      for (int db = -1; db <= 1; ++db)
+        for (int da = -1; da <= 1; ++da) {
+          const int aa = a + da, bb = b + db, cc = c + dc;
+          if (aa < 0 || bb < 0 || cc < 0 || aa >= nxn || bb >= nyn || cc >= nzn) continue;
+          const std::size_t w = node_id(aa, bb, cc);
+          if ((bits[w] & 3) != 3 || (bits[w] & 4)) continue;
+          bits[w] |= 4;
+          stack.push_back(w);
+        }
+  }
+  std::sort(cutnodes.begin(), cutnodes.end());
+  out.cut_nodes = cutnodes.size();
+  // K_L u.
+  std::vector<double> youngs(nvox, 0.0);
+  for (std::size_t v = 0; v < nvox; ++v)
+    if (g.tags[v] != VoxelTag::Empty) youngs[v] = simp_youngs(params, density[v]);
+  VoxelGrid left = g;
+  for (std::size_t v = 0; v < nvox; ++v)
+    if (!negative[v]) left.tags[v] = VoxelTag::Empty;
+  const std::vector<double> Ku = fea_matfree_apply(left, youngs, params.poisson, u);
+  for (std::size_t id : cutnodes) {
+    const int a = int(id % nxn), b = int((id / nxn) % nyn), c = int(id / (std::size_t(nxn) * nyn));
+    const std::size_t dof = 3 * static_cast<std::size_t>(fea_node_index(g, a, b, c));
+    const Vec3 F{Ku[dof], Ku[dof + 1], Ku[dof + 2]};
+    const Vec3 r{g.origin.x + a * h, g.origin.y + b * h, g.origin.z + c * h};
+    out.force = v_add(out.force, F);
+    out.moment_at_point = v_add(out.moment_at_point, v_cross(v_sub(r, p), F));
+  }
+  out.axial = v_dot(out.force, n);
+  // The section from the model's fills: entries (in-plane u, v about p; fill weight;
+  // cell size; fill for the fibre).
+  struct Cell { double u, v, area, fill; };
+  std::vector<Cell> cells;
+  Vec3 e1, e2;
+  double cell = h;
+  auto touches_cut = [&](int i, int j, int k) {
+    for (int dk = 0; dk < 2; ++dk)
+      for (int dj = 0; dj < 2; ++dj)
+        for (int di = 0; di < 2; ++di)
+          if (bits[node_id(i + di, j + dj, k + dk)] & 4) return true;
+    return false;
+  };
+  if (out.on_node_plane) {
+    const int u_ax = axis == 0 ? 1 : 0, v_ax = axis == 2 ? 1 : 2;
+    e1 = {u_ax == 0 ? 1.0 : 0.0, u_ax == 1 ? 1.0 : 0.0, 0.0};
+    e2 = {0.0, v_ax == 1 ? 1.0 : 0.0, v_ax == 2 ? 1.0 : 0.0};
+    const int slab = v_comp(n, axis) > 0.0 ? plane : plane - 1;
+    const int lim[3] = {nx, ny, nz};
+    if (slab >= 0 && slab < lim[axis])
+      for (int k = 0; k < nz; ++k)
+        for (int j = 0; j < ny; ++j)
+          for (int i = 0; i < nx; ++i) {
+            const int idx3[3] = {i, j, k};
+            if (idx3[axis] != slab) continue;
+            const std::size_t v = g.index(i, j, k);
+            if (g.tags[v] == VoxelTag::Empty || !touches_cut(i, j, k)) continue;
+            const Vec3 c{g.origin.x + (i + 0.5) * h, g.origin.y + (j + 0.5) * h, g.origin.z + (k + 0.5) * h};
+            const Vec3 d = v_sub(c, p);
+            cells.push_back({v_dot(d, e1), v_dot(d, e2), density[v] * h * h, density[v]});
+          }
+  } else {
+    v_plane_basis(n, e1, e2);
+    cell = sample_voxels * h;
+    double umin = std::numeric_limits<double>::infinity(), umax = -umin, vmin = umin, vmax = -umin;
+    for (std::size_t id : cutnodes) {
+      const int a = int(id % nxn), b = int((id / nxn) % nyn), c = int(id / (std::size_t(nxn) * nyn));
+      const Vec3 d = v_sub(Vec3{g.origin.x + a * h, g.origin.y + b * h, g.origin.z + c * h}, p);
+      umin = std::min(umin, v_dot(d, e1));
+      umax = std::max(umax, v_dot(d, e1));
+      vmin = std::min(vmin, v_dot(d, e2));
+      vmax = std::max(vmax, v_dot(d, e2));
+    }
+    umin -= h, umax += h, vmin -= h, vmax += h;
+    const int mu = int(std::ceil((umax - umin) / cell)), mv = int(std::ceil((vmax - vmin) / cell));
+    for (int b = 0; b < mv; ++b)
+      for (int a = 0; a < mu; ++a) {
+        const double su = umin + (a + 0.5) * cell, sv = vmin + (b + 0.5) * cell;
+        const Vec3 q = v_add(p, v_add(v_mul(e1, su), v_mul(e2, sv)));
+        const int i = int(std::floor((q.x - g.origin.x) / h)), j = int(std::floor((q.y - g.origin.y) / h)),
+                  k = int(std::floor((q.z - g.origin.z) / h));
+        if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue;
+        const std::size_t v = g.index(i, j, k);
+        if (g.tags[v] == VoxelTag::Empty || !(density[v] > 0.0) || !touches_cut(i, j, k)) continue;
+        cells.push_back({su, sv, density[v] * cell * cell, 1.0});
+      }
+  }
+  double A = 0.0, Au = 0.0, Av = 0.0;
+  for (const Cell& c : cells) {
+    A += c.area;
+    Au += c.area * c.u;
+    Av += c.area * c.v;
+  }
+  if (!(A > 0.0)) return out;
+  const double uc = Au / A, vc = Av / A;
+  double J11 = 0.0, J22 = 0.0, J12 = 0.0;
+  for (const Cell& c : cells) {
+    const double du = c.u - uc, dv = c.v - vc;
+    J11 += c.area * (du * du + cell * cell / 12.0);
+    J22 += c.area * (dv * dv + cell * cell / 12.0);
+    J12 += c.area * du * dv;
+  }
+  out.area = A;
+  out.centroid = v_add(p, v_add(v_mul(e1, uc), v_mul(e2, vc)));
+  const Vec3 Mc = out.moment_about(out.centroid);
+  const Vec3 m = v_sub(Mc, v_mul(n, v_dot(Mc, n)));
+  out.bending_moment = v_norm(m);
+  const Vec3 bvec = v_cross(n, m);
+  const double b1 = v_dot(bvec, e1), b2 = v_dot(bvec, e2);
+  const double det = J11 * J22 - J12 * J12;
+  double g1 = 0.0, g2 = 0.0;
+  if (det > 0.0) {
+    g1 = (J22 * b1 - J12 * b2) / det;
+    g2 = (J11 * b2 - J12 * b1) / det;
+  }
+  const double gn = std::hypot(g1, g2);
+  double cmax = 0.0;
+  if (gn > 0.0 && out.on_node_plane) {
+    const double h1 = g1 / gn, h2 = g2 / gn, l1 = std::fabs(h1) + std::fabs(h2);
+    cmax = -std::numeric_limits<double>::infinity();
+    for (const Cell& c : cells) {
+      const double s = (c.u - uc) * h1 + (c.v - vc) * h2;
+      // the fill taken against the material: (fill - 1/2) of a cell beyond its centre
+      const double reach = (c.fill - 0.5) * cell * l1;
+      cmax = std::max(cmax, std::max(s, -s) + reach);
+    }
+  } else if (gn > 0.0) {
+    // Sampled cut: strips across g, `cell` wide. The fibre on each side = the outer
+    // edge of the outermost strip, moved in by each strip's EMPTY share (1 - its
+    // fill-weighted area / its sampled area): the node-plane rule (fill taken against
+    // the material), averaged over a strip.
+    const double h1 = g1 / gn, h2 = g2 / gn;
+    long bmin = 0, bmax = -1;
+    std::vector<long> bins(cells.size());
+    for (std::size_t q = 0; q < cells.size(); ++q) {
+      const double s = (cells[q].u - uc) * h1 + (cells[q].v - vc) * h2;
+      bins[q] = long(std::floor(s / cell));
+      if (q == 0 || bins[q] < bmin) bmin = bins[q];
+      if (q == 0 || bins[q] > bmax) bmax = bins[q];
+    }
+    std::vector<double> full(std::size_t(bmax - bmin + 1), 0.0), mat(full.size(), 0.0);
+    for (std::size_t q = 0; q < cells.size(); ++q) {
+      full[std::size_t(bins[q] - bmin)] += cell * cell;
+      mat[std::size_t(bins[q] - bmin)] += cells[q].area;
+    }
+    double cp = (bmax + 1) * cell, cn = -bmin * cell;
+    for (long b = bmin; b <= bmax; ++b) {
+      const std::size_t i = std::size_t(b - bmin);
+      if (!(full[i] > 0.0)) continue;
+      const double empty = (1.0 - mat[i] / full[i]) * cell;
+      if (b >= 0) cp -= empty;
+      else cn -= empty;
+    }
+    cmax = std::max(cp, cn);
+  }
+  out.extreme_fibre = cmax;
+  out.stress = std::fabs(out.axial) / A + gn * cmax;
+  out.ok = true;
+  return out;
+}
+
+}  // namespace topopt
