@@ -372,6 +372,41 @@ int main() {
            S, f, v, zero_lambda);
   }
 
+  // ── (e) THE BEAM'S REGIME: most variables on their move bounds. (d) at S = 1
+  // with a move of 0.001 of the range, so 40 steps cannot reach the optimum and
+  // every variable that should move sits on its bound; the start breaks
+  // constraint B by 0.25. The steps must hold to: every subproblem solved
+  // (info.converged); B's violation never rising and falling every step until
+  // it is met; and B's variables never giving material back while B is broken
+  // (the stage 6 failure: the objective step taken with the constraint broken).
+  {
+    const std::size_t n = 50, h = 25;
+    const double cA = 10.0, cB = 4.0;
+    Problem P;
+    P.f = [](const Vec& x) { double s = 0; for (double v : x) s += v; return s; };
+    P.df = [](const Vec& x) { return Vec(x.size(), 1.0); };
+    P.g = {[=](const Vec& x) { double s = 0; for (std::size_t e = 0; e < h; ++e) s += 1.0 / x[e]; return s / cA - 1.0; },
+           [=](const Vec& x) { double s = 0; for (std::size_t e = h; e < n; ++e) s += 1.0 / x[e]; return s / cB - 1.0; }};
+    P.dg = {[=](const Vec& x) { Vec d(x.size(), 0.0); for (std::size_t e = 0; e < h; ++e) d[e] = -1.0 / (x[e] * x[e]) / cA; return d; },
+            [=](const Vec& x) { Vec d(x.size(), 0.0); for (std::size_t e = h; e < n; ++e) d[e] = -1.0 / (x[e] * x[e]) / cB; return d; }};
+    std::vector<PlsmMmaMInfo> infos;
+    auto hist = run(P, Vec(n, 5.0), 0.01, 10.0, 0.001, 40, true, &infos);
+    bool solved = true, monotone = true, gives_back = false;
+    for (const PlsmMmaMInfo& in : infos) solved = solved && in.converged;
+    for (std::size_t k = 1; k < hist.size(); ++k) {
+      const double v0 = std::max(0.0, P.g[1](hist[k - 1])), v1 = std::max(0.0, P.g[1](hist[k]));
+      if (v0 > 0.0 && !(v1 < v0)) monotone = false;
+      if (v0 > 0.0)
+        for (std::size_t e = h; e < n; ++e)
+          if (hist[k][e] < hist[k - 1][e] - 1e-12) gives_back = true;
+    }
+    report("(e)", solved && monotone && !gives_back,
+           "most variables on their move bounds (move 0.001 x range), 40 steps: every subproblem solved %g; B's violation %.4f -> %.4f, falling every step while broken %g",
+           solved ? 1.0 : 0.0, std::max(0.0, P.g[1](hist[0])), std::max(0.0, P.g[1](hist.back())),
+           monotone ? 1.0 : 0.0);
+    std::printf("      B gave material back while broken: %s\n", gives_back ? "YES" : "no");
+  }
+
   std::printf("done: %d failure(s)\n", g_fail);
   return g_fail == 0 ? 0 : 1;
 }
