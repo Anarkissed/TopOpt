@@ -61,6 +61,28 @@
 // within a thickness + 1 points of a member's ends. A bar at 20 / 30 / 45 degrees is
 // now ONE member, its normal within 1 degree.
 //
+//  (e) ROD / PLATE / BULK (2026-11-28 night). Curve thinning turns a thin PLATE (a
+//      wall, a floor) into a winding curve; read as members it gave cuts at arbitrary
+//      places. Each solid voxel with (a) under the limit + 1 is classed: its ACROSS
+//      direction = the least-spread axis of the solid voxel centres within
+//      max_thickness / 2 + `shape_radius_extra` (covariance, smallest eigenvector);
+//      the fill chord through it along that direction (across_chord: it stops after
+//      1.5 voxels under iso; the hook's eye has a quarter-fill film across it) >= the limit -> BULK (a thick
+//      part's skin, edges and corners). Otherwise PLATE if a flat disc of diameter
+//      `rod_width_factor` x the chord, in the plane across and containing the voxel,
+//      fits in the solid (disc_fits; lenient by half the chord across, so a surface
+//      layer, a staircase and a gently curved wall pass), else ROD. (The shortest run
+//      through the voxel was tried first as the width: near a plate's edge a slightly
+//      tilted run is short, and a band of plate read as rod.) A plate's corner tip,
+//      about 2.6 voxels each way, reads rod. Members are built only from ROD skeleton points, and a
+//      member under `min_member_thickness_voxels` through or shorter than
+//      `min_length_factor` x its thickness is dropped. PLATE voxels form plate
+//      regions (26-connected), reported apart with their area (fills / median
+//      thickness), thinnest and median chord across, and mean across direction;
+//      regions under (2 x median thickness)^2 are dropped. A strip 12 wide and 2.5 to
+//      3 thick is still a rod (the slanted bars of the test); a 20 x 20 plate 3 thick
+//      is a plate.
+//
 // section_force_stress: the measuring arm's maths of test_to_strength_cut_skin,
 // moved here unchanged for a cut on a node plane, and generalised (sampled
 // section) for any other cut. See its comment.
@@ -93,6 +115,26 @@ struct MemberFindOptions {
   double kink_degrees = 45.0;         // a sharper turn between the two fitted lines is a corner
   double tie_voxels = 0.1;            // thinnest-point ties: nearest the middle wins
   double tie_fraction = 0.1;          // ... within max(tie_voxels, this x the thinnest)
+  // ROD / PLATE / BULK (2026-11-28 night), see (e) in the header:
+  double shape_radius_extra = 3.0;    // the covariance ball's radius = max_thickness / 2 + this (voxels)
+  double rod_width_factor = 6.0;      // a rod is at most this x its thickness wide; wider = plate
+  double min_member_thickness_voxels = 1.5;  // a thinner member is dropped (edges, roughness)
+  double min_length_factor = 2.0;     // a member shorter than this x its thickness is dropped
+  double plate_min_area_factor = 2.0; // a plate region under (this x its median thickness)^2 is dropped
+};
+
+// The local shape of each solid voxel (find_members' (e)).
+enum class LocalShape : std::uint8_t { Off = 0, Bulk = 1, Rod = 2, Plate = 3 };
+
+// A connected thin PLATE region (a wall or floor): reported apart from the members.
+struct PlateRegion {
+  std::vector<std::size_t> voxels;          // grid indices, ascending
+  std::vector<double> thickness_voxels;     // per voxel: the chord through it across the plate (fills)
+  double area_voxels = 0.0;                 // sum of fills / median thickness (voxel faces)
+  double area_mm2 = 0.0;
+  double thinnest_voxels = 0.0, median_voxels = 0.0;
+  double thinnest_mm = 0.0, median_mm = 0.0;
+  Vec3 normal;                              // the mean across-direction, unit, largest component positive
 };
 
 struct FoundMember {
@@ -111,7 +153,10 @@ struct MemberFind {
   std::vector<std::uint8_t> skeleton;          // (b), 1 on the skeleton
   std::size_t skeleton_voxels = 0;
   int runs = 0;
-  std::vector<FoundMember> members;            // (c), (d)
+  std::vector<FoundMember> members;            // (c), (d): ROD members only
+  std::vector<std::uint8_t> shape;             // (e), a LocalShape per voxel
+  std::vector<float> across_voxels;            // (e), the fill chord across each classed voxel (-1 past the limit; 0 unclassed)
+  std::vector<PlateRegion> plates;             // (e)
 };
 
 namespace member_detail {
@@ -426,6 +471,106 @@ inline double box_above(const double* m, int d, double mu) {
   return 1.0 - box_below(mu + neg, w, d);
 }
 
+// The eigenvector of the SMALLEST eigenvalue of the symmetric 3 x 3 matrix A (cyclic
+// Jacobi rotations, fixed order: deterministic).
+inline Vec3 sym3_smallest_eigenvector(const double A_in[3][3]) {
+  double A[3][3], V[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) A[i][j] = A_in[i][j];
+  static const int pq[3][2] = {{0, 1}, {0, 2}, {1, 2}};
+  for (int sweep = 0; sweep < 50; ++sweep) {
+    const double off = A[0][1] * A[0][1] + A[0][2] * A[0][2] + A[1][2] * A[1][2];
+    const double diag = A[0][0] * A[0][0] + A[1][1] * A[1][1] + A[2][2] * A[2][2];
+    if (off <= 1e-30 * diag || off == 0.0) break;
+    for (const auto& r : pq) {
+      const int p = r[0], q = r[1];
+      if (A[p][q] == 0.0) continue;
+      const double theta = (A[q][q] - A[p][p]) / (2.0 * A[p][q]);
+      const double t = (theta >= 0.0 ? 1.0 : -1.0) / (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+      const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+      double J[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+      J[p][p] = c, J[q][q] = c, J[p][q] = s, J[q][p] = -s;
+      double T[3][3], B[3][3], W[3][3];
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+          T[i][j] = 0.0;
+          for (int k = 0; k < 3; ++k) T[i][j] += A[i][k] * J[k][j];
+        }
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+          B[i][j] = 0.0;
+          W[i][j] = 0.0;
+          for (int k = 0; k < 3; ++k) B[i][j] += J[k][i] * T[k][j], W[i][j] += V[i][k] * J[k][j];
+        }
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) A[i][j] = B[i][j], V[i][j] = W[i][j];
+    }
+  }
+  int m = 0;
+  for (int i = 1; i < 3; ++i)
+    if (A[i][i] < A[m][m]) m = i;
+  return v_unit(Vec3{V[0][m], V[1][m], V[2][m]});
+}
+
+// The chord ACROSS for (e): as chord(), but each side also stops once it has run more
+// than 1.5 voxels through voxels under `iso` (one surface layer of partial voxels
+// still counts; a sub-voxel film across a hole does not carry the chord on).
+inline double across_chord(const VoxelGrid& g, const std::vector<double>& density, Vec3 p, Vec3 dir, double floor,
+                           double iso, double cap) {
+  constexpr double step = 0.125;
+  double total = 0.0;
+  for (int sgn : {1, -1}) {
+    double low = 0.0;
+    for (int m = 0;; ++m) {
+      const double t = step * (m + 0.5);
+      if (t > cap) return std::numeric_limits<double>::infinity();
+      const double f = fill_at(g, density, p.x + sgn * t * dir.x, p.y + sgn * t * dir.y, p.z + sgn * t * dir.z, floor);
+      if (f < 0.0) break;
+      low = f < iso ? low + step : 0.0;
+      if (low > 1.5) break;
+      total += f * step;
+    }
+  }
+  return total;
+}
+
+// Does a flat disc of radius `rho` (voxels), in the plane through p spanned by e1, e2,
+// and containing p, fit in the solid? Disc centres p + s (cos f e1 + sin f e2), s = 0,
+// 1, .. <= rho, 16 directions f; a disc fits when its centre and the samples on its
+// rim and its half-radius circle (about 0.75 voxels apart) are all solid. A sample is
+// solid when any point within +/- `tol` of it along n (half-voxel steps) has a fill
+// >= floor: a surface voxel's plane, a staircase, a gently curved wall still pass.
+inline bool disc_fits(const VoxelGrid& g, const std::vector<double>& density, Vec3 p, Vec3 n, Vec3 e1, Vec3 e2,
+                      double rho, double tol, double floor) {
+  auto solid = [&](Vec3 q) {
+    if (fill_at(g, density, q.x, q.y, q.z, floor) >= 0.0) return true;
+    for (double o = 0.5; o <= tol + 1e-9; o += 0.5)
+      for (int sgn : {1, -1}) {
+        const Vec3 r = v_add(q, v_mul(n, sgn * o));
+        if (fill_at(g, density, r.x, r.y, r.z, floor) >= 0.0) return true;
+      }
+    return false;
+  };
+  const int ns = int(std::floor(rho));
+  for (int s = 0; s <= ns; ++s)
+    for (int f = 0; f < (s == 0 ? 1 : 16); ++f) {
+      const double a = M_PI * f / 8.0;
+      const Vec3 c = v_add(p, v_mul(v_add(v_mul(e1, std::cos(a)), v_mul(e2, std::sin(a))), double(s)));
+      if (!solid(c)) continue;
+      bool ok = true;
+      for (double r : {rho, 0.5 * rho}) {
+        const int m = std::max(8, int(std::ceil(2.0 * M_PI * r / 0.75)));
+        for (int q = 0; q < m && ok; ++q) {
+          const double b = 2.0 * M_PI * q / m;
+          ok = solid(v_add(c, v_add(v_mul(e1, r * std::cos(b)), v_mul(e2, r * std::sin(b)))));
+        }
+        if (!ok) break;
+      }
+      if (ok) return true;
+    }
+  return false;
+}
+
 }  // namespace member_detail
 
 // (a) only: the diameter of the largest ball centred at each voxel of the mask
@@ -452,6 +597,112 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
   const double h = grid.spacing;
   // (a)
   out.local_thickness_voxels = local_thickness_voxels(grid, density, opt.iso);
+  // (e) ROD / PLATE / BULK per solid voxel (see the header), serial, index order.
+  out.shape.assign(n, std::uint8_t(LocalShape::Off));
+  out.across_voxels.assign(n, 0.0f);
+  std::vector<float>& across = out.across_voxels;
+  std::vector<std::array<float, 3>> across_dir;  // its direction, per PLATE voxel (indexed by plate_slot)
+  std::vector<std::int32_t> plate_slot(n, -1);
+  {
+    const double mt = opt.max_thickness_voxels;
+    const double rc = 0.5 * mt + opt.shape_radius_extra;
+    const int ri = int(std::ceil(rc));
+    const double rc2 = rc * rc;
+    for (std::size_t v = 0; v < n; ++v) {
+      if (!(out.local_thickness_voxels[v] > 0.0)) continue;
+      out.shape[v] = std::uint8_t(LocalShape::Bulk);
+      if (out.local_thickness_voxels[v] >= mt + 1.0) continue;
+      const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+      // The across direction: the least-spread axis of the solid voxel centres within rc.
+      double S[3] = {0, 0, 0}, C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+      int cnt = 0;
+      for (int dz = -ri; dz <= ri; ++dz)
+        for (int dy = -ri; dy <= ri; ++dy)
+          for (int dx = -ri; dx <= ri; ++dx) {
+            if (double(dx * dx + dy * dy + dz * dz) > rc2) continue;
+            const int a = i + dx, b = j + dy, e = k + dz;
+            if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
+            if (!(out.local_thickness_voxels[grid.index(a, b, e)] > 0.0)) continue;
+            const double d3[3] = {double(dx), double(dy), double(dz)};
+            ++cnt;
+            for (int p = 0; p < 3; ++p) {
+              S[p] += d3[p];
+              for (int q = 0; q < 3; ++q) C[p][q] += d3[p] * d3[q];
+            }
+          }
+      for (int p = 0; p < 3; ++p)
+        for (int q = 0; q < 3; ++q) C[p][q] -= S[p] * S[q] / cnt;
+      const Vec3 nrm = sym3_smallest_eigenvector(C);
+      const Vec3 P{i + 0.5, j + 0.5, k + 0.5};
+      const double cn = across_chord(grid, density, P, nrm, opt.fill_floor, opt.iso, mt);
+      across[v] = std::isfinite(cn) ? float(cn) : -1.0f;
+      if (!(cn < mt)) continue;  // thick across its thinnest-looking direction: BULK
+      // PLATE if a disc of diameter rod_width_factor x the chord, in the plane across
+      // nrm, containing P, fits in the solid; else ROD.
+      const double t = std::max(1.0, cn);
+      Vec3 e1, e2;
+      v_plane_basis(nrm, e1, e2);
+      const bool rod = !disc_fits(grid, density, P, nrm, e1, e2, 0.5 * opt.rod_width_factor * t, 0.5 * t,
+                                  opt.fill_floor);
+      out.shape[v] = std::uint8_t(rod ? LocalShape::Rod : LocalShape::Plate);
+      if (!rod) {
+        plate_slot[v] = std::int32_t(across_dir.size());
+        across_dir.push_back({float(nrm.x), float(nrm.y), float(nrm.z)});
+      }
+    }
+  }
+  // (e) plate regions: 26-connected PLATE voxels, seeded in index order.
+  {
+    std::vector<std::uint8_t> seen(n, 0);
+    std::vector<std::size_t> stack;
+    for (std::size_t s = 0; s < n; ++s) {
+      if (seen[s] || out.shape[s] != std::uint8_t(LocalShape::Plate)) continue;
+      PlateRegion pr;
+      seen[s] = 1;
+      stack.assign(1, s);
+      while (!stack.empty()) {
+        const std::size_t v = stack.back();
+        stack.pop_back();
+        pr.voxels.push_back(v);
+        const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              const int a = i + dx, b = j + dy, e = k + dz;
+              if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
+              const std::size_t w = grid.index(a, b, e);
+              if (seen[w] || out.shape[w] != std::uint8_t(LocalShape::Plate)) continue;
+              seen[w] = 1;
+              stack.push_back(w);
+            }
+      }
+      std::sort(pr.voxels.begin(), pr.voxels.end());
+      double fills = 0.0;
+      Vec3 nsum{0, 0, 0}, nref{0, 0, 0};
+      for (std::size_t v : pr.voxels) {
+        pr.thickness_voxels.push_back(across[v]);
+        fills += std::min(1.0, density[v]);
+        const auto& d = across_dir[std::size_t(plate_slot[v])];
+        Vec3 nv{d[0], d[1], d[2]};
+        if (v == pr.voxels.front()) nref = nv;
+        if (v_dot(nv, nref) < 0.0) nv = v_mul(nv, -1.0);
+        nsum = v_add(nsum, nv);
+      }
+      std::vector<double> sorted = pr.thickness_voxels;
+      std::sort(sorted.begin(), sorted.end());
+      const std::size_t c = sorted.size();
+      pr.thinnest_voxels = sorted.front();
+      pr.median_voxels = c % 2 ? sorted[c / 2] : 0.5 * (sorted[c / 2 - 1] + sorted[c / 2]);
+      pr.thinnest_mm = pr.thinnest_voxels * h;
+      pr.median_mm = pr.median_voxels * h;
+      pr.area_voxels = fills / std::max(1.0, pr.median_voxels);
+      pr.area_mm2 = pr.area_voxels * h * h;
+      pr.normal = v_canonical(v_unit(nsum));
+      const double side = opt.plate_min_area_factor * pr.median_voxels;
+      if (pr.area_voxels < side * side) continue;
+      out.plates.push_back(std::move(pr));
+    }
+  }
   // (b)
   out.skeleton.assign(n, 0);
   for (std::size_t v = 0; v < n; ++v) out.skeleton[v] = out.local_thickness_voxels[v] > 0.0 ? 1 : 0;
@@ -635,7 +886,7 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
         best = std::min(best, chord(grid, density, P[q], dir, opt.fill_floor, cap));
       }
       thick[q] = best;
-      thin[q] = best < opt.max_thickness_voxels;
+      thin[q] = best < opt.max_thickness_voxels && out.shape[run[q]] == std::uint8_t(LocalShape::Rod);
     }
     // A closed loop starts its scan at a non-thin point, so no member wraps the seam.
     int start = 0;
@@ -691,7 +942,11 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
         }
         fm.thickness_voxels_at_cut = thick[(start + cut) % m];
         fm.thickness_mm = fm.thickness_voxels_at_cut * h;
-        out.members.push_back(std::move(fm));
+        // Noise (e): under 1.5 voxels through (an edge, surface roughness), or shorter
+        // than 2 thicknesses (a spur).
+        if (fm.thickness_voxels_at_cut >= opt.min_member_thickness_voxels &&
+            fm.length_mm >= opt.min_length_factor * fm.thickness_mm)
+          out.members.push_back(std::move(fm));
       }
       q = e;
     }

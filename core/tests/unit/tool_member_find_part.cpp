@@ -10,7 +10,9 @@
 // run gives find_members), the rest Empty. find_members runs with the thickness
 // limit max_thickness_voxels (default 6). JSON: grid, counts, run time, and per
 // member its skeleton points (mm), thickness per point (voxels), cut centre and
-// normal, thickness at the cut in voxels and mm, length (mm).
+// normal, thickness at the cut in voxels and mm, length (mm); since 2026-11-28 night
+// also the ROD / PLATE / BULK voxel counts and the PLATE regions (area, thinnest and
+// median thickness, mean normal, and every voxel as [x, y, z in mm, thickness in voxels]).
 
 #include <algorithm>
 #include <chrono>
@@ -96,11 +98,50 @@ int main(int argc, char** argv) {
     std::fprintf(f, " \"thickness_voxels_at_cut\": %.4f, \"thickness_mm\": %.4f, \"length_mm\": %.4f}%s\n",
                  fm.thickness_voxels_at_cut, fm.thickness_mm, fm.length_mm, m + 1 < mf.members.size() ? "," : "");
   }
+  // Plate regions (walls, floors): each with its voxels as [x, y, z (mm), thickness (voxels)].
+  double thinnest_wall = 0.0;
+  std::size_t shape_count[4] = {0, 0, 0, 0};
+  for (std::uint8_t s : mf.shape) ++shape_count[s < 4 ? s : 0];
+  for (const PlateRegion& p : mf.plates)
+    if (thinnest_wall == 0.0 || p.thinnest_voxels < thinnest_wall) thinnest_wall = p.thinnest_voxels;
+  std::fprintf(f, "],\n\"voxels_bulk\": %zu, \"voxels_rod\": %zu, \"voxels_plate\": %zu,\n", shape_count[1],
+               shape_count[2], shape_count[3]);
+  std::fprintf(f, "\"plate_count\": %zu,\n\"thinnest_wall_voxels\": %.4f,\n\"plates\": [\n", mf.plates.size(),
+               thinnest_wall);
+  for (std::size_t r = 0; r < mf.plates.size(); ++r) {
+    const PlateRegion& p = mf.plates[r];
+    std::fprintf(f,
+                 "{\"voxel_count\": %zu, \"area_voxels\": %.2f, \"area_mm2\": %.2f, \"thinnest_voxels\": %.3f, "
+                 "\"median_voxels\": %.3f, \"thinnest_mm\": %.3f, \"median_mm\": %.3f, \"normal\": [%.4f, %.4f, %.4f],\n "
+                 "\"voxels\": [",
+                 p.voxels.size(), p.area_voxels, p.area_mm2, p.thinnest_voxels, p.median_voxels, p.thinnest_mm,
+                 p.median_mm, p.normal.x, p.normal.y, p.normal.z);
+    for (std::size_t q = 0; q < p.voxels.size(); ++q) {
+      const std::size_t v = p.voxels[q];
+      const int i = int(v % grid.nx), j = int((v / grid.nx) % grid.ny), k = int(v / (std::size_t(grid.nx) * grid.ny));
+      std::fprintf(f, "%s[%.3f, %.3f, %.3f, %.3f]", q ? ", " : "", grid.origin.x + (i + 0.5) * grid.spacing,
+                   grid.origin.y + (j + 0.5) * grid.spacing, grid.origin.z + (k + 0.5) * grid.spacing,
+                   p.thickness_voxels[q]);
+    }
+    std::fprintf(f, "]}%s\n", r + 1 < mf.plates.size() ? "," : "");
+  }
+  // The skeleton, each point with its LocalShape (1 bulk, 2 rod, 3 plate) and chord across.
+  std::fprintf(f, "],\n\"skeleton\": [");
+  bool first = true;
+  for (std::size_t v = 0; v < mf.skeleton.size(); ++v) {
+    if (!mf.skeleton[v]) continue;
+    const int i = int(v % grid.nx), j = int((v / grid.nx) % grid.ny), k = int(v / (std::size_t(grid.nx) * grid.ny));
+    std::fprintf(f, "%s[%.3f, %.3f, %.3f, %d, %.3f]", first ? "" : ", ", grid.origin.x + (i + 0.5) * grid.spacing,
+                 grid.origin.y + (j + 0.5) * grid.spacing, grid.origin.z + (k + 0.5) * grid.spacing, int(mf.shape[v]),
+                 double(mf.across_voxels[v]));
+    first = false;
+  }
   std::fprintf(f, "]\n}\n");
   std::fclose(f);
-  std::printf("%s: grid %dx%dx%d at %.4f mm, solid %zu, skeleton %zu, runs %d, members %zu, thinnest %.3f vox, "
-              "voxelise %.1f s, find %.1f s\n",
-              in.c_str(), grid.nx, grid.ny, grid.nz, grid.spacing, tagged, mf.skeleton_voxels, mf.runs,
-              mf.members.size(), thinnest, s_vox, s_find);
+  std::printf("%s: grid %dx%dx%d at %.4f mm, solid %zu (bulk %zu, rod %zu, plate %zu), skeleton %zu, runs %d, "
+              "members %zu, thinnest %.3f vox, plate regions %zu, thinnest wall %.3f vox, voxelise %.1f s, find %.1f s\n",
+              in.c_str(), grid.nx, grid.ny, grid.nz, grid.spacing, tagged, shape_count[1], shape_count[2],
+              shape_count[3], mf.skeleton_voxels, mf.runs, mf.members.size(), thinnest, mf.plates.size(),
+              thinnest_wall, s_vox, s_find);
   return 0;
 }

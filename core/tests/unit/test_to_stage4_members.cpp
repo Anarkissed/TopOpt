@@ -1,6 +1,6 @@
 // TO rebuild stage 4a: find_members and section_force_stress (topopt/member_find.hpp)
 // on made shapes. Plain main, PASS / FAIL lines, non-zero on any failure. Minimal on
-// purpose: a bar, an L-bracket, a block, the two-member indeterminate case of
+// purpose: a bar, an L-bracket, a block, a flat plate (a plate region, no member), the two-member indeterminate case of
 // to_strength_cut_skin (found planes against the hand-placed ones), a straight bar
 // laid at 0 / 20 / 30 / 45 degrees (the slanted section, within 2 %), quarter rings
 // (curved beam; only rows that reach 5 % are checks, the rest print), one timing line.
@@ -452,8 +452,9 @@ int main() {
     const MemberFind mf = find_members(s.g, s.d);
     const bool one = mf.members.size() == 1;
     char what[300];
-    std::snprintf(what, sizeof what, "bar 3 through: %zu member(s) found (1)", mf.members.size());
-    expect(one, what);
+    std::snprintf(what, sizeof what, "bar 3 through: %zu member(s) found (1), %zu plate region(s) (0)",
+                  mf.members.size(), mf.plates.size());
+    expect(one && mf.plates.empty(), what);
     if (one) {
       const FoundMember& m = mf.members[0];
       std::snprintf(what, sizeof what,
@@ -483,8 +484,24 @@ int main() {
     box(s, 2, 22, 2, 22, 2, 22);
     const MemberFind mf = find_members(s.g, s.d);
     char what[200];
-    std::snprintf(what, sizeof what, "solid block 20^3: %zu member(s) found (0)", mf.members.size());
-    expect(mf.members.empty(), what);
+    std::snprintf(what, sizeof what, "solid block 20^3: %zu member(s) found (0), %zu plate region(s) (0)",
+                  mf.members.size(), mf.plates.size());
+    expect(mf.members.empty() && mf.plates.empty(), what);
+  }
+  {  // a flat plate 20 x 20, 3 thick: one plate region, no member
+    Shape s = make(24, 24, 7);
+    box(s, 2, 22, 2, 22, 2, 5);
+    const MemberFind mf = find_members(s.g, s.d);
+    char what[400];
+    const PlateRegion* p = mf.plates.empty() ? nullptr : &mf.plates[0];
+    std::snprintf(what, sizeof what,
+                  "plate 20 x 20 x 3: %zu member(s) (0), %zu plate region(s) (1); area %.0f voxels (400), thinnest %.2f, "
+                  "median %.2f (3), normal %.1f deg off z",
+                  mf.members.size(), mf.plates.size(), p ? p->area_voxels : 0.0, p ? p->thinnest_voxels : 0.0,
+                  p ? p->median_voxels : 0.0, p ? deg_from_axis(p->normal, Vec3{0, 0, 1}) : 90.0);
+    // Only 2 voxels wider than the 18-voxel disc: its rim and corners outside every
+    // fitting disc read rod (area 244 of 400); a wider plate's rim reads plate.
+    expect(mf.members.empty() && mf.plates.size() == 1, what);
   }
   run_indeterminate();
   for (double deg : {0.0, 20.0, 30.0, 45.0})
