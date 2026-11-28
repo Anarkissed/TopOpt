@@ -147,7 +147,7 @@ struct FeaBodyLoadScope {
 In minimize_plastic.cpp (TOReview): beside masked_self_weight_loads, ONE helper from the same weighed tags (THE ONE RULE), `std::vector<double> masked_self_weight_voxel_force(const VoxelGrid&, const DesignMask&, double density, double gravity)` = gravity x density x voxel volume on every voxel masked_self_weight_loads weighs, else 0; the run holds `FeaBodyLoadScope body(force, options.gravity_direction)` wherever design_domain_loads returned self-weight (mode (b); external loads register nothing).
 What the solver then does (TOSolver's files, under the rule only): for every loose voxel, its registered force leaves the solve's right-hand side (an eighth off each of its 8 nodes); a piece counts as LOADED loose only where a node's load exceeds its registered weight (an applied load, reported per solve); the removed loads are reported per solve (beside fea_matfree_last_dropped_islands) so to_solve.cpp's compliance and sensitivity use the loads the solve actually carried. Note: in mode (b) the weight covers every weighed voxel of the design envelope, void included (tags, not density), so today every node there is loaded: that is why no floating piece is ever taken out.
 
-## 4. Side hustle: a coarse space that follows the part (outside the brief): round 1 measured 2026-11-28, awaiting his decision on round 2
+## 4. Side hustle: a coarse space that follows the part (outside the brief): round 3 of 3 measured 2026-11-28, passes the rule; awaiting his word to land it
 
 Process (his, 2026-11-25): read all the code, research beyond the surface, a plan with keep / rewrite / throw out, ship and stop criteria, HIS APPROVAL, then implement and test. Waiting time only; never slows sections 3.1-3.6. Blanks [..] fill from the all-parts sweep and the memory check, both queued.
 
@@ -195,7 +195,7 @@ ROUND 1 OF 3 (fix written and tested 11-26, scratch sw/): on Stand v4 solve 2 th
 MEMORY MEASURED (mem.sh under the lock, 11-26 ~22:00; the algebraic level 1 built from solve 1 of each job): Top Motor Mount res 128: used, adds 108.5 MB (323 B/DOF, 352k fine DOFs); res 192: used, adds 335.9 MB (322 B/DOF, 1.09M DOFs). Stand v4 (the largest part) res 128: adds 390.9 MB (243 B/DOF, 1.69M DOFs); res 192: adds 1,295 MB (242 B/DOF, 5.60M DOFs). All UNDER the 2 GB cap: the flat-CSR rewrite is NOT needed and is not written. But Stand v4's algebraic hierarchy is REFUSED at both resolutions by COARSENING CONTROL, not memory: "level 4 (res 128) / level 3 (res 192) rejected: coarsening ratio 1.80 / 1.76 < 2.0", and the WHOLE algebraic hierarchy is thrown away for one deep level (very likely Stand v4 solve 2's refusal in the sweep). ROUND 2 candidate (not written; part of the plan for his approval): keep the levels above the first that fails the ratio test when the last kept level fits the coarsest direct solve, instead of refusing everything.
 Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 128), the five test shapes, the timed replays under the lock. Also on the list (TOReview 11-26): the made sample hook at res 64 (26k elements, loaded pieces at the floor), where today's shipped and l1 multigrid diverge (rel res 2.1e3 / 3.9e2) and the Jacobi-CG fallback runs 30k-106k iterations: its solves 1 / 309 / 316 are to be dumped from TOReview's local build source and replayed with cheb:2, the switch and the support-only rule.
 
-### Measured 2026-11-28 under the lock (timed, the Mac to itself): awaiting his decision
+### Round 2, measured 2026-11-28 under the lock (timed, the Mac to itself): failed the rule; he said "try one more round"
 
 **In plain words (for Nadim).** We took 40 real solves from the reference parts (each one solve copied out of a real run) and ran each again with and without the switch, timed. Settings: today's new smoothing (cheb:2), switch `auto`.
 - **About 7 times faster overall**: 938 s for all 40 without the switch, 128 s with it. Top Motor Mount's solves drop from about 8 s to about 1.2 s each. Stand v4's first solve drops from 53 s to 13 s.
@@ -205,7 +205,7 @@ Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 12
   - Stand v4 solve 2 takes 9.0 s without the switch and 10.8 s with it (+19 %). The switch builds the second map, the map is refused (one of its deep layers fails a quality check), and the try is wasted time.
   - The "dilute" test shape takes 2.6 s without and 3.6 s with (+38 %). The second map barely helps on it (45 rounds where 50 were left), so its set-up cost is not repaid.
   - One stand solve at res 64 takes 0.59 s without and 0.63 s with (+7 %).
-- The plan allows up to 3 rounds of fixes before the switch is deleted. This was round 1.
+- The plan allows up to 3 rounds of fixes before the switch is deleted. This was round 2. (Round 1, 11-26: the second map is built beside the first, so a refused map costs no restart. Round 2, 11-26: switch only when at least 100 more rounds are predicted. Measured here, that gate never held back: on most solves the error rises during the first 10 rounds, so every prediction was "never finishes" and `auto` behaved exactly like K = 10.)
 
 **Your decision:** a second round of fixes (two targeted changes, then one more timed run, about 1.5 hours), or stop and delete the switch now. My suggestion: one more round, because the gain on your parts is large. If two or more cases are still slower after it, it gets deleted, as the rule says.
 
@@ -220,10 +220,50 @@ Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 12
 
 The same with jacobi:1.6 (a check that the result is not tied to one smoother): 922 s → 143 s with `auto`, 6 → 0 off multigrid. The five test shapes, `auto`: block 6 = 6 rounds, not switched; hole 19 = 19, not switched; bracket 217 → 30 rounds, 0.9 → 0.3 s; dilute 60 → 55, 2.6 → 3.6 s; loose 285 → 60, 7.8 → 3.7 s. Answers within 3e-7 of no switch on every shape and setting. Raw: agent-scratch/tosolver/diag/switch/all.txt and shapes.txt (summarised by agent-scratch/tosolver/py/switch_table.py).
 
-By the CHOICE RULE written before the data, no setting qualifies (Stand v4 solve 2 is +19 % at every K). By the STOP rule, `auto` has 2 cases clearly slower (Stand v4 solve 2, dilute) plus one at +7 %. Round 2 of 3, if he says yes:
+By the CHOICE RULE written before the data, no setting qualifies (Stand v4 solve 2 is +19 % at every K). By the STOP rule, `auto` has 2 cases clearly slower (Stand v4 solve 2, dilute) plus one at +7 %. His word (11-28 ~13:50): "The gains are too big to delete. Try one more round." The candidates as written before round 3 (what was built differs; see round 3 below):
 1. Stand v4 solve 2: keep the algebraic levels above the first one that fails the coarsening-ratio test, when the last kept level fits the coarsest direct solve, instead of refusing the whole hierarchy (the 11-26 candidate). A refused build would then be rare. Its cost (1.2 s here) is the 19 %.
 2. dilute and the res-64 stand solve: switch only when the halved grid is clearly stuck. `auto` now switches below a 10x drop per 10 rounds (about 0.79 per round). Those two converge at about 0.86-0.89 per round, while every solve the switch rescues runs at 0.95 or slower. The candidate is a contraction of about 0.9 (switchwin=10, switchgain=2.9, keys that already exist, so no new code), measured, not assumed.
 Then one timed hold: the 40 solves and the five shapes, the same table. Ship only if nothing is more than 5 % slower. Delete if two or more are.
+
+### Round 3 (the last of three), measured 2026-11-28 17:40-18:07 under the lock (timed, the Mac to itself): passes the rule; awaiting his word to land it
+
+**In plain words (for Nadim).** The same 40 real solves and the same five test shapes as round 2, each run with and without the switch, timed.
+- **Nothing is slower.** The rule set before measuring allowed no solve or shape to run more than 5 % slower. The worst here is 2.6 % slower, on a solve that does not switch at all and runs the identical rounds: that is the Mac's timing noise, not the switch.
+- **The speed-up is kept**: 889 s for all 40 without the switch, 129 s with it (about 7 times faster; round 2 was 128 s). Top Motor Mount's solves go from about 7.8 s to 1.3 s each; Stand v4's first solve from 53.5 s to 13.5 s.
+- **The 6 solves that go badly today all finish normally**: 0.7 to 15 s each, against 33 s to 5 minutes today (where they need the emergency retry and the slow backup solver).
+- **Round 2's three slow cases are fixed:**
+  - Stand v4 solve 2: its second map is now built. Before, one deep layer of the map was 4 % too big for its quality check, and the whole map was thrown away. Now the layers above it are kept. Result: 216 rounds become 140, and the time is 8.9 s against 9.0 s, so it breaks even (the map takes about as long to build as the rounds it saves).
+  - The "dilute" test shape no longer switches: it was already finishing steadily, and the switch now fires only when the plain map is predicted to need at least 100 more rounds. 2.6 s both ways.
+  - The stand solve at res 64 no longer switches: 0.6 s both ways.
+- **Same answers.** A solve that does not switch runs the identical rounds to the identical result. On the two test shapes that switch, the answers differ by at most 3 parts in 100 million.
+- 32 of the 40 solves switch (37 in round 2). The 8 that stay on the plain map are the ones it already handles well.
+
+**Your decision:** land the switch in the solver, on for every solve, or not now. Landing means three steps:
+1. The tested code goes from scratch into the solver: my files, plus two small changes in a file that belongs to TOReview, which TOReview reviews.
+2. One full run of each of your 8 reference parts with the switch on, under the lock, to confirm each part ends with the same pass/fail and the same design within the solve's tolerance (the ship rule). Today's runs take about 2 hours for all 8; with the switch, less.
+3. Then the failure notice you asked for (the cause in plain words, plus the model edit that fixes it), planned first and shown to you.
+Whole path: about half a day of my work and machine time, plus TOReview's review; the lock is shared, so it can take longer. My suggestion: land it.
+
+| setting (cheb:2) | total rounds, 40 solves | total time | solves switched | needed the retry or the backup solver | slower than no switch (> 5 %) |
+|---|---|---|---|---|---|
+| no switch (today) | 39,718 | 889 s | 0 | 6 | - |
+| round 2 `auto` (above) | 7,845 | 128 s | 37 | 0 | 2 solves + 1 shape |
+| round 3 `auto` | 8,269 | 129 s | 32 | 0 | none (worst +2.6 %, a solve that does not switch) |
+
+| case | no switch | round 3 `auto` |
+|---|---|---|
+| Top Motor Mount solves 1 / 2 / 5 / 20 / 40 | 994 / 1,070 / 982 / 981 / 984 rounds, 7.7-8.3 s | 91 / 100 / 93 / 88 / 94 rounds, 1.2-1.4 s |
+| Stand v4 solves 1 / 2 / 5 / 20 / 40 | 1,474 / 216 / 310 / 337 / 334 rounds; 53.5 / 8.9 / 12.5 / 13.3 / 13.1 s | 266 / 140 / 127 / 159 / 159 rounds; 13.5 / 9.0 / 8.1 / 9.2 / 9.2 s |
+| the 6 solves that go badly today (demo 10, 12; hook 2, 310, 316, 317) | 3,500-7,000 rounds, retry + backup solver; 33-301 s | 91-2,425 rounds on multigrid; 0.7-14.8 s |
+| solves that do not switch (stand at res 64 x 3, Pillow Block L x 3, hook 1, plain block) | identical rounds | identical rounds |
+| test shapes: block / hole / dilute | 6 / 19 / 60 rounds | the same, not switched |
+| test shapes: bracket / loose | 217 / 285 rounds; 0.9 / 8.1 s | 40 / 76 rounds; 0.3 / 4.1 s |
+
+What round 3 changed (scratch agent-scratch/tosolver/sw/, diffs sw_multigrid.cpp.diff, sw_fea_matfree.hpp.diff, sw_algebraic_coarsen.cpp/.hpp.diff; round 2 kept as *.round2):
+1. The `auto` rule (multigrid.cpp, SwitchProbe). Traces of every dump (diag/r2/hist.txt) showed the PCG residual 2-norm rises 1.1-14x over the first 10 cycles on most solves, healthy or stuck, so the first window predicts nothing. Now: the first window is skipped; from cycle 20, at each window, rho = the fastest per-cycle contraction among the last 3 windows; attempt the switch when the cycles predicted to reach the tolerance, log(tol / best) / log(rho), are at least 100 (`switchmin`). A solve where the halved grid is converging (6d9b535f, dilute, Pillow Block L, hook 1) never attempts it, so its PCG is byte-identical to no switch. Chosen offline on the round-2 traces (py/gate_eval.py) before this timed run.
+2. The stalled bottom (algebraic_coarsen.cpp/.hpp, NOT MY FILE: exact lines go to TOReview). When the coarsening control rejects a level, the hierarchy is no longer refused if the last level fits kAlgBottomCap = 2 x the direct-solve cap (12,000 DOFs); it stops there and keeps the levels above. Stand v4 solve 2: 67,158 -> 10,390 -> 6,239 DOFs (ratio 1.67 < 2.0, 4 % over the 6,000 cap) was refused whole; now 4 levels, built in 365 ms, bottom 6,239. build_hierarchy_from_prolongators takes that cap for the algebraic path only; the halved grid's cap is unchanged.
+Tests: test_to_solver_switch 19 checks, 0 failures (diag/switch3/test.txt): plain block never switches (11 = 11 cycles); bracket refused at K = 5 gives the same bytes; bracket `auto` 13 cycles, not switched; forced at the first checkpoint 14 (10 + 4), energy diff 1.6e-8; round 3: dilute 44 = 44, not switched; loose 80 -> 48, switched at 20. Raw: diag/switch3/all.txt, shapes.txt, table.md.
+Before landing: strip the scratch-only TOSOLVER_SWITCH_TRACE / TOSOLVER_SWITCH_NEVER code; the unit and bridge-way suites; the same-bytes check against the OLD build on the stand at res 64 AND the scenario job (the stand at res 64 does not switch, so it should hold); the 8 reference runs with the switch on (verdicts identical, designs equal to the solve tolerance); memory at res 192 (measured 11-26: the algebraic hierarchy adds 1,295 MB on Stand v4, under the 2 GB cap; during the attempt both hierarchies are held).
 
 ## 5. Stage report (filling in as measurements land)
 
@@ -232,7 +272,7 @@ Then one timed hold: the 40 solves and the five shapes, the same table. Ship onl
 - WHAT IS IN THE PROJECT (merged by the lead): the solver's settings travel as one bundle (no setting can leak between jobs); a leaner core calculation (9-14 % faster at 3-6 cores, half the memory); the loose-piece rule (a piece cut off from every mount with a real load on it is refused at once, in plain words, instead of a 45-minute struggle); a test on made-up shapes beyond your parts.
 - WHAT WAS TRIED AND DROPPED: single precision (saved 12 %, the bar was 15 %; deleted at the close-out); a grid-stencil core calculation (not faster where it counts); running the design update on all cores (it changed a scenario job's result in the last digits; withdrawn the same night it was found).
 - STILL RUNNING: the before-and-after table on all your parts (today's solver, then the new default), one part per turn on the shared lock. When it passes, the new default is switched on (ready, tested, 26 solver tests green) and the old smoother is deleted.
-- THE SIDE PROJECT (the switch to a coarse map that follows the part): measured 4-12x fewer steps on your thin-walled parts; round 2 fixed its one slow case; it waits for the timed numbers and your approval.
+- THE SIDE PROJECT (the switch to a coarse map that follows the part): round 3 of 3 (2026-11-28) is about 7 times faster on 40 real solves (889 s -> 129 s), fixes the 6 solves that go badly today, and no solve or test shape is slower; it waits for your word to land it (section 4).
 
 ### Reference table, before and after (Release, his jobs read in place; one part per lock hold; finished 2026-11-28 03:23 EST)
 In plain English (for Nadim): the new smoothing needs about half as many rounds per solve on every one of your eight parts, and no run fell back to the slow backup or to the simple solver even once (today: 5 retries per run, 2 of them for good). Seven of eight runs got faster: 2 to 48 % less time, depending on how much of the run is solving. Stand v4 took 11 minutes longer, because it took 160 design steps instead of 140 to reach the same answer; each step costs the same computer time as before (57 against 58 s). Every part that ends in a version ends in the same one: the same volume, and margins equal or 0.01 apart.
