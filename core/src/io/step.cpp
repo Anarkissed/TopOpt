@@ -282,6 +282,9 @@ StepModel import_step_file(const std::string& path,
     // positive volume, every face that had a triangle keeps one (its tags ride on it).
     const std::set<int> wanted(model.triangle_face.begin(), model.triangle_face.end());
     if (repair_accepted(tf, wanted)) {
+      model.coarse_mesh = std::move(model.mesh);  // TOReview 11-28: see step.hpp
+      model.coarse_triangle_face = std::move(model.triangle_face);
+      model.coarse_chord_mm = tess.linear_deflection;
       model.mesh = std::move(tf.mesh);
       model.triangle_face = std::move(tf.triangle_face);
     }

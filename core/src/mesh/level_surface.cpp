@@ -220,9 +220,18 @@ struct FrozenBody {
   double depth = 0.0;
   bool solid = true;
   Vec3 lo, hi;  // the triangles' box grown by depth + cap
+  // Stage 3 (TOReview 11-28): the same faces on the import's own mesh, and a bound on
+  // how far its distance can differ from the 0.01 mm one. Where the coarse distance is
+  // beyond depth + cap + slack, the 0.01 mm distance is beyond depth + cap too, so the
+  // value is `cap` either way (the cuts only raise it): the SAME value, without the
+  // 0.01 mm query. Null without a coarse mesh (switch off).
+  TriangleMesh tri_c;
+  std::unique_ptr<MeshDistance> dist_c;
+  double slack = 0.0;
   double value(const Vec3& p, double cap) const {
     if (p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z)
       return cap;
+    if (dist_c && dist_c->unsigned_distance(p) - slack - depth >= cap) return cap;
     double v = dist->unsigned_distance(p) - depth;
     for (const RegionCut& c : cuts) {
       const double nn = std::sqrt(c.normal.x * c.normal.x + c.normal.y * c.normal.y +
@@ -286,8 +295,41 @@ std::vector<FrozenBody> make_frozen_bodies(const std::vector<FrozenFaceSet>& set
     const double g = b.depth + cap;
     b.lo = Vec3{b.lo.x - g, b.lo.y - g, b.lo.z - g};
     b.hi = Vec3{b.hi.x + g, b.hi.y + g, b.hi.z + g};
+    // The same faces on the import's own mesh, picked by face id (step.cpp keeps it
+    // with the switch on). slack: both meshes lie within their chords of the drawn
+    // faces, so their distances differ by at most the sum; doubled for margin.
+    if (!model.coarse_mesh.empty()) {
+      std::vector<char> want;
+      for (int t : pick) {
+        if (t < 0 || t >= static_cast<int>(model.triangle_face.size())) continue;
+        const int f = model.triangle_face[static_cast<std::size_t>(t)];
+        if (f < 0) continue;
+        if (static_cast<std::size_t>(f) >= want.size()) want.resize(static_cast<std::size_t>(f) + 1, 0);
+        want[static_cast<std::size_t>(f)] = 1;
+      }
+      const TriangleMesh& cs = model.coarse_mesh;
+      std::map<int, int> cremap;
+      for (std::size_t t = 0; t < model.coarse_triangle_face.size() && t < cs.triangles.size(); ++t) {
+        const int f = model.coarse_triangle_face[t];
+        if (f < 0 || static_cast<std::size_t>(f) >= want.size() || !want[static_cast<std::size_t>(f)]) continue;
+        std::array<int, 3> tri{};
+        for (int c = 0; c < 3; ++c) {
+          const int vi = cs.triangles[t][c];
+          auto it = cremap.find(vi);
+          if (it == cremap.end()) {
+            it = cremap.emplace(vi, static_cast<int>(b.tri_c.vertices.size())).first;
+            b.tri_c.vertices.push_back(cs.vertices[static_cast<std::size_t>(vi)]);
+          }
+          tri[c] = it->second;
+        }
+        b.tri_c.triangles.push_back(tri);
+      }
+      b.slack = 2.0 * (model.coarse_chord_mm + 0.01);
+    }
     out.push_back(std::move(b));
     out.back().dist = std::make_unique<MeshDistance>(out.back().tri);
+    if (!out.back().tri_c.triangles.empty())
+      out.back().dist_c = std::make_unique<MeshDistance>(out.back().tri_c);
   }
   return out;
 }
