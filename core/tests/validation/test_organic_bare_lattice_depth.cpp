@@ -76,6 +76,11 @@ std::string value_of(const std::string& s, const std::string& key, std::size_t f
 }  // namespace
 
 int main() {
+  // Stage 2's switches are on by default since 2026-11-28; this test compares
+  // stage 1 off and on against the OLD strength check and shown margin, so it
+  // names them off.
+  setenv("TOPOPT_STRENGTH", "today", 1);
+  setenv("TOPOPT_SHOWN", "recheck", 1);
   std::filesystem::remove_all(kDir);
   std::filesystem::create_directories(kDir);
   const double h = 24.0 / 40.0;   // the check's voxel at resolution 40 on a 24 mm part
@@ -119,7 +124,8 @@ int main() {
         const std::string out = kDir + "/" + model.substr(0, model.size() - 4) + (mode.empty() ? "_off_" : "_face_") +
                                 std::to_string(static_cast<int>(voxels * 10));
         std::filesystem::create_directories(out);
-        if (mode.empty()) unsetenv("TOPOPT_FACE_LOADS"); else setenv("TOPOPT_FACE_LOADS", mode.c_str(), 1);
+        // "off" = the OLD behaviour, named: the switch is on by default since 2026-11-28.
+        setenv("TOPOPT_FACE_LOADS", mode.empty() ? "voxel" : mode.c_str(), 1);
         const StrengthCheck check = lattice_file_strength_check(MATERIALS_JSON_PATH, SETTINGS_RULES_PATH);
         const FileResult r = run_file_job(kDir + "/job.json", out, 0, nullptr, &check);
         unsetenv("TOPOPT_FACE_LOADS");

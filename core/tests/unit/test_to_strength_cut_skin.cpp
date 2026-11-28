@@ -235,7 +235,7 @@ Out bend(int core, double fill, double skin_density, double penalty, bool tensio
     const topopt::FixedDesignAnalysis rs = topopt::analyze_fixed_design(
         g, params, density, bcs, loads, m, Vec3{0.0, 0.0, 1.0}, 1e-9, 60000,
         topopt::SolverKind::MultigridCG_Matfree, 0.0, knockdown, true, static_cast<double>(n));
-    unsetenv("TOPOPT_STRENGTH");
+    setenv("TOPOPT_STRENGTH", "today", 1);  // back to the OLD check (on by default since 2026-11-28)
     o.judge = rs.max_von_mises / surface;
     o.judge_tight = rs.surface_tight_points;
     o.judge_unresolved = rs.surface_unresolved_points;
@@ -494,7 +494,8 @@ void run() {
 }  // namespace
 
 int main() {
-  unsetenv("TOPOPT_STRENGTH");
+  // The OLD strength check, named: TOPOPT_STRENGTH=size is the default since 2026-11-28.
+  setenv("TOPOPT_STRENGTH", "today", 1);
   int failures = 0;
   std::printf("[cut skin] a beam in pure bending, `core` full voxels through plus a skin voxel of the given fill on each face.\n");
   std::printf("[cut skin] curvature = model / exact (above 1: the model is too soft); peak = the reading at mid-span / the true surface stress\n");
