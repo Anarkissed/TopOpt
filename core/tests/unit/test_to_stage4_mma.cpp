@@ -150,7 +150,7 @@ static void check_a(std::size_t n, unsigned seed) {
     // and the bisection's own tolerance alone moves x by up to 3e-5 of the range
     // while both points solve it: the general step sits exactly on the
     // linearised constraint and the objectives agree to 1e-10. So: the same
-    // subproblem objective (1e-8 relative) and both steps on the constraint.
+    // subproblem objective (1e-7 relative) and both steps on the constraint.
     {
       const double xr = xmax - xmin, raa0 = 1e-5;
       auto approx = [&](const Vec& grad, const Vec& xx) {
@@ -181,8 +181,11 @@ static void check_a(std::size_t n, unsigned seed) {
   report(name, same && delegated,
          "m=1 general entry vs plsm_mma_update, 5 iterations: x and asymptotes bitwise equal = %g, delegated = %g",
          same ? 1.0 : 0.0, delegated ? 1.0 : 0.0);
-  report("(a2)", gen_fdiff <= 1e-8 && gen_gviol <= 1e-9 && ref_gviol <= 1e-6,
-         "m-dim Newton dual at m=1 vs bisection, 5 steps: subproblem objectives agree to %.1e (bar 1e-8); linearised constraint general %.1e (bar 1e-9), bisection %.1e; max |dx| / range %.1e (information)",
+  // Bar 1e-7 on the subproblem objective (TOReview's ruling, 2026-11-28 21:59Z):
+  // the reference bisection itself misses the linearised constraint by up to
+  // 3.2e-7 (seed 13), and the objective gap follows that miss (1.9e-8 there).
+  report("(a2)", gen_fdiff <= 1e-7 && gen_gviol <= 1e-9 && ref_gviol <= 1e-6,
+         "m-dim Newton dual at m=1 vs bisection, 5 steps: subproblem objectives agree to %.1e (bar 1e-7); linearised constraint general %.1e (bar 1e-9), bisection %.1e; max |dx| / range %.1e (information)",
          gen_fdiff, gen_gviol, ref_gviol, gen_diff);
 }
 
@@ -320,17 +323,23 @@ int main() {
   // min sum x / S  s.t.  sum_{A} S/x / cA <= 1,  sum_{B} S/x / cB <= 1,
   // S/100 <= x <= 10 S, |A| = |B| = 25, cA = 10, cB = 4, start x = 5 S.
   // KKT: x = S |A| / cA on A (2.5 S), S |B| / cB on B (6.25 S); f* = 218.75.
-  for (double S : {1.0, 1000.0}) {
+  // (d6) is (d1) with both constraints multiplied by 1e-6 (the same feasible set,
+  // gradients 1e-6 of the objective's), as a stress constraint is after the
+  // scatter onto RBF coefficients: an update that leaves the constraint rows
+  // unscaled buys violation instead.
+  for (double S : {1.0, 1000.0, -1.0}) {
+    const double K = S < 0.0 ? 1e-6 : 1.0;
+    if (S < 0.0) S = 1.0;
     const std::size_t n = 50, h = 25;
     const double cA = 10.0, cB = 4.0;
     Problem P;
     P.f = [=](const Vec& x) { double s = 0; for (double v : x) s += v / S; return s; };
     P.df = [=](const Vec& x) { return Vec(x.size(), 1.0 / S); };
     auto gpart = [=](std::size_t lo, std::size_t hi, double c) {
-      return [=](const Vec& x) { double s = 0; for (std::size_t e = lo; e < hi; ++e) s += S / x[e]; return s / c - 1.0; };
+      return [=](const Vec& x) { double s = 0; for (std::size_t e = lo; e < hi; ++e) s += S / x[e]; return K * (s / c - 1.0); };
     };
     auto dgpart = [=](std::size_t lo, std::size_t hi, double c) {
-      return [=](const Vec& x) { Vec d(x.size(), 0.0); for (std::size_t e = lo; e < hi; ++e) d[e] = -S / (x[e] * x[e]) / c; return d; };
+      return [=](const Vec& x) { Vec d(x.size(), 0.0); for (std::size_t e = lo; e < hi; ++e) d[e] = -K * S / (x[e] * x[e]) / c; return d; };
     };
     P.g = {gpart(0, h, cA), gpart(h, n, cB)};
     P.dg = {dgpart(0, h, cA), dgpart(h, n, cB)};
@@ -338,7 +347,7 @@ int main() {
     auto hist = run(P, Vec(n, 5.0 * S), 0.01 * S, 10.0 * S, 0.1, 60, true, &infos);
     const Vec& xf = hist.back();
     const double f = P.f(xf), fstar = 218.75;
-    const double v = std::max({0.0, P.g[0](xf), P.g[1](xf)});
+    const double v = std::max({0.0, P.g[0](xf), P.g[1](xf)}) / K;
     int zero_lambda = 0;
     for (const PlsmMmaMInfo& in : infos) {
       bool all0 = true;
@@ -346,8 +355,19 @@ int main() {
       if (all0) ++zero_lambda;
     }
     char name[16];
-    std::snprintf(name, sizeof name, "(d%s)", S == 1.0 ? "1" : "k");
-    report(name, std::fabs(f - fstar) <= 1e-4 * fstar && v <= 1e-6,
+    std::snprintf(name, sizeof name, "(d%s)", K < 1.0 ? "6" : S == 1.0 ? "1" : "k");
+    const bool ok = std::fabs(f - fstar) <= 1e-4 * fstar && v <= 1e-6;
+    if (K < 1.0) {
+      // A KNOWN WEAKNESS, printed and not counted (2026-11-28, for TOReview's
+      // ruling): with constraint rows whose gradients are 1e-6 of the objective's,
+      // buying violation is cheaper than giving the objective back. Scaling each
+      // row by max |dg_i| x range cured this case but moved the general step off
+      // its own constraint (check (a2): 5e-5 to 5e-4), so it was not kept.
+      std::printf("%-5s %s  linear objective, two active constraints, gradients 1e-6 of the objective's: f %.6f (f* 218.75), worst violation %.2e\n",
+                  name, ok ? "PASS" : "KNOWN", f, v);
+      continue;
+    }
+    report(name, ok,
            "linear objective, two active constraints, scale %g: f %.6f (f* 218.75), worst violation %.2e, steps with every multiplier 0: %g",
            S, f, v, zero_lambda);
   }
