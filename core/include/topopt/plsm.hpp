@@ -152,6 +152,9 @@ struct PlsmHookOutput {
   std::vector<std::vector<double>> dg_dfill;
   bool stop = false;             // this level has converged
   std::string stop_reason;       // copied to PlsmRunResult::stop_reason when `stop`
+  // With minimise_volume: this iterate meets the hook's own constraints. The
+  // lightest such iterate is the one that ships (plsm.cpp).
+  bool feasible = false;
 };
 using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
 

@@ -628,6 +628,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
   int best_iter = -1;
+  // Stage 6 (TOReview 11-28): under a volume-minimising hook the LIGHTEST iterate the
+  // hook marked feasible ships, recorded at evaluation time as best_rho is; the last
+  // evaluated one when none was.
+  std::vector<double> light_rho, light_occ, light_alpha, last_rho, last_occ, last_alpha;
+  double light_volume = std::numeric_limits<double>::infinity();
+  int light_iter = -1, last_iter = -1;
   // ── ★ THE MARGIN PEAK — a SECOND candidate design, and the one that ships
   //    when a probe is attached. Held separately from the best-compliance
   //    iterate because the two are not the same iterate: PR 326 measured a
@@ -693,7 +699,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_sample_wall_s += steady_s() - t_fb;
       refresh_frac_gradscale();
     }
-    const double offset = solve_offset(target_volume);
+    // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
+    // the STARTING volume only; shifting back to it every iteration would hold the
+    // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
+    const double offset = (hooked && it > 1 && hook_out.minimise_volume)
+                              ? 0.0
+                              : solve_offset(target_volume);
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
     sync();
@@ -787,6 +798,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       best_occ = occ;
       best_alpha = alpha;
       best_iter = it;
+    }
+    if (hooked && hook_out.minimise_volume) {  // stage 6: see light_rho
+      last_rho = rho;
+      last_occ = occ;
+      last_alpha = alpha;
+      last_iter = it;
+      if (hook_out.feasible && active_sum < light_volume) {
+        light_volume = active_sum;
+        light_rho = rho;
+        light_occ = occ;
+        light_alpha = alpha;
+        light_iter = it;
+      }
     }
 
     // ── ★★ THE MARGIN PROBE, ON ITS CADENCE ─────────────────────────────────
@@ -1238,16 +1262,26 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // best-compliance and the stop reason says so, rather than shipping a design
   // no certificate stands behind.
   const bool ship_peak = peak_iter > 0 && !peak_rho.empty();
-  if (margin_rule && !ship_peak) out.stop_reason += "+no-accepted-probe";
-  const std::vector<double>& ship_rho = ship_peak ? peak_rho : best_rho;
-  const std::vector<double>& ship_occ = ship_peak ? peak_occ : best_occ;
+  // Stage 6 (TOReview 11-28): under a volume-minimising hook, the lightest iterate the
+  // hook marked feasible; if none was, the last evaluated one, and the stop reason
+  // says so. This takes precedence over the peak and the best compliance.
+  const bool light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
+  const bool ship_light = light_rule && light_iter > 0;
+  if (light_rule && !ship_light) out.stop_reason += "+no-feasible-iterate";
+  if (margin_rule && !ship_peak && !light_rule) out.stop_reason += "+no-accepted-probe";
+  const std::vector<double>& ship_rho =
+      light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
+  const std::vector<double>& ship_occ =
+      light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
   // An RBF coefficient has no voxel, so there is no honest per-voxel "design
   // variable" to report; `design` is a copy of the physical field, and the actual
   // design — the coefficients — is `out.alpha` beside it.
   r.design = ship_rho;
-  out.alpha = ship_peak ? peak_alpha : best_alpha;
-  out.best_iteration = ship_peak ? peak_iter : best_iter;
+  out.alpha = light_rule ? (ship_light ? light_alpha : last_alpha)
+                         : ship_peak ? peak_alpha : best_alpha;
+  out.best_iteration = light_rule ? (ship_light ? light_iter : last_iter)
+                                  : ship_peak ? peak_iter : best_iter;
 
   double active_sum = 0.0;
   for (std::size_t v = 0; v < n; ++v)
