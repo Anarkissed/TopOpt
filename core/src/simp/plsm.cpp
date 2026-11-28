@@ -1020,9 +1020,37 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           g.push_back(hook_out.g[i]);
           dg.push_back(std::move(dgs[i]));
         }
-        beta = plsm_mma_update_m(mma_state, ++mma_iter, beta,
-                                 hook_out.minimise_volume ? dv : dc, dg, g,
-                                 -alpha_bound, alpha_bound, mv);
+        const std::vector<double>& obj_grad = hook_out.minimise_volume ? dv : dc;
+        PlsmMmaMInfo minfo;
+        beta = plsm_mma_update_m(mma_state, ++mma_iter, beta, obj_grad, dg, g,
+                                 -alpha_bound, alpha_bound, mv, &minfo);
+        if (!hook_out.g.empty()) {  // the diagnostic record (TOReview 11-28 21:59Z)
+          PlsmRunResult::HookDiag d;
+          d.iteration = it;
+          d.delegated = minfo.delegated;
+          d.lambda = minfo.lambda;
+          d.y = minfo.y;
+          d.obj_scale = minfo.obj_scale;
+          d.dual_iters = minfo.dual_iters;
+          d.dual_proj_grad = minfo.dual_proj_grad;
+          d.move = mv;
+          if (!mma_state.low.empty()) {
+            d.asym_span_min = std::numeric_limits<double>::infinity();
+            d.asym_span_max = 0.0;
+            for (std::size_t e = 0; e < mma_state.low.size(); ++e) {
+              const double s = mma_state.upp[e] - mma_state.low[e];
+              d.asym_span_min = std::min(d.asym_span_min, s);
+              d.asym_span_max = std::max(d.asym_span_max, s);
+            }
+          }
+          for (const std::vector<double>& gi : dg) {
+            double mx = 0.0;
+            for (double v : gi) mx = std::max(mx, std::fabs(v));
+            d.dg_max.push_back(mx);
+          }
+          for (double v : obj_grad) d.dobj_max = std::max(d.dobj_max, std::fabs(v));
+          out.hook_diag.push_back(std::move(d));
+        }
       } else {
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
                                -alpha_bound, alpha_bound, mv);
@@ -1209,7 +1237,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // halted by this rule at iteration 56 while its margin was still climbing
     // 3195 -> 3395. Compliance is not a convergence proxy for the margin, so
     // where the margin is being watched this rule may not pre-empt it.
-    if (!margin_rule && out.history_compliance.size() >= 10) {
+    // Stage 6 (TOReview 11-28 21:43Z): off under a volume-minimising hook (the
+    // objective is not compliance; the hook's own stop decides).
+    if (!margin_rule && !(hooked && hook_out.minimise_volume) &&
+        out.history_compliance.size() >= 10) {
       const std::size_t m = out.history_compliance.size();
       double lo = out.history_compliance[m - 10], hi = lo;
       for (std::size_t q = m - 10; q < m; ++q) {
