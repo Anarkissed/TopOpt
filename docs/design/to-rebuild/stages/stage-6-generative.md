@@ -14,7 +14,13 @@ Status 2026-11-28: PLAN, for the reviewer and the maintainer, revised the same e
 
 The other mode ("reduce") does something different. It tries four fixed weights, 68, 52, 38 and 26 % of the part, and stops at the first one that fails. The real lightest part can sit between two of those steps, and the mode never goes below 26 %.
 
-**What I propose.** The optimiser watches the strength itself while it removes plastic, at every step. It stops when the strength reaches your margin. Then it checks the finished file. If that check misses by a little, the run carries on from where it is, a little more carefully. It never starts over, and it never adds 25 %. Version 2 starts from version 1, and version 3 from version 2, so the later versions are short runs. Your own number comes out first.
+**What I propose.** The optimiser checks the strength at every step while it carves plastic away from a solid block. It stops at each strength level, finishes that version and checks the file. If the check falls a hair short, it adds a little and carries on. It never starts over, and it never adds 25 %.
+
+**Your decisions of 2026-11-28 (evening), now in the plan.**
+
+- **Heaviest first.** One carving path from the solid block. It stops first at the sturdiest version (for 150 %: 200 %), then carries on carving to 175 %, then to 150 %. Each version picks up where the last one stopped, and the carving only ever removes plastic.
+- **Shapes first, then strengths.** The app first makes a few genuinely different SHAPES, each at the sturdiest level. You pick the shape you like. Then only that shape is carved on to the lighter levels. Shapes are the expensive part (each one is a full run from the solid block); strength levels are cheap (they carry on from a finished shape).
+- **Still "same job, same answer".** Each shape gets a numbered recipe that is saved with it, such as a starting pattern or "keep away from shape 1". Running shape 2 again gives exactly shape 2. If two shapes come out nearly the same, the app says so in one line and shows one, never two copies.
 
 ![Today's search and the new one](stage-6-pics/search-today-and-new.svg)
 
@@ -46,6 +52,9 @@ The papers also confirm the danger with thin walls (next section of the technica
 1. Yes or no on this plan.
 2. Should "Reduce" and "Strengthen" become one search in the engine, "lightest strong part"? The app's buttons stay as they are until stage 9 (one button). I recommend yes: the new search can both add and remove plastic, so one search covers both.
 3. "Finish fast, then keep going finer" (your idea of 11-26): I propose building it as a second half, 6b. It waits for smooth surfaces (stage 3) and the faster solver (stage 5), because it needs both. The search itself (6a) comes first.
+4. The "pick a shape, then carry on" screen is app work for #362. The plan puts it in stage 9 (one button), which is weeks later. Pull it forward as a small job of its own right after 6a? I recommend yes. Without it, the first release shows one shape at three strengths.
+
+**How long, start to finish.** Section 9 has the full breakdown. In short: the new search in the app, one shape at three strengths, most likely around New Year (late December to the first week of January). The shapes screen follows one to two weeks later if it is pulled forward. "Keep going finer" comes mid to late January. The date that moves everything is when stage 3 (smooth surfaces) is released. This is an estimate, not a promise.
 
 ---
 
@@ -109,7 +118,11 @@ For each version with target margin M (his number, then +0.25, then +0.50):
   c_sk: Le's normalisation with σ_max = the largest value of the loop's own reading, the same field the norm sums. That reading is stage 2's, except on found thin members (next subsection). So the loop is never kinder than the certificate, and the certificate still judges. Damped by one half when it oscillates.
 - **optional movement limit** (his decision 3): d_s = F_s · u_s / |F_s| ≤ d_lim. This is the load-weighted movement of the loaded face along the push. It is the compliance divided by the load, so it needs no extra solve. A limit at one named point costs one extra solve per scenario and is a later setting. Minimum weight under both a stiffness and a stress limit is Bruggi & Duysinx 2012's formulation.
 - **update**: the m-constraint MMA built in stage 4a piece 2 (`plsm_mma_update_m`), m = scenarios × clusters (+ scenarios with the movement limit). Each g is scaled to about 1, the scale that update assumes.
-- **start**: version 1 starts from the whole design space filled solid. That is today's "ceiling", already certified as the feasibility check, so the run starts strong enough and removes plastic. Version 2 starts from version 1 and version 3 from version 2, each tightening its limit.
+- **start and order (his decision, 2026-11-28: heaviest first)**: every shape starts from the whole design space filled solid. That is today's "ceiling", already certified as the feasibility check, so the run starts strong enough and only removes plastic. The limit steps DOWN: M + 0.5 first, then M + 0.25, then M. Each level starts from the finished design of the level above and relaxes the limit (Suresh 2013's descending path, with a converged stop at each level).
+- **shapes first (his decision, 2026-11-28)**: phase 1 makes N shapes (N = 3 to start) at M + 0.5. Each is a full run from the solid start, with a numbered, saved recipe. Phase 2 carries only the shape he picks on to M + 0.25 and M. Two recipes are measured (section 2, settings):
+  (i) **starting patterns**: shape 1 starts solid; shapes 2 and 3 start from the solid block with a fixed pattern of holes (recipe = pattern number; the pattern is defined on the design box in mm, never per part);
+  (ii) **keep away**: shapes 2 and 3 add one constraint, the overlap of the new shape with each earlier one (a volume-weighted shared fraction) at most a set level (Wang 2018's diversity constraint, shown only in 2D, so new ground in 3D).
+  Either way, a shape whose overlap with an earlier one is above a set level (to start: 90 %) is reported as "the same as shape k" in one line and not shown. How different real 3D parts come out is unknown until measured: for simple parts, physics often has one clear best layout.
 - **accept**: when the constraints hold within 1 % and the volume has settled, the version is certified as today (the file check, shown-lower). If the certificate misses, σ_lim is cut by the miss ratio and the run continues from the current design, at most twice. Then the version is refused with the plain reason and the worst-stress site (`strengthen_cap_site`).
 - **refuse early**: if the solid design space itself cannot reach M (today's ceiling rule, target over 0.95 × ceiling), say so in one line before any run.
 
@@ -135,7 +148,7 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 
 ### Settings to measure (the plan's open choice for stage 6, three settings or more, all reference parts)
 
-(1) A, one cluster, his number first; (2) A, heaviest version first, each next one relaxing the limit (Suresh's descending path; his number arrives last); (3) today's bracket; each at his three levels (150 / 175 / 200 %). Then, if A misses the gate or the reviewer asks: (4) C, local constraints; (5) A with three clusters.
+(1) A, one cluster, heaviest first (his order), shape 1 only; (2) today's bracket; each at his three levels (150 / 175 / 200 %). Shapes: recipe (i) starting patterns against recipe (ii) keep away, three shapes each, judged by overlap and by printed grams at M + 0.5. Then, if A misses the gate or the reviewer asks: (3) C, local constraints; (4) A with three clusters.
 
 ## 3. Today's code: keep, rewrite or throw out
 
@@ -176,6 +189,9 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 | mode | `redesign = reduce` (ladder) or `strengthen` (bracket, design box only) | the same two values, both routed to the one search under the switch; stage 9 decides the single button |
 | target margin | the safety margin key (`margin_stop`) | unchanged; the core derives +0.25 and +0.50 (his rule) |
 | movement limit | none | NEW optional `max_movement_mm` (one value, applied to each scenario's loaded face); absent = off |
+| shapes | none | NEW `shapes` (how many, default 3) and a recipe id per shape in the report |
+| carry on | none | NEW "continue from a finished design": phase 2 (the picked shape to the lighter levels) and 6b ("keep going finer") are the SAME mechanism, a job that names the finished shape and what to change (the level, or the resolution) |
+| who waits | | whether the app stops after phase 1 for his pick, or carries on with every shape: a stage 9 screen question for #362 and him |
 | per-version report | `strengthen` block | NEW `generative` block: target, certified and shown margin; printed and solid grams; movement per scenario; steps, solves, seconds; the version it started from; accepted, or refused with the plain reason and the worst-stress site |
 | progress | `PROGRESS rung=<v> rungs=3 iter=<k> stage=strengthen step=<...>` | `stage=generative`, steps `ceiling`, `search`, `check`; `iter` never runs backwards within a version (today's rule) |
 | streaming | each version streamed when certified | unchanged (R-07: a version is shown only after its file is checked) |
@@ -185,8 +201,9 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 New files: `core/include/topopt/stress_constraint.hpp` and `core/src/simp/stress_constraint.cpp` (aggregate, normalisation, adjoint right-hand side, movement; the S-01 maths ported); `core/include/topopt/generative.hpp` and `core/src/simp/generative.cpp` (versions, ceiling, warm starts, accept and tighten, report); `core/tests/unit/to_stage6_*.cpp`. CMake entries for them.
 
 - **6a.1, now**: the stress constraint and its adjoint, standalone, checked on tiny shapes. Needs nothing from anyone.
-- **6a.2, after the hook (section 4.2) and the dispatch (4.4)**: the driver and the three versions.
-- **6a.3**: the movement limit.
+- **6a.2, after the hook (section 4.2) and the dispatch (4.4)**: the driver, one shape, the three levels heaviest first.
+- **6a.3**: shapes: the two recipes, the overlap measure, "the same as shape k", and "continue from a finished design".
+- **6a.4**: the movement limit.
 - **6b, after stages 3 and 5 are released**: "finish fast, then keep going finer". The first result comes at the preview resolution (part and machine, `part_scale.hpp auto_resolution` plus stage 5's speed and memory figures). One button continues the same design at a finer grid, with the strength limit re-read there. Open choices, settled by measurement: the time budget for the first result; ×1.5 or ×2 per step; whether a finer pass may change the topology. Ledger: a new item, proposed id R-10.
 
 Quick checks: tiny shapes only, under a minute and about 0.5 GB, one thread, builds `-j2`, the memory gate before each build. No reference-part runs until the heavy-job slot has room.
@@ -196,6 +213,7 @@ Quick checks: tiny shapes only, under a minute and about 0.5 GB, one thread, bui
 Small, on my side:
 - **U1**: on a 12 × 6 × 4 cantilever with two scenarios, the adjoint of the aggregate and of the movement agree with finite differences within 1e-4 relative.
 - **U2**: on a tiny end-loaded beam, the search reaches the target margin within 2 % (certificate), lighter than today's bracket on the same beam.
+- **U4**: on a tiny bracket, each shape recipe run twice gives the same bytes, and the overlap between shapes is reported.
 - **U3**: switch unset, the same bytes as today (the 15 mm sample bracket, small resolution).
 
 The gate (needs the heavy slot; all reference parts):
@@ -212,7 +230,27 @@ The gate (needs the heavy slot; all reference parts):
 - **Stage 4**: the m-constraint update (built, not yet called from the loop); the hook shared with its rules; the load-path rule (4a piece 5) so that removing plastic cannot cut a path; the member notice for A-06. Stage 6's constraints and stage 4's rules run in the same update, so the order of landing in the hook is to be agreed.
 - **Stage 5 (TOSolver)**: run time. The adjoint doubles the solves per step. The second-right-hand-side question in section 4.3.
 
-## 9. Risks and open questions
+## 9. Time to release, the whole path (estimate of 2026-11-28; not a promise)
+
+Assumes: his yes on 2026-11-29; one heavy job at a time on the Mac; the weekly usage pace he set (about 15 % a day); each release through #362's full gate (about 8 hours) and combined with other work, as he ruled. Machine time for one pass of today's path over the five reference parts, from stage 2's final build: stand 433 s, Top Motor Mount 2,776 s, bracket 1,712 s, beam 157 s, hook 6,498 s, about 3.2 hours in all.
+
+| # | step | who | waits for | work | done, earliest to likely |
+|---|---|---|---|---|---|
+| 1 | his yes on this plan | maintainer | - | - | 11-29 |
+| 2 | 6a.1: the strength check and its adjoint, standalone, tiny shapes (U1) | me | step 1 | 2 to 3 days | 12-01 to 12-02 |
+| 3 | the hook in the optimiser (section 4.2), the dispatch (4.4), the switch | TOSurface, TOReview | stage 3 released | not mine to size; my guess, 1 to 2 weeks | 12-05 to 12-12 |
+| 4 | 6a.2: one shape, three levels heaviest first, tiny checks (U2, U3) | me | step 3 | 3 to 4 days | 12-09 to 12-16 |
+| 5 | 6a.3: shapes (two recipes, overlap, "the same as shape k", carry on; U4) and 6a.4, the movement limit | me | step 4 | 4 to 5 days | 12-13 to 12-21 |
+| 6 | the gate on the five reference parts against today (G1 to G5), with one or two rounds of fixes | me, heavy slot | the Mac free | 2 to 4 days of machine time, plus 3 to 7 days of fixes | 12-19 to 01-03 |
+| 7 | review, his OK, release by #362 | TOReview, reviewer, maintainer, #362 | step 6 | 2 to 4 days | 12-22 to 01-07 |
+| | **6a in the app** (today's Reduce / Strengthen buttons; one shape at three strengths) | | | | **late December to the first week of January** |
+| 8 | the "pick a shape, then carry on" screen, if pulled forward (question 4) | #362 | step 7 | 3 to 5 days, plus a release | 01-05 to 01-16 |
+| 9 | 6b: finish fast, then keep going finer | me | stages 3 and 5 released | 1 to 2 weeks, plus a release | mid to late January |
+| 10 | the rest of the rebuild (stages 7 to 10: both lattice modes, one button, clean-out) | all lanes | stage 6 | the lead's estimate (02-plan section 7) | the lead to restate |
+
+What can stretch it, largest first: (a) the release date of stage 3, which is the critical path, and TOReview should confirm it; (b) the gate finding the new search slower or heavier than today (G1, G2), which sends it back for rework or the second setting, local constraints, about 1 to 2 weeks more; (c) waits for the heavy-job slot; (d) the weekly usage limit; (e) shapes that come out nearly the same, which needs the "keep away" recipe and more measuring.
+
+## 10. Risks and open questions
 
 - **Run time**: the main risk (plan section 6). Settled only by G2.
 - **Normalisation oscillation**: Le reports none; Picelli's scaling "slowly approximates" the true peak; damping is the remedy; to watch in U2.

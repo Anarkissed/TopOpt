@@ -22,7 +22,7 @@
   </g>
   <text x="20" y="132" font-size="13" fill="#8a3b00">Up to 9 whole designs per version, 27 for three. The quick tries can mislead: one part read 1.85 at half detail and 1.07 at full.</text>
 
-  <text x="20" y="180" font-size="17" font-weight="bold" fill="#222">New: one run per version, each starting from the last</text>
+  <text x="20" y="180" font-size="17" font-weight="bold" fill="#222">New: shapes first, then strengths, carving heaviest first</text>
   <g stroke="#2e7d32" stroke-width="1.5" fill="#e9f5ea">
     <rect x="20" y="195" width="250" height="62" rx="8"/>
     <rect x="310" y="195" width="150" height="62" rx="8"/>
@@ -30,14 +30,14 @@
     <rect x="700" y="195" width="140" height="62" rx="8"/>
   </g>
   <g fill="#222" text-anchor="middle">
-    <text x="145" y="220">remove plastic WHILE watching</text><text x="145" y="240" font-size="12" fill="#555">strength, at your margin (e.g. 150 %)</text>
-    <text x="385" y="220">check the file</text><text x="385" y="240" font-size="12" fill="#555">a small miss: tighten, go on</text>
-    <text x="580" y="220">version 2 at 175 %</text><text x="580" y="240" font-size="12" fill="#555">starts from version 1</text>
-    <text x="770" y="220">version 3</text><text x="770" y="240" font-size="12" fill="#555">at 200 %</text>
+    <text x="145" y="220">3 different shapes, each carved</text><text x="145" y="240" font-size="12" fill="#555">from a solid block to 200 %, checked</text>
+    <text x="385" y="220">you pick a shape</text><text x="385" y="240" font-size="12" fill="#555">the one you like</text>
+    <text x="580" y="220">carve on to 175 %</text><text x="580" y="240" font-size="12" fill="#555">from where it stopped</text>
+    <text x="770" y="220">then 150 %</text><text x="770" y="240" font-size="12" fill="#555">your own number</text>
   </g>
   <g stroke="#555" stroke-width="1.5" marker-end="url(#a)">
     <line x1="270" y1="226" x2="308" y2="226"/><line x1="460" y1="226" x2="498" y2="226"/><line x1="660" y1="226" x2="698" y2="226"/>
   </g>
-  <text x="20" y="282" font-size="13" fill="#1b5e20">Your own number comes first. Each step costs about twice a step today (one extra calculation per load scenario),</text>
-  <text x="20" y="300" font-size="13" fill="#1b5e20">but there are far fewer whole runs. The measurement on your parts decides whether it is faster overall.</text>
+  <text x="20" y="282" font-size="13" fill="#1b5e20">Each shape is one full run; the lighter versions are short, because they carry on from a finished shape.</text>
+  <text x="20" y="300" font-size="13" fill="#1b5e20">Each step costs up to about twice a step today. The measurement on your parts decides whether it is faster overall.</text>
 </svg>
