@@ -86,6 +86,7 @@ int main() {
   o.strength = 4.0 * peak_solid;
   o.max_tightenings = 1;
   if (const char* k = std::getenv("TOPOPT_GEN_K")) o.clusters = std::atoi(k);
+  if (const char* r = std::getenv("TOPOPT_GEN_REFRESH")) o.refresh_every = std::atoi(r);
 
   const GenerativeResult r = generative_levels(g, P, bcs, loads, base, mask, p, o);
   char line[240];

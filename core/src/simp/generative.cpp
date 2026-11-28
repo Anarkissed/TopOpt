@@ -117,9 +117,13 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
 
     double sigma_lim = o.strength / level;
     std::vector<double> run_start = carry;
+    // With refresh_every > 1: the normalisation factor per (load case, group),
+    // kept for the whole level and never lowered within it.
+    std::vector<double> level_c;
     for (int attempt = 0; attempt <= o.max_tightenings; ++attempt) {
       // ── one loop run with the hook ─────────────────────────────────────────
       std::vector<StressNormalisation> norm(cases.size());
+      std::vector<std::vector<char>> groups;  // per (load case, group), frozen between refreshes
       std::vector<double> volumes, scale;
       std::vector<char> watched;
       StressConstraintOptions so = o.stress;
@@ -144,21 +148,34 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
         bool any_adjoint_failed = false;
         for (std::size_t s = 0; s < cases.size(); ++s) {
           if (in.u[s] == nullptr) throw std::invalid_argument("generative_levels: a load case has no field");
-          // Rank the read voxels by their reading, split into K groups of equal count.
-          const StrengthAggregate all =
-              stress_aggregate(grid, *in.params, fill, *in.u[s], *in.bcs[s], watched, so, false);
-          std::vector<std::size_t> order;
-          for (std::size_t e = 0; e < N; ++e)
-            if (all.reading[e] > 0.0) order.push_back(e);
-          std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-            return all.reading[a] != all.reading[b] ? all.reading[a] > all.reading[b] : a < b;
-          });
-          const int K = std::max(1, std::min<int>(o.clusters, static_cast<int>(order.size())));
+          // The groups: the read voxels ranked by their reading and split into K of
+          // equal count. Re-made only on a refresh iteration (every iteration by
+          // default; every refresh_every otherwise), so that between refreshes the
+          // update models the very function it is measured on next.
+          const int K = std::max(1, o.clusters);
+          const bool refresh = (in.iteration - 1) % std::max(1, o.refresh_every) == 0 ||
+                               groups.size() < (s + 1) * static_cast<std::size_t>(K);
+          if (refresh) {
+            const StrengthAggregate all =
+                stress_aggregate(grid, *in.params, fill, *in.u[s], *in.bcs[s], watched, so, false);
+            std::vector<std::size_t> order;
+            for (std::size_t e = 0; e < N; ++e)
+              if (all.reading[e] > 0.0) order.push_back(e);
+            std::sort(order.begin(), order.end(), [&](std::size_t a2, std::size_t b2) {
+              return all.reading[a2] != all.reading[b2] ? all.reading[a2] > all.reading[b2] : a2 < b2;
+            });
+            if (groups.size() < (s + 1) * static_cast<std::size_t>(K))
+              groups.resize((s + 1) * static_cast<std::size_t>(K));
+            for (int k = 0; k < K; ++k) {
+              std::vector<char>& wk = groups[s * static_cast<std::size_t>(K) + static_cast<std::size_t>(k)];
+              wk.assign(N, 0);
+              const std::size_t lo = order.size() * static_cast<std::size_t>(k) / static_cast<std::size_t>(K);
+              const std::size_t hi = order.size() * static_cast<std::size_t>(k + 1) / static_cast<std::size_t>(K);
+              for (std::size_t t = lo; t < hi; ++t) wk[order[t]] = 1;
+            }
+          }
           for (int k = 0; k < K; ++k) {
-            std::vector<char> wk(N, 0);
-            const std::size_t lo = order.size() * static_cast<std::size_t>(k) / static_cast<std::size_t>(K);
-            const std::size_t hi = order.size() * static_cast<std::size_t>(k + 1) / static_cast<std::size_t>(K);
-            for (std::size_t t = lo; t < hi; ++t) wk[order[t]] = 1;
+            const std::vector<char>& wk = groups[s * static_cast<std::size_t>(K) + static_cast<std::size_t>(k)];
             // A design the step has nearly cut apart can stall the adjoint solve:
             // then the constraint keeps its value, gets no gradient this
             // iteration, and the iterate is not marked feasible.
@@ -172,7 +189,18 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
             }
             const std::size_t slot = s * static_cast<std::size_t>(K) + static_cast<std::size_t>(k);
             if (norm.size() <= slot) norm.resize(slot + 1);
-            const double c = stress_normalisation_update(norm[slot], A.max_reading, A.value);
+            double c;
+            if (o.refresh_every <= 1) {
+              c = stress_normalisation_update(norm[slot], A.max_reading, A.value);  // Le, every iteration
+            } else {
+              // Frozen between refreshes; on a refresh set to max / G, never lower
+              // than before within this level (the constraint stays conservative).
+              if (level_c.size() <= slot) level_c.resize(slot + 1, 0.0);
+              if (refresh && A.value > 0.0) level_c[slot] = std::max(level_c[slot], A.max_reading / A.value);
+              if (!(level_c[slot] > 0.0)) level_c[slot] = 1.0;
+              c = level_c[slot];
+              norm[slot].c = c;
+            }
             out.g.push_back(stress_constraint_value(c, A.value, sigma_lim));
             std::vector<double> d(A.d_value);
             for (double& x : d) x *= c / sigma_lim;

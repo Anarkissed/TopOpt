@@ -62,6 +62,12 @@ struct GenerativeOptions {
   // fall while the strength constraints were broken (2 groups; also with every
   // constraint scaled by 1000), so 2 or more waits on that update being checked.
   int clusters = 1;
+  // How often the groups and the normalisation factor c are re-made. 1 (the
+  // default): every iteration, c by Le's damped update. K > 1 (TOReview's step 1,
+  // 2026-11-28 22:27Z): both FROZEN for K iterations at a time, so that the update
+  // models the function it is measured on next; c is re-set only then, to
+  // max / G, and never lowered within a level (the constraint stays conservative).
+  int refresh_every = 1;
   double feasible_tol = 0.01;    // a constraint at or under this holds
   double settle_tol = 1e-3;      // relative volume change over the window
   int settle_window = 5;
