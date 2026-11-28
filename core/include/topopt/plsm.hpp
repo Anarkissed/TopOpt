@@ -126,6 +126,35 @@ struct PlsmKnots {
 // and what the three columns cost at each point.
 PlsmKnots plsm_knots_for_grid(const VoxelGrid& grid);
 
+// ── STAGE 6: THE CONSTRAINT HOOK (stage-6-generative.md 4.7, TOReview 11-28) ──
+// Called once per design iteration, after the state solve and the volume sum and
+// before the sensitivities. Empty (the default) = today's loop, the same bytes.
+struct PlsmHookInput {
+  int iteration = 0;                          // the loop's `it`, 1-based
+  const VoxelGrid* grid = nullptr;            // the solve grid
+  const SimpParams* params = nullptr;         // as solved
+  const std::vector<double>* fill = nullptr;  // `rho`: the very field the state solve used
+  const DesignMask* mask = nullptr;           // the EFFECTIVE mask the volume sum reads
+  // one entry per load case: each scenario when there are scenarios, else one
+  std::vector<const FeaSolution*> u;          // the scenario's warm field, or the solve's
+  std::vector<const std::vector<DirichletBC>*> bcs;
+  std::vector<const std::vector<NodalLoad>*> loads;
+  double volume = 0.0;                        // active_sum, the loop's own measure
+  double volume_target = 0.0;                 // target_volume
+  double compliance = 0.0;                    // the solve's compliance
+};
+struct PlsmHookOutput {
+  bool minimise_volume = false;  // true: the objective is the volume (its sensitivity is
+                                 // dv) and the loop's own volume constraint is dropped
+  std::vector<double> g;         // m constraint values, feasible <= 0, each scaled to about 1
+  // m vectors, one value per voxel of `fill`: d g_i / d fill_v (a derivative with respect
+  // to the fill, like the volume's weight 1, so it is projected as dv is, unflipped).
+  std::vector<std::vector<double>> dg_dfill;
+  bool stop = false;             // this level has converged
+  std::string stop_reason;       // copied to PlsmRunResult::stop_reason when `stop`
+};
+using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
+
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
 
@@ -293,6 +322,9 @@ struct PlsmOptions {
   bool warm_start = true;            // reuse the previous iterate's displacement
 
   int threads = 0;  // 0 = hardware concurrency
+
+  // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
+  PlsmConstraintHook constraint_hook;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the

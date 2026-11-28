@@ -640,6 +640,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   int stale_probes = 0;
   double peak_watched = 0.0;  // the watched margin at the peak (see the probe)
   bool margin_stop_now = false;
+  // Stage 6 (stage-6-generative.md 4.7): the constraint hook's answer this iteration.
+  const bool hooked = static_cast<bool>(plsm.constraint_hook);
+  PlsmHookOutput hook_out;
+  bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
   FeaSolution warm;
@@ -743,6 +747,39 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         active_sum += occ[v];
     const double achieved =
         fb.n_active > 0 ? active_sum / static_cast<double>(fb.n_active) : 0.0;
+
+    // ★ STAGE 6: THE CONSTRAINT HOOK (stage-6-generative.md 4.7). Once per iteration,
+    // after the state solve and the volume sum, before the sensitivities. Empty: not
+    // called, and nothing below changes (the same bytes).
+    if (hooked) {
+      PlsmHookInput hin;
+      hin.iteration = it;
+      hin.grid = &grid;
+      hin.params = &params;
+      hin.fill = &rho;
+      hin.mask = &eff;
+      if (!options.scenarios.empty()) {
+        for (std::size_t s = 0; s < options.scenarios.size(); ++s) {
+          hin.u.push_back(s < scenario_state.warm.size() ? &scenario_state.warm[s] : nullptr);
+          hin.bcs.push_back(&options.scenarios[s].bcs);
+          hin.loads.push_back(&options.scenarios[s].loads);
+        }
+      } else {
+        hin.u.push_back(&sc.solution);
+        hin.bcs.push_back(&live_bcs);
+        hin.loads.push_back(&loads);
+      }
+      hin.volume = active_sum;
+      hin.volume_target = target_volume;
+      hin.compliance = sc.compliance;
+      hook_out = plsm.constraint_hook(hin);
+      if (hook_out.dg_dfill.size() != hook_out.g.size())
+        throw std::invalid_argument("plsm_optimize: constraint hook: dg_dfill.size() != g.size()");
+      for (const std::vector<double>& d : hook_out.dg_dfill)
+        if (d.size() != n)
+          throw std::invalid_argument("plsm_optimize: constraint hook: a dg_dfill is not one value per voxel");
+      hook_stop_now = hook_out.stop;
+    }
 
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
@@ -898,6 +935,36 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         plsm_spmv(PsiT, edelta, dc, threads);
         plsm_spmv(PsiT, delta, dv, threads);
       }
+      // Stage 6: each hook constraint's gradient on the coefficients, projected
+      // exactly as dv is (its weight is a derivative with respect to the fill, as
+      // the volume's 1 is), so it is NOT flipped as dc is.
+      std::vector<std::vector<double>> dgs;
+      if (hooked && !hook_out.g.empty()) {
+        const std::size_t m = hook_out.g.size();
+        dgs.assign(m, std::vector<double>(L.count(), 0.0));
+        if (frac && plsm.frac_sens_exact) {
+          const double t_fs = steady_s();
+          std::vector<double> wa(n, 0.0), wb(n, 0.0), scratch(L.count(), 0.0);
+          for (std::size_t i = 0; i < m; i += 2) {
+            std::fill(wa.begin(), wa.end(), 0.0);
+            std::fill(wb.begin(), wb.end(), 0.0);
+            for (std::size_t v = 0; v < n; ++v) {
+              if (!(delta[v] > 0.0)) continue;
+              wa[v] = hook_out.dg_dfill[i][v];
+              if (i + 1 < m) wb[v] = hook_out.dg_dfill[i + 1][v];
+            }
+            plsm_frac_scatter(fcache, nx, ny, nz, L, basis, frac_gs, h, plsm.frac_eps_mult,
+                              wa, dgs[i], wb, i + 1 < m ? dgs[i + 1] : scratch, threads);
+          }
+          out.frac_sens_wall_s += steady_s() - t_fs;
+        } else {
+          std::vector<double> wdelta(n, 0.0);
+          for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t v = 0; v < n; ++v) wdelta[v] = hook_out.dg_dfill[i][v] * delta[v];
+            plsm_spmv(PsiT, wdelta, dgs[i], threads);
+          }
+        }
+      }
       for (double& c : dc) c = -c;  // material IN lowers compliance
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
@@ -915,8 +982,27 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       const double want_dphi = plsm.gamma * steps * h;
       const double xrange = 2.0 * alpha_bound;
       const double mv = plsm.move * want_dphi / (xrange * psi_max);
-      beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                             -alpha_bound, alpha_bound, mv);
+      if (hooked && (hook_out.minimise_volume || !hook_out.g.empty())) {
+        // Stage 6: the objective is the volume (gradient dv) when the hook asks,
+        // else compliance (dc); the constraints are today's volume constraint
+        // (only when the volume is not the objective) and then the hook's.
+        std::vector<double> g;
+        std::vector<std::vector<double>> dg;
+        if (!hook_out.minimise_volume) {
+          g.push_back(g0);
+          dg.push_back(dv);
+        }
+        for (std::size_t i = 0; i < hook_out.g.size(); ++i) {
+          g.push_back(hook_out.g[i]);
+          dg.push_back(std::move(dgs[i]));
+        }
+        beta = plsm_mma_update_m(mma_state, ++mma_iter, beta,
+                                 hook_out.minimise_volume ? dv : dc, dg, g,
+                                 -alpha_bound, alpha_bound, mv);
+      } else {
+        beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
+                               -alpha_bound, alpha_bound, mv);
+      }
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) alpha[i2] = -beta[i2];
     }
     sync();
@@ -1081,6 +1167,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     if (margin_stop_now) {
       out.optimization.converged = true;
       out.stop_reason = "margin-plateau";
+      break;
+    }
+    // Stage 6: the hook said this level has converged; left as the plateau leaves.
+    if (hook_stop_now) {
+      out.optimization.converged = true;
+      out.stop_reason = hook_out.stop_reason;
       break;
     }
 
