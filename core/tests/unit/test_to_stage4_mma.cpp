@@ -16,6 +16,7 @@
 //  (c)  m = 3, one constraint infeasible at the start: the violation falls
 //       monotonically over the first 10 iterations, no NaN.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -118,7 +119,7 @@ static void check_a(std::size_t n, unsigned seed) {
   PlsmMmaState s_old, s_new, s_gen;
   Vec xo = x0, xn = x0, xg = x0;
   bool same = true, delegated = true;
-  double gen_diff = 0.0;
+  double gen_diff = 0.0, gen_fdiff = 0.0, gen_gviol = 0.0, ref_gviol = 0.0;
   const double xmin = -2.0, xmax = 2.0, move = 0.1;
   for (int it = 1; it <= 5; ++it) {
     xo = topopt::plsm_mma_update(s_old, it, xo, dc(xo), v, g0(xo), xmin, xmax, move);
@@ -133,8 +134,42 @@ static void check_a(std::size_t n, unsigned seed) {
     PlsmMmaState sg = s_gen;
     Vec xgi = xg;
     PlsmMmaState so_copy = sg;
-    Vec ref = topopt::plsm_mma_update(so_copy, it, xgi, dc(xgi), v, g0(xgi), xmin, xmax, move);
-    Vec got = topopt::plsm_mma_update_general(sg, it, xgi, dc(xgi), {v}, {g0(xgi)}, xmin, xmax, move);
+    // Both steps get the objective ALREADY rescaled the general update's way
+    // (max |dc| x range = 1), so they solve the same subproblem and this compares
+    // the two DUAL solvers alone; with the raw dc the general update's rescale
+    // changes the weight of raa0 and the steps differ at the 1e-6 level for that
+    // reason (2026-11-28, when the rescale moved to normalised variables).
+    Vec dcs = dc(xgi);
+    double dmax = 0.0;
+    for (double d : dcs) dmax = std::max(dmax, std::fabs(d));
+    for (double& d : dcs) d /= dmax * (xmax - xmin);
+    Vec ref = topopt::plsm_mma_update(so_copy, it, xgi, dcs, v, g0(xgi), xmin, xmax, move);
+    Vec got = topopt::plsm_mma_update_general(sg, it, xgi, dcs, {v}, {g0(xgi)}, xmin, xmax, move);
+    // Judged on the SUBPROBLEM, not on x (2026-11-28): with the objective rescaled
+    // in normalised variables the subproblem is flat along its active constraint,
+    // and the bisection's own tolerance alone moves x by up to 3e-5 of the range
+    // while both points solve it: the general step sits exactly on the
+    // linearised constraint and the objectives agree to 1e-10. So: the same
+    // subproblem objective (1e-8 relative) and both steps on the constraint.
+    {
+      const double xr = xmax - xmin, raa0 = 1e-5;
+      auto approx = [&](const Vec& grad, const Vec& xx) {
+        double t = 0.0;
+        for (std::size_t e = 0; e < n; ++e) {
+          const double ux1 = sg.upp[e] - xgi[e], xl1 = xgi[e] - sg.low[e];
+          const double dp = std::max(grad[e], 0.0), dm = std::max(-grad[e], 0.0);
+          const double pp = ux1 * ux1 * (1.001 * dp + 0.001 * dm + raa0 / xr);
+          const double qq = xl1 * xl1 * (0.001 * dp + 1.001 * dm + raa0 / xr);
+          t += pp / (sg.upp[e] - xx[e]) + qq / (xx[e] - sg.low[e]) - pp / ux1 - qq / xl1;
+        }
+        return t;
+      };
+      const double fr = approx(dcs, ref), fg = approx(dcs, got);
+      const double g0v = g0(xgi);
+      gen_fdiff = std::max(gen_fdiff, std::fabs(fr - fg) / std::max(1e-300, std::fabs(fg) + std::fabs(fr) + 1.0));
+      gen_gviol = std::max(gen_gviol, std::max(std::fabs(g0v + approx(v, got)), 1e-3 * 0.0));
+      ref_gviol = std::max(ref_gviol, std::fabs(g0v + approx(v, ref)));
+    }
     for (std::size_t e = 0; e < n; ++e)
       gen_diff = std::max(gen_diff, std::fabs(ref[e] - got[e]) / (xmax - xmin));
     s_gen = so_copy;
@@ -146,9 +181,9 @@ static void check_a(std::size_t n, unsigned seed) {
   report(name, same && delegated,
          "m=1 general entry vs plsm_mma_update, 5 iterations: x and asymptotes bitwise equal = %g, delegated = %g",
          same ? 1.0 : 0.0, delegated ? 1.0 : 0.0);
-  report("(a2)", gen_diff <= 1e-6,
-         "m-dim Newton dual at m=1 vs bisection: max |dx| / range over 5 steps = %.3e (bar 1e-6)",
-         gen_diff);
+  report("(a2)", gen_fdiff <= 1e-8 && gen_gviol <= 1e-9 && ref_gviol <= 1e-6,
+         "m-dim Newton dual at m=1 vs bisection, 5 steps: subproblem objectives agree to %.1e (bar 1e-8); linearised constraint general %.1e (bar 1e-9), bisection %.1e; max |dx| / range %.1e (information)",
+         gen_fdiff, gen_gviol, ref_gviol, gen_diff);
 }
 
 int main() {
@@ -277,6 +312,44 @@ int main() {
     report("(c)", mono && finite && viol(h[10]) < viol(h[0]),
            "m=3, infeasible start: violation %.4f -> %.4f after 10 steps (monotone, finite); feasible from iteration %g; final violation %.2e",
            viol(h[0]), viol(h[10]), feas, viol(h.back()));
+  }
+
+  // ── (d) A LINEAR objective (like the stage 6 volume) and two nonlinear
+  // constraints, both active at the optimum, at scale S = 1 and S = 1000 (the
+  // loop's coefficients span thousands of units). TOGenerative, 2026-11-28.
+  // min sum x / S  s.t.  sum_{A} S/x / cA <= 1,  sum_{B} S/x / cB <= 1,
+  // S/100 <= x <= 10 S, |A| = |B| = 25, cA = 10, cB = 4, start x = 5 S.
+  // KKT: x = S |A| / cA on A (2.5 S), S |B| / cB on B (6.25 S); f* = 218.75.
+  for (double S : {1.0, 1000.0}) {
+    const std::size_t n = 50, h = 25;
+    const double cA = 10.0, cB = 4.0;
+    Problem P;
+    P.f = [=](const Vec& x) { double s = 0; for (double v : x) s += v / S; return s; };
+    P.df = [=](const Vec& x) { return Vec(x.size(), 1.0 / S); };
+    auto gpart = [=](std::size_t lo, std::size_t hi, double c) {
+      return [=](const Vec& x) { double s = 0; for (std::size_t e = lo; e < hi; ++e) s += S / x[e]; return s / c - 1.0; };
+    };
+    auto dgpart = [=](std::size_t lo, std::size_t hi, double c) {
+      return [=](const Vec& x) { Vec d(x.size(), 0.0); for (std::size_t e = lo; e < hi; ++e) d[e] = -S / (x[e] * x[e]) / c; return d; };
+    };
+    P.g = {gpart(0, h, cA), gpart(h, n, cB)};
+    P.dg = {dgpart(0, h, cA), dgpart(h, n, cB)};
+    std::vector<PlsmMmaMInfo> infos;
+    auto hist = run(P, Vec(n, 5.0 * S), 0.01 * S, 10.0 * S, 0.1, 60, true, &infos);
+    const Vec& xf = hist.back();
+    const double f = P.f(xf), fstar = 218.75;
+    const double v = std::max({0.0, P.g[0](xf), P.g[1](xf)});
+    int zero_lambda = 0;
+    for (const PlsmMmaMInfo& in : infos) {
+      bool all0 = true;
+      for (double l : in.lambda) all0 = all0 && l == 0.0;
+      if (all0) ++zero_lambda;
+    }
+    char name[16];
+    std::snprintf(name, sizeof name, "(d%s)", S == 1.0 ? "1" : "k");
+    report(name, std::fabs(f - fstar) <= 1e-4 * fstar && v <= 1e-6,
+           "linear objective, two active constraints, scale %g: f %.6f (f* 218.75), worst violation %.2e, steps with every multiplier 0: %g",
+           S, f, v, zero_lambda);
   }
 
   std::printf("done: %d failure(s)\n", g_fail);

@@ -203,15 +203,15 @@ inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
 //    feasibility in one step, the subproblem is still solvable, lambda_i stops
 //    at c_i + y_i instead of running to infinity, and the step moves as far
 //    toward feasibility as the box allows. Constraints should be scaled to
-//    order 1 so that c_art = 1e4 is "large" against the (rescaled, max |grad|
-//    = 1) objective.
+//    order 1 so that c_art = 1e4 is "large" against the objective, rescaled to
+//    max |grad| = 1 in the variables normalised to [0, 1].
 //
 // Inputs: dg[i] is dg_i/dx (size N each), g[i] is g_i(x) (<= 0 is feasible).
 
 struct PlsmMmaMInfo {
   std::vector<double> lambda;  // dual multipliers, in the RESCALED objective's units
   std::vector<double> y;       // artificial variables (0 when the step is feasible)
-  double obj_scale = 1.0;      // max |dc|; lambda * obj_scale is the true multiplier
+  double obj_scale = 1.0;      // max |dc| x range; lambda * obj_scale is the true multiplier
   int dual_iters = 0;
   double dual_proj_grad = 0.0; // largest projected dual gradient at exit
   bool delegated = false;      // true when m = 1 went to plsm_mma_update
@@ -261,13 +261,22 @@ inline std::vector<double> plsm_mma_update_general(
     if (d.size() != N)
       throw std::invalid_argument("plsm_mma_update_general: dg size mismatch");
 
+  const double xrange = xmax - xmin;
+  // The objective is rescaled so that max |dc| x xrange = 1: max |grad| = 1 in
+  // the variables NORMALISED to [0, 1], the scaling Svanberg's settings (the cost
+  // c_art of an artificial variable included) assume. Rescaling to max |dc| = 1
+  // in the RAW variables inflated the objective against the constraints by
+  // xrange: on a linear objective with two active constraints at variable scale
+  // 1000 the multipliers needed passed c_art and the step left both constraints
+  // broken (to_stage4_mma check (d), 2026-11-28). With this rescale the
+  // subproblem is the same at any variable scale.
   std::vector<double> dc = dc_in;
   double dc_scale = 0.0;
   for (double v : dc) dc_scale = std::max(dc_scale, std::fabs(v));
+  if (xrange > 0.0) dc_scale *= xrange;
   if (dc_scale > 0.0)
     for (double& v : dc) v /= dc_scale;
 
-  const double xrange = xmax - xmin;
   const double asyinit = 0.5, asyincr = 1.2, asydecr = 0.7;
   const double albefa = 0.1, raa0 = 1e-5;
 
@@ -416,34 +425,38 @@ inline std::vector<double> plsm_mma_update_general(
       for (std::size_t i = 0; i < m; ++i) l2[i] = std::max(0.0, lam[i] + t * dir[i]);
       return l2;
     };
-    auto armijo = [&](const std::vector<double>& l2, double W2) {
+    // THE LINE SEARCH READS THE SLOPE, NOT THE VALUE (2026-11-28). W is a sum
+    // over every variable of terms far larger than the change a good step makes
+    // when the objective is small (as after the rescale above), so comparing W
+    // values lost the rise to rounding and the search gave up before the
+    // multipliers were accurate (to_stage4_mma (a2): 7e-6 of the range off). W is
+    // concave, so along the projected path its slope is non-increasing: take the
+    // full step (and longer ones) while the slope at the trial point is still
+    // >= 0, else bisect on the sign of the slope. Only exact gradients are used.
+    (void)W;
+    std::vector<double> gtrial(m, 0.0);
+    auto slope_at = [&](double tt) {
+      const std::vector<double> l2 = trial(tt);
+      const double W2 = dual(l2, &gtrial, nullptr);
+      if (!std::isfinite(W2)) return -1.0;
       double s = 0.0;
-      for (std::size_t i = 0; i < m; ++i) s += grad[i] * (l2[i] - lam[i]);
-      return std::isfinite(W2) && W2 >= W + 1e-4 * s && s > 0.0;
+      for (std::size_t i = 0; i < m; ++i)
+        if (l2[i] > 0.0 || lam[i] + tt * dir[i] > 0.0) s += gtrial[i] * dir[i];
+      return s;
     };
     double t = 1.0;
-    std::vector<double> best = trial(t);
-    double Wb = dual(best, nullptr, nullptr);
-    if (armijo(best, Wb)) {
+    if (slope_at(t) >= 0.0) {
       // Expand while the dual keeps rising (a flat or regularised direction).
-      for (int ex = 0; ex < 80; ++ex) {
-        std::vector<double> l2 = trial(2.0 * t);
-        const double W2 = dual(l2, nullptr, nullptr);
-        if (!(std::isfinite(W2) && W2 > Wb)) break;
-        t *= 2.0;
-        best = l2;
-        Wb = W2;
-      }
+      for (int ex = 0; ex < 80 && slope_at(2.0 * t) > 0.0; ++ex) t *= 2.0;
     } else {
-      bool ok = false;
-      for (int bt = 0; bt < 60 && !ok; ++bt) {
-        t *= 0.5;
-        best = trial(t);
-        Wb = dual(best, nullptr, nullptr);
-        ok = armijo(best, Wb);
+      double lo = 0.0, hi = t;
+      for (int bt = 0; bt < 60; ++bt) {
+        const double mid = 0.5 * (lo + hi);
+        if (slope_at(mid) >= 0.0) lo = mid; else hi = mid;
       }
-      if (!ok) break;
+      t = lo > 0.0 ? lo : 0.5 * hi;
     }
+    std::vector<double> best = trial(t);
     double dl = 0.0, lmax = 0.0;
     for (std::size_t i = 0; i < m; ++i) {
       dl = std::max(dl, std::fabs(best[i] - lam[i]));
