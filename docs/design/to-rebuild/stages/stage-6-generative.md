@@ -184,6 +184,51 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 5. **`loadcase.cpp` (stage 1 owner)**: with the switch on, no forced growth rungs for generative jobs (L-04).
 6. **#362 (job and bridge)**: section 5.
 
+### 4.7 The exact hook (TOReview's request of 2026-11-28 20:30Z), for ONE small change after stage 3 is released
+
+Two new types and ONE new field in `PlsmOptions` (`plsm.hpp`, TOSurface's file). With the field empty, the loop runs exactly as today: the same bytes.
+
+```cpp
+// plsm.hpp
+struct PlsmHookInput {
+  int iteration = 0;                         // the loop's `it`, 1-based
+  const VoxelGrid* grid = nullptr;           // the solve grid
+  const SimpParams* params = nullptr;        // as solved
+  const std::vector<double>* fill = nullptr; // `rho`: the very field the state solve used
+  const DesignMask* mask = nullptr;
+  // one entry per load case: each scenario when there are scenarios, else one
+  std::vector<const FeaSolution*> u;         // scenario_state.warm[s], or sc.solution
+  std::vector<const std::vector<DirichletBC>*> bcs;
+  std::vector<const std::vector<NodalLoad>*> loads;
+  double volume = 0.0;                       // active_sum, the loop's own measure
+  double volume_target = 0.0;                // target_volume
+  double compliance = 0.0;                   // sc.compliance
+};
+struct PlsmHookOutput {
+  bool minimise_volume = false;  // true: the objective is the volume (its sensitivity is
+                                 // dv) and the loop's own volume constraint is dropped
+  std::vector<double> g;         // m constraint values, feasible <= 0, each scaled to about 1
+  std::vector<std::vector<double>> dg_dfill;  // m vectors, one value per voxel of `fill`
+  bool stop = false;             // this level has converged
+  std::string stop_reason;       // copied to PlsmRunResult::stop_reason when `stop`
+};
+using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
+
+struct PlsmOptions {
+  // ... every field as today ...
+  PlsmConstraintHook constraint_hook;  // empty = today's loop, the same bytes
+};
+```
+
+Where it is called, inside `plsm_optimize`'s design loop (`for (int it = 1; it <= plsm.max_iterations; ++it)`; line numbers at `db8e33a1`):
+
+1. **Call once per iteration,** right after the state solve (the `simp_scenarios_compliance` / `simp_compliance` call, about line 718) and the volume sum (`active_sum`, about line 745). The sensitivity block has not run yet at that point. A solver non-convergence `break`s before the call, as today.
+2. **If `stop` is true,** leave the loop as the margin probe's plateau does, with `stop_reason` copied.
+3. **Scatter each `dg_dfill[i]`** exactly as `wc` and `wv` are scattered (about lines 885 to 900). In the fraction path it is one more weight vector through `plsm_frac_scatter`. In the band path it is `plsm_spmv(PsiT, dg_dfill[i] * delta, dg_i)`. This gives each constraint's gradient on the coefficients. The same sign flip as `dc` applies (the update works on beta = -alpha).
+4. **Update** with `plsm_mma_update_m` (stage 4a piece 2) in place of `plsm_mma_update` (about line 918). The objective is the volume `active_sum` with gradient `dv` when `minimise_volume` is set, else today's compliance with `dc`. The constraints are the hook's `g` with their scattered gradients, plus today's volume constraint `g0` only when `minimise_volume` is false. Bounds and the move limit are as today.
+
+Nothing else changes: the re-initialisation, the refit, the final tight solve and the certification are as today. For a warm start the driver uses what exists: `SimpOptions::initial_design` with `seed = "inherit"`. 6b will need one more optional field later, a start from saved coefficients (`initial_alpha` with its lattice); it is not part of this change.
+
 ## 5. Job contract changes for #362
 
 | item | today | after |
@@ -198,13 +243,82 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 | progress | `PROGRESS rung=<v> rungs=3 iter=<k> stage=strengthen step=<...>` | `stage=generative`, steps `ceiling`, `search`, `check`; `iter` never runs backwards within a version (today's rule) |
 | streaming | each version streamed when certified | unchanged (R-07: a version is shown only after its file is checked) |
 
+### 5.1 The keys and one sample (TOReview's request of 2026-11-28 20:30Z)
+
+New job keys, all in the `loads` block beside `safety_margin`, all optional; absent = today:
+
+| key | type | meaning |
+|---|---|---|
+| `max_movement_mm` | number > 0 | the movement limit at each scenario's loaded face (the load-weighted movement along the push) |
+| `shapes` | integer 1 to 5, default 3 | how many shapes phase 1 makes (1 = shape 1 only, the solid start) |
+| `shape_family` | `"holes"` or `"keep_away"`, default `"holes"` | the recipe family for shapes 2 and on (the gate measures both; may stay hidden) |
+| `continue_from` | object | carry on from a saved design: `{"state": "<path to .togds>", "level": 1.75}` for the lighter levels of a picked shape, or `{"state": "...", "resolution": 192}` for 6b |
+
+Sample job fragment:
+
+```json
+"loads": {
+  "redesign": "strengthen",
+  "safety_margin": 1.5,
+  "max_movement_mm": 0.4,
+  "shapes": 3
+}
+```
+
+The report block (`report.json`, top level), one entry per shape and per finished level:
+
+```json
+"generative": {
+  "schema": 1,
+  "target_margin": 1.5,
+  "levels": [2.0, 1.75, 1.5],
+  "max_movement_mm": 0.4,
+  "shapes": [
+    {
+      "shape": 1,
+      "recipe": {"id": 1, "kind": "solid"},
+      "same_as": null,
+      "overlap_max": null,
+      "versions": [
+        {
+          "level": 2.0,
+          "status": "accepted",
+          "certified_margin": 2.04,
+          "shown_margin": 2.03,
+          "printed_grams": 41.2,
+          "solid_grams": 55.0,
+          "movement_mm": [0.21, 0.08],
+          "steps": 140,
+          "solves": 560,
+          "seconds": 812,
+          "started_from": "ceiling",
+          "state": "generative/shape1_level0.togds",
+          "reason": null,
+          "worst_site_mm": null
+        }
+      ]
+    },
+    {
+      "shape": 2,
+      "recipe": {"id": 2, "kind": "holes", "holes_per_short_side": 3, "period_mm": 2.0, "hole_diameter_mm": 1.2, "staggered": false},
+      "same_as": 1,
+      "overlap_max": 0.93,
+      "versions": []
+    }
+  ]
+}
+```
+
+Key meanings: `status` is `"accepted"` or `"refused"`; on a refusal, `reason` is the plain line and `worst_site_mm` is the worst-stress point `[x, y, z]`. `movement_mm` has one value per scenario. `started_from` is `"ceiling"`, or `"shape k level j"`. `state` is the saved design file, relative to the job folder. `same_as` names the earlier shape a shape repeats; such a shape has no versions and is not shown. The numbers in the sample are made up to show the shape of the data; none is measured.
+
 ## 6. Build order (only after his yes), new files only, behind `TOPOPT_GENERATIVE`
 
 New files: `core/include/topopt/stress_constraint.hpp` and `core/src/simp/stress_constraint.cpp` (aggregate, normalisation, adjoint right-hand side, movement; the S-01 maths ported); `core/include/topopt/generative.hpp` and `core/src/simp/generative.cpp` (versions, ceiling, warm starts, accept and tighten, report); `core/tests/unit/to_stage6_*.cpp`. CMake entries for them.
 
-- **6a.1, now**: the stress constraint and its adjoint, standalone, checked on tiny shapes. Needs nothing from anyone.
+- **6a.1, now**: the stress constraint and its adjoint, standalone, checked on tiny shapes. Needs nothing from anyone. BUILT 2026-11-28 (`stress_constraint.hpp`, test `to_stage6_stress`, U1 passes).
 - **6a.2, after the hook (section 4.2) and the dispatch (4.4)**: the driver, one shape, the three levels heaviest first.
 - **6a.3**: shapes: the two recipes, the overlap measure, "the same as shape k", and "continue from a finished design".
+  BUILT AHEAD OF THE HOOK (2026-11-28, TOReview's order; standalone, new files): the recipes, the overlap and its gradient, "the same as shape k" (`shape_recipe.hpp`, test `to_stage6_shapes`); the saved design format and its save and load (`design_state.hpp`, test `to_stage6_state`). Left for after the hook: running the shapes and the carry-on inside the driver.
 - **6a.4**: the movement limit.
 - **6b, after stages 3 and 5 are released**: "finish fast, then keep going finer". The first result comes at the preview resolution (part and machine, `part_scale.hpp auto_resolution` plus stage 5's speed and memory figures). One button continues the same design at a finer grid, with the strength limit re-read there. Open choices, settled by measurement: the time budget for the first result; ×1.5 or ×2 per step; whether a finer pass may change the topology. Ledger: a new item, proposed id R-10.
 
