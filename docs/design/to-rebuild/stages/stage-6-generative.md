@@ -37,6 +37,8 @@ The other mode ("reduce") does something different. It tries four fixed weights,
 
 The papers also confirm the danger with thin walls (next section of the technical part) and that nobody has a cheap trick for very different-looking designs. Variety stays your three margins.
 
+**A proposed change, waiting for your word (2026-11-28 evening).** Tonight's tests showed that the strength-driven search is not ready: on a small test beam it kept far more plastic than today's method. TOReview and I propose a simpler first version that keeps today's proven optimiser and finds the weight in one run per version. Section 2b explains it in plain words: what you get, what it gives up, and how it is measured against today.
+
 **What the big commercial tools do.** Autodesk Fusion's generative design offers the same goal: minimise mass while keeping a safety factor, with an optional limit on how far the part may move. In a published comparison it took 2.5 hours in the cloud and gave more than 100 designs in 8 groups. The variety came from different materials and different ways of making the part. So this plan matches what they do. Variety beyond your three margins is an idea for later, not part of this plan.
 
 **The "how far it may move" limit (your yes of 2026-11-21).** It is optional and off by default. It is measured at the loaded face, for each scenario. It costs no extra calculation when it is read as the average movement along the push. Reading it at one particular spot costs one extra calculation.
@@ -151,6 +153,27 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 ### Settings to measure (the plan's open choice for stage 6, three settings or more, all reference parts)
 
 (1) A, one cluster, heaviest first (his order), shape 1 only; (2) today's bracket; each at his three levels (150 / 175 / 200 %). Shapes: recipe (i) starting patterns against recipe (ii) keep away, three shapes each, judged by overlap and by printed grams at M + 0.5. Then, if A misses the gate or the reviewer asks: (3) C, local constraints; (4) A with three clusters.
+
+## 2b. 6a's first release: the fallback (PROPOSED 2026-11-28 evening; waiting for his word)
+
+**In plain words.** The first version of the new search would keep today's optimiser exactly as it is: the one that makes the stiffest shape for a given amount of plastic, which is proven and stable. What changes is how the weight is found. Today the app guesses a weight, builds a whole design, checks it, and repeats, up to nine times per version. The new way makes one run per version. During that run the app removes a little plastic at a time and checks the strength at every step. It stops when the strength reaches your level, finishes the shape, and checks the file. The next, lighter version carries on from there, so the order stays heaviest first, as you decided. Shapes first, the saved recipes and "carry on from a finished design" all stay as planned.
+
+*What you get:* far fewer runs per press, full detail all the way (no half-detail guesses that can mislead), small steps in place of the 25 % plastic jumps, and the shapes-first and heaviest-first order you chose.
+
+*What it gives up, for now:* the shape is still chosen for stiffness, as today's is. It cannot yet round off a stress hot spot the way a shape chosen for strength could. That stronger, possibly lighter search stays switched off behind the same switch as the next improvement. It needs a better way of reading the stress on smooth surfaces first; tonight's tests showed the current reading misleads it.
+
+*How it is measured against today's method:* on your five reference parts, at your three levels. It passes only if (1) every version is certified at or above its level; (2) its printed grams are the same as or lighter than today's at the same level (a heavier part fails); and (3) a press takes less time than today's. It should match today's weight, but that is not guaranteed in advance: one continuous run can end on a slightly different shape than a fresh run at the same weight, so the measurement decides.
+
+**Technical.**
+- *The loop*: today's PLSM stiffness loop (compliance at a volume pinned every iteration by `solve_offset`), unchanged except ONE optional hook field, `PlsmHookOutput::target_volume` (TOSurface): when set, `solve_offset` aims at it in place of `volume_fraction x n_active`. `minimise_volume` stays false; the hook returns no constraints, so the update is today's one-constraint MMA.
+- *The hook, each iteration*: the FORWARD strength reading per load case, the reading the certificate uses (no adjoint, no normalisation), and the loaded-face movement when a limit is set. Margin m = strength / largest reading, worst load case.
+- *The descent rule*: above the level by more than a band (m > 1.03 L): lower the target by a step proportional to the headroom, min(2 %, max(0.25 %, (m / L - 1) x 10 %)) of the current volume. Within the band: hold the target and converge (stop when the volume is held and the compliance has settled over 5 iterations). Under the level: raise the target one step and converge from the current design, at most twice. The movement limit is a second stop with the same rule.
+- *Levels, shapes, start*: level M + 0.5 starts from the shape's recipe start (the loop's hole seed at 95 % for shape 1); M + 0.25 and M continue the descent from the converged design of the level above. Each shape runs its own descent.
+- *Accept*: the certificate on the file as today (shown-lower). A miss raises the target one step and re-converges from the current design, at most twice; then a refusal with the plain reason.
+- *Cost*: per iteration, today's state solves plus one forward reading (no extra solve). Per level, the descent (a few percent per step) plus about 20 converging iterations, against today's up to 9 full runs per version.
+- *Code*: a second mode of `generative_levels`, selected by the switch's value (`TOPOPT_GENERATIVE=on` the fallback; `=stress` the stress-driven update, kept for the refinement). It carries over unchanged: the driver's levels, the ceiling check, the recipes, the saved design, the report block, and the forward reading of `stress_constraint`. It does not use (kept for the refinement): the adjoint, the normalisation, the m-constraint update, `refresh_every`.
+- *Tests*: U2 retargeted (each level certified at or above its level and within 5 %; each level lighter; level M no heavier than today's method in miniature on the same beam, 52 %); U3 (switch unset, same bytes). The gate G1 to G5 as before.
+- *Work*: about 2 to 3 of my working days once `target_volume` lands, before the gate.
 
 ## 3. Today's code: keep, rewrite or throw out
 
