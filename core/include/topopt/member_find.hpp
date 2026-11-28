@@ -50,10 +50,16 @@
 //
 // NOT SOLVED (stated): tapered members (read as prismatic at the cut); junction
 // regions (excluded, not read); thickness at a member's very ends (chord across a
-// junction reads thick, which only shortens the member); a SLANTED member is split
-// into short pieces (the +/- 3-point staircase tangent turns past `kink_degrees`), so
-// its cut normal can be 6 to 16 degrees off. Curved members: member_cut reads them
-// as curved beams (2026-11-28).
+// junction reads thick, which only shortens the member). Curved members: member_cut
+// reads them as curved beams (2026-11-28).
+// SLANTED members (2026-11-28 evening): the staircase skeleton is read through
+// least-squares lines, not point by point: the tangent over +/- (2 x the local
+// thickness + 2) points; a corner where the lines fitted to the (thickness + 2) points
+// behind and ahead turn past `kink_degrees`; the cut normal over +/- max(6, 3 x
+// thickness) points of the member; skeleton links that a shorter two-step path
+// replaces are dropped and short end spurs pruned (see (c)); the cut is not taken
+// within a thickness + 1 points of a member's ends. A bar at 20 / 30 / 45 degrees is
+// now ONE member, its normal within 1 degree.
 //
 // section_force_stress: the measuring arm's maths of test_to_strength_cut_skin,
 // moved here unchanged for a cut on a node plane, and generalised (sampled
@@ -80,10 +86,13 @@ struct MemberFindOptions {
   double max_thickness_voxels = 6.0;  // a member is thinner than this (chord, voxels)
   double iso = 0.5;                   // skeleton/thickness mask: tag != Empty and density >= iso
   double fill_floor = 0.05;           // the chord counts voxels with density >= this, by their fill
-  int tangent_half_window = 3;        // tangent smoothing, points either side
+  int tangent_half_window = 3;        // the least tangent window, points either side
+  double tangent_thickness_factor = 2.0;  // tangent window = this x the local thickness + 2 points, each side
+  double corner_thickness_factor = 1.0;   // corner test: lines fitted over this x thickness + 2 points, each side
   int min_member_points = 4;          // shorter thin stretches are not members
-  double kink_degrees = 45.0;         // a sharper turn across the window is a corner
+  double kink_degrees = 45.0;         // a sharper turn between the two fitted lines is a corner
   double tie_voxels = 0.1;            // thinnest-point ties: nearest the middle wins
+  double tie_fraction = 0.1;          // ... within max(tie_voxels, this x the thinnest)
 };
 
 struct FoundMember {
@@ -383,6 +392,30 @@ inline double box_below(double k, const double* w_in, int d_in) {
   return std::min(1.0, std::max(0.0, acc / (fact * prod)));
 }
 
+// The principal direction (least-squares line) of pts[0..count), signed to agree
+// with `guess` (power iteration from the guess; the guess's direction if degenerate).
+inline Vec3 principal_direction(const Vec3* pts, int count, Vec3 guess) {
+  Vec3 o{0, 0, 0};
+  for (int q = 0; q < count; ++q) o = v_add(o, pts[q]);
+  o = v_mul(o, 1.0 / std::max(1, count));
+  double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+  for (int q = 0; q < count; ++q) {
+    const Vec3 d = v_sub(pts[q], o);
+    const double dv[3] = {d.x, d.y, d.z};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) C[i][j] += dv[i] * dv[j];
+  }
+  const Vec3 g = v_norm(guess) > 0.0 ? v_unit(guess) : Vec3{1.0, 0.0, 0.0};
+  Vec3 e = g;
+  for (int it = 0; it < 60; ++it) {
+    const Vec3 f = v_unit(Vec3{C[0][0] * e.x + C[0][1] * e.y + C[0][2] * e.z, C[1][0] * e.x + C[1][1] * e.y + C[1][2] * e.z,
+                               C[2][0] * e.x + C[2][1] * e.y + C[2][2] * e.z});
+    if (!(v_norm(f) > 0.0)) return g;
+    e = f;
+  }
+  return v_dot(e, g) < 0.0 ? v_mul(e, -1.0) : e;
+}
+
 // The share of the unit box [0,1]^d where m . y >= mu (any signs in m).
 inline double box_above(const double* m, int d, double mu) {
   double w[3], neg = 0.0;
@@ -424,13 +457,33 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
   for (std::size_t v = 0; v < n; ++v) out.skeleton[v] = out.local_thickness_voxels[v] > 0.0 ? 1 : 0;
   thin_to_curves(grid, out.skeleton);
   const std::vector<std::uint8_t>& sk = out.skeleton;
-  std::vector<std::size_t> pts;
-  for (std::size_t v = 0; v < n; ++v)
-    if (sk[v]) pts.push_back(v);
-  out.skeleton_voxels = pts.size();
   // (c) runs
+  // The skeleton's links: 26-neighbours, less every REDUNDANT link, one that has a
+  // skeleton voxel next to both its ends and nearer to each than they are to each
+  // other (a staircase step's diagonal beside its two short steps: kept, it would make
+  // a triangle of three junctions and split a slanted bar at every step). Connectivity
+  // is kept: each dropped link has a path of strictly shorter links beside it.
+  auto coords = [&](std::size_t v, int& i, int& j, int& k) {
+    i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+  };
+  auto linked = [&](int i, int j, int k, int a, int b, int e) {
+    const int d2 = (a - i) * (a - i) + (b - j) * (b - j) + (e - k) * (e - k);
+    if (d2 == 1) return true;
+    for (int z = std::max(k, e) - 1; z <= std::min(k, e) + 1; ++z)
+      for (int y = std::max(j, b) - 1; y <= std::min(j, b) + 1; ++y)
+        for (int x = std::max(i, a) - 1; x <= std::min(i, a) + 1; ++x) {
+          if (x < 0 || y < 0 || z < 0 || x >= nx || y >= ny || z >= nz) continue;
+          if ((x == i && y == j && z == k) || (x == a && y == b && z == e)) continue;
+          if (!sk[grid.index(x, y, z)]) continue;
+          const int d1 = (x - i) * (x - i) + (y - j) * (y - j) + (z - k) * (z - k);
+          const int d3 = (x - a) * (x - a) + (y - b) * (y - b) + (z - e) * (z - e);
+          if (d1 < d2 && d3 < d2) return false;
+        }
+    return true;
+  };
   auto neighbours = [&](std::size_t v, std::size_t* nbr) {
-    const int i = int(v % nx), j = int((v / nx) % ny), k = int(v / (std::size_t(nx) * ny));
+    int i, j, k;
+    coords(v, i, j, k);
     int c = 0;
     for (int dz = -1; dz <= 1; ++dz)
       for (int dy = -1; dy <= 1; ++dy)
@@ -439,14 +492,52 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
           const int a = i + dx, b = j + dy, e = k + dz;
           if (a < 0 || b < 0 || e < 0 || a >= nx || b >= ny || e >= nz) continue;
           const std::size_t w = grid.index(a, b, e);
-          if (sk[w]) nbr[c++] = w;
+          if (sk[w] && linked(i, j, k, a, b, e)) nbr[c++] = w;
         }
     return c;
   };
+  std::size_t nb[26], nb2[26];
+  // SPURS: thinning a slanted plate leaves short side branches (3 voxels on a bar
+  // 3 thick at 20 to 30 degrees), and each makes a junction that splits the member.
+  // An end branch (free end to a junction, through link-2 voxels) no longer than the
+  // junction's local thickness + 1 voxels lies inside the member's own section: it is
+  // removed (repeated, at most 4 passes, while any is found). Members are at least
+  // min_member_points long, so no member is lost this way.
+  std::vector<std::size_t> pts;
+  for (std::size_t v = 0; v < n; ++v)
+    if (sk[v]) pts.push_back(v);
+  for (int pass = 0; pass < 4; ++pass) {
+    std::vector<std::size_t> drop, branch;
+    for (std::size_t e0 : pts) {
+      if (!sk[e0] || neighbours(e0, nb) != 1) continue;
+      branch.assign(1, e0);
+      std::size_t prev = e0, cur = nb[0];
+      const int lim = int(std::ceil(opt.max_thickness_voxels)) + 2;
+      for (;;) {
+        const int d = neighbours(cur, nb2);
+        if (d >= 3) {
+          if (int(branch.size()) <= int(std::ceil(out.local_thickness_voxels[cur])) + 1)
+            drop.insert(drop.end(), branch.begin(), branch.end());
+          break;
+        }
+        if (d != 2 || int(branch.size()) > lim) break;
+        branch.push_back(cur);
+        const std::size_t next = nb2[0] == prev ? nb2[1] : nb2[0];
+        prev = cur;
+        cur = next;
+      }
+    }
+    if (drop.empty()) break;
+    for (std::size_t v : drop) out.skeleton[v] = 0;
+    std::size_t w = 0;
+    for (std::size_t v : pts)
+      if (sk[v]) pts[w++] = v;
+    pts.resize(w);
+  }
+  out.skeleton_voxels = pts.size();
   std::vector<std::uint8_t> visited(n, 0);  // degree-2 voxels already in a run
   std::vector<std::vector<std::size_t>> runs;
   std::vector<bool> closed;
-  std::size_t nb[26], nb2[26];
   for (std::size_t b : pts) {  // runs from each junction or end
     const int deg = neighbours(b, nb);
     if (deg == 2) continue;
@@ -500,19 +591,40 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
       const std::size_t v = run[q];
       P[q] = {int(v % nx) + 0.5, int((v / nx) % ny) + 0.5, int(v / (std::size_t(nx) * ny)) + 0.5};
     }
-    const int w = std::max(1, opt.tangent_half_window);
-    auto at = [&](int q) {
-      if (closed[r]) return P[((q % m) + m) % m];
-      return P[std::min(std::max(q, 0), m - 1)];
+    const int w0 = std::max(1, opt.tangent_half_window);
+    // Points q0..q1 (q0 <= q1; a closed run wraps; an open run is cut at its ends).
+    std::vector<Vec3> win;
+    auto gather_pts = [&](int q0, int q1) {
+      win.clear();
+      if (!closed[r]) q0 = std::max(q0, 0), q1 = std::min(q1, m - 1);
+      for (int s = q0; s <= q1; ++s) win.push_back(P[((s % m) + m) % m]);
+      return int(win.size());
     };
     std::vector<Vec3> tangent(m);
     std::vector<double> thick(m, std::numeric_limits<double>::infinity());
     std::vector<bool> thin(m, false);
     for (int q = 0; q < m; ++q) {
-      const Vec3 back = v_sub(at(q), at(q - w)), fwd = v_sub(at(q + w), at(q));
-      tangent[q] = v_unit(v_add(back, fwd));
-      const bool corner = v_norm(back) > 0.0 && v_norm(fwd) > 0.0 &&
-                          v_dot(v_unit(back), v_unit(fwd)) < cos_kink;
+      // The local thickness sets the windows (capped: thick points are not read).
+      const double lt = std::min(out.local_thickness_voxels[run[q]], opt.max_thickness_voxels + 1.0);
+      const int half_lim = closed[r] ? std::max(1, (m - 1) / 2) : m;
+      const int wt = std::min(half_lim, std::max(w0, int(std::ceil(opt.tangent_thickness_factor * lt)) + 2));
+      const int wc = std::min(half_lim, std::max(3, int(std::ceil(opt.corner_thickness_factor * lt)) + 2));
+      // Tangent: the least-squares line through +/- wt points (a staircase skeleton
+      // is not read point by point).
+      int c = gather_pts(q - wt, q + wt);
+      tangent[q] = principal_direction(win.data(), c, v_sub(win.back(), win.front()));
+      // Corner: the lines fitted to the wc points behind and the wc points ahead
+      // (each with q) turn by more than kink_degrees.
+      bool corner = false;
+      const int cb = gather_pts(q - wc, q);
+      if (cb >= 3) {
+        const Vec3 back = principal_direction(win.data(), cb, v_sub(win.back(), win.front()));
+        const int cf = gather_pts(q, q + wc);
+        if (cf >= 3) {
+          const Vec3 fwd = principal_direction(win.data(), cf, v_sub(win.back(), win.front()));
+          corner = v_dot(back, fwd) < cos_kink;
+        }
+      }
       if (corner || out.local_thickness_voxels[run[q]] >= opt.max_thickness_voxels + 1.0) continue;
       Vec3 e1, e2;
       v_plane_basis(tangent[q], e1, e2);
@@ -544,12 +656,19 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
       while (e < m && thin[(start + e) % m]) ++e;
       if (e - q >= opt.min_member_points) {
         FoundMember fm;
+        // The cut is not taken within a thickness + 1 point of the member's ends (a
+        // chord there crosses an end face or a junction), when the member is longer.
+        double tall = std::numeric_limits<double>::infinity();
+        for (int s = q; s < e; ++s) tall = std::min(tall, thick[(start + s) % m]);
+        const int margin = int(std::ceil(tall)) + 1;
+        const int c0 = e - q > 2 * margin + 1 ? q + margin : q, c1 = e - q > 2 * margin + 1 ? e - margin : e;
         double tmin = std::numeric_limits<double>::infinity();
-        for (int s = q; s < e; ++s) tmin = std::min(tmin, thick[(start + s) % m]);
+        for (int s = c0; s < c1; ++s) tmin = std::min(tmin, thick[(start + s) % m]);
         const double mid = 0.5 * (q + e - 1);
+        const double tie = std::max(opt.tie_voxels, opt.tie_fraction * tmin);
         int cut = -1;
-        for (int s = q; s < e; ++s)
-          if (thick[(start + s) % m] <= tmin + opt.tie_voxels &&
+        for (int s = c0; s < c1; ++s)
+          if (thick[(start + s) % m] <= tmin + tie &&
               (cut < 0 || std::fabs(s - mid) < std::fabs(cut - mid)))
             cut = s;
         for (int s = q; s < e; ++s) {
@@ -561,7 +680,15 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
         }
         fm.cut_index = cut - q;
         fm.cut_point = fm.points[fm.cut_index];
-        fm.cut_normal = v_canonical(tangent[(start + cut) % m]);
+        {  // the cut normal: the least-squares line through the member's points within
+           // +/- max(6, 3 x thickness) of the cut (as member_cut's straight reading)
+          const int wn = std::max(6, int(std::ceil(3.0 * thick[(start + cut) % m])));
+          win.clear();
+          for (int s = std::max(q, cut - wn); s <= std::min(e - 1, cut + wn); ++s) win.push_back(P[(start + s) % m]);
+          fm.cut_normal = v_canonical(int(win.size()) >= 3
+                                          ? principal_direction(win.data(), int(win.size()), tangent[(start + cut) % m])
+                                          : tangent[(start + cut) % m]);
+        }
         fm.thickness_voxels_at_cut = thick[(start + cut) % m];
         fm.thickness_mm = fm.thickness_voxels_at_cut * h;
         out.members.push_back(std::move(fm));
