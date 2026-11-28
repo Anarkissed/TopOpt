@@ -461,6 +461,22 @@ struct PlsmRunResult {
   int best_iteration = 0;
   double total_solve_wall_s = 0.0;
   double total_wall_s = 0.0;
+
+  // Stage 6 DIAGNOSTIC (TOReview 11-28 21:59Z): one record per iteration in which the
+  // constraint hook returned constraints; empty otherwise (no hook = no record).
+  struct HookDiag {
+    int iteration = 0;
+    bool delegated = false;          // m = 1 went to plsm_mma_update (no lambda / y)
+    std::vector<double> lambda, y;   // per constraint: [g0 when kept, then the hook's]
+    double obj_scale = 0.0;          // max |objective gradient|; lambda * this = true multiplier
+    int dual_iters = 0;
+    double dual_proj_grad = 0.0;
+    double move = 0.0;               // the move limit passed (fraction of the coefficient range)
+    double asym_span_min = 0.0, asym_span_max = 0.0;  // min / max of upp - low after the step
+    std::vector<double> dg_max;      // per constraint: max |d g / d coefficient| after the scatter
+    double dobj_max = 0.0;           // the same for the objective's gradient (dv or dc)
+  };
+  std::vector<HookDiag> hook_diag;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over
