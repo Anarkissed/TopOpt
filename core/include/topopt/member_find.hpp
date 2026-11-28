@@ -48,10 +48,12 @@
 //      the point nearest the stretch's middle), normal = the smoothed tangent,
 //      sign fixed so its largest component is positive.
 //
-// NOT SOLVED (stated): curved or tapered members (the cut is read as a straight
-// prismatic section); junction regions (excluded, not read); thickness at a
-// member's very ends (chord across a junction reads thick, which only shortens
-// the member).
+// NOT SOLVED (stated): tapered members (read as prismatic at the cut); junction
+// regions (excluded, not read); thickness at a member's very ends (chord across a
+// junction reads thick, which only shortens the member); a SLANTED member is split
+// into short pieces (the +/- 3-point staircase tangent turns past `kink_degrees`), so
+// its cut normal can be 6 to 16 degrees off. Curved members: member_cut reads them
+// as curved beams (2026-11-28).
 //
 // section_force_stress: the measuring arm's maths of test_to_strength_cut_skin,
 // moved here unchanged for a cut on a node plane, and generalised (sampled
@@ -64,6 +66,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 #include <vector>
 
 #include "topopt/fea.hpp"
@@ -352,6 +355,44 @@ inline double chord(const VoxelGrid& g, const std::vector<double>& density, Vec3
   return total;
 }
 
+// The measure of { y in [0,1]^d : sum w_i y_i <= k }, every w_i >= 0, d <= 3 (the
+// inclusion-exclusion formula of the unit box under a plane; coefficients under 1e-6 of
+// the largest are dropped, which moves the answer by at most that share).
+inline double box_below(double k, const double* w_in, int d_in) {
+  double wmax = 0.0;
+  for (int i = 0; i < d_in; ++i) wmax = std::max(wmax, w_in[i]);
+  double w[3];
+  int d = 0;
+  for (int i = 0; i < d_in; ++i)
+    if (w_in[i] > 1e-6 * wmax) w[d++] = w_in[i];
+  if (d == 0) return k >= 0.0 ? 1.0 : 0.0;
+  double sum = 0.0, prod = 1.0;
+  for (int i = 0; i < d; ++i) sum += w[i], prod *= w[i];
+  if (k <= 0.0) return 0.0;
+  if (k >= sum) return 1.0;
+  double acc = 0.0;
+  for (int s = 0; s < (1 << d); ++s) {
+    double shift = 0.0;
+    int bits = 0;
+    for (int i = 0; i < d; ++i)
+      if ((s >> i) & 1) shift += w[i], ++bits;
+    const double r = std::max(0.0, k - shift);
+    acc += (bits % 2 ? -1.0 : 1.0) * (d == 1 ? r : d == 2 ? r * r : r * r * r);
+  }
+  const double fact = d == 1 ? 1.0 : d == 2 ? 2.0 : 6.0;
+  return std::min(1.0, std::max(0.0, acc / (fact * prod)));
+}
+
+// The share of the unit box [0,1]^d where m . y >= mu (any signs in m).
+inline double box_above(const double* m, int d, double mu) {
+  double w[3], neg = 0.0;
+  for (int i = 0; i < d; ++i) {
+    w[i] = std::fabs(m[i]);
+    if (m[i] < 0.0) neg += w[i];
+  }
+  return 1.0 - box_below(mu + neg, w, d);
+}
+
 }  // namespace member_detail
 
 // (a) only: the diameter of the largest ball centred at each voxel of the mask
@@ -549,18 +590,41 @@ inline MemberFind find_members(const VoxelGrid& grid, const std::vector<double>&
 //     second moments with each voxel's fill smeared over it (+ h^2/12); the extreme
 //     fibre = the outermost voxel's inner edge plus fill x h. This is the arm's
 //     maths unchanged (test_to_strength_cut_skin, (1) "model section").
-//   * any other cut: the plane sampled at `sample_voxels` spacing; a sample counts
-//     with its voxel's fill when the voxel is solid and touches a cut node; the
-//     extreme fibre = the outermost strip's edge moved in by each strip's empty
-//     share. NOT checked against a reference (the quarter ring prints only).
+//   * any other cut (SlantedSection::Reconstructed, the default since 2026-11-28):
+//     the faces are REBUILT inside each partly filled voxel before the plane is
+//     sampled. Each such voxel gets a flat face: its normal from the fill gradient
+//     (Youngs' 3x3x3 weights), its position so the material on its side is exactly
+//     the voxel's fill (PLIC, as in volume-of-fluid codes). The plane is sampled at
+//     `sample_voxels` spacing; each sample square counts the exact share of it on
+//     the material side of its voxel's face (full voxels count whole). Taking a
+//     voxel's fill as a smear instead (the old rule, SlantedSection::FillSampled)
+//     blurs the faces by about a voxel and overstates the second moment: -10 to
+//     -20 % on a slanted member 3 or 4 voxels thick (stage-4 file, "slanted cut").
+//     The section is sampled twice: the second time with the sample rows lined up
+//     across the stress gradient, so the extreme fibre is the outermost sample's
+//     inner edge plus its material share.
+//   * any other cut, SlantedSection::FillSampled (the first version, kept for the
+//     comparison rows): a sample counts with its voxel's fill; the extreme fibre =
+//     the outermost strip's edge moved in by each strip's empty share.
 //   Bending: the in-plane moment m about the centroid (torsion dropped), the stress
 //   gradient g with J g = n x m (J the section's 2 x 2 second-moment tensor: biaxial
 //   bending, no principal axes needed); stress = |N| / A + |g| c, c the extreme
 //   fibre along g (the arm's |N| / A + |M| c / I when the bending is about one axis).
+//   CURVED (cut.curved, from member_cut / member_curvature; never snapped onto a node
+//   plane): the bending about the curve's axis is read with the curved-beam
+//   (Winkler-Bach) formula, sigma = M (r - r_n) / (A e r), r the distance from the
+//   axis, r_n = A / integral(dA / r) the neutral radius, e = r_centroid - r_n, at the
+//   inner and outer faces (the larger); any bending about the other in-plane axis is
+//   added by the straight rule; stress = |N| / A + both.
 struct SectionCut {
   Vec3 point;   // model units
   Vec3 normal;  // need not be unit
+  bool curved = false;  // read the bending about `axis` as a curved beam
+  Vec3 centre;          // a point on the axis of curvature (model units)
+  Vec3 axis;            // the axis of curvature's direction (need not be unit)
 };
+
+enum class SlantedSection { Reconstructed, FillSampled };
 
 struct SectionStress {
   bool ok = false;
@@ -575,6 +639,9 @@ struct SectionStress {
   double bending_moment = 0.0; // |in-plane moment about the centroid|
   double extreme_fibre = 0.0;  // c, along the stress gradient
   double stress = 0.0;         // |N| / A + |g| c
+  bool curved = false;         // read as a curved beam (Winkler-Bach)
+  double curve_radius = 0.0;   // the centroid's distance from the axis of curvature
+  double neutral_shift = 0.0;  // e = r_centroid - r_neutral
   Vec3 moment_about(const Vec3& c) const {
     using namespace member_detail;
     return v_sub(moment_at_point, v_cross(v_sub(c, point), force));
@@ -584,7 +651,8 @@ struct SectionStress {
 inline SectionStress section_force_stress(const VoxelGrid& g, const std::vector<double>& density,
                                           const SimpParams& params, const std::vector<double>& u,
                                           const SectionCut& cut, double snap_degrees = 10.0,
-                                          double sample_voxels = 0.25) {
+                                          double sample_voxels = 0.125,
+                                          SlantedSection slanted = SlantedSection::Reconstructed) {
   using namespace member_detail;
   SectionStress out;
   const std::size_t nvox = g.voxel_count();
@@ -601,7 +669,7 @@ inline SectionStress section_force_stress(const VoxelGrid& g, const std::vector<
   for (int a = 1; a < 3; ++a)
     if (std::fabs(v_comp(n, a)) > std::fabs(v_comp(n, axis))) axis = a;
   int plane = 0;  // the node-plane index along `axis`
-  if (std::fabs(v_comp(n, axis)) >= std::cos(snap_degrees * M_PI / 180.0)) {
+  if (!cut.curved && std::fabs(v_comp(n, axis)) >= std::cos(snap_degrees * M_PI / 180.0)) {
     out.on_node_plane = true;
     const double sgn = v_comp(n, axis) < 0.0 ? -1.0 : 1.0;
     n = {axis == 0 ? sgn : 0.0, axis == 1 ? sgn : 0.0, axis == 2 ? sgn : 0.0};
@@ -685,6 +753,256 @@ inline SectionStress section_force_stress(const VoxelGrid& g, const std::vector<
     out.moment_at_point = v_add(out.moment_at_point, v_cross(v_sub(r, p), F));
   }
   out.axial = v_dot(out.force, n);
+  if (!out.on_node_plane && slanted == SlantedSection::Reconstructed) {
+    // ── The slanted (or curved) section with the faces rebuilt in each voxel. ──
+    const double cs = sample_voxels * h;  // sample square side
+    struct Smp { double u, v, area, frac; };
+    struct Plic { double m[3]; double mu; bool ok; };
+    std::unordered_map<std::size_t, Plic> plic;
+    auto fillv = [&](int i, int j, int k) -> double {
+      if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return 0.0;
+      const std::size_t v = g.index(i, j, k);
+      if (g.tags[v] == VoxelTag::Empty) return 0.0;
+      return std::min(1.0, std::max(0.0, density[v]));
+    };
+    // The face in voxel (i,j,k): material where m . y >= mu, y in [0,1]^3 the voxel's own coordinates.
+    auto plic_of = [&](int i, int j, int k) -> const Plic& {
+      const std::size_t v = g.index(i, j, k);
+      const auto it = plic.find(v);
+      if (it != plic.end()) return it->second;
+      Plic P{};
+      double gr[3] = {0.0, 0.0, 0.0};
+      // Youngs' gradient, summed over this voxel and its partly filled 26 neighbours
+      // (the face's normal smoothed along the face).
+      for (int dk = -1; dk <= 1; ++dk)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int di = -1; di <= 1; ++di) {
+            const int I = i + di, J = j + dj, K = k + dk;
+            const bool self = !di && !dj && !dk;
+            if (!self) {
+              const double fn = fillv(I, J, K);
+              if (!(fn > 0.0 && fn < 1.0)) continue;
+            }
+            for (int b = -1; b <= 1; ++b)
+              for (int a = -1; a <= 1; ++a) {
+                const double wgt = (a == 0 ? 2.0 : 1.0) * (b == 0 ? 2.0 : 1.0);
+                gr[0] += wgt * (fillv(I + 1, J + a, K + b) - fillv(I - 1, J + a, K + b));
+                gr[1] += wgt * (fillv(I + a, J + 1, K + b) - fillv(I + a, J - 1, K + b));
+                gr[2] += wgt * (fillv(I + a, J + b, K + 1) - fillv(I + a, J + b, K - 1));
+              }
+          }
+      const double gl = std::sqrt(gr[0] * gr[0] + gr[1] * gr[1] + gr[2] * gr[2]);
+      P.ok = gl > 1e-12;
+      if (P.ok) {
+        double lo = 0.0, hi = 0.0;
+        for (int c = 0; c < 3; ++c) {
+          P.m[c] = gr[c] / gl;
+          (P.m[c] < 0.0 ? lo : hi) += P.m[c];
+        }
+        const double f = fillv(i, j, k);
+        for (int it2 = 0; it2 < 60; ++it2) {
+          const double mid = 0.5 * (lo + hi);
+          (box_above(P.m, 3, mid) > f ? lo : hi) = mid;
+        }
+        P.mu = 0.5 * (lo + hi);
+      }
+      return plic.emplace(v, P).first->second;
+    };
+    // A voxel belongs to this cut when a cut node lies on it or on a voxel next to it
+    // (a partly filled face voxel the plane crosses need not touch a cut node itself).
+    auto touches = [&](int i, int j, int k) {
+      for (int dk = -1; dk < 3; ++dk)
+        for (int dj = -1; dj < 3; ++dj)
+          for (int di = -1; di < 3; ++di) {
+            const int a = i + di, b = j + dj, c = k + dk;
+            if (a < 0 || b < 0 || c < 0 || a >= nxn || b >= nyn || c >= nzn) continue;
+            if (bits[node_id(a, b, c)] & 4) return true;
+          }
+      return false;
+    };
+    auto sample = [&](Vec3 b1, Vec3 b2, std::vector<Smp>& smp) {
+      smp.clear();
+      double umin = std::numeric_limits<double>::infinity(), umax = -umin, vmin = umin, vmax = -umin;
+      for (std::size_t id : cutnodes) {
+        const int a = int(id % nxn), b = int((id / nxn) % nyn), c = int(id / (std::size_t(nxn) * nyn));
+        const Vec3 d = v_sub(Vec3{g.origin.x + a * h, g.origin.y + b * h, g.origin.z + c * h}, p);
+        umin = std::min(umin, v_dot(d, b1));
+        umax = std::max(umax, v_dot(d, b1));
+        vmin = std::min(vmin, v_dot(d, b2));
+        vmax = std::max(vmax, v_dot(d, b2));
+      }
+      umin -= h, umax += h, vmin -= h, vmax += h;
+      const int mu = int(std::ceil((umax - umin) / cs)), mv = int(std::ceil((vmax - vmin) / cs));
+      for (int b = 0; b < mv; ++b)
+        for (int a = 0; a < mu; ++a) {
+          const double su = umin + (a + 0.5) * cs, sv = vmin + (b + 0.5) * cs;
+          const Vec3 q = v_add(p, v_add(v_mul(b1, su), v_mul(b2, sv)));
+          const int i = int(std::floor((q.x - g.origin.x) / h)), j = int(std::floor((q.y - g.origin.y) / h)),
+                    k = int(std::floor((q.z - g.origin.z) / h));
+          if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) continue;
+          const std::size_t v = g.index(i, j, k);
+          if (g.tags[v] == VoxelTag::Empty || !(density[v] > 0.0) || !touches(i, j, k)) continue;
+          double frac = 1.0;
+          if (density[v] < 1.0) {
+            const Plic& P = plic_of(i, j, k);
+            if (!P.ok) {
+              frac = density[v];
+            } else {
+              const Vec3 y0{(q.x - g.origin.x) / h - i, (q.y - g.origin.y) / h - j, (q.z - g.origin.z) / h - k};
+              const Vec3 mv3{P.m[0], P.m[1], P.m[2]};
+              const double sq[2] = {cs * v_dot(mv3, b1) / h, cs * v_dot(mv3, b2) / h};
+              frac = box_above(sq, 2, P.mu - v_dot(mv3, y0) + 0.5 * (sq[0] + sq[1]));
+            }
+          }
+          if (!(frac > 0.0)) continue;
+          smp.push_back({su, sv, frac * cs * cs, frac});
+        }
+    };
+    struct Props { double A = 0, uc = 0, vc = 0, J11 = 0, J22 = 0, J12 = 0; };
+    auto props = [&](const std::vector<Smp>& smp) {
+      Props P;
+      double Au = 0.0, Av = 0.0;
+      for (const Smp& s : smp) P.A += s.area, Au += s.area * s.u, Av += s.area * s.v;
+      if (!(P.A > 0.0)) return P;
+      P.uc = Au / P.A, P.vc = Av / P.A;
+      for (const Smp& s : smp) {
+        const double du = s.u - P.uc, dv = s.v - P.vc;
+        P.J11 += s.area * (du * du + cs * cs / 12.0);
+        P.J22 += s.area * (dv * dv + cs * cs / 12.0);
+        P.J12 += s.area * du * dv;
+      }
+      return P;
+    };
+    // The in-plane moment about the centroid.
+    auto moment_in_plane = [&](const Props& P, Vec3 b1, Vec3 b2, Vec3& centroid) {
+      centroid = v_add(p, v_add(v_mul(b1, P.uc), v_mul(b2, P.vc)));
+      const Vec3 Mc = out.moment_about(centroid);
+      return v_sub(Mc, v_mul(n, v_dot(Mc, n)));
+    };
+    // The stress gradient (g1, g2) in (b1, b2) for in-plane moment m: J g = n x m.
+    auto gradient = [&](const Props& P, Vec3 b1, Vec3 b2, Vec3 m, double& g1, double& g2) {
+      const Vec3 bv = v_cross(n, m);
+      const double c1 = v_dot(bv, b1), c2 = v_dot(bv, b2), det = P.J11 * P.J22 - P.J12 * P.J12;
+      g1 = g2 = 0.0;
+      if (det > 0.0) {
+        g1 = (P.J22 * c1 - P.J12 * c2) / det;
+        g2 = (P.J11 * c2 - P.J12 * c1) / det;
+      }
+    };
+    // The far edge along a coordinate t (one value per sample, rows lying across t):
+    // NOT the outermost sample (a sliver in a thinly filled voxel, its face tilted by
+    // a poor normal, can sit a quarter voxel out), but the outer voxel layer taken as
+    // an AREA (the rebuilt faces keep each voxel's material exactly): from the row
+    // boundary s_d one voxel inside the outermost material, edge = s_d + (material
+    // beyond s_d) / (the section's width just inside s_d, from the 4 rows there).
+    auto far_edge = [&](const std::vector<Smp>& smp, const std::vector<double>& t) {
+      double tmax = -std::numeric_limits<double>::infinity();
+      for (std::size_t q = 0; q < smp.size(); ++q) tmax = std::max(tmax, t[q]);
+      // Each sample taken as a strip cs deep in t, counted by its overlap with a zone
+      // (the rows need not lie exactly across t).
+      const double sd = tmax + 0.5 * cs - h;
+      auto share = [&](double tq, double lo, double hi) {
+        return std::max(0.0, std::min(hi, tq + 0.5 * cs) - std::max(lo, tq - 0.5 * cs)) / cs;
+      };
+      double beyond = 0.0, band = 0.0;
+      for (std::size_t q = 0; q < smp.size(); ++q) {
+        beyond += smp[q].area * share(t[q], sd, std::numeric_limits<double>::infinity());
+        band += smp[q].area * share(t[q], sd - 4.0 * cs, sd);
+      }
+      if (!(band > 0.0)) return tmax + 0.5 * cs;
+      return sd + beyond / (band / (4.0 * cs));
+    };
+    // The extreme fibre along the unit in-plane direction (h1, h2), either side.
+    auto fibre = [&](const std::vector<Smp>& smp, const Props& P, double h1, double h2) {
+      std::vector<double> tp(smp.size()), tn(smp.size());
+      for (std::size_t q = 0; q < smp.size(); ++q) {
+        tp[q] = (smp[q].u - P.uc) * h1 + (smp[q].v - P.vc) * h2;
+        tn[q] = -tp[q];
+      }
+      return std::max(0.0, std::max(far_edge(smp, tp), far_edge(smp, tn)));
+    };
+    std::vector<Smp> smp;
+    // CURVED: one pass, rows lined up across the radius.
+    if (cut.curved && v_norm(cut.axis) > 0.0) {
+      const Vec3 kax = v_unit(cut.axis), O = cut.centre;
+      const Vec3 d0 = v_sub(p, O);
+      Vec3 rad = v_sub(d0, v_mul(kax, v_dot(d0, kax)));
+      rad = v_sub(rad, v_mul(n, v_dot(rad, n)));
+      const Vec3 kin = v_unit(v_sub(kax, v_mul(n, v_dot(kax, n))));
+      if (v_norm(rad) > 0.0 && v_norm(kin) > 0.0) {
+        const Vec3 b1 = v_unit(rad), b2 = v_cross(n, b1);
+        sample(b1, b2, smp);
+        const Props P = props(smp);
+        if (P.A > 0.0) {
+          double S = 0.0, R1 = 0.0;
+          std::vector<double> rp(smp.size()), rm(smp.size());
+          for (std::size_t q = 0; q < smp.size(); ++q) {
+            const Smp& s = smp[q];
+            const Vec3 d = v_sub(v_add(p, v_add(v_mul(b1, s.u), v_mul(b2, s.v))), O);
+            const double r = v_norm(v_sub(d, v_mul(kax, v_dot(d, kax))));
+            S += s.area / r;
+            R1 += s.area * r;
+            rp[q] = r;
+            rm[q] = -r;
+          }
+          const double rout = far_edge(smp, rp), rin = -far_edge(smp, rm);
+          const double rn = P.A / S, rc = R1 / P.A, e = rc - rn;
+          if (e > 1e-12 * rc && rin > 0.0) {
+            Vec3 centroid;
+            const Vec3 m = moment_in_plane(P, b1, b2, centroid);
+            const double Mk = v_dot(m, kin);
+            const Vec3 rest = v_sub(m, v_mul(kin, Mk));
+            const double s_in = std::fabs(Mk) * (rn - rin) / (P.A * e * rin);
+            const double s_out = std::fabs(Mk) * (rout - rn) / (P.A * e * rout);
+            double g1, g2;
+            gradient(P, b1, b2, rest, g1, g2);
+            const double gn = std::hypot(g1, g2);
+            const double c_rest = gn > 0.0 ? fibre(smp, P, g1 / gn, g2 / gn) : 0.0;
+            out.area = P.A;
+            out.centroid = centroid;
+            out.bending_moment = v_norm(m);
+            out.extreme_fibre = rc - rin;
+            out.curved = true;
+            out.curve_radius = rc;
+            out.neutral_shift = e;
+            out.stress = std::fabs(out.axial) / P.A + std::max(s_in, s_out) + gn * c_rest;
+            out.ok = true;
+            return out;
+          }
+        }
+      }
+    }
+    // STRAIGHT: pass 1 in any basis gives the gradient; pass 2 lines the rows up across it.
+    Vec3 b1, b2;
+    v_plane_basis(n, b1, b2);
+    sample(b1, b2, smp);
+    Props P = props(smp);
+    if (!(P.A > 0.0)) return out;
+    Vec3 centroid;
+    Vec3 m = moment_in_plane(P, b1, b2, centroid);
+    double g1, g2;
+    gradient(P, b1, b2, m, g1, g2);
+    if (std::hypot(g1, g2) > 0.0) {
+      const Vec3 a1 = v_unit(v_add(v_mul(b1, g1), v_mul(b2, g2))), a2 = v_cross(n, a1);
+      std::vector<Smp> smp2;
+      sample(a1, a2, smp2);
+      const Props P2 = props(smp2);
+      if (P2.A > 0.0) {
+        b1 = a1, b2 = a2, P = P2;
+        smp.swap(smp2);
+        m = moment_in_plane(P, b1, b2, centroid);
+        gradient(P, b1, b2, m, g1, g2);
+      }
+    }
+    const double gn = std::hypot(g1, g2);
+    out.area = P.A;
+    out.centroid = centroid;
+    out.bending_moment = v_norm(m);
+    out.extreme_fibre = gn > 0.0 ? fibre(smp, P, g1 / gn, g2 / gn) : 0.0;
+    out.stress = std::fabs(out.axial) / P.A + gn * out.extreme_fibre;
+    out.ok = true;
+    return out;
+  }
   // The section from the model's fills: entries (in-plane u, v about p; fill weight;
   // cell size; fill for the fibre).
   struct Cell { double u, v, area, fill; };
@@ -814,6 +1132,124 @@ inline SectionStress section_force_stress(const VoxelGrid& g, const std::vector<
   out.stress = std::fabs(out.axial) / A + gn * cmax;
   out.ok = true;
   return out;
+}
+
+// ── A MEMBER'S CURVATURE AT ITS CUT ──────────────────────────────────────────────
+// The skeleton points smoothed (moving average over +/- smooth_half points), then a
+// circle fitted (Kasa's algebraic least squares) to the smoothed points within
+// +/- fit_half of the cut (0: max(6, 3 x the thickness in voxels) points), in the
+// plane through the window's first, middle and last points. ok = false when the
+// window is too short; radius = +inf when the points are in a line.
+struct MemberCurvature {
+  bool ok = false;
+  double radius = std::numeric_limits<double>::infinity();  // model units
+  Vec3 centre;
+  Vec3 axis;  // unit
+};
+
+inline MemberCurvature member_curvature(const FoundMember& m, int smooth_half = 2, int fit_half = 0) {
+  using namespace member_detail;
+  MemberCurvature out;
+  const int np = int(m.points.size());
+  if (np < 5) return out;
+  std::vector<Vec3> S(np);
+  for (int q = 0; q < np; ++q) {
+    Vec3 acc{0, 0, 0};
+    int c = 0;
+    for (int r = std::max(0, q - smooth_half); r <= std::min(np - 1, q + smooth_half); ++r, ++c) acc = v_add(acc, m.points[r]);
+    S[q] = v_mul(acc, 1.0 / c);
+  }
+  const int w = fit_half > 0 ? fit_half : std::max(6, int(std::ceil(3.0 * m.thickness_voxels_at_cut)));
+  const int lo = std::max(0, m.cut_index - w), hi = std::min(np - 1, m.cut_index + w);
+  if (hi - lo < 4) return out;
+  out.ok = true;
+  const Vec3 a = S[lo], mid = S[(lo + hi) / 2], b = S[hi];
+  const Vec3 k = v_cross(v_sub(mid, a), v_sub(b, mid));
+  const double kn = v_norm(k), chord = v_norm(v_sub(b, a));
+  if (!(kn > 1e-9 * chord * chord)) return out;
+  out.axis = v_mul(k, 1.0 / kn);
+  const Vec3 ea = v_unit(v_sub(b, a)), eb = v_cross(out.axis, ea);
+  Vec3 o{0, 0, 0};
+  for (int q = lo; q <= hi; ++q) o = v_add(o, S[q]);
+  o = v_mul(o, 1.0 / (hi - lo + 1));
+  // Kasa: x^2 + y^2 + D x + E y + F = 0, least squares.
+  double sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sxz = 0, syz = 0, sz = 0, cnt = 0;
+  for (int q = lo; q <= hi; ++q) {
+    const Vec3 d = v_sub(S[q], o);
+    const double x = v_dot(d, ea), y = v_dot(d, eb), z = x * x + y * y;
+    sxx += x * x, sxy += x * y, syy += y * y, sx += x, sy += y, sxz += x * z, syz += y * z, sz += z, cnt += 1;
+  }
+  const double M[3][3] = {{sxx, sxy, sx}, {sxy, syy, sy}, {sx, sy, cnt}};
+  const double r[3] = {-sxz, -syz, -sz};
+  auto det3 = [](const double A[3][3]) {
+    return A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) - A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+           A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0]);
+  };
+  const double D0 = det3(M);
+  if (!(std::fabs(D0) > 0.0)) return out;
+  double sol[3];
+  for (int c = 0; c < 3; ++c) {
+    double Mc[3][3];
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j) Mc[i][j] = j == c ? r[i] : M[i][j];
+    sol[c] = det3(Mc) / D0;
+  }
+  const double cx = -0.5 * sol[0], cy = -0.5 * sol[1], R2 = cx * cx + cy * cy - sol[2];
+  if (!(R2 > 0.0)) return out;
+  out.radius = std::sqrt(R2);
+  out.centre = v_add(o, v_add(v_mul(ea, cx), v_mul(eb, cy)));
+  return out;
+}
+
+// The cut to read a found member at, at its own cut point. CURVED when the fitted
+// radius is under `curved_below` x the member's thickness AND the fitted arc bows by
+// at least `min_bow_voxels` over the fit window (a staircase skeleton of a straight
+// member can fake a tight circle over a short, flat stretch): then the curve's axis
+// (read as a curved beam, Winkler-Bach) and the normal from the circle (the plane
+// through the axis). Otherwise straight, the normal = the principal direction of the
+// smoothed skeleton points over the same window (the skeleton's own +/- 3-point
+// tangent is 10 to 20 degrees off on a slanted staircase).
+inline SectionCut member_cut(const FoundMember& m, double curved_below = 10.0, double min_bow_voxels = 1.0) {
+  using namespace member_detail;
+  SectionCut c{m.cut_point, m.cut_normal};
+  const int np = int(m.points.size());
+  if (np < 5) return c;
+  const MemberCurvature mc = member_curvature(m);
+  const double h = m.thickness_voxels_at_cut > 0.0 ? m.thickness_mm / m.thickness_voxels_at_cut : 0.0;
+  const int w = std::max(6, int(std::ceil(3.0 * m.thickness_voxels_at_cut)));
+  const int lo = std::max(0, m.cut_index - w), hi = std::min(np - 1, m.cut_index + w);
+  double bow = 0.0;
+  if (mc.ok && std::isfinite(mc.radius)) {
+    const double half = 0.5 * v_norm(v_sub(m.points[hi], m.points[lo]));
+    bow = half < mc.radius ? mc.radius - std::sqrt(mc.radius * mc.radius - half * half) : mc.radius;
+  }
+  if (!mc.ok || !(mc.radius < curved_below * m.thickness_mm) || !(bow >= min_bow_voxels * h)) {
+    // Straight: principal direction of the points in the window (power iteration).
+    Vec3 o{0, 0, 0};
+    for (int q = lo; q <= hi; ++q) o = v_add(o, m.points[q]);
+    o = v_mul(o, 1.0 / (hi - lo + 1));
+    double C[3][3] = {{0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+    for (int q = lo; q <= hi; ++q) {
+      const Vec3 d = v_sub(m.points[q], o);
+      const double dv[3] = {d.x, d.y, d.z};
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) C[i][j] += dv[i] * dv[j];
+    }
+    Vec3 e = v_unit(v_sub(m.points[hi], m.points[lo]));
+    for (int it = 0; it < 100 && v_norm(e) > 0.0; ++it)
+      e = v_unit(Vec3{C[0][0] * e.x + C[0][1] * e.y + C[0][2] * e.z, C[1][0] * e.x + C[1][1] * e.y + C[1][2] * e.z,
+                      C[2][0] * e.x + C[2][1] * e.y + C[2][2] * e.z});
+    if (v_norm(e) > 0.0) c.normal = v_canonical(e);
+    return c;
+  }
+  Vec3 t = v_unit(v_cross(mc.axis, v_sub(m.cut_point, mc.centre)));
+  if (!(v_norm(t) > 0.0)) return c;
+  if (v_dot(t, m.cut_normal) < 0.0) t = v_mul(t, -1.0);
+  c.normal = t;
+  c.curved = true;
+  c.centre = mc.centre;
+  c.axis = mc.axis;
+  return c;
 }
 
 }  // namespace topopt

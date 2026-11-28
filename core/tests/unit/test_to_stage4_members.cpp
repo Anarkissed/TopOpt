@@ -1,10 +1,12 @@
 // TO rebuild stage 4a: find_members and section_force_stress (topopt/member_find.hpp)
 // on made shapes. Plain main, PASS / FAIL lines, non-zero on any failure. Minimal on
 // purpose: a bar, an L-bracket, a block, the two-member indeterminate case of
-// to_strength_cut_skin (found planes against the hand-placed ones), a quarter ring
-// (PRINT ONLY: curved members are not solved), one timing line.
+// to_strength_cut_skin (found planes against the hand-placed ones), a straight bar
+// laid at 0 / 20 / 30 / 45 degrees (the slanted section, within 2 %), quarter rings
+// (curved beam; only rows that reach 5 % are checks, the rest print), one timing line.
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -171,26 +173,179 @@ void run_indeterminate() {
   }
 }
 
-// A quarter ring (inner radius 12, outer 15 voxels, 3 through in z), pure end
-// moments; fills from the true shape. PRINT ONLY against the curved-beam (Winkler)
-// textbook stress at the inner fibre, and the straight-beam M c / I.
-void run_quarter_ring() {
-  const double Ri = 12.0, Ro = 15.0;
+// ── SLANTED CUTS: a straight bar laid at an angle in the xy plane ────────────────
+// Fills = the exact area share of each voxel's footprint inside the rotated
+// rectangle (polygon clipping); 12 voxels wide in z (whole voxels). Loads on the
+// last 3 voxels at each end (by distance along the bar): tension = a force along
+// the bar, bending = a linear push-pull about the end's fill centroid (a couple
+// about z). The textbook value uses the moment and force of the loads actually put
+// on: |N| / (t b) + |M| (t / 2) / (b t^3 / 12).
+
+// Area of the unit square [x0, x0+1] x [y0, y0+1] inside the rectangle centred at
+// (cx, cy), length L along (ca, sa), thickness t across.
+double square_in_rect(double x0, double y0, double cx, double cy, double ca, double sa, double L, double t) {
+  std::vector<std::array<double, 2>> poly = {{x0, y0}, {x0 + 1, y0}, {x0 + 1, y0 + 1}, {x0, y0 + 1}};
+  auto clip = [&](double nxv, double nyv, double off) {  // keep nxv (x - cx) + nyv (y - cy) <= off
+    std::vector<std::array<double, 2>> out;
+    const std::size_t m = poly.size();
+    for (std::size_t q = 0; q < m; ++q) {
+      const auto& P = poly[q];
+      const auto& Q = poly[(q + 1) % m];
+      const double fp = nxv * (P[0] - cx) + nyv * (P[1] - cy) - off, fq = nxv * (Q[0] - cx) + nyv * (Q[1] - cy) - off;
+      if (fp <= 0.0) out.push_back(P);
+      if ((fp <= 0.0) != (fq <= 0.0)) {
+        const double s = fp / (fp - fq);
+        out.push_back({P[0] + s * (Q[0] - P[0]), P[1] + s * (Q[1] - P[1])});
+      }
+    }
+    poly.swap(out);
+  };
+  clip(ca, sa, 0.5 * L);
+  clip(-ca, -sa, 0.5 * L);
+  clip(-sa, ca, 0.5 * t);
+  clip(sa, -ca, 0.5 * t);
+  double a = 0.0;
+  for (std::size_t q = 0; q < poly.size(); ++q) {
+    const auto& P = poly[q];
+    const auto& Q = poly[(q + 1) % poly.size()];
+    a += P[0] * Q[1] - Q[0] * P[1];
+  }
+  return 0.5 * std::fabs(a);
+}
+
+void run_slanted_bar(double deg, int t, bool tension) {
+  const double L = 48.0, h = 0.5;
+  const int bw = 12;
+  const double th = deg * M_PI / 180.0, ca = std::cos(th), sa = std::sin(th);
+  const int nx = int(std::ceil(L * ca + t * sa - 1e-9)) + 2, ny = int(std::ceil(L * sa + t * ca - 1e-9)) + 2;
+  Shape s = make(nx, ny, bw, h);
+  VoxelGrid& g = s.g;
+  const double cx = 0.5 * nx, cy = 0.5 * ny;  // voxel units
+  for (int j = 0; j < ny; ++j)
+    for (int i = 0; i < nx; ++i) {
+      const double f = std::min(1.0, square_in_rect(i, j, cx, cy, ca, sa, L, t));
+      if (f < 0.005) continue;
+      for (int k = 0; k < bw; ++k) {
+        g.set_tag(i, j, k, VoxelTag::Interior);
+        s.d[g.index(i, j, k)] = f;
+      }
+    }
+  const std::size_t nn = std::size_t(nx + 1) * (ny + 1) * (bw + 1);
+  auto nid = [&](int a, int b, int c) { return std::size_t(a) + std::size_t(nx + 1) * (std::size_t(b) + std::size_t(ny + 1) * c); };
+  std::vector<double> wend[2] = {std::vector<double>(nn, 0.0), std::vector<double>(nn, 0.0)};
+  for (int k = 0; k < bw; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const double f = s.d[g.index(i, j, k)];
+        if (!(f > 0.0)) continue;
+        const double sc = (i + 0.5 - cx) * ca + (j + 0.5 - cy) * sa;
+        if (std::fabs(sc) <= 0.5 * L - 3.0) continue;
+        for (int dk = 0; dk < 2; ++dk)
+          for (int dj = 0; dj < 2; ++dj)
+            for (int di = 0; di < 2; ++di) wend[sc > 0.0 ? 1 : 0][nid(i + di, j + dj, k + dk)] += f / 8.0;
+      }
+  std::vector<NodalLoad> loads;
+  double N = 0.0, M = 0.0;  // from the negative end's loads
+  for (int e = 0; e < 2; ++e) {
+    const double sg = e == 1 ? 1.0 : -1.0;
+    double sw = 0.0, swp = 0.0;
+    for (int c = 0; c <= bw; ++c)
+      for (int b = 0; b <= ny; ++b)
+        for (int a = 0; a <= nx; ++a) {
+          const double w = wend[e][nid(a, b, c)];
+          sw += w;
+          swp += w * (-(a - cx) * sa + (b - cy) * ca);
+        }
+    const double pbar = swp / sw;
+    for (int c = 0; c <= bw; ++c)
+      for (int b = 0; b <= ny; ++b)
+        for (int a = 0; a <= nx; ++a) {
+          const double w = wend[e][nid(a, b, c)];
+          if (!(w > 0.0)) continue;
+          const double pn = -(a - cx) * sa + (b - cy) * ca;
+          const double q = sg * (tension ? w / sw : w * (pn - pbar));
+          const int node = fea_node_index(g, a, b, c);
+          loads.push_back({node, 0, q * ca});
+          loads.push_back({node, 1, q * sa});
+          if (e == 0) {
+            N += q;
+            M += ((a - cx) * (q * sa) - (b - cy) * (q * ca)) * h;
+          }
+        }
+  }
+  const int ax = int(std::lround(cx)), ay = int(std::lround(cy));
+  const int na = fea_node_index(g, ax, ay, bw / 2);
+  const int nb = fea_node_index(g, int(std::lround(cx + 10 * ca)), int(std::lround(cy + 10 * sa)), bw / 2);
+  const int nc = fea_node_index(g, ax, ay, bw / 2 + 4);
+  const std::vector<DirichletBC> bcs = {{na, 0, 0.0}, {na, 1, 0.0}, {na, 2, 0.0}, {nb, 1, 0.0}, {nb, 2, 0.0}, {nc, 1, 0.0}};
+  const SimpParams params = params_real();
+  const SimpCompliance own = simp_compliance(g, params, s.d, bcs, loads, 1e-10, 200000);
+  const double tt = t * h, b = bw * h;
+  const double book = std::fabs(N) / (tt * b) + std::fabs(M) * 0.5 * tt / (b * tt * tt * tt / 12.0);
+  const MemberFind mf = find_members(g, s.d);
+  const FoundMember* best = nullptr;
+  double bd = 1e300;
+  for (const FoundMember& m : mf.members)  // the bar = the longest member
+    if (-m.length_mm < bd) bd = -m.length_mm, best = &m;
+  const char* lname = tension ? "tension" : "bending";
+  char what[900];
+  if (!best) {
+    std::snprintf(what, sizeof what, "slanted bar %2.0f deg, %d thick, %s: a member found", deg, t, lname);
+    expect(false, what);
+    return;
+  }
+  // (1) the SECTION alone: the found cut point, the bar's true direction. THE CHECK.
+  // (2) is printed only: find_members splits a slanted bar into short members (its
+  // +/- 3-point staircase tangent turns past the corner limit), so the normal from a
+  // few points can be 6 to 16 degrees off (stage-4 file, "slanted cut").
+  const SectionCut truec{best->cut_point, Vec3{ca, sa, 0.0}};
+  const SectionStress old = section_force_stress(g, s.d, params, own.solution.u, truec, 10.0, 0.25,
+                                                 SlantedSection::FillSampled);
+  const SectionStress sec = section_force_stress(g, s.d, params, own.solution.u, truec);
+  // (2) the found member's own plane (member_cut: its normal, straight or curved).
+  const SectionCut cut = member_cut(*best);
+  const SectionStress now = section_force_stress(g, s.d, params, own.solution.u, cut);
+  const double along = ((best->cut_point.x / h - cx) * ca + (best->cut_point.y / h - cy) * sa);
+  const double p_old = 100.0 * (old.stress / book - 1.0), p_sec = 100.0 * (sec.stress / book - 1.0),
+               p_now = 100.0 * (now.stress / book - 1.0);
+  // The section's own numbers against the true ones (bending: I from M c / sigma_b).
+  const double sb = sec.stress - std::fabs(sec.axial) / sec.area;
+  const double I_read = sb > 0.0 ? sec.bending_moment * sec.extreme_fibre / sb : 0.0;
+  std::snprintf(what, sizeof what,
+                "slanted bar %2.0f deg, %d thick, %-7s: TRUE plane: old fill-sampled %+6.2f %%, rebuilt faces %+6.2f %% "
+                "(within 2 %%) [A %+.2f %%, c %+.2f %%, I %+.2f %%] | FOUND plane (%zu members, the longest %zu points; "
+                "cut %.1f voxels from the middle, "
+                "normal %.1f deg off the bar, node plane %d, curved %d): %+6.2f %% [textbook %.5f, converged %d]",
+                deg, t, lname, p_old, p_sec, 100.0 * (sec.area / (tt * b) - 1.0),
+                tension ? 0.0 : 100.0 * (sec.extreme_fibre / (0.5 * tt) - 1.0), tension ? 0.0 : 100.0 * (I_read / (b * tt * tt * tt / 12.0) - 1.0),
+                mf.members.size(), best->points.size(), along, deg_from_axis(cut.normal, Vec3{ca, sa, 0.0}), now.on_node_plane ? 1 : 0, now.curved ? 1 : 0, p_now,
+                book, own.cg.converged ? 1 : 0);
+  expect(sec.ok && std::fabs(p_sec) <= 2.0, what);
+}
+
+// ── CURVED: a quarter ring, t voxels thick (radially and in z), mean radius
+// `factor` x t, pure end moments; fills from the true shape (16 x 16 samples a
+// voxel). Against the curved-beam (Winkler-Bach) textbook stress at the inner face.
+// `gate`: the row is a PASS / FAIL check (only rows that reached the 5 % target);
+// otherwise printed only.
+void run_ring(int t, double factor, bool gate) {
+  const double Rm = factor * t, Ri = Rm - 0.5 * t, Ro = Rm + 0.5 * t;
   const double h = 0.5;
-  Shape s = make(16, 16, 3, h);
+  const int n = int(std::ceil(Ro)) + 1;
+  Shape s = make(n, n, t, h);
   VoxelGrid& g = s.g;
   for (int j = 0; j < g.ny; ++j)
     for (int i = 0; i < g.nx; ++i) {
       int in = 0;
-      for (int b = 0; b < 8; ++b)
-        for (int a = 0; a < 8; ++a) {
-          const double x = i + (a + 0.5) / 8.0, y = j + (b + 0.5) / 8.0, r = std::sqrt(x * x + y * y);
+      for (int b = 0; b < 16; ++b)
+        for (int a = 0; a < 16; ++a) {
+          const double x = i + (a + 0.5) / 16.0, y = j + (b + 0.5) / 16.0, r = std::sqrt(x * x + y * y);
           if (r >= Ri && r <= Ro) ++in;
         }
-      if (!in) continue;
+      if (in < 2) continue;
       for (int k = 0; k < g.nz; ++k) {
         g.set_tag(i, j, k, VoxelTag::Interior);
-        s.d[g.index(i, j, k)] = in / 64.0;
+        s.d[g.index(i, j, k)] = in / 256.0;
       }
     }
   // End faces: y = 0 (theta 0, outward -y) and x = 0 (theta 90, outward -x); traction
@@ -204,41 +359,68 @@ void run_quarter_ring() {
   const double rc = fr / fa;
   std::vector<NodalLoad> loads;
   double M_applied = 0.0;
-  for (int t = 0; t < g.nx; ++t)
+  for (int q = 0; q < g.nx; ++q)
     for (int k = 0; k < g.nz; ++k) {
-      const double f = s.d[g.index(t, 0, k)];
+      const double f = s.d[g.index(q, 0, k)];
       if (!(f > 0.0)) continue;
-      const double q = 0.25 * h * h * f * ((t + 0.5) * h - rc);
+      const double l = 0.25 * h * h * f * ((q + 0.5) * h - rc);
       for (int dk = 0; dk < 2; ++dk)
-        for (int dt = 0; dt < 2; ++dt) {
-          loads.push_back({fea_node_index(g, t + dt, 0, k + dk), 1, -q});  // face y = 0
-          loads.push_back({fea_node_index(g, 0, t + dt, k + dk), 0, -q});  // face x = 0
-          M_applied += (t + dt) * h * (-q);
+        for (int dq = 0; dq < 2; ++dq) {
+          loads.push_back({fea_node_index(g, q + dq, 0, k + dk), 1, -l});  // face y = 0
+          loads.push_back({fea_node_index(g, 0, q + dq, k + dk), 0, -l});  // face x = 0
+          M_applied += (q + dq) * h * (-l);
         }
     }
   M_applied = std::fabs(M_applied);
-  const int a = fea_node_index(g, 14, 0, 0), b = fea_node_index(g, 0, 14, 0), c = fea_node_index(g, 14, 0, 3);
+  const int rm = int(std::lround(Rm));
+  const int a = fea_node_index(g, rm, 0, 0), b = fea_node_index(g, 0, rm, 0), c = fea_node_index(g, rm, 0, g.nz);
   const std::vector<DirichletBC> bcs = {{a, 0, 0.0}, {a, 1, 0.0}, {a, 2, 0.0}, {b, 0, 0.0}, {b, 2, 0.0}, {c, 0, 0.0}};
   const SimpParams params = params_real();
   const SimpCompliance own = simp_compliance(g, params, s.d, bcs, loads, 1e-10, 200000);
-  const MemberFind mf = find_members(g, s.d);
-  // Textbook values for the true section (t = 3 voxels radial, b = 3 voxels).
-  const double ri = Ri * h, ro = Ro * h, t = ro - ri, bw = g.nz * h, A = t * bw;
-  const double rn = t / std::log(ro / ri), rcent = 0.5 * (ri + ro), e = rcent - rn;
-  const double winkler_inner = M_applied * (rn - ri) / (A * e * ri);
-  const double straight = 6.0 * M_applied / (bw * t * t);
-  std::printf("[quarter ring] PRINT ONLY: %zu members found (non-convergent solve: %d)\n", mf.members.size(),
-              own.cg.converged ? 0 : 1);
+  MemberFindOptions opt;
+  opt.max_thickness_voxels = t + 2.0;
+  const MemberFind mf = find_members(g, s.d, opt);
+  const double ri = Ri * h, ro = Ro * h, tt = ro - ri, A = tt * g.nz * h;
+  const double rn = tt / std::log(ro / ri), rcent = 0.5 * (ri + ro), e = rcent - rn;
+  const double winkler = M_applied * (rn - ri) / (A * e * ri);
+  const double straight = 6.0 * M_applied / (g.nz * h * tt * tt);
+  const FoundMember* best = nullptr;
+  double bd = 1e300;
   for (const FoundMember& m : mf.members) {
-    const SectionStress at = section_force_stress(g, s.d, params, own.solution.u, {m.cut_point, m.cut_normal});
     const double ang = std::atan2(m.cut_point.y, m.cut_point.x) * 180.0 / M_PI;
-    std::printf("[quarter ring] cut at %.1f deg, thickness %.2f voxels, normal (%.3f, %.3f, %.3f), node plane %d: "
-                "section-force stress %.4f MPa (N %.4f, M %.4f vs applied %.4f); textbook curved beam (Winkler) "
-                "inner fibre %.4f (reading %+.1f %%), straight-beam M c / I %.4f (reading %+.1f %%)\n",
-                ang, m.thickness_voxels_at_cut, m.cut_normal.x, m.cut_normal.y, m.cut_normal.z,
-                at.on_node_plane ? 1 : 0, at.stress, at.axial, at.bending_moment, M_applied, winkler_inner,
-                100.0 * (at.stress / winkler_inner - 1.0), straight, 100.0 * (at.stress / straight - 1.0));
+    if (std::fabs(ang - 45.0) < bd) bd = std::fabs(ang - 45.0), best = &m;
   }
+  char what[900];
+  if (!best) {
+    std::snprintf(what, sizeof what, "ring %d thick, radius %.0f x t: a member found", t, factor);
+    if (gate) expect(false, what);
+    else std::printf("OUTSIDE TARGET (printed only)  %s: NO\n", what);
+    return;
+  }
+  const SectionStress old = section_force_stress(g, s.d, params, own.solution.u, {best->cut_point, best->cut_normal},
+                                                 10.0, 0.25, SlantedSection::FillSampled);
+  const SectionStress flat = section_force_stress(g, s.d, params, own.solution.u, {best->cut_point, best->cut_normal});
+  const SectionCut cut = member_cut(*best);
+  const MemberCurvature mc = member_curvature(*best);
+  const SectionStress now = section_force_stress(g, s.d, params, own.solution.u, cut);
+  const double ang = std::atan2(best->cut_point.y, best->cut_point.x) * 180.0 / M_PI;
+  SectionCut tc{best->cut_point, Vec3{-std::sin(ang * M_PI / 180.0), std::cos(ang * M_PI / 180.0), 0.0}};
+  tc.curved = true;
+  tc.centre = Vec3{0.0, 0.0, 0.0};
+  tc.axis = Vec3{0.0, 0.0, 1.0};
+  const SectionStress tru = section_force_stress(g, s.d, params, own.solution.u, tc);
+  const double p_now = 100.0 * (now.stress / winkler - 1.0);
+  std::snprintf(what, sizeof what,
+                "ring %d thick, mean radius %.0f x t: %zu member(s), cut at %.1f deg; fitted radius %.2f (true %.2f) mm, "
+                "read curved %d | vs Winkler inner %.5f: old fill-sampled straight %+6.2f %%, rebuilt straight %+6.2f %%, "
+                "rebuilt + Winkler %+6.2f %% (within 5 %%); with the TRUE centre and axis %+6.2f %% [straight Mc/I %.5f; "
+                "M read %.5f vs %.5f; converged %d]",
+                t, factor, mf.members.size(), ang, mc.radius, rcent, now.curved ? 1 : 0, winkler,
+                100.0 * (old.stress / winkler - 1.0), 100.0 * (flat.stress / winkler - 1.0), p_now,
+                100.0 * (tru.stress / winkler - 1.0), straight,
+                now.bending_moment, M_applied, own.cg.converged ? 1 : 0);
+  if (gate) expect(now.ok && std::fabs(p_now) <= 5.0, what);
+  else std::printf("%s  %s\n", now.ok && std::fabs(p_now) <= 5.0 ? "(within)" : "OUTSIDE TARGET (printed only)", what);
 }
 
 }  // namespace
@@ -285,7 +467,11 @@ int main() {
     expect(mf.members.empty(), what);
   }
   run_indeterminate();
-  run_quarter_ring();
+  for (double deg : {0.0, 20.0, 30.0, 45.0})
+    for (int t : {3, 4})
+      for (bool tension : {true, false}) run_slanted_bar(deg, t, tension);
+  for (int t : {3, 4, 6})
+    for (double factor : {4.0, 8.0}) run_ring(t, factor, true);  // all six reached 5 % (2026-11-28)
   {  // timing at 128 x 128 x 64: a floor plate, 3 x 3 posts every 16, bars along x on top
     Shape s = make(128, 128, 64);
     box(s, 0, 128, 0, 128, 0, 8);
