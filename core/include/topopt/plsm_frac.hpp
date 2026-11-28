@@ -455,7 +455,12 @@ inline void plsm_frac_scatter(const PlsmFracCache& C, int nx, int ny, int nz,
   const std::size_t m = L.count();
   std::fill(outA.begin(), outA.end(), 0.0);
   std::fill(outB.begin(), outB.end(), 0.0);
-  const int t = std::max(1, threads);
+  // SERIAL (reviewer, 11-28): per-thread accumulators with one chunk per thread
+  // made these sums, and so the file, depend on the machine's core count. The
+  // pass costs about 0.1 s per whole run at 128, so it runs on one thread and
+  // gives the old 1-thread bytes at every thread count.
+  (void)threads;
+  const int t = 1;
   std::vector<std::vector<double>> accA(static_cast<std::size_t>(t)),
       accB(static_cast<std::size_t>(t));
   for (int q = 0; q < t; ++q) {

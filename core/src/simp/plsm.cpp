@@ -628,20 +628,42 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // reduction whose combination order followed thread completion would move the
   // seventh digit of the volume between two runs of the same job, and the
   // constraint is compared against a target to that precision.
-  std::vector<double> vol_partial(
-      static_cast<std::size_t>(std::max(1, threads)), 0.0);
+  // The chunks are kVolChunk CELLS, not one per thread (reviewer, 11-28): one
+  // chunk per thread made the sum, and so the file, depend on the machine's core
+  // count. Each chunk is summed in cell order and the chunks in chunk order, so
+  // the volume is the same at every thread count; a part under one chunk keeps
+  // the old serial bytes.
+  constexpr std::size_t kVolChunk = 1024;
+  std::vector<double> vol_chunk;
   auto active_volume_at = [&](double offset) {
     double s = 0.0;
     if (frac) {
-      std::fill(vol_partial.begin(), vol_partial.end(), 0.0);
-      // `plsm_frac_parallel` hands the body its THREAD INDEX and chunks the
-      // range CONTIGUOUSLY, so partial `q` always covers the same cells in the
-      // same order however the threads are scheduled.
-      plsm_frac_parallel(fcache.ncell, threads, [&](std::size_t sl, int tid) {
-        vol_partial[static_cast<std::size_t>(tid)] +=
-            frac_at(static_cast<std::size_t>(fcache.cell[sl]), offset);
-      });
-      for (double p : vol_partial) s += p;
+      const std::size_t nch = (fcache.ncell + kVolChunk - 1) / kVolChunk;
+      vol_chunk.assign(nch, 0.0);
+      auto sum_chunk = [&](std::size_t c) {
+        const std::size_t lo = c * kVolChunk;
+        const std::size_t hi = std::min(fcache.ncell, lo + kVolChunk);
+        double p = 0.0;
+        for (std::size_t sl = lo; sl < hi; ++sl)
+          p += frac_at(static_cast<std::size_t>(fcache.cell[sl]), offset);
+        vol_chunk[c] = p;
+      };
+      const int t = static_cast<int>(
+          std::min<std::size_t>(static_cast<std::size_t>(std::max(1, threads)), nch));
+      if (t <= 1) {
+        for (std::size_t c = 0; c < nch; ++c) sum_chunk(c);
+      } else {
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<std::size_t>(t));
+        for (int q = 0; q < t; ++q)
+          pool.emplace_back([&, q] {
+            for (std::size_t c = static_cast<std::size_t>(q); c < nch;
+                 c += static_cast<std::size_t>(t))
+              sum_chunk(c);
+          });
+        for (auto& th : pool) th.join();
+      }
+      for (double p : vol_chunk) s += p;
       return s;
     }
     for (std::size_t v = 0; v < n; ++v) {
