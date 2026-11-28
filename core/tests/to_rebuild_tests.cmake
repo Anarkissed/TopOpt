@@ -217,4 +217,12 @@ if(Eigen3_FOUND)
   add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
   target_link_libraries(test_to_stage6_state PRIVATE topopt)
   add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
+  # Stage 6a.2, test U2: one shape heaviest first on a 16 x 6 x 6 cantilever, against
+  # today's method in miniature on the same beam. Tiny; under a minute.
+  add_executable(test_to_stage6_levels tests/unit/test_to_stage6_levels.cpp)
+  target_link_libraries(test_to_stage6_levels PRIVATE topopt)
+  add_test(NAME to_stage6_levels COMMAND test_to_stage6_levels)
+  # OFF until the stage 4 general update holds the strength constraint on this beam
+  # (stage-6-generative.md, 6a.2 status of 2026-11-28); run by hand meanwhile.
+  set_tests_properties(to_stage6_levels PROPERTIES DISABLED TRUE)
 endif()

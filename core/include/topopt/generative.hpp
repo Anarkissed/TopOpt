@@ -1,0 +1,114 @@
+#pragma once
+
+// TO rebuild, stage 6a.2 (docs/design/to-rebuild/stages/stage-6-generative.md,
+// section 2): ONE shape, carved heaviest first to the three strength levels of
+// his rule (M + 0.5, M + 0.25, M), each level starting from the finished design of
+// the level above. Drives plsm_optimize through its constraint hook (plsm.hpp,
+// PlsmOptions::constraint_hook): the objective is the volume, the constraints are
+// the strength check per load case (stress_constraint.hpp) and, when set, the
+// movement limit. Called from nothing in the run path yet (the dispatch in
+// to_run.inc is TOReview's, behind TOPOPT_GENERATIVE).
+//
+// PER LEVEL:
+//  1. REFUSE EARLY when the whole design space, filled solid (the ceiling),
+//     cannot reach the level: certified margin under 0.95 x level.
+//  2. RUN the loop with sigma_lim = strength / level. Each iteration the hook
+//     reads the strength per load case, normalises it to its peak (Le 2010), and
+//     returns g = c G / sigma_lim - 1 with its gradient, marks the iterate
+//     feasible when every constraint holds within `feasible_tol` (the loop then
+//     ships the LIGHTEST feasible iterate), and stops the loop once the volume has
+//     settled while they hold.
+//  3. CERTIFY the kept design (the `certify` callback; by default the run's own
+//     reading on a tight solve). At or above the level: accepted. Under it:
+//     sigma_lim is cut by the miss ratio and the loop carries on from the kept
+//     design, at most `max_tightenings` times; then refused with the plain reason.
+// The A-06 wall factor (plan section 2, "Thin members in bending", route 2) comes
+// in through `wall_factor`, recomputed every `wall_factor_every` iterations and
+// held fixed between, as Le holds c.
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "topopt/plsm.hpp"
+#include "topopt/stress_constraint.hpp"
+
+namespace topopt {
+
+struct GenerativeOptions {
+  double target_margin = 1.5;                            // M, his number
+  std::vector<double> level_offsets = {0.5, 0.25, 0.0};  // heaviest first (his rule)
+  double strength = 0.0;  // the stress the margin divides, already cut for infill
+  StressConstraintOptions stress;
+  double max_movement_mm = 0.0;  // 0 = off
+  int max_tightenings = 2;
+  // The loop's move for these runs. A volume objective pushes every surface in at
+  // the full move; on the 16 x 6 x 6 beam the loop's default (1.0) cut the beam
+  // apart within a few steps and 0.1 held the strength limit (2026-11-28).
+  double move = 0.1;
+  // The first level's starting volume (the loop's hole seed, shifted to it on the
+  // first iteration). The start should already hold: with ONE constraint the
+  // update has no artificial variables, so from a start that does not hold it
+  // takes the full move everywhere.
+  double start_volume_fraction = 0.95;
+  double adjoint_tolerance = 1e-6;  // the strength check's adjoint solve
+  // Stress clusters per load case (Holmberg et al. 2013): the read voxels are
+  // ranked by their reading each iteration and split into this many groups of
+  // equal count, one constraint (and one adjoint solve) each. With 2 or more the
+  // update is the general one, whose artificial variables correct a design that
+  // went too weak gently; with ONE constraint it hands over to the one-constraint
+  // update, which corrects at the full move (measured 2026-11-28: it see-saws).
+  // DEFAULT 1 for now: on the 16 x 6 x 6 beam the general update let the volume
+  // fall while the strength constraints were broken (2 groups; also with every
+  // constraint scaled by 1000), so 2 or more waits on that update being checked.
+  int clusters = 1;
+  double feasible_tol = 0.01;    // a constraint at or under this holds
+  double settle_tol = 1e-3;      // relative volume change over the window
+  int settle_window = 5;
+  double ceiling_use = 0.95;     // today's ceiling rule
+  // The certified margin of a finished fill. Empty: the run's own reading on a
+  // tight solve (strength / the largest reading, the worst load case).
+  std::function<double(const std::vector<double>& fill)> certify;
+  // The A-06 factor per voxel for a fill (1 where not thin). Empty: none.
+  std::function<std::vector<double>(const std::vector<double>& fill)> wall_factor;
+  int wall_factor_every = 10;
+};
+
+struct GenerativeVersion {
+  double level = 0.0;
+  bool accepted = false;
+  double certified_margin = 0.0;
+  double volume_fraction = 0.0;  // of the solid voxels the loop may change
+  int steps = 0;                 // loop iterations, all runs of this level
+  int tightenings = 0;
+  double seconds = 0.0;
+  std::string started_from;      // "seed", "start design", or "level <value>"
+  std::string reason;            // a refusal's plain line
+  std::string stop_reason;       // the loop's, last run
+  std::vector<double> fill;
+  std::vector<double> alpha;     // the loop's shipped coefficients, last run
+  std::vector<double> normalisation;  // Le's c per load case, at the end
+  std::vector<double> movement_mm;    // per load case, of the kept design
+};
+
+struct GenerativeResult {
+  double ceiling_margin = 0.0;
+  std::vector<GenerativeVersion> versions;  // heaviest first
+};
+
+// One shape, every level. `start` is the first level's start design (a recipe's
+// start fill), or empty for the loop's own seed. Throws std::invalid_argument on
+// a non-positive strength or margin.
+GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& params,
+                                   const std::vector<DirichletBC>& bcs,
+                                   const std::vector<NodalLoad>& loads,
+                                   const SimpOptions& base, const DesignMask& mask,
+                                   const PlsmOptions& plsm, const GenerativeOptions& o,
+                                   const std::vector<double>& start = {});
+
+// The report block of plan section 5.1 for one shape. Fields only the caller
+// knows (printed and solid grams, the shown margin, the saved state) are null.
+std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
+                                   int shape_id, const std::string& recipe_json);
+
+}  // namespace topopt

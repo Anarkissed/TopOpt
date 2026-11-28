@@ -154,6 +154,7 @@ StrengthAggregate stress_aggregate(const VoxelGrid& grid, const SimpParams& para
       for (int i = 0; i < grid.nx; ++i) {
         const std::size_t e = grid.index(i, j, k);
         if (!grid.solid(i, j, k) || watched[e] == 0) continue;
+        if (o.read_min_fill > 0.0 && fill[e] < o.read_min_fill) continue;
         double a = r[e];
         if (A != nullptr) {
           a = 0.0;
@@ -170,6 +171,7 @@ StrengthAggregate stress_aggregate(const VoxelGrid& grid, const SimpParams& para
         ++out.watched;
       }
   out.value = den > 0.0 ? num / den : 0.0;
+  out.reading = s;
   if (!with_sensitivity) return out;
   out.d_value.assign(N, 0.0);
   if (!(den > 0.0)) {

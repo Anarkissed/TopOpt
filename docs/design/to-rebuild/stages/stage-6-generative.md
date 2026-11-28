@@ -317,6 +317,14 @@ New files: `core/include/topopt/stress_constraint.hpp` and `core/src/simp/stress
 
 - **6a.1, now**: the stress constraint and its adjoint, standalone, checked on tiny shapes. Needs nothing from anyone. BUILT 2026-11-28 (`stress_constraint.hpp`, test `to_stage6_stress`, U1 passes).
 - **6a.2, after the hook (section 4.2) and the dispatch (4.4)**: the driver, one shape, the three levels heaviest first.
+  STATUS 2026-11-28 (built, not passing; `generative.hpp`, test `to_stage6_levels` kept OFF in the suite). On the hook (TOSurface a003a6f9 + d5611075) and a 16 x 6 x 6 cantilever (ceiling margin 4 by construction):
+  - the volume moves now (the pin is fixed) and the lightest iterate that holds ships;
+  - a FULLY SOLID start cannot open holes on this loop (the sensitivity lives on the fill band only: volume 504 of 504, no change in 6 steps), so each shape starts from the loop's hole seed; the first level starts at 95 % so that it already holds;
+  - with the loop's default move (1.0) a volume objective cuts the beam apart within a few steps (even with no strength limit at all); the driver uses 0.1;
+  - with ONE constraint the update (delegated to the one-constraint MMA, no artificial variables) holds the strength limit but see-saws around it; result: levels 2.0 / 1.75 / 1.5 keep 95 / 89 / 89 % of the plastic at certified 2.29 / 1.78 / 1.93, against today's method in miniature at 52 % (4 runs, certified 2.28). NOT good enough;
+  - with TWO OR MORE constraints (two stress groups; or one real constraint plus an always-satisfied one; or every constraint scaled by 1000) the general update lets the volume fall while the strength constraints are broken (gmax 1.1 to 3.4 by iteration 9), so it does not hold them on this problem. That update is stage 4's (`plsm_mma_update_general`); the evidence is with TOReview;
+  - under the hook the loop's own compliance-plateau stop can still fire; for a volume objective it should not.
+  Pictures: `agent-scratch/togenerative/pics` (never committed).
 - **6a.3**: shapes: the two recipes, the overlap measure, "the same as shape k", and "continue from a finished design".
   BUILT AHEAD OF THE HOOK (2026-11-28, TOReview's order; standalone, new files): the recipes, the overlap and its gradient, "the same as shape k" (`shape_recipe.hpp`, test `to_stage6_shapes`); the saved design format and its save and load (`design_state.hpp`, test `to_stage6_state`). Left for after the hook: running the shapes and the carry-on inside the driver.
 - **6a.4**: the movement limit.

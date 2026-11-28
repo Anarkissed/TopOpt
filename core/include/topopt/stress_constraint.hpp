@@ -61,6 +61,11 @@ struct StressConstraintOptions {
   double q = 0.5;  // relaxation exponent, in (0, SimpParams::penalty)
   const VoxelAverage* average = nullptr;     // none = identity
   const std::vector<double>* scale = nullptr;  // none = 1 everywhere
+  // Voxels whose fill is under this are not read (their stress does not enter G).
+  // 0 = every watched voxel. On a level-set loop the cut voxels ARE the surface,
+  // and the relaxation's explicit term there says "thin the surface and the stress
+  // falls"; reading only voxels at least half full keeps that term out of the band.
+  double read_min_fill = 0.0;
   double cg_tolerance = 1e-10;
   int cg_max_iterations = 0;  // 0 = the solver's default
 };
@@ -69,6 +74,7 @@ struct StrengthAggregate {
   double value = 0.0;        // G
   double max_reading = 0.0;  // max s_e over the watched set
   std::size_t watched = 0;   // watched solid voxels with a reading
+  std::vector<double> reading;  // s_e per voxel (0 where not read)
   std::vector<double> d_value;  // dG/dfill per voxel (0 off the solid set); empty
                                 // when the sensitivity was not asked for
   CgInfo adjoint_cg;

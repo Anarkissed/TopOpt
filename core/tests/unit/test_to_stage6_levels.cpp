@@ -1,0 +1,174 @@
+// test_to_stage6_levels -- TO rebuild stage 6a.2, test U2 (plan section 7) on a
+// 16 x 6 x 6 cantilever: one shape carved heaviest first to 2.0, 1.75 and 1.5
+// (his rule for 150 %), through the loop's constraint hook. Checks: every level is
+// accepted at or above its margin and within 2 % of it; each level is lighter
+// than the one before; level 1.5 is no heavier than today's method in miniature
+// (stiffness at a weight, bracketed on the weight, strength checked after) on the
+// same beam. Prints, without judging: a fully solid start, to see whether the loop
+// opens holes from it. Tiny shapes only.
+
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+#include "topopt/fea.hpp"
+#include "topopt/generative.hpp"
+#include "topopt/stress_constraint.hpp"
+
+using namespace topopt;
+
+static int g_fail = 0;
+static void check(bool ok, const char* what) {
+  std::printf("%s %s\n", ok ? "  ok  " : "  FAIL", what);
+  if (!ok) ++g_fail;
+}
+
+int main() {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const auto t0 = std::chrono::steady_clock::now();
+  const int NX = 16, NY = 6, NZ = 6;
+  VoxelGrid g;
+  g.nx = NX;
+  g.ny = NY;
+  g.nz = NZ;
+  g.spacing = 1.0;
+  g.tags.assign(static_cast<std::size_t>(NX * NY * NZ), VoxelTag::Interior);
+  const std::size_t N = g.voxel_count();
+  DesignMask mask(N, MaskValue::Active);
+  for (int k = 0; k < NZ; ++k)
+    for (int j = 0; j < NY; ++j) {
+      g.tags[g.index(0, j, k)] = VoxelTag::Fixture;
+      g.tags[g.index(NX - 1, j, k)] = VoxelTag::Load;
+      mask[g.index(0, j, k)] = MaskValue::FrozenSolid;
+      mask[g.index(NX - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  SimpParams P;
+  P.youngs_modulus = 2000.0;
+  P.poisson = 0.35;
+  P.penalty = 3.0;
+  P.density_min = 1e-3;
+  std::vector<DirichletBC> bcs;
+  for (int c = 0; c <= NZ; ++c)
+    for (int b = 0; b <= NY; ++b)
+      for (int comp = 0; comp < 3; ++comp) bcs.push_back({fea_node_index(g, 0, b, c), comp, 0.0});
+  std::vector<NodalLoad> loads;
+  const int face = (NY + 1) * (NZ + 1);
+  for (int c = 0; c <= NZ; ++c)
+    for (int b = 0; b <= NY; ++b) loads.push_back({fea_node_index(g, NX, b, c), 2, -1.0 / face});
+
+  // The strength: 4 x the solid beam's largest reading, so the ceiling margin is 4.
+  std::vector<double> solid(N, 1.0);
+  std::vector<char> watched(N, 0);
+  for (std::size_t e = 0; e < N; ++e)
+    watched[e] = (g.tags[e] == VoxelTag::Interior) ? 1 : 0;
+  const double peak_solid = [&] {
+    const FeaSolution u = fea_solve_cg(g, stress_constraint_moduli(g, P, solid), P.poisson, bcs, loads, 1e-10, 0);
+    StressConstraintOptions so;
+    return stress_aggregate(g, P, solid, u, bcs, watched, so, false).max_reading;
+  }();
+  std::printf("solid beam: largest reading %.6g\n", peak_solid);
+
+
+  SimpOptions base;
+  base.volume_fraction = 0.8;  // today's method in miniature starts here; the levels start at 0.95
+  PlsmOptions p;
+  p.knots = PlsmKnots{2.0, 2.0, 2.0};
+  p.seed = "holes";
+  p.max_iterations = 60;
+  p.threads = 1;
+
+  GenerativeOptions o;
+  o.target_margin = 1.5;
+  o.strength = 4.0 * peak_solid;
+  o.max_tightenings = 1;
+  if (const char* k = std::getenv("TOPOPT_GEN_K")) o.clusters = std::atoi(k);
+
+  const GenerativeResult r = generative_levels(g, P, bcs, loads, base, mask, p, o);
+  char line[240];
+  std::snprintf(line, sizeof line, "ceiling (solid) margin %.4f (made 4 by construction)", r.ceiling_margin);
+  check(std::fabs(r.ceiling_margin - 4.0) < 1e-6, line);
+  bool all_ok = r.versions.size() == 3, lighter = true;
+  for (std::size_t i = 0; i < r.versions.size(); ++i) {
+    const GenerativeVersion& v = r.versions[i];
+    std::snprintf(line, sizeof line,
+                  "level %.2f: %s, certified %.4f (%.2f %% over), solid share %.4f, %d steps, %d tightening(s), %.1f s, from %s, stop %s",
+                  v.level, v.accepted ? "accepted" : "REFUSED", v.certified_margin,
+                  100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.steps, v.tightenings,
+                  v.seconds, v.started_from.c_str(), v.stop_reason.c_str());
+    const bool ok = v.accepted && v.certified_margin <= 1.02 * v.level;
+    check(ok, line);
+    all_ok = all_ok && ok;
+    if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;
+  }
+  check(lighter, "each level is lighter than the one before (heaviest first)");
+
+  // Today's method in miniature: stiffness at a weight, the weight bracketed (up to
+  // 6 runs, as kStrengthenCoarseRuns), the strength checked after each run.
+  auto margin_of = [&](const std::vector<double>& fill) {
+    const FeaSolution u = fea_solve_cg(g, stress_constraint_moduli(g, P, fill), P.poisson, bcs, loads, 1e-10, 0);
+    StressConstraintOptions so;
+    return o.strength / stress_aggregate(g, P, fill, u, bcs, watched, so, false).max_reading;
+  };
+  double lo = 0.05, hi = 1.0, pass_vf = 1.0, pass_margin = 0.0;
+  std::vector<double> pass_fill;
+  for (int run = 0; run < 4; ++run) {
+    const double vf = 0.5 * (lo + hi);
+    SimpOptions b2 = base;
+    b2.volume_fraction = vf;
+    const PlsmRunResult pr = plsm_optimize(g, P, bcs, loads, b2, mask, p);
+    const double m = margin_of(pr.optimization.physical_density);
+    std::printf("  bracket run %d: volume fraction %.4f -> margin %.4f\n", run + 1, vf, m);
+    if (m >= o.target_margin) {
+      hi = vf;
+      if (vf < pass_vf) {
+        pass_vf = vf;
+        pass_margin = m;
+        pass_fill = pr.optimization.physical_density;
+      }
+    } else {
+      lo = vf;
+    }
+  }
+  const double gen_vf = r.versions.size() == 3 ? r.versions[2].volume_fraction : 1.0;
+  std::snprintf(line, sizeof line, "level 1.5 share %.4f against today's bracket %.4f (4 runs)", gen_vf, pass_vf);
+  check(gen_vf <= pass_vf + 1e-9, line);
+
+  // Print only: a fully solid start, level 2.0.
+  {
+    GenerativeOptions o1 = o;
+    o1.level_offsets = {0.5};
+    const GenerativeResult rs = generative_levels(g, P, bcs, loads, base, mask, p, o1, solid);
+    if (!rs.versions.empty())
+      std::printf("  solid start, level 2.0: solid share %.4f, %d steps, stop %s\n",
+                  rs.versions[0].volume_fraction, rs.versions[0].steps, rs.versions[0].stop_reason.c_str());
+  }
+
+  // Optional: write each design for pictures (TOPOPT_GEN_DUMP=<folder>).
+  if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
+    auto dump = [&](const std::string& name, const std::vector<double>& f, double margin, double share) {
+      if (f.size() != N) return;
+      std::FILE* fp = std::fopen((std::string(dir) + "/" + name + ".f64").c_str(), "wb");
+      if (!fp) return;
+      const int dims[3] = {NX, NY, NZ};
+      std::fwrite(dims, sizeof(int), 3, fp);
+      std::fwrite(&margin, sizeof(double), 1, fp);
+      std::fwrite(&share, sizeof(double), 1, fp);
+      std::fwrite(f.data(), sizeof(double), N, fp);
+      std::fclose(fp);
+    };
+    for (std::size_t i = 0; i < r.versions.size(); ++i)
+      dump("level_" + std::to_string(i), r.versions[i].fill, r.versions[i].certified_margin,
+           r.versions[i].volume_fraction);
+    dump("bracket", pass_fill, pass_margin, pass_vf);
+  }
+
+  const std::string js = generative_report_json(r, o, 1, "{\"id\":1,\"kind\":\"loop_holes\"}");
+  check(js.find("\"versions\":[{\"level\":2") != std::string::npos, "the report block names the three levels, heaviest first");
+  std::printf("%s (%d failed) in %.1f s\n", g_fail == 0 ? "PASS" : "FAIL", g_fail,
+              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+  return g_fail == 0 ? 0 : 1;
+}
