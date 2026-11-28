@@ -1,8 +1,8 @@
 # Stage 2 report: a strength number that holds (DRAFT, closing on a reduced basis)
 
-DRAFT: every cell marked PENDING (b11) is filled from the final evidence runs before this report is sent.
+DRAFT: the final evidence runs (b11, 2026-11-28, build c863716e) are in. One cell is still open, marked `PENDING (suite)`: the whole suite on the flipped tip.
 
-Status: DRAFT, 2026-11-28. Stage 2 closes on a reduced basis by the maintainer's word, following the reviewer's ruling of 2026-11-28 03:10Z. Every number below comes from `stages/stage-2-strength-number.md` (cited by its section heading), `00-review.md`, `02-plan.md` or `stages/stage-4-rules-in-the-optimiser.md`. The 03:10Z ruling itself is not yet copied into the stage file; its five points are followed here as the lead passed them on. Cells marked `PENDING (b11)` wait on the final runs, listed at the end.
+Status: DRAFT, 2026-11-28. Stage 2 closes on a reduced basis by the maintainer's word, following the reviewer's ruling of 2026-11-28 03:10Z. Every number below comes from `stages/stage-2-strength-number.md` (cited by its section heading), `00-review.md`, `02-plan.md` or `stages/stage-4-rules-in-the-optimiser.md`. The 03:10Z ruling itself is not yet copied into the stage file; its five points are followed here as the lead passed them on. The final-build cells come from run b11 (`agent-scratch/toreview/b11_close.out`, 2026-11-28 08:37 to 12:23); the one cell marked `PENDING (suite)` waits on the whole suite, listed at the end.
 
 ---
 
@@ -40,14 +40,14 @@ Status: DRAFT, 2026-11-28. Stage 2 closes on a reduced basis by the maintainer's
 
 | flip | switch made default | evidence in the record | evidence on the final build |
 |---|---|---|---|
-| Printed grams at the user's infill, walls and skins | `TOPOPT_STRENGTH=size` (grams and the size reading share this switch) | Slicer: 138.3 g, share 0.612; shell model walls and skins 142.6 / 137.7 g (+3.1 / -0.4 %) ("Printed grams checked against a real slicer (B3)"). Skins from the job keys: 0.7466564941 g at default and stated 1.0 / 0.6 mm, 0.7581 g at 2.0 / 2.0 mm ("Printed grams read the user's own top and bottom skins"). Saved: stand res 128 15.2 % printed against 23.5 % solid ("B5 complete") [^1]; bracket res 96 20 / 33 / 44 % ("B5, the bracket at FULL resolution") | `PENDING (b11)` |
-| The size form: stress read over the material's length on real stiffness, switch point 1.75 voxels, thin-member fallback (member under 2 x the size reads one voxel), surface-node ball, corner-aware width | `TOPOPT_STRENGTH=size` | Bar on curved shapes from 1.75 voxels: -4.9 to +8.2 % ("The surface-node ball NARROWED"); beam -4.9 % at 2 x, -1.7 % at 4 x ("The two fixes IN THE ENGINE"); across layers inside the bar at 19 of 20 points, -5.4 % at the coarsest ("The across-layer check read over a size"); 15 mm part +26 % / +42 % ("THE 15 mm PART RESTATED") [^2] | (b) his full-res parts before/after: `PENDING (b11)`; (c) time and peak memory: `PENDING (b11)`; (d) test K: `PENDING (b11)`; (e) lattice A to D: `PENDING (b11)` |
-| Shown margin = the lower of the certificate and the file re-check | `TOPOPT_SHOWN=lower` | 15 mm bracket res 48: 0.26 version 4.241 -> 2.091; all four files the same bytes on and off ("The interim, first check"). Cannot add a refusal by construction ("THE REVIEWER'S RULING OF 2026-11-27 16:34Z", what I do with it) | test K: `PENDING (b11)`; Top Motor Mount and the stand: `PENDING (b11)`; hook, bracket, beam: `PENDING (b11)`; no version refused that the certificate passes: `PENDING (b11)` |
-| Whole suite green on the flipped tip | all three above | Not run with the skins change ("Printed grams read the user's own top and bottom skins") | `PENDING (b11)` |
+| Printed grams at the user's infill, walls and skins | `TOPOPT_STRENGTH=size` (grams and the size reading share this switch) | Slicer: 138.3 g, share 0.612; shell model walls and skins 142.6 / 137.7 g (+3.1 / -0.4 %) ("Printed grams checked against a real slicer (B3)"). Skins from the job keys: 0.7466564941 g at default and stated 1.0 / 0.6 mm, 0.7581 g at 2.0 / 2.0 mm ("Printed grams read the user's own top and bottom skins"). Saved: stand res 128 15.2 % printed against 23.5 % solid ("B5 complete") [^1]; bracket res 96 20 / 33 / 44 % ("B5, the bracket at FULL resolution") | b11: every version printed its grams line. Printed against solid grams: stand 84.9 of 88.0 g (share 0.965, mostly thick walls, so little saving from infill); Top Motor Mount 89.6 / 88.8 / 86.8 / 86.0 g of 105.4 / 103.1 / 100.9 / 99.0 g (share 0.85 to 0.87); bracket 115.6 / 97.0 / 80.4 g of 161.3 / 127.7 / 98.3 g (0.72 to 0.82); beam 50.2 / 41.0 / 33.3 / 25.4 g of 77.7 / 61.8 / 48.0 / 36.1 g (0.65 to 0.71); hook 32.0 / 25.1 / 18.7 g of 43.6 / 33.8 / 25.2 g (0.73 to 0.74). Good: the printed figure is always below the solid one, and lighter versions keep a larger share (thin parts are mostly walls), as expected |
+| The size form: stress read over the material's length on real stiffness, switch point 1.75 voxels, thin-member fallback (member under 2 x the size reads one voxel), surface-node ball, corner-aware width | `TOPOPT_STRENGTH=size` | Bar on curved shapes from 1.75 voxels: -4.9 to +8.2 % ("The surface-node ball NARROWED"); beam -4.9 % at 2 x, -1.7 % at 4 x ("The two fixes IN THE ENGINE"); across layers inside the bar at 19 of 20 points, -5.4 % at the coarsest ("The across-layer check read over a size"); 15 mm part +26 % / +42 % ("THE 15 mm PART RESTATED") [^2] | (b) his full-res parts: the certificates are the same as the earlier runs without the size form, the stand 2.587 and Top Motor Mount 1.648 / 1.660 / 1.667 / 1.694 (PA12 and thin members keep today's reading, as ruled); bracket 4.325 / 4.179 / 3.549, beam 5.649 / 4.563 / 2.928 / 1.962, hook 4.341 / 3.713 / 2.664. Good: nothing moves on parts where the size form should not apply; (c) time and peak memory: stand 433 s, 998 MB (earlier 458 to 526 s); Top Motor Mount 2776 s, 915 MB (earlier 4123 s, 803 MB); bracket 1712 s, 1029 MB; beam 157 s, 119 MB; hook 6498 s, 337 MB. Good: the largest peak is about 1 GB, inside the Mac's budget; the stand and Top Motor Mount ran faster than before; Top Motor Mount used about 110 MB more memory, a small cost; (d) test K (`to_same_job_twice`): passed, 1762 s. Good: the same job twice gives the same answer; (e) lattice A to D (`to_stage1_lattice_check`): passed, 43 s. Good |
+| Shown margin = the lower of the certificate and the file re-check | `TOPOPT_SHOWN=lower` | 15 mm bracket res 48: 0.26 version 4.241 -> 2.091; all four files the same bytes on and off ("The interim, first check"). Cannot add a refusal by construction ("THE REVIEWER'S RULING OF 2026-11-27 16:34Z", what I do with it) | test K: passed (1762 s), good; Top Motor Mount and the stand: shown = the certificate: stand 2.587 (the file re-check read 2.597, slightly kinder, so the lower is shown); Top Motor Mount 1.648 / 1.657 / 1.666 / 1.679 (here the file re-check was already a touch lower, so it is shown; the same as today); hook, bracket, beam: in "Shown-lower on the final build" under this table; no version refused that the certificate passes: 15 accepted of 15 (stand 1 of 1, Top Motor Mount 4 of 4, bracket 3 of 3, beam 4 of 4, hook 3 of 3). Good: switching it on refused nothing |
+| Whole suite green on the flipped tip | all three above | Not run with the skins change ("Printed grams read the user's own top and bottom skins") | `PENDING (suite)` (run b12, after the switch-on commit) |
 
-Size form, earlier evidence (build before the thin-member rule; to be replaced by b11): bracket res 96 PLA fell back to one voxel (needs 0.69 mm, has 1.04 mm); stand res 128 PA12 margin 2.587 -> 2.597 both ways, 526 / 458 / 516 s ("B5 complete"). Lattice A to D: 0 strength values differ with `size` on, build 26b8b784 ("Condition (b)"); job S not made on that base.
+Size form, earlier evidence (build before the thin-member rule; b11 above replaces it): bracket res 96 PLA fell back to one voxel (needs 0.69 mm, has 1.04 mm); stand res 128 PA12 margin 2.587 -> 2.597 both ways, 526 / 458 / 516 s ("B5 complete"). Lattice A to D: 0 strength values differ with `size` on, build 26b8b784 ("Condition (b)"); job S not made on that base.
 
-Shown-lower, what the hook will show when the flip is run (by construction, from "One judge, evidence (b) continued: the made sample hook"): certificate 4.341 / 3.713 / 2.664 against today's shown 4.759 / 4.556 / 3.891.
+Shown-lower on the final build (b11), certificate -> shown, with today's shown (the file re-check) in brackets. Hook: 4.341 / 3.713 / 2.664 -> the same (today 4.759 / 4.556 / 3.891): the screen no longer shows 10 to 46 % more than the optimiser certified, good, as predicted by construction. Bracket res 96: 4.325 / 4.179 / 3.549 -> the same (today 4.325 / 4.301 / 3.902): up to 10 % less generous, good. Beam res 64: 5.649 / 4.563 / 2.928 / 1.962 -> 5.649 / 4.563 / 2.928 / 1.87 (today 6.316 / 5.064 / 3.678 / 1.87): the lightest version's file re-check was already lower than its certificate, so the lower one, 1.87, is shown, as the rule says.
 
 ### 2. What stays behind its switch, unflipped
 
@@ -142,16 +142,11 @@ The ball in force is on the safe side of the Point Method by 7 to 58 %; a ball o
 6. The strength side of infill (ledger R-04).
 5. One judge flips only with the settled cut-voxel law, both judges together; then the fill-weighted one-voxel reading.
 
-### Evidence still owed (b11)
+### Evidence still owed
 
-1. The stand, res 128, size form + shown-lower.
-2. Top Motor Mount, res 96, size form + shown-lower.
-3. The bracket, res 96, size form + shown-lower.
-4. The beam, res 64, size form + shown-lower.
-5. The hook, res 64, size form + shown-lower.
-6. Test K.
-7. The lattice strength check, jobs A to D.
-8. The whole suite on the flipped tip.
+Items 1 to 7 ran in b11 (2026-11-28) and all passed: the stand res 128; Top Motor Mount res 96; the bracket res 96; the beam res 64; the hook res 64 (each with the size form and shown-lower); test K; the lattice strength check, jobs A to D.
+
+8. The whole suite on the flipped tip: `PENDING (suite)`, run b12.
 
 [^1]: Earlier figures for the stand's real saving were 13.5 % (first grams model, res 64) and 13.1 % (shell model, res 64); the later run at res 128 gives 15.2 %, used here.
 [^2]: The 15 mm part was first measured at +33 to +41 % ("A small part, where PLA's own size switches the reading on by itself"); restated with the thin-member rule as +26 % / +42 %, used here.
