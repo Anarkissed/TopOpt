@@ -75,13 +75,6 @@ struct StepModel {
   // that ONE mesh as `mesh` (grid, tags, loads and the export's cut alike), so this
   // is `mesh` itself; the name says what the export reads it for.
   const TriangleMesh& drawn_mesh() const { return mesh; }
-  // Stage 3 (TOReview 11-28): with the switch on, `mesh` is the 0.01 mm copy, and the
-  // import's own mesh is kept here with its face ids and chord, for the work that
-  // needs no exact drawn face: the frozen bodies' distance and the Keep-clear cutter
-  // (grown by the chord). Empty when `mesh` is the import's own (switch off).
-  TriangleMesh coarse_mesh;
-  std::vector<int> coarse_triangle_face;
-  double coarse_chord_mm = 0.0;
   // Per-triangle B-rep face id, parallel to `mesh.triangles`
   // (triangle_face[t] is the face triangle t was tessellated from). Face ids
   // are the 0-based TopExp_Explorer(TopAbs_FACE) order, so they run

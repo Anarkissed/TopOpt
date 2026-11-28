@@ -264,28 +264,8 @@ std::vector<FrozenBody> make_frozen_bodies(const std::vector<FrozenFaceSet>& set
     b.cuts = fs.cuts;
     b.depth = fs.depth_mm;
     b.solid = fs.solid;
-    // TOReview 11-28: the body's distance needs no exact drawn face (its drawn side is
-    // trimmed by the 0.01 mm part, the cut or part_sd below), so it is measured to the
-    // import's own mesh when step.cpp kept one: the same faces, picked by face id.
-    const bool coarse = !model.coarse_mesh.empty();
-    const TriangleMesh& src = coarse ? model.coarse_mesh : model.mesh;
-    std::vector<int> by_face;
-    if (coarse) {
-      std::vector<char> want;
-      for (int t : fs.triangles) {
-        if (t < 0 || t >= static_cast<int>(model.triangle_face.size())) continue;
-        const int f = model.triangle_face[static_cast<std::size_t>(t)];
-        if (f < 0) continue;
-        if (static_cast<std::size_t>(f) >= want.size()) want.resize(static_cast<std::size_t>(f) + 1, 0);
-        want[static_cast<std::size_t>(f)] = 1;
-      }
-      for (std::size_t t = 0; t < model.coarse_triangle_face.size(); ++t) {
-        const int f = model.coarse_triangle_face[t];
-        if (f >= 0 && static_cast<std::size_t>(f) < want.size() && want[static_cast<std::size_t>(f)])
-          by_face.push_back(static_cast<int>(t));
-      }
-    }
-    const std::vector<int>& pick = coarse ? by_face : fs.triangles;
+    const TriangleMesh& src = model.mesh;
+    const std::vector<int>& pick = fs.triangles;
     std::map<int, int> remap;
     for (int t : pick) {
       if (t < 0 || t >= static_cast<int>(src.triangles.size())) continue;

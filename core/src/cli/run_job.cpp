@@ -827,13 +827,9 @@ struct KeepClearCut {
 };
 
 // The cutter for try `n` (0, 1, 2): eps 2, 4, 8 um, a declared Keep clear grown n um.
-// `part_slack_mm` (stage 3, TOReview 11-28): when `part` is a coarser mesh than the
-// file's drawn faces, the copies move eps PLUS this, so every face of the grown part
-// still stands eps / sqrt(3) off the file's: sqrt(3) x (the two meshes' chords).
 KeepClearCut make_keep_clear_cut(const TriangleMesh& part,
                                  const std::vector<ClearanceGeometry>& clears,
-                                 const std::vector<KeepRegion>& keeps, int n = 0,
-                                 double part_slack_mm = 0.0) {
+                                 const std::vector<KeepRegion>& keeps, int n = 0) {
   KeepClearCut c;
   if ((clears.empty() && keeps.empty()) || part.empty()) return c;
 #ifdef TOPOPT_HAVE_MANIFOLD
@@ -849,8 +845,7 @@ KeepClearCut make_keep_clear_cut(const TriangleMesh& part,
     for (int j = -1; j <= 1; ++j)
       for (int k = -1; k <= 1; ++k) {
         if (i == 0 && j == 0 && k == 0) continue;
-        const double s = (c.eps_mm + part_slack_mm) /
-                         std::sqrt(static_cast<double>(i * i + j * j + k * k));
+        const double s = c.eps_mm / std::sqrt(static_cast<double>(i * i + j * j + k * k));
         grown.push_back(P.Translate({s * i, s * j, s * k}));
       }
   std::vector<manifold::Manifold> K;

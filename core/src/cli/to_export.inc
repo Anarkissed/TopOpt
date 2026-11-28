@@ -89,12 +89,7 @@ RunFinish make_run_finish(const JobDescription& job, const MinimizePlasticOption
       } else {
         const auto t_cut0 = std::chrono::steady_clock::now();
         f.keep_clear_cut = std::make_shared<const KeepClearCut>(
-            cad->coarse_mesh.empty()
-                ? make_keep_clear_cut(cad->drawn_mesh(), f.keep_clears, job.keep_regions)
-                // Stage 3 (TOReview 11-28): the import's own mesh, grown by its chord
-                // and the 0.01 mm copy's (step.hpp), not 27 copies of the 0.01 mm mesh.
-                : make_keep_clear_cut(cad->coarse_mesh, f.keep_clears, job.keep_regions, 0,
-                                      std::sqrt(3.0) * (cad->coarse_chord_mm + 0.01)));
+            make_keep_clear_cut(cad->drawn_mesh(), f.keep_clears, job.keep_regions));
         if (cut_once != nullptr) *cut_once = f.keep_clear_cut;
         std::fprintf(stderr, "[timing] Keep-clear cutter made: %.2f s (%zu clears, %zu keep regions)\n",
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t_cut0).count(),
