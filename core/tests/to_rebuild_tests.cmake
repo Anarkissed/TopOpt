@@ -199,3 +199,12 @@ add_test(NAME to_stage4_load_path COMMAND test_to_stage4_load_path)
 add_executable(test_to_stage4_overhang tests/unit/test_to_stage4_overhang.cpp)
 target_link_libraries(test_to_stage4_overhang PRIVATE topopt)
 add_test(NAME to_stage4_overhang COMMAND test_to_stage4_overhang)
+
+# Stage 6a.1, test U1: the strength check's adjoint and the movement's derivative
+# against central finite differences on a 12 x 6 x 4 beam, two scenarios
+# (topopt/stress_constraint.hpp). Needs the graded solver, so Eigen-gated. Seconds.
+if(Eigen3_FOUND)
+  add_executable(test_to_stage6_stress tests/unit/test_to_stage6_stress.cpp)
+  target_link_libraries(test_to_stage6_stress PRIVATE topopt)
+  add_test(NAME to_stage6_stress COMMAND test_to_stage6_stress)
+endif()
