@@ -8,6 +8,12 @@ add_executable(test_to_surface_known_shapes tests/unit/test_to_surface_known_sha
 target_link_libraries(test_to_surface_known_shapes PRIVATE topopt)
 add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes)
 
+# Stage 1, face loads: a loaded node with no material in a re-checked file
+# (load_void_nodes.hpp). Pure C++/std, under a second.
+add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
+target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
+add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
+
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
 # analyze.cpp, so it is gated on Eigen like test_analyze_fixed_design. Measures
