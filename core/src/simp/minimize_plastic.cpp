@@ -881,6 +881,205 @@ bool conditional_mma_projection_armed(const MinimizePlasticOptions& options) {
          !options.simp.semdot && options.plsm.mode != PlsmMode::Parametric;
 }
 
+namespace {
+
+// Material -> SIMP params (penalty p = 3 per ARCHITECTURE §4), the classic posture
+// every run starts from; a lattice run adds its lattice material on top.
+SimpParams run_simp_params(const Material& material, const MinimizePlasticOptions& options) {
+  SimpParams params;
+  // E-01 (TO rebuild stage 5): every solve of the run gets the run's settings.
+  if (options.simp.use_solver_settings) params.solver_settings = &options.simp.solver_settings;
+  params.youngs_modulus = material.youngs_modulus_mpa;
+  params.poisson = material.poisson;
+  params.penalty = 3.0;
+  return params;
+}
+
+// THE CONNECTION RULE (to_stage_switch.hpp, TOPOPT_CONNECTION=support; unset =
+// today's bytes). Held for as long as this object lives: every solve counts a piece
+// as held only when it reaches a support. In the self-weight mode the solve is also
+// told each voxel's weight, so a loose piece leaves with its own weight; with an
+// external load case nothing is registered, so every load is an applied load and a
+// loose piece that carries one refuses the version (FeaLoadUnheld).
+struct ConnectionRuleScope {
+  std::vector<double> body_voxel_force;
+  std::optional<FeaAnchorBySupportOnly> held_by_support_only;
+  std::optional<FeaBodyLoadScope> body_load_scope;
+  ConnectionRuleScope(const SolvedDesignDomain& domain, const MinimizePlasticOptions& options,
+                      const Material& material) {
+    if (to_connection_rule_on()) {
+      held_by_support_only.emplace();
+      if (options.external_loads.empty()) {
+        body_voxel_force = masked_self_weight_voxel_force(
+            domain.grid, design_domain_mask(domain, options), material.density_g_cm3,
+            options.gravity);
+        body_load_scope.emplace(body_voxel_force, normalized(options.gravity_direction));
+      }
+    }
+  }
+  ConnectionRuleScope(const ConnectionRuleScope&) = delete;
+  ConnectionRuleScope& operator=(const ConnectionRuleScope&) = delete;
+};
+
+// TO rebuild stage 2, TOPOPT_STRENGTH=surface only: THE STRESS VIEW the margin probe
+// and the certificate solve read stress on (the reviewer's ruling: drawn-face fills
+// in the loop, never fill^3). A copy of the solved grid G and of the design in which
+//  - a voxel whose centre is inside the DRAWN part (not Empty in the part grid),
+//    not Load or Fixture, holds min(design, drawn fill);
+//  - a voxel Empty in G that the drawn faces cut (fill >= kStressMaterialFloor)
+//    beside printed material (a 6-neighbour >= 0.5) gets an element at its fill.
+// The part grid sits in G at domain.offset_*; G's voxels outside the part grid's
+// extent are left as they are. Mass, grams, V3 and the files stay on the design
+// itself (analyze_fixed_design's stress_view). Null in every other mode. `*said`
+// makes the log line once per run.
+std::unique_ptr<StressView> drawn_fill_stress_view(const VoxelGrid& part_grid,
+                                                   const SolvedDesignDomain& domain,
+                                                   const MinimizePlasticOptions& options,
+                                                   const std::vector<double>& rho_d,
+                                                   bool* said) {
+  const VoxelGrid& G = domain.grid;
+  const bool drawn_view_on = strength_mode() == StrengthMode::Surface &&
+                             !options.drawn_fill.empty() &&
+                             options.drawn_fill.size() == part_grid.voxel_count();
+  if (!drawn_view_on || rho_d.size() != G.voxel_count()) return nullptr;
+  auto sv = std::make_unique<StressView>();
+  sv->grid = G;
+  sv->density = rho_d;
+  std::size_t lowered = 0, added = 0;
+  for (int kp = 0; kp < part_grid.nz; ++kp)
+    for (int jp = 0; jp < part_grid.ny; ++jp)
+      for (int ip = 0; ip < part_grid.nx; ++ip) {
+        const int i = ip + domain.offset_i, j = jp + domain.offset_j, k = kp + domain.offset_k;
+        if (i < 0 || j < 0 || k < 0 || i >= G.nx || j >= G.ny || k >= G.nz) continue;
+        const std::size_t p = part_grid.index(ip, jp, kp), g = G.index(i, j, k);
+        const double f = options.drawn_fill[p];
+        const VoxelTag tg = G.tags[g];
+        if (part_grid.tags[p] != VoxelTag::Empty) {
+          if (tg == VoxelTag::Empty || tg == VoxelTag::Load || tg == VoxelTag::Fixture) continue;
+          if (f < rho_d[g]) {
+            sv->density[g] = f;
+            ++lowered;
+          }
+        } else if (tg == VoxelTag::Empty && f >= kStressMaterialFloor) {
+          const int di[6] = {1, -1, 0, 0, 0, 0}, dj[6] = {0, 0, 1, -1, 0, 0}, dk[6] = {0, 0, 0, 0, 1, -1};
+          bool beside = false;
+          for (int q = 0; q < 6 && !beside; ++q) {
+            const int a = i + di[q], b = j + dj[q], c = k + dk[q];
+            if (a < 0 || b < 0 || c < 0 || a >= G.nx || b >= G.ny || c >= G.nz) continue;
+            const std::size_t u = G.index(a, b, c);
+            beside = G.tags[u] != VoxelTag::Empty && rho_d[u] >= 0.5;
+          }
+          if (beside) {
+            sv->grid.tags[g] = VoxelTag::Interior;
+            sv->density[g] = f;
+            ++added;
+          }
+        }
+      }
+  if (!*said) {
+    *said = true;
+    std::fprintf(stderr,
+                 "[drawn fill] stress view: %zu voxel(s) lowered to their drawn fill, %zu "
+                 "sliver voxel(s) added\n",
+                 lowered, added);
+  }
+  return sv;
+}
+
+// THE CERTIFICATION of one design on the solved domain: one penalized solve per
+// load case (analyze_fixed_design), every scenario when there are scenarios (the
+// worst governs, certify_scenarios). The rung gate (minimize_plastic) and
+// certify_design_on_domain both run THIS, so the two cannot drift.
+struct DomainCertification {
+  const VoxelGrid* grid = nullptr;
+  const SimpParams* params = nullptr;
+  const std::vector<DirichletBC>* bcs = nullptr;
+  const std::vector<NodalLoad>* loads = nullptr;
+  const std::vector<SimpScenario>* scenarios = nullptr;
+  const Material* material = nullptr;
+  Vec3 build_dir;
+  double cg_tolerance = 0.0;
+  int cg_max_iterations = 0;
+  SolverKind solver{};
+  double margin_stop = 0.0;
+  const KnockdownSpec* knockdown = nullptr;
+  double part_solid = 0.0;
+  const LatticePosture* lattice = nullptr;
+  bool score_orientations = false;
+  bool build_direction_inferred = false;
+  bool auto_apply_orientation = false;
+  double iso = kIso;
+  bool gate_on_strut_strength = false;
+};
+
+ScenarioCertification certify_on_domain(const DomainCertification& c,
+                                        const std::vector<double>& rho, bool load_path_ok,
+                                        const StressView* view) {
+  auto certify = [&](const std::vector<DirichletBC>& cert_bcs,
+                     const std::vector<NodalLoad>& cert_loads) {
+    return analyze_fixed_design(
+        *c.grid, *c.params, rho, cert_bcs, cert_loads, *c.material, c.build_dir,
+        c.cg_tolerance, c.cg_max_iterations, c.solver, c.margin_stop, *c.knockdown,
+        load_path_ok, c.part_solid, c.lattice, c.score_orientations,
+        c.build_direction_inferred, c.auto_apply_orientation, c.iso,
+        c.gate_on_strut_strength, /*knobs=*/nullptr, view);
+  };
+  if (c.scenarios->empty()) {
+    ScenarioCertification sc;
+    sc.governing = certify(*c.bcs, *c.loads);
+    return sc;
+  }
+  return certify_scenarios(*c.grid, *c.scenarios, certify, /*keep_fields=*/true);
+}
+
+}  // namespace
+
+// Stage 6 (TOReview 11-29 12:06Z): a rung's certification on a density the caller
+// made, on the solved grid (pipeline.hpp).
+FixedDesignAnalysis certify_design_on_domain(const VoxelGrid& part_grid,
+                                             const Material& material,
+                                             const std::vector<DirichletBC>& bcs,
+                                             const MinimizePlasticOptions& options,
+                                             const std::vector<double>& density_on_solved_grid) {
+  if (options.multiscale_lattice || options.frozen_lattice)
+    throw std::invalid_argument(
+        "certify_design_on_domain: a lattice run is certified on its rung's own lattice "
+        "posture, which only minimize_plastic builds");
+  const SolvedDesignDomain domain = resolve_design_domain(part_grid, bcs, options);
+  const VoxelGrid& G = domain.grid;
+  if (density_on_solved_grid.size() != G.voxel_count())
+    throw std::invalid_argument(
+        "certify_design_on_domain: density size != solved-grid voxel_count "
+        "(build it against minimize_plastic_solved_grid)");
+  const std::vector<SimpScenario> scenarios =
+      sized_scenarios(domain.scenarios, material.youngs_modulus_mpa, G.spacing);
+  const std::vector<NodalLoad> loads =
+      design_domain_loads(domain, options, material.density_g_cm3);
+  const ConnectionRuleScope connection_rule(domain, options, material);
+  const SimpParams params = run_simp_params(material, options);
+  const KnockdownSpec knockdown = knockdown_spec_for(options);
+  const bool load_path_ok = load_path_connected(G, density_on_solved_grid, kIso);
+  bool said = false;
+  const std::unique_ptr<StressView> view =
+      drawn_fill_stress_view(part_grid, domain, options, density_on_solved_grid, &said);
+  DomainCertification c;
+  c.grid = &G;
+  c.params = &params;
+  c.bcs = &domain.bcs;
+  c.loads = &loads;
+  c.scenarios = &scenarios;
+  c.material = &material;
+  c.build_dir = resolve_build_direction(options);
+  c.cg_tolerance = options.simp.cg_tolerance;
+  c.cg_max_iterations = options.simp.cg_max_iterations;
+  c.solver = options.simp.solver;
+  c.margin_stop = options.margin_stop;
+  c.knockdown = &knockdown;
+  c.part_solid = static_cast<double>(part_grid.solid_count());
+  c.build_direction_inferred = resolve_build_direction_is_inferred(options);
+  return certify_on_domain(c, density_on_solved_grid, load_path_ok, view.get()).governing;
+}
+
 MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
                                        const Material& material,
                                        const std::string& material_name,
@@ -1043,54 +1242,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // The part grid sits in G at domain.offset_*; G's voxels outside the part grid's
   // extent are left as they are. Mass, grams, V3 and the files stay on the design
   // itself (analyze_fixed_design's stress_view). Null in every other mode.
-  const bool drawn_view_on = strength_mode() == StrengthMode::Surface &&
-                             !options.drawn_fill.empty() &&
-                             options.drawn_fill.size() == grid.voxel_count();
   bool drawn_view_said = false;
   auto drawn_stress_view = [&](const std::vector<double>& rho_d) -> std::unique_ptr<StressView> {
-    if (!drawn_view_on || rho_d.size() != G.voxel_count()) return nullptr;
-    auto sv = std::make_unique<StressView>();
-    sv->grid = G;
-    sv->density = rho_d;
-    std::size_t lowered = 0, added = 0;
-    for (int kp = 0; kp < grid.nz; ++kp)
-      for (int jp = 0; jp < grid.ny; ++jp)
-        for (int ip = 0; ip < grid.nx; ++ip) {
-          const int i = ip + domain.offset_i, j = jp + domain.offset_j, k = kp + domain.offset_k;
-          if (i < 0 || j < 0 || k < 0 || i >= G.nx || j >= G.ny || k >= G.nz) continue;
-          const std::size_t p = grid.index(ip, jp, kp), g = G.index(i, j, k);
-          const double f = options.drawn_fill[p];
-          const VoxelTag tg = G.tags[g];
-          if (grid.tags[p] != VoxelTag::Empty) {
-            if (tg == VoxelTag::Empty || tg == VoxelTag::Load || tg == VoxelTag::Fixture) continue;
-            if (f < rho_d[g]) {
-              sv->density[g] = f;
-              ++lowered;
-            }
-          } else if (tg == VoxelTag::Empty && f >= kStressMaterialFloor) {
-            const int di[6] = {1, -1, 0, 0, 0, 0}, dj[6] = {0, 0, 1, -1, 0, 0}, dk[6] = {0, 0, 0, 0, 1, -1};
-            bool beside = false;
-            for (int q = 0; q < 6 && !beside; ++q) {
-              const int a = i + di[q], b = j + dj[q], c = k + dk[q];
-              if (a < 0 || b < 0 || c < 0 || a >= G.nx || b >= G.ny || c >= G.nz) continue;
-              const std::size_t u = G.index(a, b, c);
-              beside = G.tags[u] != VoxelTag::Empty && rho_d[u] >= 0.5;
-            }
-            if (beside) {
-              sv->grid.tags[g] = VoxelTag::Interior;
-              sv->density[g] = f;
-              ++added;
-            }
-          }
-        }
-    if (!drawn_view_said) {
-      drawn_view_said = true;
-      std::fprintf(stderr,
-                   "[drawn fill] stress view: %zu voxel(s) lowered to their drawn fill, %zu "
-                   "sliver voxel(s) added\n",
-                   lowered, added);
-    }
-    return sv;
+    return drawn_fill_stress_view(grid, domain, options, rho_d, &drawn_view_said);
   };
 
   // Handoff 127 (Amendment 2): start this run's multigrid stagnation latch fresh,
@@ -1128,18 +1282,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // also told each voxel's weight, so a loose piece leaves with its own weight;
   // with an external load case nothing is registered, so every load is an applied
   // load and a loose piece that carries one refuses the version (FeaLoadUnheld).
-  std::vector<double> body_voxel_force;
-  std::optional<FeaAnchorBySupportOnly> held_by_support_only;
-  std::optional<FeaBodyLoadScope> body_load_scope;
-  if (to_connection_rule_on()) {
-    held_by_support_only.emplace();
-    if (options.external_loads.empty()) {
-      body_voxel_force = masked_self_weight_voxel_force(
-          domain.grid, design_domain_mask(domain, options), material.density_g_cm3,
-          options.gravity);
-      body_load_scope.emplace(body_voxel_force, normalized(options.gravity_direction));
-    }
-  }
+  const ConnectionRuleScope connection_rule(domain, options, material);
 
   // The reported / analysed build direction is the build-plate normal — "which
   // way is up on the plate", a DIFFERENT question from "which way is down in
@@ -1173,12 +1316,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     throw std::invalid_argument("minimize_plastic: printed_iso must be in (0, 1)");
 
   // Material -> SIMP params (penalty p = 3 per ARCHITECTURE §4).
-  SimpParams params;
-  // E-01 (TO rebuild stage 5): every solve of the run gets the run's settings.
-  if (options.simp.use_solver_settings) params.solver_settings = &options.simp.solver_settings;
-  params.youngs_modulus = material.youngs_modulus_mpa;
-  params.poisson = material.poisson;
-  params.penalty = 3.0;
+  SimpParams params = run_simp_params(material, options);
 
   // --- MULTISCALE LATTICE MATERIAL (task multiscale-lattice-to) ---------------
   // Built ONCE per run, before the ladder, so every rung of one run optimizes
@@ -3101,52 +3239,60 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
            "draft quality: recovery/certification solve must use the tight "
            "tolerance");
     const std::unique_ptr<StressView> cert_view = drawn_stress_view(rho);
-    auto certify = [&](const std::vector<DirichletBC>& cert_bcs,
-                       const std::vector<NodalLoad>& cert_loads) {
-      return analyze_fixed_design(
-        G, params, rho, cert_bcs, cert_loads, material, build_dir, opt.cg_tolerance,
-        opt.cg_max_iterations, opt.solver, options.margin_stop, knockdown,
-        load_path_ok, part_solid,
-        // *** THE GAP THIS TASK EXISTS TO CLOSE. *** Until now this argument was
-        // an unconditional nullptr: the per-rung CERTIFICATION solved the design
-        // as if every voxel were SOLID material, even on a job that was about to
-        // be latticed. On a multiscale run that would certify a different object
-        // than the one the optimizer built and the exporter will print — the same
-        // loop/export disagreement the two-step failed on, moved one stage later.
-        // So a multiscale variant hands the certification the posture it was
-        // actually optimized under: the projected in-band voxels, each at its OWN
-        // relative density, carrying the measured homogenized cubic tensor. The
-        // gate's verdict logic and tolerance are untouched; it is given the right
-        // object to apply them to.
-        ms_posture ? ms_posture.get() : nullptr,
-        // The orientation ranking rides on THIS rung's certification solve
-        // (handoff 2026-08-01-build-direction-separation). Per-rung, because
-        // each rung is a different design and so has its own overhangs and its
-        // own interlayer field — a ranking taken from one rung would not
-        // describe the others. PR 266 measured the sweep at 0.1-0.4% of the
-        // solve it rides on, so paying it per rung is a rounding error.
-        // Disarmed by default => byte-identical.
-        score_orientations, resolve_build_direction_is_inferred(options),
-        // AUTO-APPLY (handoff 2026-08-01-bake-build-orientation): when no build
-        // direction was declared, the recommendation BECOMES this rung's
-        // certified orientation and the export below is rotated onto it. Never
-        // when the user declared one — resolve_bake_plan is what guarantees that.
-        bake_plan.auto_apply,
-        // The printed-set threshold this run reads designs at (0.5 on every
-        // classic run — byte-identical; below the band floor when multiscale).
-        // A frozen-lattice run does NOT move it: a latticed frozen voxel's DESIGN
-        // density is 1.0, so nothing about it needs the threshold lowered, and
-        // lowering it would change how the ACTIVE set is read for no reason (bar
-        // R6 — every instrument keeps reading one density per voxel).
-        kIso,
-        // ★ §1(c): gate on the measured strut bound over the latticed region, not
-        // only on the solid region's margin. Armed only when this run actually
-        // latticed something, so bar L1 stands everywhere else.
-        fl_latticed_voxels > 0 && options.frozen_lattice_gate_on_strut_strength,
-        /*knobs=*/nullptr,
-        // TOPOPT_STRENGTH=surface: the stress on the drawn faces' fills (null otherwise).
-        cert_view.get());
-    };
+    // The certification's inputs (certify_on_domain: the code certify_design_on_domain
+    // runs too, so a standalone certificate cannot drift from the rung's).
+    DomainCertification cert_in;
+    cert_in.grid = &G;
+    cert_in.params = &params;
+    cert_in.bcs = &B;
+    cert_in.loads = &loads;
+    cert_in.scenarios = &run_scenarios;
+    cert_in.material = &material;
+    cert_in.build_dir = build_dir;
+    cert_in.cg_tolerance = opt.cg_tolerance;
+    cert_in.cg_max_iterations = opt.cg_max_iterations;
+    cert_in.solver = opt.solver;
+    cert_in.margin_stop = options.margin_stop;
+    cert_in.knockdown = &knockdown;
+    cert_in.part_solid = part_solid;
+    // *** THE GAP THIS TASK EXISTS TO CLOSE. *** Until now this argument was
+    // an unconditional nullptr: the per-rung CERTIFICATION solved the design
+    // as if every voxel were SOLID material, even on a job that was about to
+    // be latticed. On a multiscale run that would certify a different object
+    // than the one the optimizer built and the exporter will print — the same
+    // loop/export disagreement the two-step failed on, moved one stage later.
+    // So a multiscale variant hands the certification the posture it was
+    // actually optimized under: the projected in-band voxels, each at its OWN
+    // relative density, carrying the measured homogenized cubic tensor. The
+    // gate's verdict logic and tolerance are untouched; it is given the right
+    // object to apply them to.
+    cert_in.lattice = ms_posture ? ms_posture.get() : nullptr;
+    // The orientation ranking rides on THIS rung's certification solve
+    // (handoff 2026-08-01-build-direction-separation). Per-rung, because
+    // each rung is a different design and so has its own overhangs and its
+    // own interlayer field — a ranking taken from one rung would not
+    // describe the others. PR 266 measured the sweep at 0.1-0.4% of the
+    // solve it rides on, so paying it per rung is a rounding error.
+    // Disarmed by default => byte-identical.
+    cert_in.score_orientations = score_orientations;
+    cert_in.build_direction_inferred = resolve_build_direction_is_inferred(options);
+    // AUTO-APPLY (handoff 2026-08-01-bake-build-orientation): when no build
+    // direction was declared, the recommendation BECOMES this rung's
+    // certified orientation and the export below is rotated onto it. Never
+    // when the user declared one — resolve_bake_plan is what guarantees that.
+    cert_in.auto_apply_orientation = bake_plan.auto_apply;
+    // The printed-set threshold this run reads designs at (0.5 on every
+    // classic run — byte-identical; below the band floor when multiscale).
+    // A frozen-lattice run does NOT move it: a latticed frozen voxel's DESIGN
+    // density is 1.0, so nothing about it needs the threshold lowered, and
+    // lowering it would change how the ACTIVE set is read for no reason (bar
+    // R6 — every instrument keeps reading one density per voxel).
+    cert_in.iso = kIso;
+    // ★ §1(c): gate on the measured strut bound over the latticed region, not
+    // only on the solid region's margin. Armed only when this run actually
+    // latticed something, so bar L1 stands everywhere else.
+    cert_in.gate_on_strut_strength =
+        fl_latticed_voxels > 0 && options.frozen_lattice_gate_on_strut_strength;
     // LOAD SCENARIOS (the reviewer's overnight ruling of 2026-10-26 03:45): every
     // scenario is certified on this rung's design; the WORST governs (its analysis is
     // the rung's, so every number below is the governing scenario's), and a scenario
@@ -3159,16 +3305,12 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // rung's start: the trajectory may have stepped back (the counter grew) and then
     // finished well.
     const long long load_unheld_before_cert = fea_matfree_load_unheld_count();
-    FixedDesignAnalysis fda;
-    if (run_scenarios.empty()) {
-      fda = certify(B, loads);
-    } else {
-      ScenarioCertification sc =
-          certify_scenarios(G, run_scenarios, certify, /*keep_fields=*/true);
-      fda = std::move(sc.governing);
-      scenario_reports = std::move(sc.reports);
-      scenario_fields = std::move(sc.fields);
-      unheld_scenario = std::move(sc.unheld);
+    ScenarioCertification cert = certify_on_domain(cert_in, rho, load_path_ok, cert_view.get());
+    FixedDesignAnalysis fda = std::move(cert.governing);
+    if (!run_scenarios.empty()) {
+      scenario_reports = std::move(cert.reports);
+      scenario_fields = std::move(cert.fields);
+      unheld_scenario = std::move(cert.unheld);
     }
 
     // --- Handoff 2026-07-27-nonconvergence-rejection: CERTIFICATION NON-CONVERGENT ─

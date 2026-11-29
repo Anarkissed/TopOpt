@@ -1994,6 +1994,25 @@ std::vector<NodalLoad> design_domain_loads(const SolvedDesignDomain& domain,
                                            const MinimizePlasticOptions& options,
                                            double material_density_g_cm3);
 
+// Stage 6 (TOReview 11-29 12:06Z): A RUNG'S CERTIFICATION ON A DENSITY THE CALLER MADE.
+// Exactly what minimize_plastic does to a rung's converged density (the same code,
+// which the rung gate runs too): resolve_design_domain, the run's scenarios and loads,
+// the connection rule's scope, knockdown_spec_for, load_path_connected at the printed
+// iso, the drawn-fill stress view (TOPOPT_STRENGTH=surface), analyze_fixed_design at
+// options.simp's tight tolerance with no orientation scoring, and certify_scenarios
+// when there are scenarios (the worst governs). `density_on_solved_grid` is indexed on
+// minimize_plastic_solved_grid(part_grid, options). For a run's own
+// variant.optimization.physical_density it returns that variant's
+// report.margin_effective bit for bit (a classic run with a declared build direction
+// and no orientation report: this function scores and applies no orientation).
+// Throws std::invalid_argument on a multiscale or frozen-lattice run (their
+// certificate takes the rung's own lattice posture) or a density of the wrong size.
+FixedDesignAnalysis certify_design_on_domain(const VoxelGrid& part_grid,
+                                             const Material& material,
+                                             const std::vector<DirichletBC>& bcs,
+                                             const MinimizePlasticOptions& options,
+                                             const std::vector<double>& density_on_solved_grid);
+
 // Which voxels of `domain.grid` are the ORIGINAL part — 1 where the voxel maps
 // back into `part_grid` and the part voxel there is not Empty, 0 elsewhere
 // (i.e. 0 for every voxel the expansion ADDED). Size domain.grid.voxel_count().
