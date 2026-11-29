@@ -156,8 +156,10 @@ struct GenerativeFallback::State {
     double worst = 0.0;
     if (movement) movement->clear();
     for (std::size_t c = 0; c < bcs.size(); ++c) {
-      const FeaSolution u = fea_solve_cg(grid, stress_constraint_moduli(grid, params, fill),
-                                         params.poisson, bcs[c], loads[c], 1e-10, 0);
+      // Matrix-free (TOReview 2026-11-29, the Base's 3.4 GB peak): the assembled
+      // solve built the coarse grid's whole stiffness (about 2 GB at 95k voxels).
+      const FeaSolution u = fea_solve_cg_matfree(grid, stress_constraint_moduli(grid, params, fill),
+                                                 params.poisson, bcs[c], loads[c], 1e-10, 0);
       worst = std::max(worst, stress_aggregate(grid, params, fill, u, bcs[c], watched_cert, so, false).max_reading);
       if (movement) movement->push_back(loaded_movement(grid, params, fill, u, loads[c]).value);
     }
@@ -317,15 +319,18 @@ GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceilin
   s.seed_fraction = start_fraction;
   s.strength = o.strength;
   s.result.ceiling_margin = ceiling_margin;
-  // Levels fall, so only the first ones can be out of the ceiling's reach.
-  while (s.k < s.levels.size() && ceiling_margin < o.ceiling_use * s.levels[s.k]) {
+  // Levels fall, so only the first ones can be out of the ceiling's reach. Today's
+  // rule (TOReview 2026-11-29): a level above 0.95 x the ceiling is refused before
+  // any run (on the Base, level 2.0 spent a whole coarse run to learn it).
+  while (s.k < s.levels.size() && s.levels[s.k] > o.ceiling_use * ceiling_margin) {
     GenerativeVersion v;
     v.level = s.levels[s.k++];
     v.started_from = s.from;
     char why[200];
     std::snprintf(why, sizeof why,
-                  "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
-                  ceiling_margin, v.level);
+                  "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g, "
+                  "above %.2f x that.",
+                  ceiling_margin, v.level, o.ceiling_use);
     v.reason = why;
     s.result.versions.push_back(std::move(v));
   }
@@ -489,8 +494,8 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     double worst = 0.0;
     if (movement) movement->clear();
     for (const LoadCase& c : cases) {
-      const FeaSolution u = fea_solve_cg(grid, stress_constraint_moduli(grid, P, fill), P.poisson,
-                                         *c.bcs, *c.loads, 1e-10, 0);
+      const FeaSolution u = fea_solve_cg_matfree(grid, stress_constraint_moduli(grid, P, fill),
+                                                 P.poisson, *c.bcs, *c.loads, 1e-10, 0);
       worst = std::max(worst, stress_aggregate(grid, P, fill, u, *c.bcs, watched_in, so, false).max_reading);
       if (movement) movement->push_back(loaded_movement(grid, P, fill, u, *c.loads).value);
     }
@@ -570,11 +575,12 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     v.level = level;
     v.started_from = carry_name;
     const auto t0 = std::chrono::steady_clock::now();
-    if (result.ceiling_margin < o.ceiling_use * level) {
+    if (level > o.ceiling_use * result.ceiling_margin) {
       char why[200];
       std::snprintf(why, sizeof why,
-                    "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
-                    result.ceiling_margin, level);
+                    "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g, "
+                    "above %.2f x that.",
+                    result.ceiling_margin, level, o.ceiling_use);
       v.reason = why;
       result.versions.push_back(v);
       continue;
