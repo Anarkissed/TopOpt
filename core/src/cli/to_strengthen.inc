@@ -438,29 +438,53 @@ MinimizePlasticResult strengthen_versions(
     go.target_margin = sr.margin_required;
     go.strength = 0.0;  // set on the first call: the filled design reads the ceiling
     go.ceiling_use = kStrengthenCeilingUse;
-    MinimizePlasticOptions o = coarse_opts;
-    o.volume_fraction_ladder = {go.start_volume_fraction};
-    o.initial_design.clear();
-    o.plsm.move = go.move;
-    o.plsm.max_iterations = 400;
-    o.plsm.margin_probe_every = 0;
     GenerativeFallback fb(go, sr.ceiling_margin, go.start_volume_fraction,
                           go.start_volume_fraction, "seed");
-    o.plsm.constraint_hook = fb;
     p_step = "generative";
     p_last = 0;
-    if (emit_progress)
-      o.progress = [&](std::size_t, std::size_t, int it) {
-        p_last = std::max(p_last, it);
-        say(p_base + it);
-      };
     const auto tg = std::chrono::steady_clock::now();
-    MinimizePlasticResult cr = minimize_plastic(coarse.grid, material, job.material, coarse.bcs, rules, o);
+    int runs = 0;
+    std::string why_stop;
+    // One run carries the levels while the loop holds each shipped design; the
+    // next level starts a new run from the shipped design otherwise (the hand-on).
+    for (std::size_t run = 0; run < 4 && !fb.finished(); ++run) {
+      MinimizePlasticOptions o = coarse_opts;
+      double start_vf = go.start_volume_fraction;
+      o.initial_design.clear();
+      if (run > 0 && !fb.restart_fill().empty()) {
+        if (fb.restart_fill().size() == coarse_domain.grid.voxel_count()) {
+          o.initial_design = fb.restart_fill();
+          start_vf = std::clamp(fb.restart_fraction(), 1e-3, 1.0);
+        } else {
+          std::fprintf(stderr, "[generative] the shipped design is on a %zu-voxel grid, the coarse "
+                               "domain has %zu: the next level starts from the seed\n",
+                       fb.restart_fill().size(), coarse_domain.grid.voxel_count());
+        }
+      }
+      o.volume_fraction_ladder = {start_vf};
+      o.plsm.move = go.move;
+      o.plsm.max_iterations = 400;
+      o.plsm.margin_probe_every = 0;
+      o.plsm.constraint_hook = fb;
+      if (emit_progress)
+        o.progress = [&](std::size_t, std::size_t, int it) {
+          p_last = std::max(p_last, it);
+          say(p_base + it);
+        };
+      fb.begin_run(start_vf);
+      MinimizePlasticResult cr =
+          minimize_plastic(coarse.grid, material, job.material, coarse.bcs, rules, o);
+      ++runs;
+      p_base += p_last;
+      p_last = 0;
+      why_stop = cr.evaluated.empty() ? std::string() : cr.evaluated.front().plsm_stop_reason;
+      gen_grid = std::move(cr.solved_grid);
+      if (!fb.close_after_run(why_stop)) break;
+    }
     p_base = 0;
-    gen = fb.finish(cr.evaluated.empty() ? std::string() : cr.evaluated.front().plsm_stop_reason);
-    gen_grid = std::move(cr.solved_grid);
-    std::fprintf(stderr, "[generative] one coarse run (%s), %.1f s, ceiling %.4g, levels from margin %.4g\n",
-                 o.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set: no hook",
+    gen = fb.finish();
+    std::fprintf(stderr, "[generative] %d coarse run(s) (%s), %.1f s, ceiling %.4g, levels from margin %.4g\n",
+                 runs, coarse_opts.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set: no hook",
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - tg).count(),
                  sr.ceiling_margin, sr.margin_required);
     for (const GenerativeVersion& gv : gen.versions)
@@ -552,6 +576,7 @@ MinimizePlasticResult strengthen_versions(
         pass_vf = vf = gen.versions[gi].volume_fraction;
         pass_design = gen.versions[gi].fill;
         pass_grid = gen_grid;
+        if (gen.versions[gi].floor_limited) vr.note = gen.versions[gi].reason;  // "thinnest member".
       } else {
         gen_note = gi < gen.versions.size() && !gen.versions[gi].reason.empty()
                        ? gen.versions[gi].reason

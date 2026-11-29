@@ -33,6 +33,12 @@
 //           designs lighter than the one it ended on, lightest first, and ships
 //           the first that passes; a refused level is refused only when none
 //           does.
+//  FLOOR    an iterate the caller marks below_floor (TOReview 2026-11-29: not
+//           load-path connected, or its thinnest link under the caller's floor)
+//           never counts as met: its headroom is held just under 1, so it neither
+//           drives the descent on nor is kept, and a hold of such iterates raises.
+//           A refusal after any strong-enough iterate fell under the floor says
+//           "thinnest member".
 // The next level carries on from where this one ended (descent_next_level).
 
 #include <functional>
@@ -69,6 +75,7 @@ struct DescentReading {
   double movement_mm = 0.0;  // largest loaded-face movement; read only with a limit
   double compliance = 0.0;   // the loop's objective, to judge settling
   double volume = 0.0;       // the iterate's volume fraction: which met design is lightest
+  bool below_floor = false;  // the design is under the caller's floor: never met
 };
 
 // An iterate that read at or above the level. `fill` is the caller's: descent_step
@@ -90,6 +97,7 @@ struct DescentState {
   double certified = 0.0;        // the last certified margin (0 = none yet)
   int raises = 0;
   int certify_raises = 0;
+  int floor_misses = 0;          // iterates that read strong enough but were under the floor
   int iterations = 0;
   int hold_iterations = 0;
   std::vector<double> window;    // the hold's compliance values since the last change

@@ -133,6 +133,10 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   if (s.phase == DescentPhase::Done || s.phase == DescentPhase::Refused) return true;
   ++s.iterations;
   s.headroom = descent_headroom(s, r);
+  if (r.below_floor) {  // never met: held just under 1, a weak reading
+    if (s.headroom >= 1.0) ++s.floor_misses;
+    s.headroom = std::min(s.headroom, std::nextafter(1.0, 0.0));
+  }
   if (s.headroom >= 1.0) s.met_slot = offer_met(s, o, r.volume, s.headroom);
 
   if (s.phase == DescentPhase::Descend) {
@@ -187,6 +191,9 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   s.phase = DescentPhase::Refused;
   s.reason = fmt("still under the level (%.2f x) after %.0f raises, %.1f %% of the space",
                  s.headroom, static_cast<double>(s.raises), 100.0 * s.target);
+  if (s.floor_misses > 0)
+    s.reason = fmt("thinnest member: %.0f designs read strong enough but had a member under the "
+                   "thickness floor; ", static_cast<double>(s.floor_misses)) + s.reason;
   return true;
 }
 

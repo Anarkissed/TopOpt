@@ -110,6 +110,11 @@ struct GenerativeVersion {
   // certificate (0 when it had none, a refusal) and its share.
   double ended_margin = 0.0;
   double ended_volume_fraction = 0.0;
+  // FLOOR-LIMITED (TOReview 2026-11-29): the level could not reach its target with
+  // every member at least 2 voxels thick, so it ships its lightest design that met
+  // it with them; `reason` says "thinnest member". Every lighter level after it
+  // ships the same design, also floor-limited, with no further run.
+  bool floor_limited = false;
 };
 
 struct GenerativeResult {
@@ -153,9 +158,21 @@ class GenerativeFallback {
                      double run_volume_fraction, const std::string& started_from, Hooks hooks = {});
   PlsmHookOutput operator()(const PlsmHookInput& in);
   bool finished() const;  // every level is closed
-  // After the run: a level still open is judged on its kept design, the rest are
-  // "Not reached". Every level, heaviest first.
-  GenerativeResult finish(const std::string& loop_stop_reason);
+
+  // THE HAND-ON (TOReview 2026-11-29): the next level starts from the previous
+  // level's SHIPPED design and its volume. When that is the design the loop holds
+  // (the level ended done on its hold's kept design) the run carries on; otherwise
+  // the hook stops the run and the caller starts a new one from restart_fill() at
+  // restart_fraction() (empty fill: from the run's own seed at the first start).
+  // A level that ships nothing hands on the last design that shipped.
+  void begin_run(double run_volume_fraction);  // before each run of the loop
+  // After each run. A level the loop left open (it stopped on its own) is judged
+  // on its kept design. True: start another run for the next level.
+  bool close_after_run(const std::string& loop_stop_reason);
+  const std::vector<double>& restart_fill() const;
+  double restart_fraction() const;
+  // The levels not reached are "Not reached". Every level, heaviest first.
+  GenerativeResult finish();
 
  private:
   struct State;
