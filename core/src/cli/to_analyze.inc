@@ -190,6 +190,8 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // (byte-identical). Without this a smoothed load cap erodes and the traction lands
   // on a void DOF ("under-constrained system") — the S3 specimen hits exactly that.
   std::vector<int> load_freeze_face_ids;
+  // loadcase only: external_loads in runs, one per group (load_void_nodes.hpp).
+  std::vector<std::size_t> load_group_sizes, load_group_ids;
 
   if (loadcase) {
     // The SAME front-end-neutral mapping + core builder the optimizer's loadcase
@@ -199,8 +201,9 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     // builder applies when none are declared); each force group becomes a
     // distributed traction; the production margin (default 1.5) + gravity/build
     // orientation come back on `options`.
-    const ProductionLoadCase lc =
+    ProductionLoadCase lc =
         production_loadcase_from_job(job, result.model);
+    lc.pad_mm = job.loads.pad_mm;  // the user's typed pad (loads.pad_mm)
     result.fixture_face_ids = lc.anchor_face_ids;
     ProductionRunSetup setup;
     try {
@@ -235,6 +238,8 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
           no_external_load_message(setup, job.resolution) +
           ". Refusing to analyze under SELF-WEIGHT instead of the declared "
           "load (that silent fallback is the PR-178 param-drop bug).");
+    load_group_sizes = setup.external_load_group_sizes;
+    load_group_ids = setup.external_load_group_ids;
     model_grid = std::move(setup.grid);
     bcs = std::move(setup.bcs);
     options = std::move(setup.options);
@@ -489,7 +494,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // on `design_grid` (a substitute/smoothed design carries its own mass), which
   // is why this branch is not design_domain_loads — that would weigh the run's
   // occupancy, not this design's.
-  const std::vector<NodalLoad> loads =
+  std::vector<NodalLoad> loads =
       loadcase ? (expand_for_mesh
                       // the declared tractions REMAPPED onto the expanded grid
                       // the substitute mesh was voxelized onto
@@ -533,11 +538,51 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // and loads on the certified grid (the design box's when a mesh was voxelized onto
   // it), the weak springs sized for the material. One load case: the one solve, as
   // always.
-  const std::vector<SimpScenario> cert_scenarios =
+  std::vector<SimpScenario> cert_scenarios =
       loadcase && !options.scenarios.empty()
           ? sized_scenarios(expand_for_mesh ? domain.scenarios : options.scenarios,
                             material.youngs_modulus_mpa, cert_grid.spacing)
           : std::vector<SimpScenario>();
+  // TO rebuild stage 1 (face loads only; the voxel path is untouched): a loaded node
+  // with no material around it in this file (load_void_nodes.hpp). A small share of
+  // a group moves to the group's nearest loaded node with material; more refuses the
+  // file with a reason, no solve. No such node: nothing changes.
+  if (loadcase && to_stage1_on()) {
+    bool void_rejected = false;
+    auto gate = [&](std::vector<NodalLoad>& l, const std::vector<std::size_t>& sizes,
+                    const std::vector<std::size_t>& ids) {
+      VoidLoadResult vl = move_loads_off_void_nodes(l, sizes, ids, design_grid);
+      for (const VoidLoadGroup& g : vl.groups)
+        std::fprintf(stderr,
+                     "[loadcase] %zu loaded node(s) of group %zu had no material in this file "
+                     "(%.3g %% of its force): %s\n",
+                     g.void_nodes, g.group, 100.0 * g.share,
+                     vl.rejected ? "the file is refused" : "moved to the nearest loaded node with material");
+      if (vl.rejected) void_rejected = true;
+      else if (vl.changed) l = std::move(vl.loads);
+    };
+    if (cert_scenarios.empty()) gate(loads, load_group_sizes, load_group_ids);
+    for (SimpScenario& s : cert_scenarios) gate(s.loads, {}, {});
+    if (void_rejected) {
+      result.margin_required = options.margin_stop;
+      VariantReport vr;
+      vr.accepted = false;
+      vr.margin_required = options.margin_stop;
+      vr.rejection_reason = kNoMaterialUnderLoadReason;
+      JobReport report;
+      report.material = job.material;
+      report.rejected.push_back(vr);
+      std::error_code ec;
+      std::filesystem::create_directories(out_dir, ec);
+      if (ec)
+        throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+                       ec.message());
+      result.report_json = job_report_json(report);
+      result.report_path = join_path(out_dir, "analysis_report.json");
+      write_text_file(result.report_path, result.report_json);
+      return result;  // result.analysis stays the default: not accepted, margin 0
+    }
+  }
   std::vector<ScenarioFields> an_scenario_fields;
   if (cert_scenarios.empty()) {
     result.analysis = certify_one(cert_bcs, loads);

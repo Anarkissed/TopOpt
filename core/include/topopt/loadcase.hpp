@@ -11,6 +11,7 @@
 #include "topopt/clearance.hpp"    // ClearanceParams, ClearanceKind
 #include "topopt/face_region.hpp"  // FaceRegionSpec, ResolvedFaceRegion
 #include "topopt/fea.hpp"          // DirichletBC, NodalLoad
+#include "topopt/load_void_nodes.hpp"  // TO rebuild stage 1: a load on a node with no material
 #include "topopt/mesh.hpp"       // Vec3
 #include "topopt/pipeline.hpp"   // MinimizePlasticOptions
 #include "topopt/step.hpp"       // StepModel
@@ -178,6 +179,11 @@ struct ProductionLoadCase {
   // default (0.45 mm); a negative outer width mirrors the inner. Only read when armed.
   int wall_loops = 0;
   double wall_line_width_mm = -1.0;          // inner; < 0 = core default (0.45 mm)
+  // The user's typed (Manual) pad depth in mm, from the job's loads.pad_mm: > 0 is
+  // the fixed pad, as TOPOPT_PAD_MM=<number> gives; < 0 (the default) = today's
+  // behaviour (TOPOPT_PAD_MM if set, else the automatic pad). Given with
+  // TOPOPT_PAD_MM, the job's value wins and one stderr line says so.
+  double pad_mm = -1.0;
   double wall_line_width_outer_mm = -1.0;    // outer; < 0 = mirror inner
 
   // Optional design-domain expansion (the "add material" feature). When
@@ -430,6 +436,11 @@ struct ProductionRunSetup {
   // of the per-group log line. When external_loads comes back empty these are
   // what make the refusal legible (no_external_load_message).
   std::vector<LoadGroupReport> load_group_reports;
+  // options.external_loads in consecutive runs, one per live group (entries, and
+  // the group's declared number), so a re-check can tell its groups apart
+  // (load_void_nodes.hpp). Receipt only: nothing in the run reads it.
+  std::vector<std::size_t> external_load_group_sizes;
+  std::vector<std::size_t> external_load_group_ids;
 
   // ── WHICH LADDER THIS RUN IS, AND WHAT IT NEEDED (task
   // 2026-08-03-growth-ladder). Reported so a front-end NAMES the mode instead of

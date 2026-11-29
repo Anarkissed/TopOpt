@@ -35,9 +35,11 @@ Each stage leaves the app working, is measured on all reference parts with the S
 | 5. Faster solves | run time | E-05, B-05, B-06, S-05, M-04, P-05, B-03, P-10, X-03, F-04, E-01 | M-L | 0 (independent) | reviewer: the solver is shared with Flexible |
 | 6. Generative | G3: lightest part that meets the strength he set, several outcomes | M-05, L-04, R-01, R-03 to R-06, S-01 | L | 2, 4 | #362: job contract |
 | 7. Optimise THEN lattice | G4b on the new engine, one clean solid | M-06, A-04 (part), ruling 23:23Z | L | 2, 3 | JOINT with LatticeReview |
-| 8. Optimise WITH lattice | G4a: his placement as guidance | S-07, R-09, M-06 | L | 6, 7 | LatticeReview: laws |
+| 8. Optimise WITH lattice (**MOVED TO v2 by the maintainer, 2026-11-28**; on the v2 ideas sheet) | G4a: his placement as guidance | S-07, R-09, M-06 | L | 6, 7 | LatticeReview: laws |
 | 9. One button | one small job block, one flow, outcomes side by side | J-01, 3e | M | 6 to 8 | #362, UI-Notes build the screens |
 | 10. Clean-out | G1: what nothing runs is gone | S-08, S-02 to S-04, M-02, M-03, P-01, P-02, E-02, E-03, T-01, F-03, L-01, L-02, M-01, P-09, R-02, V-05, A-03, mixed precision | M-L | each item after the stage that replaces it | his OK for deletions of data and the harness |
+
+Stage 8 is out of this version (his word, 2026-11-28: "Yes, move to v2"). Stage 9 (one button) then depends on stages 6 and 7 only. Stage 7 (optimise THEN lattice) stays, to be sized with LatticeReview after stage 3 releases.
 
 Stage 0 "make room" comes first on purpose: today every stage would edit `run_job.cpp`, and the rule is no two agents in one file.
 

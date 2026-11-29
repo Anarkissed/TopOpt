@@ -145,7 +145,8 @@ struct Result {
 };
 
 Result run(const std::string& tag, const std::string& mode, const std::string& job, const std::string& sjob) {
-  if (mode.empty()) unsetenv("TOPOPT_FACE_LOADS"); else setenv("TOPOPT_FACE_LOADS", mode.c_str(), 1);
+  // "off" = the OLD behaviour, named: the switch is on by default since 2026-11-28.
+  setenv("TOPOPT_FACE_LOADS", mode.empty() ? "voxel" : mode.c_str(), 1);
   const std::string folder = kDir + "/" + tag + (mode.empty() ? "_off" : "_" + mode);
   std::filesystem::remove_all(folder);
   std::filesystem::create_directories(folder);
@@ -273,6 +274,11 @@ int compare(const std::string& tag, const Result& off, const Result& on) {
 }  // namespace
 
 int main() {
+  // Stage 2's switches are on by default since 2026-11-28; this test compares
+  // stage 1 off and on against the OLD strength check and shown margin, so it
+  // names them off.
+  setenv("TOPOPT_STRENGTH", "today", 1);
+  setenv("TOPOPT_SHOWN", "recheck", 1);
   std::filesystem::remove_all(kDir);
   std::filesystem::create_directories(kDir);
   int failures = 0;
@@ -386,7 +392,7 @@ int main() {
     setenv("TOPOPT_STRENGTH", "size", 1);
     setenv("TOPOPT_STRESS_READING_MM", "1.8", 1);
     const Result s2 = run((std::string(j.tag) + "_stage2").c_str(), "", j.file, j.strength);
-    unsetenv("TOPOPT_STRENGTH");
+    setenv("TOPOPT_STRENGTH", "today", 1);
     unsetenv("TOPOPT_STRESS_READING_MM");
     const int moved = differing(off, s2);
     std::printf("[%s] stage 2 switch on, stage 1 off: %d strength value(s) differ from off, bars %zu / %zu  %s\n",

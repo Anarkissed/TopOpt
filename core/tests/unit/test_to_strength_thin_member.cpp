@@ -191,7 +191,8 @@ int main(int argc, char** argv) {
   // LEDGER A-06, measured ahead for stage 4 (the reviewer's ruling 2026-11-27): TODAY'S
   // one-voxel reading (no switch) on the bending beam against the true surface
   // stress, by the number of voxels THROUGH the member. Printed, never judged here.
-  unsetenv("TOPOPT_STRENGTH");
+  // The OLD check is named: TOPOPT_STRENGTH=size is the default since 2026-11-28.
+  setenv("TOPOPT_STRENGTH", "today", 1);
   std::printf("[A-06] today's one-voxel reading on a beam in pure bending / the true surface stress, by voxels through the member\n");
   for (int nt : {2, 3, 4, 6, 8, 12, 16}) {
     const Result r = bend(nt);

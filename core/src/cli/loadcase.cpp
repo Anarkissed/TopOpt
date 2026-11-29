@@ -26,7 +26,8 @@ namespace {
 
 // The anchor / load pad in mm on the face path (TOPOPT_PAD_MM, default 3.0: an
 // open choice stage 1 settles by measurement). The voxel path keeps its 3 voxels.
-double face_pad_depth_mm() {
+double face_pad_depth_mm(double job_pad_mm) {
+  if (job_pad_mm >= 0.0) return job_pad_mm > 0.0 ? job_pad_mm : 3.0;  // the job's typed pad
   const char* v = std::getenv("TOPOPT_PAD_MM");
   const double d = v ? std::atof(v) : 0.0;
   return d > 0.0 ? d : 3.0;
@@ -51,7 +52,8 @@ double face_pad_depth_mm() {
 // (Manual mode).
 constexpr double kAutoPadStrengthMm = 0.2;
 constexpr bool kAutoPadIsDefault = true;
-bool auto_pad(double* strength_mm) {
+bool auto_pad(double* strength_mm, double job_pad_mm) {
+  if (job_pad_mm >= 0.0) return false;  // the job's typed pad is a fixed depth
   const char* v = std::getenv("TOPOPT_PAD_MM");
   if (v == nullptr || *v == '\0') {
     *strength_mm = kAutoPadStrengthMm;
@@ -64,11 +66,14 @@ bool auto_pad(double* strength_mm) {
   return true;
 }
 double pad_depth_for(const VoxelGrid& grid, const std::vector<FacePiece>& pieces,
-                     double line_width_mm, PadReceipt* receipt = nullptr) {
+                     double line_width_mm, double job_pad_mm,
+                     PadReceipt* receipt = nullptr) {
   double strength = 0.0;
-  if (!auto_pad(&strength)) {
-    if (receipt) receipt->pad_mm = face_pad_depth_mm();
-    return face_pad_depth_mm();
+  if (!auto_pad(&strength, job_pad_mm)) {
+    const double d = face_pad_depth_mm(job_pad_mm);
+    std::printf("[loadcase] fixed pad %.2f mm\n", d);
+    if (receipt) receipt->pad_mm = d;
+    return d;
   }
   const double thickness = face_backing_thickness_mm(grid, pieces);
   const double depth = auto_pad_depth_mm(thickness, strength, line_width_mm);
@@ -562,6 +567,8 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     const std::vector<NodalLoad> tl = group_loads(
         gg, group.face_ids, group.region_ids, force, "load group " + std::to_string(gi));
     external.insert(external.end(), tl.begin(), tl.end());
+    setup.external_load_group_sizes.push_back(tl.size());
+    setup.external_load_group_ids.push_back(gi);
     // Retain the load faces on the MAIN grid (Load voxels are implicitly
     // FrozenSolid, so the surface the traction sits on is never optimized away).
     for (int fid : group.face_ids) {
@@ -669,7 +676,126 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
             a.face_id >= 0 ? face_pieces(model, {a.face_id}, 0.5 * h)
                            : region_pieces(model, region_or_throw(a.region_id, "load case anchor"),
                                            0.5 * h);
-        for (const NodeArea& na : face_node_areas(grid, pieces)) {
+        // Springs only on the bore's SURFACE (2026-11-28, the `bearing` fault):
+        // face_node_areas spreads each drawn piece onto all 8 corners of its host
+        // voxel, so some of those corners sit up to one voxel inside the material
+        // (all 8 voxels round them solid). A compression-only spring there reads its
+        // gap from the body's inside, not the contact: it is released on the
+        // pressing side and the contact loop creeps one node per solve. So a spring
+        // is kept only on a node that touches at least one EMPTY voxel (or the
+        // grid's edge). RULE for the dropped area, piece by piece: a dropped node's
+        // share of a piece goes to the kept node(s) among that piece's own corners
+        // (its host voxel's) nearest the dropped node, split evenly on a tie; when
+        // none of that piece's corners is kept, to the nearest kept node of the
+        // whole anchor (ties split evenly). The held area therefore still equals
+        // the drawn area face_node_areas placed (checked below to rounding).
+        const int nnx = grid.nx + 1, nny = grid.ny + 1;
+        auto node_ijk = [&](int n, int& ni, int& nj, int& nk) {
+          ni = n % nnx;
+          nj = (n / nnx) % nny;
+          nk = n / (nnx * nny);
+        };
+        auto on_surface = [&](int n) {
+          int ni = 0, nj = 0, nk = 0;
+          node_ijk(n, ni, nj, nk);
+          for (int dk = -1; dk <= 0; ++dk)
+            for (int dj = -1; dj <= 0; ++dj)
+              for (int di = -1; di <= 0; ++di) {
+                const int vi = ni + di, vj = nj + dj, vk = nk + dk;
+                if (vi < 0 || vj < 0 || vk < 0 || vi >= grid.nx || vj >= grid.ny ||
+                    vk >= grid.nz || !grid.solid(vi, vj, vk))
+                  return true;
+              }
+          return false;
+        };
+        auto node_d2 = [&](int p, int q) {
+          int pi = 0, pj = 0, pk = 0, qi = 0, qj = 0, qk = 0;
+          node_ijk(p, pi, pj, pk);
+          node_ijk(q, qi, qj, qk);
+          return (pi - qi) * (pi - qi) + (pj - qj) * (pj - qj) + (pk - qk) * (pk - qk);
+        };
+        const std::vector<NodeArea> all_nodes = face_node_areas(grid, pieces);
+        std::vector<int> kept_nodes;
+        double placed_area = 0.0;
+        for (const NodeArea& na : all_nodes) {
+          if (!(na.area > 0.0)) continue;
+          placed_area += na.area;
+          if (on_surface(na.node)) kept_nodes.push_back(na.node);
+        }
+        const bool filter = !kept_nodes.empty();  // no surface node at all: keep the old set
+        struct Held { double area = 0.0; Vec3 n{0.0, 0.0, 0.0}; };
+        std::map<int, Held> held;
+        std::map<int, std::vector<int>> nearest_kept;  // dropped node -> nearest kept node(s)
+        auto give = [&](int node, double area, const Vec3& nrm) {
+          Held& e = held[node];
+          e.area += area;
+          e.n = Vec3{e.n.x + nrm.x * area, e.n.y + nrm.y * area, e.n.z + nrm.z * area};
+        };
+        std::size_t dropped_nodes = 0;
+        if (filter) {
+          const std::set<int> kept_set(kept_nodes.begin(), kept_nodes.end());
+          for (const NodeArea& na : all_nodes)
+            if (na.area > 0.0 && !kept_set.count(na.node)) ++dropped_nodes;
+          for (const FacePiece& piece : pieces) {
+            const std::vector<NodeArea> share = face_node_areas(grid, {piece});
+            std::vector<int> own_kept;
+            for (const NodeArea& s : share)
+              if (s.area > 0.0 && kept_set.count(s.node)) own_kept.push_back(s.node);
+            for (const NodeArea& s : share) {
+              if (!(s.area > 0.0)) continue;
+              if (kept_set.count(s.node)) {
+                give(s.node, s.area, piece.normal);
+                continue;
+              }
+              std::vector<int> to;
+              if (!own_kept.empty()) {
+                int best = std::numeric_limits<int>::max();
+                for (const int q : own_kept) best = std::min(best, node_d2(s.node, q));
+                for (const int q : own_kept)
+                  if (node_d2(s.node, q) == best) to.push_back(q);
+              } else {
+                auto it = nearest_kept.find(s.node);
+                if (it == nearest_kept.end()) {
+                  int best = std::numeric_limits<int>::max();
+                  for (const int q : kept_nodes) best = std::min(best, node_d2(s.node, q));
+                  std::vector<int> near;
+                  for (const int q : kept_nodes)
+                    if (node_d2(s.node, q) == best) near.push_back(q);
+                  it = nearest_kept.emplace(s.node, std::move(near)).first;
+                }
+                to = it->second;
+              }
+              const double part = s.area / static_cast<double>(to.size());
+              for (const int q : to) give(q, part, piece.normal);
+            }
+          }
+        } else {
+          for (const NodeArea& na : all_nodes)
+            if (na.area > 0.0) held[na.node] = Held{na.area, na.normal};
+        }
+        double held_area = 0.0;
+        for (const auto& kv : held) held_area += kv.second.area;
+        if (std::abs(held_area - placed_area) > 1e-9 * std::max(placed_area, 1.0))
+          throw std::logic_error("load case: the bearing springs' area " + std::to_string(held_area) +
+                                 " mm^2 differs from the drawn area placed, " +
+                                 std::to_string(placed_area) + " mm^2");
+        std::printf("[loadcase] bearing face springs: %zu kept, %zu inside the material dropped, "
+                    "area %.6g mm^2 held of %.6g mm^2 placed\n",
+                    held.size(), dropped_nodes, held_area, placed_area);
+        std::vector<NodeArea> spring_nodes;
+        spring_nodes.reserve(held.size());
+        for (const auto& kv : held) {
+          if (!filter) {
+            spring_nodes.push_back({kv.first, kv.second.area, kv.second.n});
+            continue;
+          }
+          const Vec3& s = kv.second.n;
+          const double len = std::sqrt(s.x * s.x + s.y * s.y + s.z * s.z);
+          spring_nodes.push_back({kv.first, kv.second.area,
+                                  len > 0.0 ? Vec3{s.x / len, s.y / len, s.z / len}
+                                            : Vec3{0.0, 0.0, 0.0}});
+        }
+        for (const NodeArea& na : spring_nodes) {
           if (!(na.area > 0.0)) continue;
           any_fixture = true;
           const double k_node = kBearingSteelMpa / kBearingLengthMm * na.area;
@@ -978,21 +1104,28 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
       // The pad's depth on the face path: a fixed number of mm, or the automatic
       // rule (pad_depth_for). Unused on the voxel path, which pads by layers.
       const bool by_face = face_load_mode() != FaceLoadMode::Voxel;
+      if (lc.pad_mm >= 0.0) {
+        const char* env = std::getenv("TOPOPT_PAD_MM");
+        if (env != nullptr && *env != '\0')
+          std::fprintf(stderr,
+                       "[loadcase] pad: the job's typed pad %.2f mm is used; TOPOPT_PAD_MM=%s "
+                       "is ignored\n", lc.pad_mm, env);
+      }
       auto face_pad = [&](int fid) {
-        if (!by_face) return face_pad_depth_mm();
+        if (!by_face) return face_pad_depth_mm(lc.pad_mm);
         PadReceipt rc;
         rc.face_id = fid;
         const double d = pad_depth_for(grid, face_pieces(model, {fid}, 0.5 * grid.spacing),
-                                       lc.wall_line_width_mm, &rc);
+                                       lc.wall_line_width_mm, lc.pad_mm, &rc);
         opts.pad_receipts.push_back(rc);
         return d;
       };
       auto region_pad = [&](const ResolvedFaceRegion& r) {
-        if (!by_face) return face_pad_depth_mm();
+        if (!by_face) return face_pad_depth_mm(lc.pad_mm);
         PadReceipt rc;
         rc.region_id = r.id;
         const double d = pad_depth_for(grid, region_pieces(model, r, 0.5 * grid.spacing),
-                                       lc.wall_line_width_mm, &rc);
+                                       lc.wall_line_width_mm, lc.pad_mm, &rc);
         opts.pad_receipts.push_back(rc);
         return d;
       };

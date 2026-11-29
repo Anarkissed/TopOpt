@@ -8,6 +8,12 @@ add_executable(test_to_surface_known_shapes tests/unit/test_to_surface_known_sha
 target_link_libraries(test_to_surface_known_shapes PRIVATE topopt)
 add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes)
 
+# Stage 1, face loads: a loaded node with no material in a re-checked file
+# (load_void_nodes.hpp). Pure C++/std, under a second.
+add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
+target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
+add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
+
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
 # analyze.cpp, so it is gated on Eigen like test_analyze_fixed_design. Measures
@@ -173,3 +179,43 @@ add_executable(test_to_zoom_two_way tests/unit/test_to_zoom_two_way.cpp)
 target_link_libraries(test_to_zoom_two_way PRIVATE topopt)
 add_test(NAME to_zoom_two_way CONFIGURATIONS Long COMMAND test_to_zoom_two_way)
 set_tests_properties(to_zoom_two_way PROPERTIES TIMEOUT 1800)
+
+# Stage 4a, a look tool: find_members on a real part's STL, written as JSON for pictures.
+# Manual only (needs a part file):
+#   to_member_find_part <part.stl> <voxel_mm> <max_long_side_voxels> <out.json> [max_thickness_voxels]
+add_executable(to_member_find_part tests/unit/tool_member_find_part.cpp)
+target_link_libraries(to_member_find_part PRIVATE topopt)
+
+# Stage 4a: the level-set optimiser's MMA step with m constraints at once
+# (plsm_mma_update_m): m = 1 the same bytes as today, textbook optima, an
+# infeasible start. Header-only, seconds.
+add_executable(test_to_stage4_mma tests/unit/test_to_stage4_mma.cpp)
+target_link_libraries(test_to_stage4_mma PRIVATE topopt)
+add_test(NAME to_stage4_mma COMMAND test_to_stage4_mma)
+
+# Stage 4, test I (detection): sealed pockets on a made 24^3 cube, by both readers
+# of the rule (plsm_void_topology and sealed_pocket_summary). Seconds.
+add_executable(test_to_stage4_pocket tests/unit/test_to_stage4_pocket.cpp)
+target_link_libraries(test_to_stage4_pocket PRIVATE topopt)
+add_test(NAME to_stage4_pocket COMMAND test_to_stage4_pocket)
+
+# Stage 4, load paths kept connected: load_path_check (topopt/load_path.hpp) on made
+# 24 x 12 x 6 bars, plus a 128 x 128 x 64 timing print. Seconds.
+add_executable(test_to_stage4_load_path tests/unit/test_to_stage4_load_path.cpp)
+target_link_libraries(test_to_stage4_load_path PRIVATE topopt)
+add_test(NAME to_stage4_load_path COMMAND test_to_stage4_load_path)
+
+# Stage 4a, member finding: find_members (skeleton, thin members, their cut planes)
+# and section_force_stress (topopt/member_find.hpp) on a bar, an L-bracket, a block,
+# the two-member indeterminate case (found planes against hand-placed), a quarter
+# ring (print only), plus a 128 x 128 x 64 timing print. Seconds.
+add_executable(test_to_stage4_members tests/unit/test_to_stage4_members.cpp)
+target_link_libraries(test_to_stage4_members PRIVATE topopt)
+add_test(NAME to_stage4_members COMMAND test_to_stage4_members)
+
+# Stage 4b, overhang: overhang_measure and Langelaar's layer filter
+# (topopt/overhang_rule.hpp) on made 24^3 shapes against today's
+# support_overhang_voxels, plus a 128 x 128 x 64 timing print. Seconds.
+add_executable(test_to_stage4_overhang tests/unit/test_to_stage4_overhang.cpp)
+target_link_libraries(test_to_stage4_overhang PRIVATE topopt)
+add_test(NAME to_stage4_overhang COMMAND test_to_stage4_overhang)
