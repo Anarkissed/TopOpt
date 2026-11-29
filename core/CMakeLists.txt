@@ -208,6 +208,7 @@ add_library(topopt
   src/lattice_layout/coupon.cpp
   # Brief E2, Part A: the Organic strength check, a frame of beams (lattice_layout_frame.hpp).
   src/lattice_layout/frame_check.cpp
+  src/lattice_layout/break_check.cpp
   # Brief E2, Part B: the width floors, their file and strengthened.json (the job key "strengthened").
   src/lattice_layout/organic_floors.cpp
   # Brief E3a: strengthening by adding (the additions, their file and replay, the old-bar invariant).
@@ -352,6 +353,9 @@ if(Eigen3_FOUND)
   # drives the graded fea_solve_cg overload in assembly.cpp, so it is gated on
   # Eigen the same way. CI has Eigen (DEPS=ON), so it always builds in CI.
   target_sources(topopt PRIVATE src/simp/simp.cpp)
+  # The shared solve pieces moved out of simp.cpp (TO rebuild stage 5): Eigen-gated
+  # with it.
+  target_sources(topopt PRIVATE src/simp/to_solve.cpp)
   # minimize_plastic end-to-end driver (M5.3): self-weight + volume-fraction
   # ladder stopping at margin < 1.5. Drives simp_optimize / simp_compliance, so
   # it is gated on Eigen like simp.cpp. CI has Eigen (DEPS=ON), so it always
@@ -1125,20 +1129,6 @@ if(Eigen3_FOUND)
   add_executable(test_matfree_threads tests/unit/test_matfree_threads.cpp)
   target_link_libraries(test_matfree_threads PRIVATE topopt)
   add_test(NAME fea_matfree_threads COMMAND test_matfree_threads)
-
-  # MIXED-PRECISION V-cycle guard (handoff 092). The multigrid V-cycle
-  # PRECONDITIONER runs in FP32 while the outer CG stays FP64; this proves the
-  # opt-in, default-OFF FP32 path converges to the SAME field as the FP64 path
-  # DOF-for-DOF within 1e-6 (solid AND rho_min^p=1e-9 soft-void graded), within a
-  # bounded iteration count, is deterministic across thread counts 1/2/4/8 and
-  # run-to-run, stays SPD (CG converges not stalls), keeps the exact fallback, and
-  # leaves the FP64 path's 078 parity untouched when OFF. Drives
-  # fea_solve_mgcg_matfree with fea_set_matfree_mixed_precision, so it is gated on
-  # Eigen like the other matrix-free tests. CI configures with
-  # -DTOPOPT_REQUIRE_DEPS=ON.
-  add_executable(test_mixed_precision tests/unit/test_mixed_precision.cpp)
-  target_link_libraries(test_mixed_precision PRIVATE topopt)
-  add_test(NAME fea_mixed_precision COMMAND test_mixed_precision)
 
   # Krylov subspace recycling / deflation (handoff 133): exactness against the
   # recycling-off field on BOTH matrix-free regimes, a real net-of-overhead
@@ -2331,7 +2321,10 @@ endif()
 # needs only Eigen (traction_loads / minimize_plastic_solved_grid). That is what
 # lets an STL/3MF part run the full load-case pipeline on a slice without OCCT.
 if(Eigen3_FOUND)
-  target_sources(topopt PRIVATE src/cli/loadcase.cpp)
+  target_sources(topopt PRIVATE src/cli/loadcase.cpp
+    src/fea/face_loads.cpp      # TO rebuild stage 1: loads from the drawn face
+    src/simp/stress_measure.cpp   # TO rebuild stage 2: stress read over a fixed size
+    src/simp/printed_mass.cpp)    # TO rebuild stage 2: printed grams at walls and infill
 endif()
 
 if(OpenCASCADE_FOUND AND Eigen3_FOUND)
@@ -2446,6 +2439,22 @@ if(OpenCASCADE_FOUND AND Eigen3_FOUND)
       SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
       TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
     add_test(NAME organic_bare_lattice_depth COMMAND test_organic_bare_lattice_depth)
+    # The Organic strength check repeats bit for bit: the same made job twice in one process, the same strength bytes.
+    add_executable(test_organic_frame_repeat tests/validation/test_organic_frame_repeat.cpp)
+    target_link_libraries(test_organic_frame_repeat PRIVATE topopt)
+    target_compile_definitions(test_organic_frame_repeat PRIVATE
+      MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+      SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
+      TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME organic_frame_repeat COMMAND test_organic_frame_repeat)
+    # Organic strength CUT 1 (C1): the break check's gate and limit law on made shapes; with "marks DIR" its marks 1 and 2.
+    add_executable(test_organic_break_check tests/validation/test_organic_break_check.cpp)
+    target_link_libraries(test_organic_break_check PRIVATE topopt)
+    target_compile_definitions(test_organic_break_check PRIVATE
+      MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+      SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
+      TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    add_test(NAME organic_break_check COMMAND test_organic_break_check)
   endif()
 
   # M6.2 integration test: the maintainer-authored demo job in

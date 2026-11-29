@@ -31,6 +31,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -114,6 +115,9 @@ bool contains(const std::string& s, const std::string& sub) {
 }  // namespace
 
 int main() {
+  // R4/R5 pin the OLD voxel tagging (the sub-voxel patch tags nothing), so the test
+  // names it: TOPOPT_FACE_LOADS=face is the default since 2026-11-28.
+  setenv("TOPOPT_FACE_LOADS", "voxel", 1);
   const double L = 50.0;
   const int resolution = 4;  // spacing 12.5 mm — the 2 mm patch is sub-voxel
   const StepModel model = make_cube_with_split_x_face(L, 2.0);

@@ -557,20 +557,42 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // reduction whose combination order followed thread completion would move the
   // seventh digit of the volume between two runs of the same job, and the
   // constraint is compared against a target to that precision.
-  std::vector<double> vol_partial(
-      static_cast<std::size_t>(std::max(1, threads)), 0.0);
+  // The chunks are kVolChunk CELLS, not one per thread (reviewer, 11-28): one
+  // chunk per thread made the sum, and so the file, depend on the machine's core
+  // count. Each chunk is summed in cell order and the chunks in chunk order, so
+  // the volume is the same at every thread count; a part under one chunk keeps
+  // the old serial bytes.
+  constexpr std::size_t kVolChunk = 1024;
+  std::vector<double> vol_chunk;
   auto active_volume_at = [&](double offset) {
     double s = 0.0;
     if (frac) {
-      std::fill(vol_partial.begin(), vol_partial.end(), 0.0);
-      // `plsm_frac_parallel` hands the body its THREAD INDEX and chunks the
-      // range CONTIGUOUSLY, so partial `q` always covers the same cells in the
-      // same order however the threads are scheduled.
-      plsm_frac_parallel(fcache.ncell, threads, [&](std::size_t sl, int tid) {
-        vol_partial[static_cast<std::size_t>(tid)] +=
-            frac_at(static_cast<std::size_t>(fcache.cell[sl]), offset);
-      });
-      for (double p : vol_partial) s += p;
+      const std::size_t nch = (fcache.ncell + kVolChunk - 1) / kVolChunk;
+      vol_chunk.assign(nch, 0.0);
+      auto sum_chunk = [&](std::size_t c) {
+        const std::size_t lo = c * kVolChunk;
+        const std::size_t hi = std::min(fcache.ncell, lo + kVolChunk);
+        double p = 0.0;
+        for (std::size_t sl = lo; sl < hi; ++sl)
+          p += frac_at(static_cast<std::size_t>(fcache.cell[sl]), offset);
+        vol_chunk[c] = p;
+      };
+      const int t = static_cast<int>(
+          std::min<std::size_t>(static_cast<std::size_t>(std::max(1, threads)), nch));
+      if (t <= 1) {
+        for (std::size_t c = 0; c < nch; ++c) sum_chunk(c);
+      } else {
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<std::size_t>(t));
+        for (int q = 0; q < t; ++q)
+          pool.emplace_back([&, q] {
+            for (std::size_t c = static_cast<std::size_t>(q); c < nch;
+                 c += static_cast<std::size_t>(t))
+              sum_chunk(c);
+          });
+        for (auto& th : pool) th.join();
+      }
+      for (double p : vol_chunk) s += p;
       return s;
     }
     for (std::size_t v = 0; v < n; ++v) {
@@ -606,6 +628,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
   int best_iter = -1;
+  // Stage 6 (TOReview 11-28): under a volume-minimising hook the LIGHTEST iterate the
+  // hook marked feasible ships, recorded at evaluation time as best_rho is; the last
+  // evaluated one when none was.
+  std::vector<double> light_rho, light_occ, light_alpha, last_rho, last_occ, last_alpha;
+  double light_volume = std::numeric_limits<double>::infinity();
+  int light_iter = -1, last_iter = -1;
   // ── ★ THE MARGIN PEAK — a SECOND candidate design, and the one that ships
   //    when a probe is attached. Held separately from the best-compliance
   //    iterate because the two are not the same iterate: PR 326 measured a
@@ -616,7 +644,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   double peak_margin = -std::numeric_limits<double>::infinity();
   int peak_iter = -1;
   int stale_probes = 0;
+  double peak_watched = 0.0;  // the watched margin at the peak (see the probe)
   bool margin_stop_now = false;
+  // Stage 6 (stage-6-generative.md 4.7): the constraint hook's answer this iteration.
+  const bool hooked = static_cast<bool>(plsm.constraint_hook);
+  PlsmHookOutput hook_out;
+  bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
   FeaSolution warm;
@@ -624,6 +657,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   bool non_convergent = false;
   int non_convergent_iteration = 0;
   double non_convergent_residual = 0.0;
+  double non_convergent_tolerance = 0.0;
   bool cancelled = false;
   int done_iters = 0;
 
@@ -665,7 +699,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_sample_wall_s += steady_s() - t_fb;
       refresh_frac_gradscale();
     }
-    const double offset = solve_offset(target_volume);
+    // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
+    // the STARTING volume only; shifting back to it every iteration would hold the
+    // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
+    const double offset = (hooked && it > 1 && hook_out.minimise_volume)
+                              ? 0.0
+                              : solve_offset(target_volume);
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
     sync();
@@ -701,8 +740,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                            nullptr, options.solver);
     } catch (const SolverNonConvergence& e) {
       non_convergent = true;
-      non_convergent_iteration = it;
+      // The CG iteration count the failing solve reached (simp.hpp's contract), not
+      // the design step; and the tolerance it ran at.
+      non_convergent_iteration = e.iterations;
       non_convergent_residual = e.residual;
+      non_convergent_tolerance = tol_loose;
       break;
     }
     if (plsm.warm_start) { warm = sc.solution; have_warm = true; }
@@ -717,12 +759,58 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     const double achieved =
         fb.n_active > 0 ? active_sum / static_cast<double>(fb.n_active) : 0.0;
 
+    // ★ STAGE 6: THE CONSTRAINT HOOK (stage-6-generative.md 4.7). Once per iteration,
+    // after the state solve and the volume sum, before the sensitivities. Empty: not
+    // called, and nothing below changes (the same bytes).
+    if (hooked) {
+      PlsmHookInput hin;
+      hin.iteration = it;
+      hin.grid = &grid;
+      hin.params = &params;
+      hin.fill = &rho;
+      hin.mask = &eff;
+      if (!options.scenarios.empty()) {
+        for (std::size_t s = 0; s < options.scenarios.size(); ++s) {
+          hin.u.push_back(s < scenario_state.warm.size() ? &scenario_state.warm[s] : nullptr);
+          hin.bcs.push_back(&options.scenarios[s].bcs);
+          hin.loads.push_back(&options.scenarios[s].loads);
+        }
+      } else {
+        hin.u.push_back(&sc.solution);
+        hin.bcs.push_back(&live_bcs);
+        hin.loads.push_back(&loads);
+      }
+      hin.volume = active_sum;
+      hin.volume_target = target_volume;
+      hin.compliance = sc.compliance;
+      hook_out = plsm.constraint_hook(hin);
+      if (hook_out.dg_dfill.size() != hook_out.g.size())
+        throw std::invalid_argument("plsm_optimize: constraint hook: dg_dfill.size() != g.size()");
+      for (const std::vector<double>& d : hook_out.dg_dfill)
+        if (d.size() != n)
+          throw std::invalid_argument("plsm_optimize: constraint hook: a dg_dfill is not one value per voxel");
+      hook_stop_now = hook_out.stop;
+    }
+
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
       best_rho = rho;
       best_occ = occ;
       best_alpha = alpha;
       best_iter = it;
+    }
+    if (hooked && hook_out.minimise_volume) {  // stage 6: see light_rho
+      last_rho = rho;
+      last_occ = occ;
+      last_alpha = alpha;
+      last_iter = it;
+      if (hook_out.feasible && active_sum < light_volume) {
+        light_volume = active_sum;
+        light_rho = rho;
+        light_occ = occ;
+        light_alpha = alpha;
+        light_iter = it;
+      }
     }
 
     // ── ★★ THE MARGIN PROBE, ON ITS CADENCE ─────────────────────────────────
@@ -745,10 +833,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           static_cast<char>(mp.load_path_ok && !mp.non_convergent ? 1 : 0));
       out.margin_probe_wall_s += mp.wall_s;
       if (mp.load_path_ok && !mp.non_convergent) {
+        // What the rule watches: the design's own margin when the driver supplies
+        // it (stage 1, ledger P-15), else the certified one.
+        const double watched = mp.design_margin > 0.0 ? mp.design_margin : mp.margin;
         const bool improved =
             peak_iter < 0 ||
-            mp.margin > peak_margin * (1.0 + plsm.margin_plateau_tol);
+            watched > peak_watched * (1.0 + plsm.margin_plateau_tol);
         if (improved) {
+          peak_watched = watched;
           peak_margin = mp.margin;
           peak_iter = it;
           peak_rho = rho;
@@ -867,6 +959,36 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         plsm_spmv(PsiT, edelta, dc, threads);
         plsm_spmv(PsiT, delta, dv, threads);
       }
+      // Stage 6: each hook constraint's gradient on the coefficients, projected
+      // exactly as dv is (its weight is a derivative with respect to the fill, as
+      // the volume's 1 is), so it is NOT flipped as dc is.
+      std::vector<std::vector<double>> dgs;
+      if (hooked && !hook_out.g.empty()) {
+        const std::size_t m = hook_out.g.size();
+        dgs.assign(m, std::vector<double>(L.count(), 0.0));
+        if (frac && plsm.frac_sens_exact) {
+          const double t_fs = steady_s();
+          std::vector<double> wa(n, 0.0), wb(n, 0.0), scratch(L.count(), 0.0);
+          for (std::size_t i = 0; i < m; i += 2) {
+            std::fill(wa.begin(), wa.end(), 0.0);
+            std::fill(wb.begin(), wb.end(), 0.0);
+            for (std::size_t v = 0; v < n; ++v) {
+              if (!(delta[v] > 0.0)) continue;
+              wa[v] = hook_out.dg_dfill[i][v];
+              if (i + 1 < m) wb[v] = hook_out.dg_dfill[i + 1][v];
+            }
+            plsm_frac_scatter(fcache, nx, ny, nz, L, basis, frac_gs, h, plsm.frac_eps_mult,
+                              wa, dgs[i], wb, i + 1 < m ? dgs[i + 1] : scratch, threads);
+          }
+          out.frac_sens_wall_s += steady_s() - t_fs;
+        } else {
+          std::vector<double> wdelta(n, 0.0);
+          for (std::size_t i = 0; i < m; ++i) {
+            for (std::size_t v = 0; v < n; ++v) wdelta[v] = hook_out.dg_dfill[i][v] * delta[v];
+            plsm_spmv(PsiT, wdelta, dgs[i], threads);
+          }
+        }
+      }
       for (double& c : dc) c = -c;  // material IN lowers compliance
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
@@ -884,8 +1006,55 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       const double want_dphi = plsm.gamma * steps * h;
       const double xrange = 2.0 * alpha_bound;
       const double mv = plsm.move * want_dphi / (xrange * psi_max);
-      beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                             -alpha_bound, alpha_bound, mv);
+      if (hooked && (hook_out.minimise_volume || !hook_out.g.empty())) {
+        // Stage 6: the objective is the volume (gradient dv) when the hook asks,
+        // else compliance (dc); the constraints are today's volume constraint
+        // (only when the volume is not the objective) and then the hook's.
+        std::vector<double> g;
+        std::vector<std::vector<double>> dg;
+        if (!hook_out.minimise_volume) {
+          g.push_back(g0);
+          dg.push_back(dv);
+        }
+        for (std::size_t i = 0; i < hook_out.g.size(); ++i) {
+          g.push_back(hook_out.g[i]);
+          dg.push_back(std::move(dgs[i]));
+        }
+        const std::vector<double>& obj_grad = hook_out.minimise_volume ? dv : dc;
+        PlsmMmaMInfo minfo;
+        beta = plsm_mma_update_m(mma_state, ++mma_iter, beta, obj_grad, dg, g,
+                                 -alpha_bound, alpha_bound, mv, &minfo);
+        if (!hook_out.g.empty()) {  // the diagnostic record (TOReview 11-28 21:59Z)
+          PlsmRunResult::HookDiag d;
+          d.iteration = it;
+          d.delegated = minfo.delegated;
+          d.lambda = minfo.lambda;
+          d.y = minfo.y;
+          d.obj_scale = minfo.obj_scale;
+          d.dual_iters = minfo.dual_iters;
+          d.dual_proj_grad = minfo.dual_proj_grad;
+          d.move = mv;
+          if (!mma_state.low.empty()) {
+            d.asym_span_min = std::numeric_limits<double>::infinity();
+            d.asym_span_max = 0.0;
+            for (std::size_t e = 0; e < mma_state.low.size(); ++e) {
+              const double s = mma_state.upp[e] - mma_state.low[e];
+              d.asym_span_min = std::min(d.asym_span_min, s);
+              d.asym_span_max = std::max(d.asym_span_max, s);
+            }
+          }
+          for (const std::vector<double>& gi : dg) {
+            double mx = 0.0;
+            for (double v : gi) mx = std::max(mx, std::fabs(v));
+            d.dg_max.push_back(mx);
+          }
+          for (double v : obj_grad) d.dobj_max = std::max(d.dobj_max, std::fabs(v));
+          out.hook_diag.push_back(std::move(d));
+        }
+      } else {
+        beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
+                               -alpha_bound, alpha_bound, mv);
+      }
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) alpha[i2] = -beta[i2];
     }
     sync();
@@ -1052,6 +1221,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.stop_reason = "margin-plateau";
       break;
     }
+    // Stage 6: the hook said this level has converged; left as the plateau leaves.
+    if (hook_stop_now) {
+      out.optimization.converged = true;
+      out.stop_reason = hook_out.stop_reason;
+      break;
+    }
 
     // The compliance plateau, on the window and tolerance the shipped MMA
     // termination uses (window 10, tol 1e-3).
@@ -1062,7 +1237,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // halted by this rule at iteration 56 while its margin was still climbing
     // 3195 -> 3395. Compliance is not a convergence proxy for the margin, so
     // where the margin is being watched this rule may not pre-empt it.
-    if (!margin_rule && out.history_compliance.size() >= 10) {
+    // Stage 6 (TOReview 11-28 21:43Z): off under a volume-minimising hook (the
+    // objective is not compliance; the hook's own stop decides).
+    if (!margin_rule && !(hooked && hook_out.minimise_volume) &&
+        out.history_compliance.size() >= 10) {
       const std::size_t m = out.history_compliance.size();
       double lo = out.history_compliance[m - 10], hi = lo;
       for (std::size_t q = m - 10; q < m; ++q) {
@@ -1089,6 +1267,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   r.non_convergent = non_convergent;
   r.non_convergent_iteration = non_convergent_iteration;
   r.non_convergent_residual = non_convergent_residual;
+  r.non_convergent_tolerance = non_convergent_tolerance;
   if (best_iter < 0) {
     // Not one state solve completed. There is no design to ship, and saying so
     // through the same flags `simp_optimize` uses is what lets the ladder driver
@@ -1114,16 +1293,26 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // best-compliance and the stop reason says so, rather than shipping a design
   // no certificate stands behind.
   const bool ship_peak = peak_iter > 0 && !peak_rho.empty();
-  if (margin_rule && !ship_peak) out.stop_reason += "+no-accepted-probe";
-  const std::vector<double>& ship_rho = ship_peak ? peak_rho : best_rho;
-  const std::vector<double>& ship_occ = ship_peak ? peak_occ : best_occ;
+  // Stage 6 (TOReview 11-28): under a volume-minimising hook, the lightest iterate the
+  // hook marked feasible; if none was, the last evaluated one, and the stop reason
+  // says so. This takes precedence over the peak and the best compliance.
+  const bool light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
+  const bool ship_light = light_rule && light_iter > 0;
+  if (light_rule && !ship_light) out.stop_reason += "+no-feasible-iterate";
+  if (margin_rule && !ship_peak && !light_rule) out.stop_reason += "+no-accepted-probe";
+  const std::vector<double>& ship_rho =
+      light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
+  const std::vector<double>& ship_occ =
+      light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
   // An RBF coefficient has no voxel, so there is no honest per-voxel "design
   // variable" to report; `design` is a copy of the physical field, and the actual
   // design — the coefficients — is `out.alpha` beside it.
   r.design = ship_rho;
-  out.alpha = ship_peak ? peak_alpha : best_alpha;
-  out.best_iteration = ship_peak ? peak_iter : best_iter;
+  out.alpha = light_rule ? (ship_light ? light_alpha : last_alpha)
+                         : ship_peak ? peak_alpha : best_alpha;
+  out.best_iteration = light_rule ? (ship_light ? light_iter : last_iter)
+                                  : ship_peak ? peak_iter : best_iter;
 
   double active_sum = 0.0;
   for (std::size_t v = 0; v < n; ++v)
@@ -1167,8 +1356,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     r.compliance = fc.compliance;
   } catch (const SolverNonConvergence& e) {
     r.non_convergent = true;
-    r.non_convergent_iteration = done_iters;
+    r.non_convergent_iteration = e.iterations;
     r.non_convergent_residual = e.residual;
+    r.non_convergent_tolerance = tol_tight;
     r.compliance = best_compliance;
   }
   r.initial_compliance =

@@ -29,6 +29,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -106,6 +107,10 @@ bool densities_identical(const MinimizePlasticResult& a,
 }  // namespace
 
 int main() {
+  // The builder contract checked here is the OLD voxel one (the skin rebuilt by
+  // mask_step_face at depth_voxels), so the test names it: TOPOPT_FACE_LOADS=face
+  // (protections in mm from the drawn face) is the default since 2026-11-28.
+  setenv("TOPOPT_FACE_LOADS", "voxel", 1);
   const std::string demo_dir = DEMO_FIXTURE_DIR;
   const StepModel model = topopt::import_step_file(demo_dir + "/l-bracket.step");
   const MaterialLibrary materials = topopt::load_materials_file(MATERIALS_JSON_PATH);

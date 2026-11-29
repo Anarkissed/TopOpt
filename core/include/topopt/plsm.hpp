@@ -92,6 +92,11 @@ enum class PlsmSensWeight { Continuum, Discrete };
 // direction or a knockdown posture is.
 struct PlsmMarginProbe {
   double margin = 0.0;        // the worst-case margin, as certified
+  // TO rebuild stage 1 (ledger P-15): the same margin read WITHOUT the voxels a
+  // load or an anchor sits on. Those voxels are frozen, so when one of them sets
+  // the certified margin it never moves and the stop rule sees a plateau from the
+  // first probe. 0 = not supplied: the rule watches `margin`, as before.
+  double design_margin = 0.0;
   bool load_path_ok = false;  // ★ a severed design measures ~zero stress and
                               //   therefore an enormous, meaningless margin
   bool non_convergent = false;  // the certification solve did not converge
@@ -120,6 +125,38 @@ struct PlsmKnots {
 // grid. See the frontier in the task handoff's S2 for what it was chosen from
 // and what the three columns cost at each point.
 PlsmKnots plsm_knots_for_grid(const VoxelGrid& grid);
+
+// ── STAGE 6: THE CONSTRAINT HOOK (stage-6-generative.md 4.7, TOReview 11-28) ──
+// Called once per design iteration, after the state solve and the volume sum and
+// before the sensitivities. Empty (the default) = today's loop, the same bytes.
+struct PlsmHookInput {
+  int iteration = 0;                          // the loop's `it`, 1-based
+  const VoxelGrid* grid = nullptr;            // the solve grid
+  const SimpParams* params = nullptr;         // as solved
+  const std::vector<double>* fill = nullptr;  // `rho`: the very field the state solve used
+  const DesignMask* mask = nullptr;           // the EFFECTIVE mask the volume sum reads
+  // one entry per load case: each scenario when there are scenarios, else one
+  std::vector<const FeaSolution*> u;          // the scenario's warm field, or the solve's
+  std::vector<const std::vector<DirichletBC>*> bcs;
+  std::vector<const std::vector<NodalLoad>*> loads;
+  double volume = 0.0;                        // active_sum, the loop's own measure
+  double volume_target = 0.0;                 // target_volume
+  double compliance = 0.0;                    // the solve's compliance
+};
+struct PlsmHookOutput {
+  bool minimise_volume = false;  // true: the objective is the volume (its sensitivity is
+                                 // dv) and the loop's own volume constraint is dropped
+  std::vector<double> g;         // m constraint values, feasible <= 0, each scaled to about 1
+  // m vectors, one value per voxel of `fill`: d g_i / d fill_v (a derivative with respect
+  // to the fill, like the volume's weight 1, so it is projected as dv is, unflipped).
+  std::vector<std::vector<double>> dg_dfill;
+  bool stop = false;             // this level has converged
+  std::string stop_reason;       // copied to PlsmRunResult::stop_reason when `stop`
+  // With minimise_volume: this iterate meets the hook's own constraints. The
+  // lightest such iterate is the one that ships (plsm.cpp).
+  bool feasible = false;
+};
+using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
 
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
@@ -288,6 +325,9 @@ struct PlsmOptions {
   bool warm_start = true;            // reuse the previous iterate's displacement
 
   int threads = 0;  // 0 = hardware concurrency
+
+  // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
+  PlsmConstraintHook constraint_hook;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
@@ -421,6 +461,22 @@ struct PlsmRunResult {
   int best_iteration = 0;
   double total_solve_wall_s = 0.0;
   double total_wall_s = 0.0;
+
+  // Stage 6 DIAGNOSTIC (TOReview 11-28 21:59Z): one record per iteration in which the
+  // constraint hook returned constraints; empty otherwise (no hook = no record).
+  struct HookDiag {
+    int iteration = 0;
+    bool delegated = false;          // m = 1 went to plsm_mma_update (no lambda / y)
+    std::vector<double> lambda, y;   // per constraint: [g0 when kept, then the hook's]
+    double obj_scale = 0.0;          // max |objective gradient|; lambda * this = true multiplier
+    int dual_iters = 0;
+    double dual_proj_grad = 0.0;
+    double move = 0.0;               // the move limit passed (fraction of the coefficient range)
+    double asym_span_min = 0.0, asym_span_max = 0.0;  // min / max of upp - low after the step
+    std::vector<double> dg_max;      // per constraint: max |d g / d coefficient| after the scatter
+    double dobj_max = 0.0;           // the same for the objective's gradient (dv or dc)
+  };
+  std::vector<HookDiag> hook_diag;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over

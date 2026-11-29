@@ -153,6 +153,49 @@ int mf_thread_count();  // effective count actually used (>= 1)
 void mf_parallel_ranges(int begin, int end, int min_per_thread,
                         const std::function<void(int, int)>& body);
 
+// E-01: the SolverSettings a solve was handed (fea.hpp), installed for exactly
+// that solve on its thread; nullptr = none (the globals, as before). Every switch
+// accessor (mf_thread_count, rc_enabled, geneo_enabled, ...) reads it first.
+const SolverSettings* mf_settings_override();
+int mf_thread_count_setting();  // the stored setting (0 = all hardware threads)
+
+// E-01: a run's state (fea.hpp SolverRunState), one part per module, installed for
+// exactly one solve by RunStateScope; nullptr = this thread's default state.
+struct MgRunState;
+struct RcRunState;
+struct GeneoRunState;
+MgRunState* mg_new_run_state();
+void mg_delete_run_state(MgRunState* r);
+MgRunState* mg_set_run_override(MgRunState* r);
+RcRunState* rc_new_run_state();
+void rc_delete_run_state(RcRunState* r);
+RcRunState* rc_set_run_override(RcRunState* r);
+GeneoRunState* geneo_new_run_state();
+void geneo_delete_run_state(GeneoRunState* r);
+GeneoRunState* geneo_set_run_override(GeneoRunState* r);
+class RunStateScope {
+ public:
+  explicit RunStateScope(SolverRunState* run);  // run == nullptr: no change
+  ~RunStateScope();
+  RunStateScope(const RunStateScope&) = delete;
+  RunStateScope& operator=(const RunStateScope&) = delete;
+
+ private:
+  bool on_ = false;
+  MgRunState* mg_ = nullptr;
+  RcRunState* rc_ = nullptr;
+  GeneoRunState* geneo_ = nullptr;
+};
+class SolverSettingsScope {
+ public:
+  explicit SolverSettingsScope(const SolverSettings& s);
+  ~SolverSettingsScope();
+  SolverSettingsScope(const SolverSettingsScope&) = delete;
+  SolverSettingsScope& operator=(const SolverSettingsScope&) = delete;
+ private:
+  const SolverSettings* prev_;
+};
+
 // Galerkin block cache toggle (handoff 090; public face:
 // fea_set_matfree_galerkin_block_cache). Opt-in, default OFF. Read by the
 // matrix-free multigrid's coarse-operator build in multigrid.cpp; it changes only
@@ -160,15 +203,6 @@ void mf_parallel_ranges(int begin, int end, int min_per_thread,
 // recompute-per-element), never its value, so A1 stays bit-identical.
 bool mf_set_galerkin_block_cache(bool enable);
 bool mf_galerkin_block_cache_enabled();
-
-// Mixed-precision V-cycle toggle (handoff 092; public face:
-// fea_set_matfree_mixed_precision). Opt-in, DEFAULT OFF. Read by the matrix-free
-// multigrid solve in multigrid.cpp: when ON the V-cycle PRECONDITIONER runs in
-// FP32 (fine apply, Jacobi smoother, restriction, prolongation) while the OUTER CG
-// stays FP64 (residual, dot products, x/r/p, the convergence test) and the coarse
-// direct solve stays FP64. The FP64 path is byte-unchanged when OFF.
-bool mf_set_mixed_precision(bool enable);
-bool mf_mixed_precision_enabled();
 
 // Matrix-free CUBIC LATTICE routing toggle (handoff 2026-08-01-multiscale-
 // production-wiring; public face: fea_set_matfree_cubic_lattice). Opt-in,
@@ -190,14 +224,6 @@ bool mf_cubic_lattice_enabled();
 void mf_apply_full(const std::vector<MfElem>& elems,
                    const std::vector<int>& color_offsets, const Hex8Stiffness& Ke,
                    const std::vector<double>& x, std::vector<double>& y);
-
-// Single-precision twin of mf_apply_full (mixed-precision V-cycle, handoff 092).
-// Same 8-colour fixed-order, race-free threading, so it is deterministic and
-// bit-identical across thread counts; only the arithmetic width is FP32.
-void mf_apply_full_f32(const std::vector<MfElem>& elems,
-                       const std::vector<int>& color_offsets,
-                       const Hex8Stiffness& Ke, const std::vector<float>& x,
-                       std::vector<float>& y);
 
 // CUBIC pass of the composite apply: y += sum over cubic elements of
 // (a*K_A + b*K_B + c*K_C) x_e — NOT zeroed, call after mf_apply_full. The
@@ -272,11 +298,18 @@ struct MatfreeReduced {
   std::vector<double> up;           // full field seeded with prescribed values
   std::vector<double> rg;           // ng reduced RHS
   std::vector<double> invdiag;      // ng Jacobi inverse diagonal (matrix-free)
-  // Reused full-length scratch for the matvec.
+  // B-06 (TO rebuild stage 5): the element product works in the REDUCED system.
+  // g2r maps every global DOF to its kept id, and every fixed or void DOF to the
+  // spare slot ng; xr / yr are ng+1 long (xr[ng] = 0, yr[ng] is scratch). The
+  // apply then gathers and scatters straight through the map: no full-length
+  // copies, no branch, and the same per-DOF summation order, so y is bit-identical
+  // to the full-length path. Built when the system has no cubic elements and no
+  // springs (both still apply on full-length vectors); empty otherwise.
+  std::vector<int> g2r;
+  mutable std::vector<double> xr, yr;
+  // Reused full-length scratch for the matvec: only for systems with cubic
+  // elements or springs (g2r empty).
   mutable std::vector<double> xfull, yfull;
-  // Reused full-length FP32 scratch for the mixed-precision matvec, sized lazily
-  // on first use so the FP64-only path never allocates it (handoff 092).
-  mutable std::vector<float> xfull_f, yfull_f;
 
   void apply_kgg(const std::vector<double>& xg, std::vector<double>& yg) const;
   // Raw-pointer core of apply_kgg: yg[0..ng) = K_gg xg[0..ng). `xg` and `yg` must
@@ -286,13 +319,6 @@ struct MatfreeReduced {
   // the caller's buffers across CG/V-cycle iterations. Same arithmetic (and thus
   // same result, bit-for-bit) as the std::vector overload.
   void apply_kgg_raw(const double* xg, double* yg) const;
-  // FP32 core of the reduced matvec: yg[0..ng) = K_gg xg[0..ng), driven off
-  // contiguous float storage (handoff 092). Same operator, single precision.
-  // The FP32 kernel carries NO cubic pass: it throws std::logic_error when
-  // has_cubic (the mixed-precision V-cycle is guarded off on cubic systems in
-  // solve_mgcg_matfree — see the guard there — so this is a tripwire, not a
-  // reachable path).
-  void apply_kgg_raw_f32(const float* xg, float* yg) const;
 };
 
 // Build the matrix-free reduced system. Mirrors assemble_reduced + the M3.1 gate
@@ -441,6 +467,13 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
 enum class MgSmoother {
   ScalarJacobi = 0,      // x <- x + omega*Dinv.*(b - A x)  (SHIPPED)
   PointBlockJacobi = 1,  // per-node 3x3 block inverse (Peetz & Elbanna)
+  // TO stage 5 (B-05): 4th-kind Chebyshev of degree `cheb_degree` in D^-1 A
+  // (Lottes 2023, arXiv 2202.08830; Phillips & Fischer 2022, arXiv 2210.03179),
+  // on [0, rho] with rho = `lambda_safety` x the level's power-iteration
+  // estimate of lambda_max(D^-1 A). A polynomial in D^-1 A is A-self-adjoint, so
+  // equal pre and post smoothing keeps the cycle SPD. Needs only an UPPER bound,
+  // and an over-estimate costs little, so no lower eigenvalue bound is guessed.
+  Chebyshev4 = 2,
 };
 
 struct MgTuning {
@@ -467,8 +500,42 @@ struct MgTuning {
   // levels leaves a much larger coarsest operator, which the shipped cap would
   // reject outright; raising it is what makes those cells measurable at all.
   int coarse_dof_cap = 6000;  // == kMgCoarseDofCap
-  MgSmoother smoother = MgSmoother::ScalarJacobi;
+  // B-05 RULED (the reviewer, 11-26): the default smoother is the stage-5
+  // 4th-kind Chebyshev of degree `cheb_degree` (2) on each level's lambda bound.
+  // The stage's switch (TOPOPT_SOLVER) was deleted at the close-out (11-28); the
+  // pre-stage-5 fixed-weight Jacobi (ScalarJacobi, `omega` 0.6,
+  // omega_over_lambda 0) is reachable only through the tests' mg_set_tuning.
+  MgSmoother smoother = MgSmoother::Chebyshev4;
+  // TO stage 5 (B-05). Damped Jacobi weighted PER LEVEL: omega_level =
+  // omega_over_lambda / lambda_level, stable for omega_over_lambda < 2 whatever
+  // the level's lambda_max(D^-1 A) (the shipped fixed 0.6 is unstable above
+  // lambda 3.33; his parts measure 4.4 to 9.9). 0 = the fixed `omega` (shipped).
+  double omega_over_lambda = 0.0;
+  // Chebyshev4's polynomial degree (operator applies per smoothing step).
+  int cheb_degree = 2;
+  // lambda_level = lambda_safety x the power-iteration estimate (which approaches
+  // lambda_max from below) over `lambda_iters` iterations. Computed per solve,
+  // after the hierarchy is built, so no state crosses solves.
+  double lambda_safety = 1.1;
+  int lambda_iters = 12;
+  // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on unless
+  // SolverSettings::mg_coarse_switch / fea_set_mg_coarse_switch turns it off).
+  // The halved (geometric) hierarchy runs first. Every `coarse_switch_window`
+  // cycles from the SECOND window on (the first sees the start-up rise of the
+  // residual), its pace is the fastest per-cycle contraction of the last three
+  // windows; when, at that pace, it still needs `coarse_switch_min_remaining`
+  // cycles or more, the algebraic hierarchy is built beside it and the solve
+  // switches. Round 3 (2026-11-28), chosen from per-window traces of 40 reference
+  // solves and five test shapes: no case more than 5 % slower than no switch,
+  // and 75 to 150 give the same decisions.
+  // `coarse_switch_cycles` > 0 (tests only): try at exactly that cycle instead.
+  int coarse_switch_cycles = 0;
+  int coarse_switch_window = 10;
+  double coarse_switch_min_remaining = 100.0;
 };
+// TEST ONLY: true makes build_mf_hierarchy_algebraic refuse, so a test can check
+// that a refused switch leaves the solve exactly as it was.
+inline thread_local bool g_test_refuse_algebraic = false;
 
 // The tuning in force on THIS thread. Thread-local, like the stagnation latch
 // and the parity-pad mode, because the driver issues a run's solves on one
@@ -670,6 +737,8 @@ struct MgIslandCensus {
   double floor_e = 0.0;
   double ms = 0.0;                 // the flood fill's wall time
   std::vector<int> drop;
+  int loaded_loose = 0;            // support-only rule: loose pieces with an applied load
+  long long loaded_loose_voxels = 0;
 };
 MgIslandCensus mg_island_census(const VoxelGrid& grid,
                                 const std::vector<double>& elem_youngs,
@@ -690,6 +759,10 @@ struct MgLooseStats {
   int last_pieces = 0, last_loose = 0, last_frozen_loose = 0;
   long long last_loose_voxels = 0;
   int majority_warnings = 0;
+  int last_loaded_loose = 0;              // support-only rule: loose pieces with an applied load
+  long long last_loaded_loose_voxels = 0;
+  long long loaded_loose_solves = 0;
+  double last_body_removed = 0.0;         // support-only rule: loose weight taken out (N)
 };
 const MgLooseStats& mg_loose_stats();
 // TEST ONLY — never called by production code. false turns the connection rule

@@ -37,14 +37,17 @@
 #include "topopt/fea.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -108,6 +111,18 @@ constexpr int kMinLevels = kMgMinLevels;            // < 2 usable levels -> not 
 // MG would have solved. The only cutoffs are this full-cycle budget and the
 // wall-clock guard below (a coarse safety net, not a convergence signal).
 constexpr int kMgIterBudget = 300;
+// TO stage 5: the stall rule for its stable smoothers, which run to the caller's
+// cap instead of the budget above. The window's best relative residual must be
+// at most kStage5Gain x the previous checkpoint's: first after kStage5FirstWindow
+// cycles, then every kStage5Window. The long first window is measured, not
+// guessed: on Top Motor Mount (geometric hierarchy, stable Jacobi) CG's residual
+// RISES to about 10x its start over the first ~400 cycles before it falls (CG
+// minimises the energy error, not the residual), and reaches 1e-4 at 1,227; a
+// 250-cycle window abandoned that solve to the l1 retry. A true stall (a loaded
+// piece cut off from every support) still stops by cycle 1,500.
+constexpr int kStage5FirstWindow = 1000;
+constexpr int kStage5Window = 500;
+constexpr double kStage5Gain = 0.5;
 
 // Per-attempt wall-clock guard. DEFAULT 0 = DISABLED: the deterministic
 // cycle budget (kMgIterBudget) is the sole bound. A fixed seconds value
@@ -148,8 +163,26 @@ constexpr int kMgLatchThreshold = 3;  // consecutive stagnations -> latch MG off
 
 // Thread-local because the driver issues a run's solves sequentially on one
 // thread (the matvec worker threads never touch this); reset per run.
-thread_local int g_mg_consecutive_stagnations = 0;
-thread_local bool g_mg_latched = false;
+// E-01: the multigrid DECISION state of a run (what makes one solve depend on the
+// ones before it: the stagnation latch, the safe retry's latch, the re-arm count).
+// A solve handed a SolverRunState uses that run's copy; every other solve uses
+// this thread's default, exactly as before. Logging and observability counters
+// stay thread-local (they change no number).
+}  // namespace
+namespace fea_detail {
+struct MgRunState {
+  int consecutive_stagnations = 0;
+  bool latched = false;
+  int safe_consecutive_failures = 0;
+  bool safe_latched = false;
+  int latched_solves = 0;
+};
+}  // namespace fea_detail
+using fea_detail::MgRunState;
+namespace {
+thread_local MgRunState g_mg_run_default;
+thread_local MgRunState* g_mg_run = nullptr;
+inline MgRunState& mgs() { return g_mg_run != nullptr ? *g_mg_run : g_mg_run_default; }
 
 // --- SAFE-SMOOTHER RETRY (thin-wall cure S3 + S5 gate, arm G) ----------------
 // The shipped damped-Jacobi weight omega = 0.6 is only safe while
@@ -182,8 +215,6 @@ thread_local bool g_mg_latched = false;
 // path OFF too, which restores exactly today's latched behaviour (Jacobi-CG,
 // no build).
 thread_local bool g_mg_safe_retry = true;          // public switch (tests)
-thread_local int g_mg_safe_consecutive_failures = 0;
-thread_local bool g_mg_safe_latched = false;
 thread_local bool g_mg_safe_lambda_logged = false;  // S7: once per run
 thread_local bool g_mg_lambda_logged = false;       // S7 (shipped): once per run
 thread_local long long g_mg_safe_engagements = 0;
@@ -308,7 +339,7 @@ constexpr double kIslandSolidThreshold = 1e-3;     // solid = E >= 1e-3 * Emax
 // "latch-disabled" build §7 asks for: every solve attempts MG.
 //
 // A re-armed attempt that stagnates re-latches IMMEDIATELY rather than paying
-// kMgLatchThreshold stagnations again: g_mg_consecutive_stagnations is left at
+// kMgLatchThreshold stagnations again: mgs().consecutive_stagnations is left at
 // kMgLatchThreshold - 1, so the single stagnation the retry produces trips the
 // latch on its own. That bounds the probe's tax at one wasted build + one
 // wasted cycle budget per period instead of three, which is what makes a
@@ -316,7 +347,7 @@ constexpr double kIslandSolidThreshold = 1e-3;     // solid = E >= 1e-3 * Emax
 // clears the counter through the existing `solved` branch and multigrid simply
 // carries from there — which is the outcome the measurement exists to detect.
 thread_local int g_mg_rearm_period = 0;
-thread_local int g_mg_latched_solves = 0;
+
 // Cumulative-since-reset re-arm accounting, so the probe can price its own tax
 // rather than have it inferred: how many retries were granted and how many of
 // those retries CARRIED. Both are 0 in production by construction.
@@ -359,8 +390,9 @@ static_assert(!fea_detail::MgTuning{}.deepest,
               "MgTuning default must stop at the shipped DOF cap");
 static_assert(fea_detail::MgTuning{}.coarse_dof_cap == kMgCoarseDofCap,
               "MgTuning default coarse_dof_cap must be the shipped kMgCoarseDofCap");
-static_assert(fea_detail::MgTuning{}.smoother == fea_detail::MgSmoother::ScalarJacobi,
-              "MgTuning default smoother must be the shipped scalar damped Jacobi");
+static_assert(fea_detail::MgTuning{}.smoother == fea_detail::MgSmoother::Chebyshev4 &&
+                  fea_detail::MgTuning{}.cheb_degree == 2,
+              "MgTuning default smoother must be the stage-5 Chebyshev of degree 2 (B-05)");
 
 // --- Coarse-space seam (task: hybrid-amg-coarsening-probe) -------------------
 // The harness-only override for how levels 2.. are built (see the long note in
@@ -384,6 +416,10 @@ static_assert(!kMgAlgebraicLevel1LibraryDefaultOn,
               "library: the reference world is byte-identical only while every "
               "solve that did not explicitly ask for it takes the geometric "
               "hierarchy");
+// TO stage 5, section 4: the per-solve coarse-grid switch, ON by default (the
+// maintainer's word, 2026-11-28). Off = every solve takes the halved hierarchy
+// alone, byte for byte as before the switch. Thread-local like the flag above.
+thread_local bool g_mg_coarse_switch = true;
 
 // The LAST algebraic build's report, for observability only. No solver decision
 // reads it; run_info.json echoes it so an armed run can be audited and a
@@ -408,6 +444,15 @@ struct MgOpts {
   // l1-Jacobi (safe retry only): x <- x + D_l1^-1 r, omega ignored. Never set
   // by mg_opts_now(), so the shipped cycle cannot reach it.
   bool l1 = false;
+  // TO stage 5 (B-05): 4th-kind Chebyshev of this degree, and/or the per-level
+  // Jacobi weight omega_over_lambda / lambda_level. Both read the level's
+  // lambda (Level::lambda, MfHierarchy::fine_lambda), set per solve by
+  // set_smoother_lambdas; a level without one falls back to the fixed omega.
+  bool cheb = false;
+  int cheb_degree = 2;
+  double omega_over_lambda = 0.0;
+  // True when either needs per-level lambdas (and the stage-5 budget below).
+  bool lambda_smoother() const { return cheb || omega_over_lambda > 0.0; }
 };
 
 MgOpts mg_opts_now() {
@@ -419,7 +464,47 @@ MgOpts mg_opts_now() {
   o.coarse_extra = t.coarse_extra_smooth;
   o.gamma = t.cycle_gamma;
   o.point_block = (t.smoother == fea_detail::MgSmoother::PointBlockJacobi);
+  o.cheb = (t.smoother == fea_detail::MgSmoother::Chebyshev4) && t.cheb_degree >= 1;
+  o.cheb_degree = t.cheb_degree;
+  o.omega_over_lambda = t.omega_over_lambda;
   return o;
+}
+
+// The Jacobi weight at a level whose lambda_max(D^-1 A) bound is `lambda`: the
+// stage-5 per-level weight when it is set and the level has a bound, else the
+// fixed omega (the shipped path returns o.omega unchanged, so its arithmetic is
+// byte-identical).
+inline double level_weight(const MgOpts& o, double lambda) {
+  if (o.omega_over_lambda > 0.0 && lambda > 0.0 && std::isfinite(lambda))
+    return o.omega_over_lambda / lambda;
+  return o.omega;
+}
+
+// 4th-kind Chebyshev smoothing step of degree k on A x = b (Lottes 2023, alg. 3;
+// Phillips & Fischer 2022): with r = b - A x,
+//   d_0 = 4/(3 rho) D^-1 r_0,  x_{i} = x_{i-1} + d_{i-1},  r_i = r_{i-1} - A d_{i-1},
+//   d_i = (2i-1)/(2i+3) d_{i-1} + (8i+4)/((2i+3) rho) D^-1 r_i.
+// k operator applies (k-1 when x starts at zero: r_0 = b needs none). `apply`
+// is y = A x; `r`, `d`, `ad` are caller-owned scratch of the level's size.
+template <class ApplyA>
+void cheb4_smooth(ApplyA apply, const Vec& dinv, double rho, int k, const Vec& b,
+                  Vec& x, bool x_zero, Vec& r, Vec& d, Vec& ad) {
+  if (x_zero) {
+    r = b;
+  } else {
+    apply(x, ad);
+    r = b - ad;
+  }
+  d = (4.0 / (3.0 * rho)) * (dinv.array() * r.array()).matrix();
+  for (int i = 1; i < k; ++i) {
+    x += d;
+    apply(d, ad);
+    r -= ad;
+    const double c1 = (2.0 * i - 1.0) / (2.0 * i + 3.0);
+    const double c2 = (8.0 * i + 4.0) / ((2.0 * i + 3.0) * rho);
+    d = c1 * d + c2 * (dinv.array() * r.array()).matrix();
+  }
+  x += d;
 }
 
 // Sweeps to run at GLOBAL level `level` (0 == finest). The extra sweeps land on
@@ -568,7 +653,8 @@ bool mg_effective_extents(int fex, int fey, int fez, int& pex, int& pey,
   pex = fex;
   pey = fey;
   pez = fez;
-  const int mode = g_mg_parity_pad_mode;
+  const SolverSettings* so = fea_detail::mf_settings_override();  // E-01
+  const int mode = so != nullptr ? so->mg_parity_pad_mode : g_mg_parity_pad_mode;
   if (mode == kMgPadOff) return false;
   // Engage only when the UNPADDED grid would be rejected: an odd fine axis
   // (structural — no halving is ever possible), or an all-even deep block
@@ -627,6 +713,9 @@ struct Level {
   std::vector<int> active;     // (node*3+comp) -> local dof id, or -1
   BlockDiag pbd;               // point-block smoother data; EMPTY on the shipped path
   Vec Dl1inv;                  // 1/rowsum|A| (l1-Jacobi); EMPTY unless the safe retry ran
+  // Stage 5: the upper bound on lambda_max(Dinv A) the Chebyshev and per-level
+  // Jacobi smoothers use; 0 = not computed (the shipped path never computes it).
+  double lambda = 0.0;
   bool coarsest = false;
   // coarsest-level exact solve; held by pointer so Level stays movable in a
   // std::vector (Eigen's factorisation objects are not moveable).
@@ -865,10 +954,10 @@ std::vector<Level> build_hierarchy(const SpMat& A0, int nx0, int ny0, int nz0,
 // REFUSED on this path rather than approximated.
 std::vector<Level> build_hierarchy_from_prolongators(
     const SpMat& A1, int cnx, int cny, int cnz, std::vector<int> cactive,
-    const std::vector<fea_detail::MgCoo>& Ps) {
+    const std::vector<fea_detail::MgCoo>& Ps, int bottom_cap = 0) {
   const fea_detail::MgTuning& t = g_mg_tuning;
   if (Ps.empty()) return {};
-  if (t.smoother != fea_detail::MgSmoother::ScalarJacobi) return {};
+  if (t.smoother == fea_detail::MgSmoother::PointBlockJacobi) return {};
 
   std::vector<Level> levels;
   Level one;
@@ -912,7 +1001,10 @@ std::vector<Level> build_hierarchy_from_prolongators(
 
   // The same two acceptance rules the geometric builder applies.
   if (static_cast<int>(levels.size()) < kMinLevels) return {};
-  if (levels.back().n > t.coarse_dof_cap) return {};
+  // The algebraic chain may end on a stalled bottom up to
+  // fea_detail::kAlgBottomCap (its caller passes it); every other caller keeps
+  // the plain cap.
+  if (levels.back().n > (bottom_cap > 0 ? bottom_cap : t.coarse_dof_cap)) return {};
 
   Level& bottom = levels.back();
   bottom.coarsest = true;
@@ -935,7 +1027,21 @@ inline void jacobi_sweep(const Level& L, const Vec& b, Vec& x, const MgOpts& o) 
     block_apply(L.pbd, o.omega, r, x);
     return;
   }
-  x += o.omega * (L.Dinv.array() * r.array()).matrix();
+  x += level_weight(o, L.lambda) * (L.Dinv.array() * r.array()).matrix();
+}
+
+// One smoothing step at an assembled level: the stage-5 Chebyshev when selected
+// and the level has its lambda bound (never on the l1 safe retry), else one
+// Jacobi sweep exactly as before. `x_zero` = x is still the cycle's zero start.
+inline void level_smooth(const Level& L, const Vec& b, Vec& x, const MgOpts& o,
+                         bool x_zero) {
+  if (o.cheb && !o.l1 && L.lambda > 0.0) {
+    Vec r, d, ad;
+    cheb4_smooth([&L](const Vec& v, Vec& y) { y = L.A * v; }, L.Dinv, L.lambda,
+                 o.cheb_degree, b, x, x_zero, r, d, ad);
+    return;
+  }
+  jacobi_sweep(L, b, x, o);
 }
 
 // Recursive symmetric gamma-cycle: return an approximate solution of A_l x = b.
@@ -955,7 +1061,7 @@ Vec v_cycle(const std::vector<Level>& levels, int l, const Vec& b,
   Vec x = Vec::Zero(L.n);
   const int npre = sweeps_at(o.pre, o, global_level);
   const int npost = sweeps_at(o.post, o, global_level);
-  for (int s = 0; s < npre; ++s) jacobi_sweep(L, b, x, o);
+  for (int s = 0; s < npre; ++s) level_smooth(L, b, x, o, /*x_zero=*/s == 0);
 
   for (int g = 0; g < o.gamma; ++g) {
     const Vec r = b - L.A * x;
@@ -964,7 +1070,7 @@ Vec v_cycle(const std::vector<Level>& levels, int l, const Vec& b,
     x += L.P * ec;                                  // prolongate + correct
   }
 
-  for (int s = 0; s < npost; ++s) jacobi_sweep(L, b, x, o);
+  for (int s = 0; s < npost; ++s) level_smooth(L, b, x, o, /*x_zero=*/false);
   return x;
 }
 
@@ -972,6 +1078,8 @@ Vec v_cycle(const std::vector<Level>& levels, int l, const Vec& b,
 // ||b - A x|| / ||b|| <= tol (matching Eigen's CG criterion). Returns false and
 // leaves diagnostics in *iters/*resid if it does not converge within max_it or
 // the iterate goes non-finite (the caller then falls back).
+void set_level_lambdas(std::vector<Level>& levels, const MgOpts& o, int iters, double safety);
+
 bool mgpcg(const std::vector<Level>& levels, const Vec& b, double tol,
            int max_it, Vec& x, int& iters, double& resid) {
   const SpMat& A = levels[0].A;
@@ -1133,6 +1241,8 @@ FeaSolution solve_reduced_mgcg(const ReducedSystem& s, const VoxelGrid& grid,
                         /*frugal=*/false, g_mg_tuning.max_levels,
                         /*global_level0=*/0);
     diag.hier_built = !levels.empty();  // fallback-mode diagnostics (handoff 128)
+    set_level_lambdas(levels, mg_opts_now(), g_mg_tuning.lambda_iters,
+                      g_mg_tuning.lambda_safety);  // B-05: the same smoother as the matrix-free path
 
     bool solved = false;
     Vec xg;
@@ -1206,10 +1316,6 @@ using fea_detail::MfCubElem;
 using fea_detail::MfElem;
 using fea_detail::MfLatticeArrays;
 
-// Single-precision Eigen types for the mixed-precision V-cycle (handoff 092).
-using SpMatF = Eigen::SparseMatrix<float>;
-using VecF = Eigen::Matrix<float, Eigen::Dynamic, 1>;
-
 // A matrix-free multigrid hierarchy: level 0 is the matrix-free fine operator
 // `m`; levels 1.. are the assembled `coarse` Levels (coarse[0] == level 1).
 struct MfHierarchy {
@@ -1217,18 +1323,15 @@ struct MfHierarchy {
   Vec fine_dinv;                      // 1/diag(A0) at the fine level
   SpMat P0;                           // prolongation level1 -> fine (ng x nc1)
   std::vector<Level> coarse;          // assembled levels 1..L (coarse[0]==lvl 1)
-  // FP32 copies for the mixed-precision V-cycle (handoff 092): built only when
-  // mixed precision is enabled at build time, empty otherwise. The coarse hierarchy
-  // (coarse[]) stays FP64 — only the FINE apply / smoother / restrict / prolong go
-  // single precision, so these mirror just the fine-level operators.
-  SpMatF P0f;                         // FP32 prolongation for restrict/prolong
-  VecF fine_dinv_f;                   // FP32 fine Jacobi inverse diagonal
   // Point-block smoother data for the FINE (matrix-free) level: EMPTY on the
   // shipped scalar path. Coarse levels carry their own on Level::pbd.
   BlockDiag fine_pbd;
   // l1-Jacobi inverse diagonal of the FINE level (safe retry only; empty on the
   // shipped path).
   Vec fine_dl1inv;
+  // Stage 5: the fine level's lambda_max(D^-1 A) bound (see Level::lambda); 0 =
+  // not computed, which the shipped path never does.
+  double fine_lambda = 0.0;
   int levels() const { return 1 + static_cast<int>(coarse.size()); }
 };
 
@@ -1246,22 +1349,16 @@ struct MfScratch {
   Vec Ap;    // MG-CG: A0 * p
   Vec zc;    // MG-CG: preconditioned residual (z / znew are ping-ponged here)
   // Coarse (nc) work vectors.
-  Vec bc;    // restricted residual P0^T r (also the FP64 coarse RHS in mixed mode)
+  Vec bc;    // restricted residual P0^T r
   Vec ec;    // coarse-grid correction (FP64, from the exact coarse solve)
 
-  // Mixed-precision (FP32) V-cycle scratch (handoff 092), sized only when the
-  // mixed path is used so the FP64 path allocates none of it. `bc`/`ec` above are
-  // reused as the FP64 hand-off buffers for the (still FP64) coarse direct solve.
-  VecF bf, xf, Axf, vrf, prolf;  // fine-level (ng) FP32 work
-  VecF bcf, ecf;                 // coarse-level (nc) FP32 work
+  // Stage 5 Chebyshev fine-level work (residual, direction); sized on first
+  // use, so the shipped path allocates none of it. `Ax` above is the A*d image.
+  Vec chr, chd;
 
   void resize(int ng, int nc) {
     Ax.resize(ng); vr.resize(ng); prol.resize(ng); Ap.resize(ng); zc.resize(ng);
     bc.resize(nc); ec.resize(nc);
-  }
-  void resize_f(int ng, int nc) {
-    bf.resize(ng); xf.resize(ng); Axf.resize(ng); vrf.resize(ng); prolf.resize(ng);
-    bcf.resize(nc); ecf.resize(nc);
   }
 };
 
@@ -1292,7 +1389,20 @@ inline void mf_jacobi_sweep(const MfHierarchy& H, MfScratch& S, const Vec& b,
     block_apply(H.fine_pbd, o.omega, S.vr, x);
     return;
   }
-  x += o.omega * (H.fine_dinv.array() * (b - S.Ax).array()).matrix();
+  x += level_weight(o, H.fine_lambda) * (H.fine_dinv.array() * (b - S.Ax).array()).matrix();
+}
+
+// One fine smoothing step: the stage-5 Chebyshev when selected and the fine
+// level has its lambda bound (never on the l1 safe retry), else one sweep as
+// before. With x still zero the Chebyshev skips the A*0 apply.
+inline void mf_smooth(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
+                      const MgOpts& o, bool x_zero) {
+  if (o.cheb && !o.l1 && H.fine_lambda > 0.0) {
+    cheb4_smooth([&H](const Vec& v, Vec& y) { mf_fine_matvec(H, v, y); }, H.fine_dinv,
+                 H.fine_lambda, o.cheb_degree, b, x, x_zero, S.chr, S.chd, S.Ax);
+    return;
+  }
+  mf_jacobi_sweep(H, S, b, x, o);
 }
 
 // Symmetric V-cycle with a matrix-free finest level, writing the result into the
@@ -1302,7 +1412,7 @@ inline void mf_jacobi_sweep(const MfHierarchy& H, MfScratch& S, const Vec& b,
 void mf_v_cycle(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
                 const MgOpts& o) {
   x.setZero(H.m->ng);
-  for (int s = 0; s < o.pre; ++s) mf_jacobi_sweep(H, S, b, x, o);
+  for (int s = 0; s < o.pre; ++s) mf_smooth(H, S, b, x, o, /*x_zero=*/s == 0);
 
   // gamma == 1 is the shipped V-cycle: one coarse-grid correction. gamma == 2
   // repeats it against a freshly recomputed fine residual (the W-cycle).
@@ -1315,51 +1425,7 @@ void mf_v_cycle(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
     x += S.prol;
   }
 
-  for (int s = 0; s < o.post; ++s) mf_jacobi_sweep(H, S, b, x, o);
-}
-
-// MIXED-PRECISION V-cycle (handoff 092). Same symmetric structure as mf_v_cycle
-// (equal pre/post damped-Jacobi, R = P0^T, exact coarse solve) but the FINE level
-// — apply, Jacobi smoother, restriction and prolongation — runs in FP32; only the
-// coarse direct solve stays FP64. "The format is converted when entering and
-// exiting the V-cycle" (Kronbichler et al. 2019): the double residual `b` is cast
-// to float on entry and the float correction is cast back to double on exit, so to
-// the OUTER FP64 CG this is just a (slightly sloppier) SPD preconditioner. Larger
-// FP32 round-off costs CG iterations, never accuracy — the outer loop's true FP64
-// residual test is the correctness guarantee. Determinism is preserved: the FP32
-// apply keeps the 8-colour fixed-order accumulation (bit-identical across threads),
-// and the SpMV/coarse solve are single-threaded, so the whole cycle is
-// reproducible run-to-run.
-//
-// The component tuning reaches this path too (same sweep counts, same gamma,
-// same weight) so the two V-cycles cannot drift apart, but its FINE smoother
-// stays SCALAR: no FP32 point-block data is built, and mixed precision is
-// production-blocked anyway (handoff 132 D) and unused by the component sweep.
-void mf_v_cycle_mixed(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
-                      const MgOpts& o) {
-  const int ng = H.m->ng;
-  const float omega = static_cast<float>(o.omega);
-  S.bf = b.cast<float>();                       // convert on entry
-  S.xf.setZero(ng);
-  for (int s = 0; s < o.pre; ++s) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.xf += omega * (H.fine_dinv_f.array() * (S.bf - S.Axf).array()).matrix();
-  }
-  for (int g = 0; g < o.gamma; ++g) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.vrf = S.bf - S.Axf;                          // fine residual (FP32)
-    S.bcf.noalias() = H.P0f.transpose() * S.vrf;   // restrict (R = P0^T), FP32 SpMV
-    S.bc = S.bcf.cast<double>();                   // hand off to the FP64 coarse solve
-    S.ec = v_cycle(H.coarse, 0, S.bc, o, 1);       // coarse-grid correction (FP64)
-    S.ecf = S.ec.cast<float>();
-    S.prolf.noalias() = H.P0f * S.ecf;             // prolongate (FP32 SpMV) + correct
-    S.xf += S.prolf;
-  }
-  for (int s = 0; s < o.post; ++s) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.xf += omega * (H.fine_dinv_f.array() * (S.bf - S.Axf).array()).matrix();
-  }
-  x = S.xf.cast<double>();                        // convert on exit
+  for (int s = 0; s < o.post; ++s) mf_smooth(H, S, b, x, o, /*x_zero=*/false);
 }
 
 // MG-preconditioned CG with the matrix-free finest level. Identical algorithm
@@ -1367,23 +1433,35 @@ void mf_v_cycle_mixed(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
 // matvec and preconditioner are matrix-free. Returns false (with diagnostics) on
 // non-convergence within max_it or a non-finite iterate -> caller falls back.
 // All work vectors come from `S` (sized once), so the loop heap-allocates nothing.
+//
+// THE SWITCH'S PROBE (TO stage 5, section 4). At its checkpoints the
+// halved-grid PCG may ask try_switch() to build the algebraic hierarchy BESIDE
+// the one in use. Built: the PCG ends (returns false with `switched` set) and
+// the caller restarts on the new hierarchy. Refused: nothing changes and the
+// SAME PCG carries on, so a refusal costs no cycles. One attempt per solve.
+struct SwitchProbe {
+  int window = 0;              // cycles per checkpoint (fixed K: the attempt's cycle)
+  bool auto_mode = false;      // false: attempt at the first checkpoint (fixed K)
+  double min_remaining = 0.0;  // auto: attempt when at least this many cycles are predicted
+  std::function<bool()> try_switch;
+  bool tried = false, switched = false;
+  int at = 0;  // the cycle of the attempt
+  static constexpr int kRecent = 3;
+  double recent[kRecent] = {1.0, 1.0, 1.0};  // the last windows' per-cycle contraction
+  int nrecent = 0;
+};
+
 bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
-              int max_it, Vec& x, int& iters, double& resid, bool mixed,
+              int max_it, Vec& x, int& iters, double& resid,
               fea_detail::RecycleReport* rec = nullptr,
               const Vec* x0 = nullptr, const MgOpts* opts_in = nullptr,
               int progress_window = 0, double progress_gain = 0.0,
-              int first_window = 0) {
-  // The ONLY thing `mixed` changes is which V-cycle preconditions the residual:
-  // FP32 (mf_v_cycle_mixed) vs FP64 (mf_v_cycle). Every quantity that defines
-  // convergence — r, x, p, rz, alpha, beta, the residual norm and the stopping
-  // test below — is FP64 regardless. A sloppier preconditioner costs iterations,
-  // not accuracy; this outer FP64 loop is the correctness guarantee.
+              int first_window = 0, SwitchProbe* probe = nullptr) {
   // `opts_in` is the safe retry's l1 recipe; null (every shipped call) reads the
   // tuning exactly as before.
   const MgOpts opts = opts_in != nullptr ? *opts_in : mg_opts_now();
   auto precondition = [&](const Vec& rr, Vec& zz) {
-    if (mixed) mf_v_cycle_mixed(H, S, rr, zz, opts);
-    else mf_v_cycle(H, S, rr, zz, opts);
+    mf_v_cycle(H, S, rr, zz, opts);
   };
   const int n = H.m->ng;
   const double bnorm = b.norm();
@@ -1454,6 +1532,9 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
   double prog_prev = resid;
   double prog_min = std::numeric_limits<double>::infinity();
   int prog_next = first_window > 0 ? first_window : progress_window;
+  double sw_prev = resid;
+  double sw_min = std::numeric_limits<double>::infinity();
+  int sw_next = probe != nullptr ? probe->window : 0;
 
   const auto deadline = mg_attempt_deadline(kMgAttemptWallGuardSec);
   for (int k = 1; k <= max_it; ++k) {
@@ -1495,6 +1576,50 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
         prog_prev = prog_min;
         prog_min = std::numeric_limits<double>::infinity();
         prog_next += progress_window;
+      }
+    }
+    if (probe != nullptr && !probe->tried && probe->window > 0) {
+      sw_min = std::min(sw_min, resid);
+      if (k == sw_next) {
+        // ROUND 3 (2026-11-28; chosen from the per-window traces of 40 reference
+        // solves and the five test shapes). Fixed K attempts at cycle K. `auto`
+        // never judges the FIRST window: on nearly every solve the residual's
+        // 2-norm RISES there (1.1x to 14x the start), healthy or stuck alike, so it
+        // predicts nothing. From the second checkpoint on, rho = the FASTEST
+        // per-cycle contraction among the last kRecent windows (a PCG residual is
+        // noisy window to window and speeds up late, so the optimistic pace; an
+        // early lucky window ages out), and the cycles still needed at that pace
+        // are log(tol / best) / log(rho) (unbounded when rho >= 1). Attempt when
+        // they are at least `min_remaining` (100: on the traces any value from 75
+        // to 150 gives the same decisions). Deterministic: this solve's cycle
+        // counts and residuals only.
+        bool attempt = false;
+        if (!probe->auto_mode) {
+          attempt = true;
+        } else if (k > probe->window) {
+          const double w_rho = (sw_prev > 0.0 && sw_min > 0.0)
+                                   ? std::pow(sw_min / sw_prev, 1.0 / probe->window)
+                                   : 1.0;
+          for (int i = SwitchProbe::kRecent - 1; i > 0; --i)
+            probe->recent[i] = probe->recent[i - 1];
+          probe->recent[0] = w_rho;
+          probe->nrecent = std::min(probe->nrecent + 1, SwitchProbe::kRecent);
+          double rho = 1.0;
+          for (int i = 0; i < probe->nrecent; ++i) rho = std::min(rho, probe->recent[i]);
+          const double left = sw_min <= tol ? 0.0
+                              : rho < 1.0   ? std::log(tol / sw_min) / std::log(rho)
+                                            : std::numeric_limits<double>::infinity();
+          attempt = left >= probe->min_remaining;
+        }
+        if (attempt) {
+          probe->tried = true;
+          probe->at = k;
+          if (probe->try_switch()) { probe->switched = true; return false; }
+        } else {
+          sw_prev = sw_min;
+          sw_min = std::numeric_limits<double>::infinity();
+          sw_next += probe->window;
+        }
       }
     }
     precondition(r, S.zc);               // znew = M^{-1} r (reused buffer)
@@ -1548,7 +1673,9 @@ bool build_mf_hierarchy(const MatfreeReduced& m, int nnx, int nny, int nnz,
   // builder below, which is untouched. With the flag off — the library default,
   // and what every reference run sees — this `if` is the only added instruction
   // and the rest of this function is byte-for-byte the shipped path.
-  if (g_mg_alg_level1 && build_mf_hierarchy_algebraic(m, nnx, nny, nnz, out))
+  const SolverSettings* so = fea_detail::mf_settings_override();  // E-01
+  const bool alg_level1 = so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1;
+  if (alg_level1 && build_mf_hierarchy_algebraic(m, nnx, nny, nnz, out))
     return true;
 
   const fea_detail::MgTuning& tune = g_mg_tuning;
@@ -2116,13 +2243,14 @@ SpMat galerkin_a1_from_prolong(
 // and the caller builds the geometric hierarchy exactly as it always has.
 bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
                                   int nnz, MfHierarchy& out) {
+  if (fea_detail::g_test_refuse_algebraic) return false;  // TEST ONLY
   const fea_detail::MgTuning& tune = g_mg_tuning;
   fea_detail::AlgCoarsenStats st;
 
   // The POINT-BLOCK smoother needs a nodal structure a general aggregation does
   // not have below level 1, so it is REFUSED here rather than approximated —
   // the same rule build_hierarchy_from_prolongators applies.
-  if (tune.smoother != fea_detail::MgSmoother::ScalarJacobi) {
+  if (tune.smoother == fea_detail::MgSmoother::PointBlockJacobi) {
     st.refused = true;
     st.refuse_reason = "point-block smoother is not available on algebraic levels";
     g_mg_alg_stats = st;
@@ -2193,7 +2321,8 @@ bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
   std::vector<Level> coarse;
   if (!Ps.empty())
     coarse = build_hierarchy_from_prolongators(
-        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps);
+        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps,
+        fea_detail::kAlgBottomCap);
 
   if (coarse.empty()) {
     // No chain below level 1. If A1 is small enough to be factored directly,
@@ -2303,15 +2432,6 @@ void mf_build_point_block_fine(const MatfreeReduced& m,
     }
   }
 
-  // FP32 copies for the mixed-precision V-cycle, built only when enabled (handoff
-  // 092). This composes cleanly with the Galerkin block cache (090): that cache
-  // lives entirely in the FP64 coarse-operator build above (A1..LDLT), which the
-  // mixed path leaves untouched — it only rounds the already-built fine P0 and
-  // fine Jacobi diagonal to float. Cache and FP32 are orthogonal; both may be on.
-  if (fea_detail::mf_mixed_precision_enabled()) {
-    out.P0f = out.P0.cast<float>();
-    out.fine_dinv_f = out.fine_dinv.cast<float>();
-  }
 }
 
 // ===========================================================================
@@ -2450,6 +2570,46 @@ std::vector<double> hierarchy_lambdas(const MfHierarchy& H, bool l1, int iters) 
   return out;
 }
 
+// TO stage 5 (B-05): the per-level lambda_max(D^-1 A) bounds the Chebyshev and
+// per-level Jacobi smoothers read, computed on THIS solve's hierarchy (so no
+// state crosses solves; test K). The fine estimate uses the COUNTED production
+// apply, so the run's matvec column carries the cost honestly. Deterministic:
+// fixed start vector, fixed iteration count. No-op on the shipped path.
+void set_smoother_lambdas(MfHierarchy& H, const MgOpts& o, int iters, double safety) {
+  if (!o.lambda_smoother() || H.m == nullptr) return;
+  if (iters < 1) iters = 1;
+  if (!(safety >= 1.0)) safety = 1.0;
+  const int n0 = H.m->ng;
+  const double l0 = power_lambda_dinv_a(
+      n0, H.fine_dinv,
+      [&H, n0](const Vec& x, Vec& y) {
+        y.resize(n0);
+        H.m->apply_kgg_raw(x.data(), y.data());
+      },
+      iters);
+  H.fine_lambda = (l0 > 0.0 && std::isfinite(l0)) ? safety * l0 : 0.0;
+  for (Level& L : H.coarse) {
+    if (L.coarsest) continue;
+    const double lc = power_lambda_dinv_a(
+        L.n, L.Dinv, [&L](const Vec& x, Vec& y) { y = L.A * x; }, iters);
+    L.lambda = (lc > 0.0 && std::isfinite(lc)) ? safety * lc : 0.0;
+  }
+}
+
+// The same per-level bounds for an ASSEMBLED hierarchy (fea_solve_mgcg), so the
+// assembled reference smooths exactly as the matrix-free path does (B-05).
+void set_level_lambdas(std::vector<Level>& levels, const MgOpts& o, int iters, double safety) {
+  if (!o.lambda_smoother()) return;
+  if (iters < 1) iters = 1;
+  if (!(safety >= 1.0)) safety = 1.0;
+  for (Level& L : levels) {
+    if (L.coarsest) continue;
+    const double l = power_lambda_dinv_a(
+        L.n, L.Dinv, [&L](const Vec& x, Vec& y) { y = L.A * x; }, iters);
+    L.lambda = (l > 0.0 && std::isfinite(l)) ? safety * l : 0.0;
+  }
+}
+
 // D4 on the V-cycle B as a stationary iteration: e <- (I - B A) e, normalised
 // in the A-norm. Returns rho_A(I - BA) (growth factor of the last step) and the
 // Rayleigh quotient of BA at the dominant error, <BAe, e>_A / <e, e>_A. A
@@ -2518,6 +2678,22 @@ void vcycle_quality(const MfHierarchy& H, const MgOpts& o, int iters,
 // An empty loose set leaves the solve exactly as it was (same operator, same
 // iterations, same output). Deterministic: ascending seeds, fixed neighbour
 // order, no clock in any decision (the census's wall time is reported only).
+// THE CONNECTION RULE, support-only form (the reviewer's ruling 2026-11-26,
+// maintainer-approved; fea.hpp FeaAnchorBySupportOnly). Inside the scope a piece
+// is HELD only when one of its element nodes carries an engaged (not released)
+// Dirichlet BC or spring; a load no longer holds it (under self-weight every
+// solid node carries one, so the rule above took no floating piece out: demo
+// solve 10, 0 of 11). A loose piece with only its registered BODY load leaves
+// the solve with that load; a loose piece touching a node with an APPLIED load
+// (its load beyond its registered weight) makes the solve throw FeaLoadUnheld
+// before any iteration. Off (depth 0) = the rule above, byte-identical.
+thread_local int g_anchor_support_only = 0;
+thread_local const std::vector<double>* g_body_force = nullptr;  // FeaBodyLoadScope
+thread_local Vec3 g_body_dir{0.0, 0.0, 0.0};                      // unit
+thread_local long long g_load_unheld_count = 0;  // FeaLoadUnheld throws, only grows
+thread_local int g_last_unheld_pieces = 0;
+thread_local long long g_last_unheld_voxels = 0;
+
 struct IslandScan {
   std::vector<int> drop;        // LOOSE voxels, solved at the floor, ascending
   double floor_e = 0.0;         // the floor modulus they are solved at
@@ -2532,6 +2708,9 @@ struct IslandScan {
   bool majority_loose = false;  // more than half the solid voxels are loose
   double ms = 0.0;              // the census's own wall time (one flood fill)
   bool face_only = true;        // faces (search) or 26-connected (certified)
+  bool support_only = false;    // held = reaches a support (support-only rule)
+  int loaded_loose = 0;         // loose pieces touching an APPLIED load (support-only)
+  long long loaded_loose_voxels = 0;
 };
 
 // Deterministic FACE-connected (6-connected) census of the solid voxels
@@ -2588,9 +2767,42 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
   for (const DirichletBC& b : bcs)  // a RELEASED bearing spring holds nothing (REAL BOLTS)
     if (!b.released && b.node >= 0 && b.node < nnodes)
       anchor[static_cast<std::size_t>(b.node)] = 1;
-  for (const NodalLoad& l : loads)
-    if (l.value != 0.0 && l.node >= 0 && l.node < nnodes)
-      anchor[static_cast<std::size_t>(l.node)] = 1;
+  R.support_only = g_anchor_support_only > 0;
+  std::vector<char> loaded;  // support-only: nodes with an APPLIED load (not anchors)
+  if (R.support_only) {
+    // A node's applied load = its load minus its registered body load (an eighth
+    // of each present voxel's force around it); without a registration every
+    // load counts as applied. "Non-zero" against 1e-9 of the largest component.
+    std::vector<double> net(static_cast<std::size_t>(nnodes) * 3, 0.0);
+    for (const NodalLoad& l : loads)
+      if (l.node >= 0 && l.node < nnodes && l.component >= 0 && l.component < 3)
+        net[static_cast<std::size_t>(l.node) * 3 + static_cast<std::size_t>(l.component)] += l.value;
+    double scale = 0.0;
+    for (double v : net) scale = std::max(scale, std::fabs(v));
+    if (g_body_force != nullptr && g_body_force->size() == nv) {
+      const double dir[3] = {g_body_dir.x, g_body_dir.y, g_body_dir.z};
+      for (std::size_t e = 0; e < nv; ++e) {
+        const double f = (*g_body_force)[e];
+        if (f == 0.0 || grid.tags[e] == VoxelTag::Empty) continue;
+        const int i = static_cast<int>(e % static_cast<std::size_t>(grid.nx));
+        const int j = static_cast<int>((e / static_cast<std::size_t>(grid.nx)) % static_cast<std::size_t>(grid.ny));
+        const int k = static_cast<int>(e / (static_cast<std::size_t>(grid.nx) * static_cast<std::size_t>(grid.ny)));
+        for (int nd : fea_element_nodes(grid, i, j, k))
+          for (int c = 0; c < 3; ++c)
+            net[static_cast<std::size_t>(nd) * 3 + static_cast<std::size_t>(c)] -= f / 8.0 * dir[c];
+      }
+    }
+    loaded.assign(static_cast<std::size_t>(nnodes), 0);
+    const double eps = 1e-9 * scale;
+    for (int nd = 0; nd < nnodes; ++nd)
+      for (int c = 0; c < 3; ++c)
+        if (std::fabs(net[static_cast<std::size_t>(nd) * 3 + static_cast<std::size_t>(c)]) > eps)
+          loaded[static_cast<std::size_t>(nd)] = 1;
+  } else {
+    for (const NodalLoad& l : loads)
+      if (l.value != 0.0 && l.node >= 0 && l.node < nnodes)
+        anchor[static_cast<std::size_t>(l.node)] = 1;
+  }
 
   std::vector<int> label(nv, -1);
   std::vector<int> queue;
@@ -2601,7 +2813,7 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
     queue.clear();
     queue.push_back(static_cast<int>(seed));
     label[seed] = id;
-    bool anchored = false, frozen = false;
+    bool anchored = false, frozen = false, touches_load = false;
     for (std::size_t q = 0; q < queue.size(); ++q) {
       const int e = queue[q];
       const int i = e % nx, j = (e / nx) % ny, k = e / (nx * ny);
@@ -2610,6 +2822,9 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
         const std::array<int, 8> en = fea_element_nodes(grid, i, j, k);
         for (int nd : en)
           if (anchor[static_cast<std::size_t>(nd)]) { anchored = true; break; }
+        if (R.support_only && !touches_load)
+          for (int nd : en)
+            if (loaded[static_cast<std::size_t>(nd)]) { touches_load = true; break; }
       }
       // The 6 FACE neighbours only (the default, every trajectory / search
       // solve): a face shares 4 nodes and transmits load; an edge (2 nodes) or
@@ -2643,6 +2858,7 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
     R.unanchored_voxels += sz;
     R.largest_unanchored = std::max(R.largest_unanchored, sz);
     if (frozen) ++R.frozen_loose;
+    if (touches_load) { ++R.loaded_loose; R.loaded_loose_voxels += sz; }
     for (int e : queue) R.drop.push_back(e);
   }
   std::sort(R.drop.begin(), R.drop.end());
@@ -2694,6 +2910,10 @@ void loose_record(const IslandScan& s) {
   st.last_loose = s.unanchored;
   st.last_loose_voxels = s.unanchored_voxels;
   st.last_frozen_loose = s.frozen_loose;
+  st.last_body_removed = 0.0;  // set by the solve when it removes loose weight
+  st.last_loaded_loose = s.loaded_loose;
+  st.last_loaded_loose_voxels = s.loaded_loose_voxels;
+  st.loaded_loose_solves += s.loaded_loose > 0 ? 1 : 0;
   st.last_ms = s.ms;
   if (s.drop.empty()) return;
   ++st.with_loose;
@@ -2754,7 +2974,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
   // surviving system unchanged and exactly. Null = the pre-feature path.
   // `lattice` (multiscale production wiring) selects the composite
   // isotropic-or-cubic operator; every stage below is operator-agnostic and
-  // needs no per-stage lattice handling beyond the mixed-precision guard.
+  // needs no per-stage lattice handling.
   // Per-solve phase timing (task 2026-08-02-iteration-phase-timing): the reduced
   // build, the HIERARCHY build (the expensive part the 127 latch exists to skip),
   // the V-cycle loop and the Jacobi fallback are timed separately, because a
@@ -2777,6 +2997,8 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
   IslandScan loose;
   std::vector<double> ey_loose;
   const std::vector<double>* ey_solve = elem_youngs;
+  std::vector<NodalLoad> loads_body;               // support-only: minus loose weight
+  const std::vector<NodalLoad>* loads_solve = &loads;
   if (g_loose_rule && g_loose_rule_off == 0 && elem_youngs != nullptr &&
       lattice == nullptr) {
     // A CERTIFIED solve (a FeaIslandDropForbid is held: certification, final
@@ -2791,9 +3013,44 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       ey_solve = &ey_loose;
     }
     loose_record(loose);
+    // SUPPORT-ONLY RULE (fea.hpp FeaAnchorBySupportOnly): an applied load on a
+    // piece that reaches no support is never dropped and never solved on void:
+    // the solve refuses at once, before any iteration.
+    if (loose.support_only && loose.loaded_loose > 0) {
+      g_mg_last_dropped.clear();
+      g_mg_last_dropped_floor = 0.0;
+      char msg[256];
+      std::snprintf(msg, sizeof msg,
+                    "the load has no path to a mount: %d piece(s) carrying an applied load "
+                    "(%lld voxels) reach no support",
+                    loose.loaded_loose, loose.loaded_loose_voxels);
+      std::fprintf(stderr, "[loose] REFUSED: %s\n", msg);
+      ++g_load_unheld_count;
+      g_last_unheld_pieces = loose.loaded_loose;
+      g_last_unheld_voxels = loose.loaded_loose_voxels;
+      throw FeaLoadUnheld(msg, loose.loaded_loose, loose.loaded_loose_voxels);
+    }
+    // ...and a loose piece's own registered weight leaves the solve with it.
+    if (loose.support_only && !loose.drop.empty() && g_body_force != nullptr &&
+        g_body_force->size() == grid.voxel_count()) {
+      const double dir[3] = {g_body_dir.x, g_body_dir.y, g_body_dir.z};
+      double removed = 0.0;
+      loads_body = loads;
+      for (int e : loose.drop) {
+        const double f = (*g_body_force)[static_cast<std::size_t>(e)];
+        if (f == 0.0) continue;
+        removed += f;
+        const int i = e % grid.nx, j = (e / grid.nx) % grid.ny, k = e / (grid.nx * grid.ny);
+        for (int nd : fea_element_nodes(grid, i, j, k))
+          for (int c = 0; c < 3; ++c)
+            if (dir[c] != 0.0) loads_body.push_back({nd, c, -f / 8.0 * dir[c]});
+      }
+      g_loose_stats.last_body_removed = removed;
+      if (removed != 0.0) loads_solve = &loads_body;
+    }
   }
   MatfreeReduced m = fea_detail::mf_build_reduced(
-      grid, youngs_modulus, poisson, bcs, loads, ey_solve,
+      grid, youngs_modulus, poisson, bcs, *loads_solve, ey_solve,
       lattice != nullptr ? "fea_solve_cg_lattice_matfree"
                          : "fea_solve_mgcg_matfree",
       info, active_mask, lattice);
@@ -2825,14 +3082,17 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     MfHierarchy H;
     // MEASUREMENT-ONLY re-arm (see g_mg_rearm_period). Unreachable when the
     // period is 0, which is the production default, so the shipped path below
-    // reads exactly as it did: try_mg = !g_mg_latched.
+    // reads exactly as it did: try_mg = !mgs().latched.
     bool rearmed_this_solve = false;
-    if (g_mg_latched && g_mg_rearm_period > 0 &&
-        ++g_mg_latched_solves >= g_mg_rearm_period) {
-      g_mg_latched = false;
-      g_mg_latched_solves = 0;
+    const SolverSettings* so = fea_detail::mf_settings_override();  // E-01
+    const int rearm_period = so != nullptr ? so->mg_rearm_period : g_mg_rearm_period;
+    const bool safe_retry = so != nullptr ? so->mg_safe_retry : g_mg_safe_retry;
+    if (mgs().latched && rearm_period > 0 &&
+        ++mgs().latched_solves >= rearm_period) {
+      mgs().latched = false;
+      mgs().latched_solves = 0;
       // One stagnation re-latches; see the comment at the declaration.
-      g_mg_consecutive_stagnations = kMgLatchThreshold - 1;
+      mgs().consecutive_stagnations = kMgLatchThreshold - 1;
       rearmed_this_solve = true;
       ++g_mg_rearm_attempts;
     }
@@ -2840,10 +3100,10 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     // this solve; `safe_direct` = the shipped attempt is already latched off for
     // the run, so build the hierarchy for the safe path alone. With the retry
     // disabled or latched, both are false and the line below reads exactly as
-    // the shipped `try_mg = !g_mg_latched`.
-    const bool safe_ok = g_mg_safe_retry && !g_mg_safe_latched;
-    const bool safe_direct = g_mg_latched && safe_ok;
-    const bool try_mg = !g_mg_latched || safe_direct;
+    // the shipped `try_mg = !mgs().latched`.
+    const bool safe_ok = safe_retry && !mgs().safe_latched;
+    const bool safe_direct = mgs().latched && safe_ok;
+    const bool try_mg = !mgs().latched || safe_direct;
     const double t_h0 = fea_detail::mf_steady_ms();
     const bool have_h = try_mg && build_mf_hierarchy(m, nnx, nny, nnz, H);
     // 0 when the latch short-circuited the build — which is exactly the reading
@@ -2853,11 +3113,33 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     // solve, and how many MG-CG cycles it attempted. hier_built==false when the
     // grid is not coarsenable (build-rejection) OR the 127 latch skipped the build.
     diag.hier_built = have_h;
+    // Stage 5: this solve's per-level lambda bounds for the Chebyshev / per-level
+    // Jacobi smoother (no-op on the shipped path), before the first cycle.
+    const MgOpts stage_opts = mg_opts_now();
+    if (have_h)
+      set_smoother_lambdas(H, stage_opts, g_mg_tuning.lambda_iters,
+                           g_mg_tuning.lambda_safety);
     // S7 observability on the SHIPPED path: once per run, on the first
     // hierarchy built, log lambda_max(D^-1 A) per smoothed level against the
     // shipped weight's bound 2/omega. Read-only: an uncounted operator apply
     // on private scratch, so the solve below and every reported number
     // (matvecs included) are unchanged; it costs ~20 fine applies per run.
+    if (have_h && !g_mg_lambda_logged && stage_opts.lambda_smoother()) {
+      // Stage 5's smoothers are stable by construction (weight F/lambda with
+      // F < 2; Chebyshev on [0, rho >= lambda]): say which, with the bounds.
+      g_mg_lambda_logged = true;
+      if (stage_opts.cheb)
+        std::fprintf(stderr, "[mg] smoother (stage 5): 4th-kind Chebyshev degree %d",
+                     stage_opts.cheb_degree);
+      else
+        std::fprintf(stderr, "[mg] smoother (stage 5): Jacobi weight %.3f / lambda",
+                     stage_opts.omega_over_lambda);
+      std::fprintf(stderr, ", %d levels, lambda bound per smoothed level: %.3f",
+                   H.levels(), H.fine_lambda);
+      for (const Level& L : H.coarse)
+        if (!L.coarsest) std::fprintf(stderr, " %.3f", L.lambda);
+      std::fprintf(stderr, "\n");
+    }
     if (have_h && !g_mg_lambda_logged) {
       g_mg_lambda_logged = true;
       const double om = mg_opts_now().omega;
@@ -2908,37 +3190,78 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     if (have_h && !safe_direct) {
       Vec rgv = Eigen::Map<const Vec>(m.rg.data(),
                                       static_cast<Eigen::Index>(m.ng));
-      const int mg_cap = std::min(cap, kMgIterBudget);
+      // The 300-cycle budget exists to abandon a DIVERGING shipped cycle. Stage
+      // 5's smoothers are stable, so a slow-but-converging solve (his parts on
+      // the geometric hierarchy: 700-1,200 cycles) must not be cut there; a
+      // stall is caught instead by the progress window (kStage5FirstWindow,
+      // then kStage5Window).
+      const bool stage5 = stage_opts.lambda_smoother();
+      const int mg_cap = stage5 ? cap : std::min(cap, kMgIterBudget);
       Vec xg;
       int it = 0;
       double res = 0.0;
       MfScratch scratch;
       scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
-      // Mixed-precision V-cycle (handoff 092) when enabled: try the FP32-V-cycle
-      // MG-CG first; if the sloppier preconditioner fails to reach tol within the
-      // budget, RETRY the exact FP64 MG-CG on the same hierarchy before the Jacobi
-      // fallback below — never ship an unconverged result (fallback discipline of
-      // 078/079). When mixed precision is OFF this is exactly the prior FP64 call.
-      // The FP32 V-cycle carries no cubic pass (apply_kgg_raw_f32's tripwire),
-      // so a cubic system always preconditions in FP64 — mixed precision is
-      // production-blocked anyway (handoff 132 D).
-      const bool mixed = fea_detail::mf_mixed_precision_enabled() &&
-                         H.fine_dinv_f.size() == m.ng && !m.has_cubic;
-      if (mixed) scratch.resize_f(m.ng, static_cast<int>(H.P0.cols()));
       // The warm guess, as an Eigen vector the MG-CG loop can start from.
-      // Held here (not inside mf_mgpcg) so the FP64 RETRY after a failed mixed
-      // attempt starts from the SAME guess rather than from the failed iterate.
       Vec x0;
       if (warm) x0 = Eigen::Map<const Vec>(xkept.data(),
                                            static_cast<Eigen::Index>(m.ng));
       const Vec* x0p = warm ? &x0 : nullptr;
-      bool ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res, mixed,
-                         &rec, x0p);
-      if (!ok && mixed)
+      const int win = stage5 ? kStage5Window : 0;
+      const double gain = stage5 ? kStage5Gain : 0.0;
+      const int first = stage5 ? kStage5FirstWindow : 0;
+      // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on by default;
+      // fea_set_mg_coarse_switch). The halved (geometric) hierarchy runs with a
+      // PROBE (SwitchProbe above): at its checkpoint the algebraic hierarchy is
+      // built BESIDE it. Built: the halved hierarchy is freed and PCG RESTARTS
+      // from the current iterate on the algebraic one (one switch, so a restart,
+      // not flexible CG: Notay 2001; Knyazev & Lashuk 2007). Refused: the same
+      // PCG carries on untouched, so the solve is exactly the one without the
+      // switch. Peak memory during the attempt = both hierarchies. Every decision
+      // uses this solve only: no run state (test K). Not when the hierarchy is
+      // already algebraic (the opt-in level 1) or the system carries cubic
+      // lattice terms the algebraic builder does not take.
+      const bool switch_on = stage5 && !m.has_cubic &&
+                             (so != nullptr ? so->mg_coarse_switch : g_mg_coarse_switch) &&
+                             !(so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1);
+      const int switch_k = g_mg_tuning.coarse_switch_cycles;  // tests only
+      const bool switch_auto = switch_k <= 0 && g_mg_tuning.coarse_switch_window > 0;
+      bool ok = false;
+      if (switch_on && (switch_auto || switch_k < mg_cap)) {
+        MfHierarchy Halg;
+        SwitchProbe probe;
+        probe.window = switch_auto ? g_mg_tuning.coarse_switch_window : switch_k;
+        probe.auto_mode = switch_auto;
+        probe.min_remaining = switch_auto ? g_mg_tuning.coarse_switch_min_remaining : 0.0;
+        probe.try_switch = [&]() {
+          if (!build_mf_hierarchy_algebraic(m, nnx, nny, nnz, Halg) || Halg.m == nullptr) {
+            Halg = MfHierarchy{};
+            return false;
+          }
+          set_smoother_lambdas(Halg, stage_opts, g_mg_tuning.lambda_iters,
+                               g_mg_tuning.lambda_safety);
+          return true;
+        };
         ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
-                      /*mixed=*/false, &rec, x0p);
-      // Cycles this solve burned on MG-CG (the last attempt's count when a mixed
-      // attempt was retried in FP64): honest whether it converged or stagnated.
+                      &rec, x0p, nullptr, win, gain, first, &probe);
+        diag.coarse_switch_cycles = probe.tried ? (probe.switched ? probe.at : -probe.at) : it;
+        if (probe.switched) {
+          const Vec xk = xg;
+          const int used = it;
+          H = std::move(Halg);  // the halved hierarchy is freed here
+          diag.coarse_switched = true;
+          scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
+          int it2 = 0;
+          ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap - used, xg, it2, res,
+                        &rec, &xk, nullptr, win, gain, first);
+          it = used + it2;
+        }
+      } else {
+        ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
+                      &rec, x0p, nullptr, win, gain, first);
+        diag.coarse_switch_cycles = it;
+      }
+      // Cycles this solve burned on MG-CG: honest whether it converged or stagnated.
       diag.mg_cycles_attempted = it;
       shipped_it = it;
       shipped_res = res;
@@ -2964,12 +3287,12 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     // up. A build-FAILURE (never coarsenable) is neither — leave the counter alone.
     if (have_h && !safe_direct) {
       if (solved) {
-        g_mg_consecutive_stagnations = 0;
+        mgs().consecutive_stagnations = 0;
         // Measurement accounting only (0 in production): a re-armed retry that
         // CARRIED is the single observation the re-arm question turns on.
         if (rearmed_this_solve) ++g_mg_rearm_carries;
-      } else if (++g_mg_consecutive_stagnations >= kMgLatchThreshold) {
-        g_mg_latched = true;
+      } else if (++mgs().consecutive_stagnations >= kMgLatchThreshold) {
+        mgs().latched = true;
       }
     }
 
@@ -3080,7 +3403,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
         const int safe_max =
             g_mg_safe_test_max_cycles > 0 ? g_mg_safe_test_max_cycles : kSafeMaxCycles;
         ok = mf_mgpcg(HS, scratch, rgv, tolerance, std::min(cap, safe_max),
-                      xg, it, res, /*mixed=*/false, &rec,
+                      xg, it, res, &rec,
                       warm && !cold_start ? &x0 : nullptr, &o, kSafeWindow,
                       kSafeMinGain, (cold_start || !warm) ? kSafeColdFirstWindow : 0);
         diag.mg_cycles_attempted = shipped_it + it;
@@ -3143,9 +3466,9 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
           ok || (resx >= 0.0 && resx < r0x && resx <= 0.1 * r0x);
       if (ok) ++g_mg_safe_carries;
       if (productive) {
-        g_mg_safe_consecutive_failures = 0;
-      } else if (++g_mg_safe_consecutive_failures >= kMgLatchThreshold) {
-        g_mg_safe_latched = true;
+        mgs().safe_consecutive_failures = 0;
+      } else if (++mgs().safe_consecutive_failures >= kMgLatchThreshold) {
+        mgs().safe_latched = true;
       }
       {  // observation only (fea_detail::mg_last_safe_attempt)
         fea_detail::MgSafeAttemptReport& rep = g_mg_last_safe;
@@ -3161,7 +3484,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
         rep.r0 = r0;
         rep.res_exact = resx;
         rep.r0_exact = r0x;
-        rep.consecutive_failures = g_mg_safe_consecutive_failures;
+        rep.consecutive_failures = mgs().safe_consecutive_failures;
       }
       // The seeding decision, stated on the system it was judged on.
       char exact_note[192] = "";
@@ -3189,8 +3512,8 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       // An attempt that did NOT converge always prints its full line (it seeds
       // or precedes a Jacobi-CG fallback, the case a run needs explained),
       // with the solve's tolerance and how the retry started.
-      if (seq <= g_mg_safe_log_first || g_mg_safe_latched || !ok) {
-        if (g_mg_safe_latched || (!ok && seq > g_mg_safe_log_first))
+      if (seq <= g_mg_safe_log_first || mgs().safe_latched || !ok) {
+        if (mgs().safe_latched || (!ok && seq > g_mg_safe_log_first))
           mg_safe_log_flush_window();
         std::fprintf(stderr,
                      "[mg-safe] solve %lld: shipped %s (%d cycles, rel res %.3e) -> "
@@ -3205,9 +3528,9 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
                            : (cold_start ? "warm guess dropped (cold)" : "warm start"),
                      loose.unanchored, loose.pieces, loose.unanchored_voxels,
                      loose.largest_unanchored, loose.frozen_loose, loose.elements,
-                     g_mg_safe_latched ? " ; safe path LATCHED OFF for the run" : "",
+                     mgs().safe_latched ? " ; safe path LATCHED OFF for the run" : "",
                      start_note, exact_note,
-                     (seq == g_mg_safe_log_first && !g_mg_safe_latched)
+                     (seq == g_mg_safe_log_first && !mgs().safe_latched)
                          ? " ; further [mg-safe] solves are summarised" : "");
         ++g_mg_safe_log_lines;
       } else {
@@ -3443,6 +3766,8 @@ MgIslandCensus mg_island_census(const VoxelGrid& grid,
   C.majority_loose = S.majority_loose;
   C.floor_e = S.floor_e;
   C.ms = S.ms;
+  C.loaded_loose = S.loaded_loose;
+  C.loaded_loose_voxels = S.loaded_loose_voxels;
   C.drop = S.drop;
   return C;
 }
@@ -3477,15 +3802,25 @@ void mg_safe_test_max_cycles(int cycles) {
 // starts fresh; the getter is for tests/diagnostics. Thread-local: valid on the
 // thread that issues the run's solves. Off the matrix-free multigrid path these
 // are inert (nothing reads the latch).
-void fea_matfree_reset_mg_safe_failures() { g_mg_safe_consecutive_failures = 0; }
+void fea_matfree_reset_mg_safe_failures() { mgs().safe_consecutive_failures = 0; }
+
+namespace fea_detail {
+MgRunState* mg_new_run_state() { return new MgRunState(); }
+void mg_delete_run_state(MgRunState* r) { delete r; }
+MgRunState* mg_set_run_override(MgRunState* r) {
+  MgRunState* prev = g_mg_run;
+  g_mg_run = r;
+  return prev;
+}
+}  // namespace fea_detail
 
 void fea_matfree_reset_mg_stagnation_latch() {
-  g_mg_consecutive_stagnations = 0;
-  g_mg_latched = false;
+  mgs().consecutive_stagnations = 0;
+  mgs().latched = false;
   // The safe retry's per-run state resets with the latch it extends (the
   // enable switch and the island-drop permit are not per-run state).
-  g_mg_safe_consecutive_failures = 0;
-  g_mg_safe_latched = false;
+  mgs().safe_consecutive_failures = 0;
+  mgs().safe_latched = false;
   g_mg_safe_lambda_logged = false;
   g_mg_lambda_logged = false;
   g_mg_safe_engagements = 0;
@@ -3503,12 +3838,12 @@ void fea_matfree_reset_mg_stagnation_latch() {
   g_loose_majority_warned = false;
   g_mg_safe_log_lines = 0;
   g_mg_safe_log_summaries = 0;
-  g_mg_latched_solves = 0;
+  mgs().latched_solves = 0;
   g_mg_rearm_attempts = 0;
   g_mg_rearm_carries = 0;
 }
 
-bool fea_matfree_mg_stagnation_latched() { return g_mg_latched; }
+bool fea_matfree_mg_stagnation_latched() { return mgs().latched; }
 
 // THE CONNECTION RULE on a design: the solve's own classifier (scan_islands),
 // fed a two-phase modulus field — 1 on the design's material, 1e-9 elsewhere in
@@ -3542,7 +3877,7 @@ void fea_matfree_set_mg_safe_retry(bool enable) { g_mg_safe_retry = enable; }
 bool fea_matfree_mg_safe_retry_enabled() { return g_mg_safe_retry; }
 long long fea_matfree_mg_safe_engagements() { return g_mg_safe_engagements; }
 long long fea_matfree_mg_safe_carries() { return g_mg_safe_carries; }
-bool fea_matfree_mg_safe_latched() { return g_mg_safe_latched; }
+bool fea_matfree_mg_safe_latched() { return mgs().safe_latched; }
 const std::vector<int>& fea_matfree_last_dropped_islands() {
   return g_mg_last_dropped;
 }
@@ -3553,6 +3888,25 @@ const std::vector<char>* fea_matfree_set_island_keep_mask(const std::vector<char
   return prev;
 }
 void fea_matfree_loose_rule_off_enter() { ++g_loose_rule_off; }
+void fea_matfree_anchor_support_only_enter() { ++g_anchor_support_only; }
+long long fea_matfree_load_unheld_count() { return g_load_unheld_count; }
+void fea_matfree_last_load_unheld(int* pieces, long long* voxels) {
+  if (pieces != nullptr) *pieces = g_last_unheld_pieces;
+  if (voxels != nullptr) *voxels = g_last_unheld_voxels;
+}
+void fea_matfree_anchor_support_only_exit() {
+  if (g_anchor_support_only > 0) --g_anchor_support_only;
+}
+void fea_matfree_set_body_load(const std::vector<double>* voxel_force, Vec3 direction,
+                               const std::vector<double>** prev_force, Vec3* prev_direction) {
+  if (prev_force != nullptr) *prev_force = g_body_force;
+  if (prev_direction != nullptr) *prev_direction = g_body_dir;
+  const double len = std::sqrt(direction.x * direction.x + direction.y * direction.y +
+                               direction.z * direction.z);
+  g_body_force = voxel_force;
+  g_body_dir = len > 0.0 ? Vec3{direction.x / len, direction.y / len, direction.z / len}
+                         : Vec3{0.0, 0.0, 0.0};
+}
 void fea_matfree_loose_rule_off_exit() {
   if (g_loose_rule_off > 0) --g_loose_rule_off;
 }
@@ -3578,7 +3932,7 @@ void fea_matfree_island_drop_scope_exit(bool permit) {
 // of a re-armed attempt.
 void fea_matfree_set_mg_rearm_period(int period) {
   g_mg_rearm_period = period > 0 ? period : 0;
-  g_mg_latched_solves = 0;
+  mgs().latched_solves = 0;
 }
 
 int fea_matfree_mg_rearm_period() { return g_mg_rearm_period; }
@@ -3606,7 +3960,21 @@ bool fea_set_mg_algebraic_level1(bool enable) {
   g_mg_alg_level1 = enable;
   return prev;
 }
-bool fea_mg_algebraic_level1_enabled() { return g_mg_alg_level1; }
+bool fea_mg_algebraic_level1_enabled() {
+  if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_algebraic_level1;
+  return g_mg_alg_level1;
+}
+
+// The per-solve coarse-grid switch's dial (TO stage 5, section 4): ON by default.
+bool fea_set_mg_coarse_switch(bool enable) {
+  const bool prev = g_mg_coarse_switch;
+  g_mg_coarse_switch = enable;
+  return prev;
+}
+bool fea_mg_coarse_switch_enabled() {
+  if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_coarse_switch;
+  return g_mg_coarse_switch;
+}
 
 MgAlgebraicLevel1Info fea_mg_algebraic_level1_info() {
   const fea_detail::AlgCoarsenStats& s = g_mg_alg_stats;
@@ -3620,7 +3988,7 @@ MgAlgebraicLevel1Info fea_mg_algebraic_level1_info() {
   out.bytes = static_cast<unsigned long long>(s.bytes);
   out.setup_ms = s.t_incidence_ms + s.t_strength_ms + s.t_aggregate_ms +
                  s.t_tentative_ms + s.t_coarse_ms;
-  out.armed = g_mg_alg_level1;
+  out.armed = fea_mg_algebraic_level1_enabled();
   out.refused = s.refused;
   // Copied as a VALUE (the header's contract) — the caller may outlive the next
   // build, which would overwrite the solver's own string.
@@ -3688,6 +4056,28 @@ FeaSolution fea_solve_mgcg_matfree(const VoxelGrid& grid,
                                    CgInfo* info,
                                    const std::vector<char>* active_mask,
                                    const FeaSolution* initial_guess) {
+  return solve_mgcg_matfree(grid, 1.0, poisson, bcs, loads, tolerance,
+                            max_iterations, info, &youngs_per_voxel, active_mask,
+                            nullptr, initial_guess);
+}
+
+// E-01: the same solve with its settings passed in (fea.hpp SolverSettings). The
+// settings are installed for this solve on this thread only and every global is
+// left as it was, so nothing another caller set can reach in, and nothing this
+// solve was told leaks out.
+FeaSolution fea_solve_mgcg_matfree(const VoxelGrid& grid,
+                                   const std::vector<double>& youngs_per_voxel,
+                                   double poisson,
+                                   const std::vector<DirichletBC>& bcs,
+                                   const std::vector<NodalLoad>& loads,
+                                   double tolerance, int max_iterations,
+                                   CgInfo* info,
+                                   const std::vector<char>* active_mask,
+                                   const FeaSolution* initial_guess,
+                                   const SolverSettings& settings,
+                                   SolverRunState* run) {
+  const fea_detail::SolverSettingsScope scope(settings);
+  const fea_detail::RunStateScope run_scope(run);
   return solve_mgcg_matfree(grid, 1.0, poisson, bcs, loads, tolerance,
                             max_iterations, info, &youngs_per_voxel, active_mask,
                             nullptr, initial_guess);

@@ -190,6 +190,8 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // (byte-identical). Without this a smoothed load cap erodes and the traction lands
   // on a void DOF ("under-constrained system") — the S3 specimen hits exactly that.
   std::vector<int> load_freeze_face_ids;
+  // loadcase only: external_loads in runs, one per group (load_void_nodes.hpp).
+  std::vector<std::size_t> load_group_sizes, load_group_ids;
 
   if (loadcase) {
     // The SAME front-end-neutral mapping + core builder the optimizer's loadcase
@@ -199,8 +201,9 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     // builder applies when none are declared); each force group becomes a
     // distributed traction; the production margin (default 1.5) + gravity/build
     // orientation come back on `options`.
-    const ProductionLoadCase lc =
+    ProductionLoadCase lc =
         production_loadcase_from_job(job, result.model);
+    lc.pad_mm = job.loads.pad_mm;  // the user's typed pad (loads.pad_mm)
     result.fixture_face_ids = lc.anchor_face_ids;
     ProductionRunSetup setup;
     try {
@@ -235,9 +238,13 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
           no_external_load_message(setup, job.resolution) +
           ". Refusing to analyze under SELF-WEIGHT instead of the declared "
           "load (that silent fallback is the PR-178 param-drop bug).");
+    load_group_sizes = setup.external_load_group_sizes;
+    load_group_ids = setup.external_load_group_ids;
     model_grid = std::move(setup.grid);
     bcs = std::move(setup.bcs);
     options = std::move(setup.options);
+    options.top_skin_mm = job.loads.top_solid_mm;      // stage 2: the user's skins, for printed grams
+    options.bottom_skin_mm = job.loads.bottom_solid_mm;
     for (const ProductionLoadCase::LoadGroup& g : lc.load_groups)
       for (const int fid : g.face_ids) load_freeze_face_ids.push_back(fid);
   } else {
@@ -250,9 +257,11 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
         resolve_selectors(result.model, job.fixture_faces, "fixture_faces");
     std::size_t tagged = 0;
     for (const int f : result.fixture_face_ids)
-      tagged += model_is_mesh
-                    ? tag_mesh_face(model_grid, result.model, f, VoxelTag::Fixture)
-                    : tag_step_face(model_grid, result.model, f, VoxelTag::Fixture);
+      tagged += to_stage1_on()
+                    ? tag_face_by_stage(model_grid, result.model, f, VoxelTag::Fixture)
+                    : model_is_mesh
+                        ? tag_mesh_face(model_grid, result.model, f, VoxelTag::Fixture)
+                        : tag_step_face(model_grid, result.model, f, VoxelTag::Fixture);
     if (tagged == 0)
       throw JobError(
           "analyze: fixture faces tagged no voxels (resolution too coarse "
@@ -313,6 +322,9 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     throw JobError("analyze: --smooth requires a --mesh input to smooth");
 
   VoxelGrid design_grid = cert_grid;
+  // ONE JUDGE (to_stage_switch.hpp, TOPOPT_RECHECK=fill): each voxel's fill of the
+  // file being re-checked; empty when the switch is off or no file is analysed.
+  std::vector<double> file_fill;
   // The smoothed mesh, held until the applied build orientation is known (see
   // below). Empty unless --smooth ran.
   TriangleMesh pending_smoothed_mesh;
@@ -396,6 +408,8 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     // preserves the part's Fixture/Load tags at the domain offset, so the tag
     // carry-over below reads the same tags it always did.
     design_grid = voxelize_onto_grid(design_mesh, cert_grid);
+    if (recheck_fill_sub() > 0)
+      file_fill = file_fill_fractions(design_mesh, cert_grid, recheck_fill_sub());
     for (std::size_t i = 0; i < design_grid.tags.size(); ++i) {
       if (cert_grid.tags[i] == VoxelTag::Load) {
         // When WE smoothed, the loaded cap is restored solid (see above). For a raw
@@ -418,6 +432,36 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   std::vector<double> density(design_grid.voxel_count(), 0.0);
   for (std::size_t i = 0; i < density.size(); ++i)
     if (design_grid.tags[i] != VoxelTag::Empty) density[i] = 1.0;
+  // ONE JUDGE: the file's own fills, analysed by the form the loop's certificate
+  // uses (the exact fills at the same stiffness law), so the number shown after
+  // finishing and the number the loop accepted are one judge's. A voxel the file
+  // cuts with its centre OUTSIDE holds material too: it gets an element (Interior).
+  // Load and Fixture voxels keep what the block above gave them (a restored loaded
+  // cap stays whole). A voxel under the material floor is air.
+  if (file_fill.size() == density.size()) {
+    std::size_t cut = 0, added = 0;
+    for (std::size_t i = 0; i < density.size(); ++i) {
+      const VoxelTag tg = design_grid.tags[i];
+      if (tg == VoxelTag::Load || tg == VoxelTag::Fixture) continue;
+      const double f = file_fill[i];
+      if (f >= kStressMaterialFloor) {
+        if (tg == VoxelTag::Empty) {
+          design_grid.tags[i] = VoxelTag::Interior;
+          ++added;
+        }
+        density[i] = f < 1.0 ? f : 1.0;
+        if (f < 1.0) ++cut;
+      } else {
+        // Under the floor: air where the centre is outside; a centre-inside voxel
+        // that is all but empty keeps its element at the floor.
+        density[i] = tg == VoxelTag::Empty ? 0.0 : kStressMaterialFloor;
+      }
+    }
+    std::fprintf(stderr,
+                 "[recheck] one judge: the file's fills at %d per voxel edge; %zu cut voxel(s), "
+                 "%zu of them with their centre outside the file\n",
+                 recheck_fill_sub(), cut, added);
+  }
 
   // ── the certification load case (production config already on `options`) ─────
   // The production solver config + margin + gravity/build orientation were set on
@@ -450,7 +494,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // on `design_grid` (a substitute/smoothed design carries its own mass), which
   // is why this branch is not design_domain_loads — that would weigh the run's
   // occupancy, not this design's.
-  const std::vector<NodalLoad> loads =
+  std::vector<NodalLoad> loads =
       loadcase ? (expand_for_mesh
                       // the declared tractions REMAPPED onto the expanded grid
                       // the substitute mesh was voxelized onto
@@ -469,6 +513,10 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // on the identical rule. THE ONE builder (knockdown_spec_for) — shared with the
   // optimizer's per-rung gate and the on-device bridge so all three agree by
   // construction. width_aware defaults false → the scalar f^1.5 gate.
+  // TO rebuild stage 2 (see to_setup.inc); set here, after the load case has
+  // replaced the options.
+  if (strength_mode() == StrengthMode::Size || strength_mode() == StrengthMode::Surface)
+    options.stress_reading_mm = reading_size_for_job_mm(job.material);
   const KnockdownSpec knockdown = knockdown_spec_for(options);
 
   // ── THE single analysis solve — no optimization ─────────────────────────────
@@ -490,11 +538,51 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   // and loads on the certified grid (the design box's when a mesh was voxelized onto
   // it), the weak springs sized for the material. One load case: the one solve, as
   // always.
-  const std::vector<SimpScenario> cert_scenarios =
+  std::vector<SimpScenario> cert_scenarios =
       loadcase && !options.scenarios.empty()
           ? sized_scenarios(expand_for_mesh ? domain.scenarios : options.scenarios,
                             material.youngs_modulus_mpa, cert_grid.spacing)
           : std::vector<SimpScenario>();
+  // TO rebuild stage 1 (face loads only; the voxel path is untouched): a loaded node
+  // with no material around it in this file (load_void_nodes.hpp). A small share of
+  // a group moves to the group's nearest loaded node with material; more refuses the
+  // file with a reason, no solve. No such node: nothing changes.
+  if (loadcase && to_stage1_on()) {
+    bool void_rejected = false;
+    auto gate = [&](std::vector<NodalLoad>& l, const std::vector<std::size_t>& sizes,
+                    const std::vector<std::size_t>& ids) {
+      VoidLoadResult vl = move_loads_off_void_nodes(l, sizes, ids, design_grid);
+      for (const VoidLoadGroup& g : vl.groups)
+        std::fprintf(stderr,
+                     "[loadcase] %zu loaded node(s) of group %zu had no material in this file "
+                     "(%.3g %% of its force): %s\n",
+                     g.void_nodes, g.group, 100.0 * g.share,
+                     vl.rejected ? "the file is refused" : "moved to the nearest loaded node with material");
+      if (vl.rejected) void_rejected = true;
+      else if (vl.changed) l = std::move(vl.loads);
+    };
+    if (cert_scenarios.empty()) gate(loads, load_group_sizes, load_group_ids);
+    for (SimpScenario& s : cert_scenarios) gate(s.loads, {}, {});
+    if (void_rejected) {
+      result.margin_required = options.margin_stop;
+      VariantReport vr;
+      vr.accepted = false;
+      vr.margin_required = options.margin_stop;
+      vr.rejection_reason = kNoMaterialUnderLoadReason;
+      JobReport report;
+      report.material = job.material;
+      report.rejected.push_back(vr);
+      std::error_code ec;
+      std::filesystem::create_directories(out_dir, ec);
+      if (ec)
+        throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+                       ec.message());
+      result.report_json = job_report_json(report);
+      result.report_path = join_path(out_dir, "analysis_report.json");
+      write_text_file(result.report_path, result.report_json);
+      return result;  // result.analysis stays the default: not accepted, margin 0
+    }
+  }
   std::vector<ScenarioFields> an_scenario_fields;
   if (cert_scenarios.empty()) {
     result.analysis = certify_one(cert_bcs, loads);
@@ -516,6 +604,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   std::optional<BuildFrameRotation> analyze_bake;
   if (bake_plan.bake) analyze_bake = build_frame_rotation(applied_build_dir);
   result.voxel_mass_grams = a.mass_grams;
+  result.voxel_mass_solid_grams = a.mass_grams_solid;  // TO rebuild stage 2
 
   {
     std::error_code ec;

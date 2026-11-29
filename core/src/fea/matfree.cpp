@@ -123,68 +123,6 @@ inline void apply_one_element(const MfElem& el, const double* KeCM,
     y[static_cast<std::size_t>(el.edof[r])] += el.factor * res[r];
 }
 
-// --- SINGLE-PRECISION apply kernel (mixed-precision V-cycle, handoff 092) ------
-//
-// The FP32 twin of axpy24/apply_one_element, used ONLY inside the mixed-precision
-// multigrid V-cycle (the preconditioner). The outer CG — residual, dot products,
-// x/r/p, the convergence test — stays FP64 and drives the FP64 kernel above; this
-// float kernel never touches the correctness-defining residual. Halving the bytes
-// moved per element (24 float loads/stores vs 24 double) is the bandwidth win the
-// task targets: the apply is memory-bound on x/y, and Ke stays in L1 either way.
-//
-// DETERMINISM is preserved exactly as in the FP64 kernel: the 8-colour partition
-// still guarantees each node is written by exactly one element per colour, so a
-// node's (<=8) contributions accumulate in strict colour order independent of
-// thread count; within an element the terms sum in ascending-c order. Float add is
-// non-associative, but the ORDER is fixed, so the result is bit-identical for 1 vs
-// N threads and run-to-run. Plain mul+add (never FMA), matching axpy24, so no lane
-// depends on the compiler's fp-contraction setting.
-inline void axpy24_f32(float* acc, float w, const float* col) {
-#if defined(__ARM_NEON)
-  const float32x4_t wv = vdupq_n_f32(w);
-  for (int r = 0; r < kDof; r += 4) {
-    float32x4_t a = vld1q_f32(acc + r);
-    a = vaddq_f32(a, vmulq_f32(wv, vld1q_f32(col + r)));  // mul+add, no FMA
-    vst1q_f32(acc + r, a);
-  }
-#elif defined(__SSE2__)
-  const __m128 wv = _mm_set1_ps(w);
-  for (int r = 0; r < kDof; r += 4) {
-    __m128 a = _mm_loadu_ps(acc + r);
-    a = _mm_add_ps(a, _mm_mul_ps(wv, _mm_loadu_ps(col + r)));  // mul+add, no FMA
-    _mm_storeu_ps(acc + r, a);
-  }
-#else
-  for (int r = 0; r < kDof; ++r) acc[r] += w * col[r];
-#endif
-}
-
-// Column-major FLOAT copy of the reference block: KeCM[c*24+r] = float(Ke[r][c]).
-// The reference Ke is a geometric constant (576 doubles); rounding it to float once
-// per apply is negligible and keeps the hot loop reading contiguous float columns.
-inline void build_ke_colmajor_f32(const Hex8Stiffness& Ke, float* KeCM) {
-  for (int r = 0; r < kDof; ++r)
-    for (int c = 0; c < kDof; ++c)
-      KeCM[static_cast<std::size_t>(c) * kDof + r] =
-          static_cast<float>(Ke.k[static_cast<std::size_t>(r) * kDof + c]);
-}
-
-inline void apply_one_element_f32(const MfElem& el, const float* KeCM,
-                                  const std::vector<float>& x,
-                                  std::vector<float>& y) {
-  alignas(16) float ul[kDof];
-  alignas(16) float res[kDof];
-  for (int r = 0; r < kDof; ++r) {
-    ul[r] = x[static_cast<std::size_t>(el.edof[r])];
-    res[r] = 0.0f;
-  }
-  for (int c = 0; c < kDof; ++c)
-    axpy24_f32(res, ul[c], &KeCM[static_cast<std::size_t>(c) * kDof]);
-  const float f = static_cast<float>(el.factor);
-  for (int r = 0; r < kDof; ++r)
-    y[static_cast<std::size_t>(el.edof[r])] += f * res[r];
-}
-
 // Apply the COMBINED cubic block to ONE element (multiscale production wiring —
 // the PR 252 combined-block kernel shape, measured 2.4-2.7x the scalar apply
 // against 3.3-3.8x for three separate accumulators, which spill the NEON
@@ -333,6 +271,11 @@ inline void parallel_ranges(int begin, int end, int nthreads,
 }  // namespace
 
 int mf_set_thread_count(int n) { return g_mf_threads.exchange(n); }
+// The SETTING as stored (0 = all hardware threads), for fea_current_solver_settings.
+int mf_thread_count_setting() {
+  if (const SolverSettings* o = mf_settings_override()) return o->matfree_threads;
+  return g_mf_threads.load();
+}
 
 void mf_parallel_ranges(int begin, int end, int min_per_thread,
                         const std::function<void(int, int)>& body) {
@@ -355,20 +298,8 @@ bool mf_set_galerkin_block_cache(bool enable) {
   return g_mf_galerkin_block_cache.exchange(enable);
 }
 bool mf_galerkin_block_cache_enabled() {
+  if (const SolverSettings* o = mf_settings_override()) return o->galerkin_block_cache;
   return g_mf_galerkin_block_cache.load();
-}
-
-// Mixed-precision V-cycle toggle (handoff 092). Opt-in, DEFAULT OFF: the FP64
-// matrix-free multigrid path is what runs — byte-identical, 078 parity intact —
-// unless a caller asks for the single-precision V-cycle.
-namespace {
-std::atomic<bool> g_mf_mixed_precision{false};
-}
-bool mf_set_mixed_precision(bool enable) {
-  return g_mf_mixed_precision.exchange(enable);
-}
-bool mf_mixed_precision_enabled() {
-  return g_mf_mixed_precision.load();
 }
 
 // Matrix-free cubic-lattice routing toggle (multiscale production wiring).
@@ -380,7 +311,10 @@ std::atomic<bool> g_mf_cubic_lattice{false};
 bool mf_set_cubic_lattice(bool enable) {
   return g_mf_cubic_lattice.exchange(enable);
 }
-bool mf_cubic_lattice_enabled() { return g_mf_cubic_lattice.load(); }
+bool mf_cubic_lattice_enabled() {
+  if (const SolverSettings* o = mf_settings_override()) return o->cubic_lattice;
+  return g_mf_cubic_lattice.load();
+}
 
 // External additive preconditioner hook (matrix-free GenEO two-level, phase 2).
 // DEFAULT EMPTY => byte-identical: mf_cg_solve never enters the hook branch. Guarded
@@ -405,8 +339,22 @@ bool mf_precond_hook_installed() {
   return g_mf_precond_hook_installed.load();
 }
 
+// E-01: the per-solve SolverSettings, on the solving thread only (the worker
+// pool never reads a switch: every caller reads mf_thread_count() and passes
+// the count down).
+namespace {
+thread_local const SolverSettings* g_settings_override = nullptr;
+}
+const SolverSettings* mf_settings_override() { return g_settings_override; }
+SolverSettingsScope::SolverSettingsScope(const SolverSettings& s)
+    : prev_(g_settings_override) {
+  g_settings_override = &s;
+}
+SolverSettingsScope::~SolverSettingsScope() { g_settings_override = prev_; }
+
 int mf_thread_count() {
-  int n = g_mf_threads.load();
+  const SolverSettings* o = mf_settings_override();
+  int n = o != nullptr ? o->matfree_threads : g_mf_threads.load();
   if (n <= 0) {
     n = static_cast<int>(std::thread::hardware_concurrency());
     if (n <= 0) n = 1;
@@ -583,6 +531,44 @@ void mf_apply_cubic_add(const std::vector<MfCubElem>& elems,
   }
 }
 
+// B-06: y = K x in the REDUCED system through `g2r` (global DOF -> kept id, the
+// spare slot ng for a fixed or void DOF). Same element order, colours, threading
+// and per-element arithmetic as mf_apply_full, so every kept y entry receives the
+// same terms in the same order: bit-identical to the full-length path, for any
+// thread count. x and y are ng+1 long; x[ng] must be 0; y[ng] collects the
+// discarded fixed-DOF terms.
+void mf_apply_reduced(const std::vector<MfElem>& elems,
+                      const std::vector<int>& color_offsets, const Hex8Stiffness& Ke,
+                      const std::vector<int>& g2r, const std::vector<double>& x,
+                      std::vector<double>& y) {
+  std::fill(y.begin(), y.end(), 0.0);
+  alignas(16) double KeCM[static_cast<std::size_t>(kDof) * kDof];
+  build_ke_colmajor(Ke, KeCM);
+  const int nthreads = mf_thread_count();
+  const std::function<void(int, int)> body = [&](int lo, int hi) {
+    alignas(16) double ul[kDof];
+    alignas(16) double res[kDof];
+    int q[kDof];
+    for (int i = lo; i < hi; ++i) {
+      const MfElem& el = elems[static_cast<std::size_t>(i)];
+      for (int r = 0; r < kDof; ++r) {
+        q[r] = g2r[static_cast<std::size_t>(el.edof[r])];
+        ul[r] = x[static_cast<std::size_t>(q[r])];
+        res[r] = 0.0;
+      }
+      for (int c = 0; c < kDof; ++c)
+        axpy24(res, ul[c], &KeCM[static_cast<std::size_t>(c) * kDof]);
+      for (int r = 0; r < kDof; ++r)
+        y[static_cast<std::size_t>(q[r])] += el.factor * res[r];
+    }
+  };
+  for (int color = 0; color < kNumColors; ++color) {
+    const int b = color_offsets[static_cast<std::size_t>(color)];
+    const int e = color_offsets[static_cast<std::size_t>(color) + 1];
+    parallel_ranges(b, e, nthreads, body);
+  }
+}
+
 // Process-global operator-apply counter (task 2026-08-02-iteration-phase-
 // timing). Defined here, beside the ONE apply every matrix-free caller routes
 // through, so no caller can add work the counter misses. Plain long long, not
@@ -595,6 +581,13 @@ long long g_mf_matvecs = 0;
 
 void MatfreeReduced::apply_kgg_raw(const double* xg, double* yg) const {
   ++g_mf_matvecs;
+  if (!g2r.empty()) {  // B-06: the reduced-system apply (see MatfreeReduced::g2r)
+    std::copy(xg, xg + ng, xr.begin());
+    xr[static_cast<std::size_t>(ng)] = 0.0;
+    mf_apply_reduced(elems, color_offsets, Ke, g2r, xr, yr);
+    std::copy(yr.begin(), yr.begin() + ng, yg);
+    return;
+  }
   std::fill(xfull.begin(), xfull.end(), 0.0);
   for (int k = 0; k < ng; ++k)
     xfull[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])] =
@@ -609,56 +602,6 @@ void MatfreeReduced::apply_kgg_raw(const double* xg, double* yg) const {
         yfull[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])];
 }
 
-// Single-precision twin of mf_apply_full: y = K x over the full stiffness, FP32,
-// colour by colour in the SAME fixed order 0..7 with the SAME race-free threading,
-// so it is bit-identical for any thread count (see axpy24_f32). Used only by the
-// mixed-precision V-cycle.
-void mf_apply_full_f32(const std::vector<MfElem>& elems,
-                       const std::vector<int>& color_offsets,
-                       const Hex8Stiffness& Ke, const std::vector<float>& x,
-                       std::vector<float>& y) {
-  std::fill(y.begin(), y.end(), 0.0f);
-  alignas(16) float KeCM[static_cast<std::size_t>(kDof) * kDof];
-  build_ke_colmajor_f32(Ke, KeCM);
-  const int nthreads = mf_thread_count();
-  const std::function<void(int, int)> body = [&](int lo, int hi) {
-    for (int i = lo; i < hi; ++i)
-      apply_one_element_f32(elems[static_cast<std::size_t>(i)], KeCM, x, y);
-  };
-  for (int color = 0; color < kNumColors; ++color) {
-    const int b = color_offsets[static_cast<std::size_t>(color)];
-    const int e = color_offsets[static_cast<std::size_t>(color) + 1];
-    parallel_ranges(b, e, nthreads, body);
-  }
-}
-
-// Raw FP32 reduced matvec yg[0..ng) = K_gg xg[0..ng), driven off contiguous float
-// storage with NO marshalling copies (the mixed-precision V-cycle reuses the
-// caller's float buffers across iterations). Full-length float scratch is sized
-// lazily on first use, so the FP64 path pays nothing for it.
-void MatfreeReduced::apply_kgg_raw_f32(const float* xg, float* yg) const {
-  // Tripwire: the FP32 kernel carries no cubic pass. solve_mgcg_matfree guards
-  // the mixed-precision V-cycle off on cubic systems, so this is unreachable in
-  // production; a future caller wiring FP32 onto a cubic operator must extend
-  // the kernel, not silently drop the cubic terms.
-  if (has_cubic)
-    throw std::logic_error(
-        "MatfreeReduced::apply_kgg_raw_f32: FP32 apply has no cubic pass");
-  ++g_mf_matvecs;  // the FP32 V-cycle apply is real operator work too
-  if (xfull_f.size() != static_cast<std::size_t>(ndof)) {
-    xfull_f.assign(static_cast<std::size_t>(ndof), 0.0f);
-    yfull_f.assign(static_cast<std::size_t>(ndof), 0.0f);
-  }
-  std::fill(xfull_f.begin(), xfull_f.end(), 0.0f);
-  for (int k = 0; k < ng; ++k)
-    xfull_f[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])] =
-        xg[static_cast<std::size_t>(k)];
-  mf_apply_full_f32(elems, color_offsets, Ke, xfull_f, yfull_f);
-  if (!springs.empty()) mf_apply_springs(springs, xfull_f.data(), yfull_f.data());
-  for (int k = 0; k < ng; ++k)
-    yg[static_cast<std::size_t>(k)] =
-        yfull_f[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])];
-}
 
 void MatfreeReduced::apply_kgg(const std::vector<double>& xg,
                                std::vector<double>& yg) const {
@@ -713,9 +656,6 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
     m.elems =
         mf_build_elems(grid, elem_youngs, who, &m.color_offsets, active_mask);
   }
-  m.xfull.assign(static_cast<std::size_t>(ndof), 0.0);
-  m.yfull.assign(static_cast<std::size_t>(ndof), 0.0);
-
   // Dirichlet BCs -> fixed mask + prescribed field up (validate indices).
   std::vector<char> fixed(static_cast<std::size_t>(ndof), 0);
   m.up.assign(static_cast<std::size_t>(ndof), 0.0);
@@ -848,6 +788,18 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
     m.kept_global.push_back(d);
   }
   m.ng = static_cast<int>(m.kept_global.size());
+  // B-06: the reduced-system apply when the operator is plain isotropic; the
+  // full-length scratch only when cubic elements or springs need it.
+  if (!m.has_cubic && m.springs.empty()) {
+    m.g2r.assign(static_cast<std::size_t>(ndof), m.ng);
+    for (int k = 0; k < m.ng; ++k)
+      m.g2r[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)])] = k;
+    m.xr.assign(static_cast<std::size_t>(m.ng) + 1, 0.0);
+    m.yr.assign(static_cast<std::size_t>(m.ng) + 1, 0.0);
+  } else {
+    m.xfull.assign(static_cast<std::size_t>(ndof), 0.0);
+    m.yfull.assign(static_cast<std::size_t>(ndof), 0.0);
+  }
   m.rg.assign(static_cast<std::size_t>(m.ng), 0.0);
   m.invdiag.assign(static_cast<std::size_t>(m.ng), 0.0);
   for (int k = 0; k < m.ng; ++k) {
@@ -1367,10 +1319,6 @@ bool fea_set_matfree_galerkin_block_cache(bool enable) {
   return fea_detail::mf_set_galerkin_block_cache(enable);
 }
 
-bool fea_set_matfree_mixed_precision(bool enable) {
-  return fea_detail::mf_set_mixed_precision(enable);
-}
-
 // THE SOLVE DEADLINE (task 2026-08-03-preflight-feasibility-and-divergence,
 // guard 3). Disarmed by default; see fea.hpp for the contract and the honest
 // determinism statement.
@@ -1457,9 +1405,6 @@ int fea_matfree_thread_count() { return fea_detail::mf_thread_count(); }
 bool fea_matfree_galerkin_block_cache_enabled() {
   return fea_detail::mf_galerkin_block_cache_enabled();
 }
-bool fea_matfree_mixed_precision_enabled() {
-  return fea_detail::mf_mixed_precision_enabled();
-}
 
 FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid, double youngs_modulus,
                                  double poisson,
@@ -1483,6 +1428,70 @@ FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid,
   return solve_cg_matfree_impl(grid, 1.0, poisson, bcs, loads, tolerance,
                                max_iterations, info, &youngs_per_voxel,
                                initial_guess, active_mask);
+}
+
+FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid,
+                                 const std::vector<double>& youngs_per_voxel,
+                                 double poisson,
+                                 const std::vector<DirichletBC>& bcs,
+                                 const std::vector<NodalLoad>& loads,
+                                 double tolerance, int max_iterations,
+                                 CgInfo* info, const FeaSolution* initial_guess,
+                                 const std::vector<char>* active_mask,
+                                 const SolverSettings& settings,
+                                 SolverRunState* run) {
+  const fea_detail::SolverSettingsScope scope(settings);
+  const fea_detail::RunStateScope run_scope(run);
+  return solve_cg_matfree_impl(grid, 1.0, poisson, bcs, loads, tolerance,
+                               max_iterations, info, &youngs_per_voxel,
+                               initial_guess, active_mask);
+}
+
+// E-01: the run state's parts, one per module.
+struct SolverRunState::Impl {
+  fea_detail::MgRunState* mg = fea_detail::mg_new_run_state();
+  fea_detail::RcRunState* rc = fea_detail::rc_new_run_state();
+  fea_detail::GeneoRunState* geneo = fea_detail::geneo_new_run_state();
+  ~Impl() {
+    fea_detail::mg_delete_run_state(mg);
+    fea_detail::rc_delete_run_state(rc);
+    fea_detail::geneo_delete_run_state(geneo);
+  }
+};
+SolverRunState::SolverRunState() : impl_(new Impl()) {}
+SolverRunState::~SolverRunState() = default;
+
+fea_detail::RunStateScope::RunStateScope(SolverRunState* run) {
+  if (run == nullptr || run->impl() == nullptr) return;
+  on_ = true;
+  SolverRunState::Impl* r = run->impl();
+  mg_ = mg_set_run_override(r->mg);
+  rc_ = rc_set_run_override(r->rc);
+  geneo_ = geneo_set_run_override(r->geneo);
+}
+fea_detail::RunStateScope::~RunStateScope() {
+  if (!on_) return;
+  mg_set_run_override(mg_);
+  rc_set_run_override(rc_);
+  geneo_set_run_override(geneo_);
+}
+
+SolverSettings fea_current_solver_settings() {
+  SolverSettings s;
+  s.matfree_threads = fea_detail::mf_thread_count_setting();
+  s.galerkin_block_cache = fea_detail::mf_galerkin_block_cache_enabled();
+  s.cubic_lattice = fea_detail::mf_cubic_lattice_enabled();
+  s.geneo_twolevel = fea_detail::geneo_enabled();
+  s.krylov_recycling = fea_detail::rc_enabled();
+  s.krylov_recycle_dim = fea_detail::rc_dim();
+  s.krylov_recycle_cycle = fea_detail::rc_cycle();
+  s.krylov_recycle_wrap_multigrid = fea_detail::rc_wrap_multigrid();
+  s.mg_safe_retry = fea_matfree_mg_safe_retry_enabled();
+  s.mg_rearm_period = fea_matfree_mg_rearm_period();
+  s.mg_parity_pad_mode = fea_mg_parity_pad_mode();
+  s.mg_algebraic_level1 = fea_mg_algebraic_level1_enabled();
+  s.mg_coarse_switch = fea_mg_coarse_switch_enabled();
+  return s;
 }
 
 }  // namespace topopt
