@@ -225,4 +225,10 @@ if(Eigen3_FOUND)
   # OFF until the stage 4 general update holds the strength constraint on this beam
   # (stage-6-generative.md, 6a.2 status of 2026-11-28); run by hand meanwhile.
   set_tests_properties(to_stage6_levels PROPERTIES DISABLED TRUE)
+  # Stage 6a first release (plan section 2b): the fallback's descent, hold, raise
+  # and certify rules and the levels heaviest first, on a stand-in for the loop.
+  # No solver; milliseconds.
+  add_executable(test_to_stage6_descent tests/unit/test_to_stage6_descent.cpp)
+  target_link_libraries(test_to_stage6_descent PRIVATE topopt)
+  add_test(NAME to_stage6_descent COMMAND test_to_stage6_descent)
 endif()
