@@ -3,9 +3,17 @@
 // sits behind one switch until its gate passes; the switch and the old path are
 // deleted in the same stage's close-out).
 //
+// SWITCHED ON BY DEFAULT 2026-11-28 (stage 2's close, the maintainer's word):
+// with the environment UNSET the core runs TOPOPT_FACE_LOADS=face,
+// TOPOPT_STRENGTH=size and TOPOPT_SHOWN=lower. Each keeps one plainly named OFF
+// value that gives exactly the old behaviour (the old build's bytes):
+// TOPOPT_FACE_LOADS=voxel, TOPOPT_STRENGTH=today, TOPOPT_SHOWN=recheck. An empty
+// or unknown value means the default. Everything else in this file stays OFF
+// unless set.
+//
 // STAGE 1 (true loads and honest results). TOPOPT_FACE_LOADS:
-//   unset / "voxel" : today's behaviour everywhere. The default until the gate.
-//   "face"          : loads, pads and protection depths from the drawn face
+//   "voxel"         : the OLD behaviour everywhere (loads on the tagged voxels).
+//   unset / "face"  : THE DEFAULT. Loads, pads and protection depths from the drawn face
 //                     (face_loads.hpp), pads and protections in mm; a glued
 //                     anchor holds the drawn face's own nodes, in a plain job
 //                     and in every load scenario; the optimiser's stop rule
@@ -24,22 +32,22 @@ enum class FaceLoadMode { Voxel, Face, FaceSpring };
 
 inline FaceLoadMode face_load_mode() {
   const char* v = std::getenv("TOPOPT_FACE_LOADS");
-  if (v == nullptr) return FaceLoadMode::Voxel;
+  if (v == nullptr) return FaceLoadMode::Face;
   const std::string m(v);
-  if (m == "face") return FaceLoadMode::Face;
+  if (m == "voxel") return FaceLoadMode::Voxel;
   if (m == "face_spring") return FaceLoadMode::FaceSpring;
-  return FaceLoadMode::Voxel;
+  return FaceLoadMode::Face;
 }
 
 inline bool to_stage1_on() { return face_load_mode() != FaceLoadMode::Voxel; }
 
 // STAGE 2 (a strength number that holds), written ahead of its gate.
 // TOPOPT_STRENGTH:
-//   unset   : today's strength check everywhere.
+//   "today" : the OLD strength check everywhere (one-voxel reading, solid grams).
 //   "stiff" : MEASURING ARM ONLY. A voxel cut by the surface is solved at its
 //             real stiffness (E x fill, not E x fill^3; ledger A-01). Alone it
 //             reads 6 to 18 % low on the textbook cases, so it never ships alone.
-//   "size"  : the form to ship. Real stiffness AND the deciding stress read over
+//   unset / "size" : THE DEFAULT, the form that ships. Real stiffness AND the deciding stress read over
 //             the material's length (material_length.hpp; ledger A-02), judged
 //             together: never more than 5 % below the textbook at any
 //             resolution (reviewer, 2026-11-26). A material with no published
@@ -53,12 +61,12 @@ enum class StrengthMode { Today, Stiff, Size, Surface };
 
 inline StrengthMode strength_mode() {
   const char* v = std::getenv("TOPOPT_STRENGTH");
-  if (v == nullptr) return StrengthMode::Today;
+  if (v == nullptr) return StrengthMode::Size;
   const std::string m(v);
+  if (m == "today") return StrengthMode::Today;
   if (m == "stiff") return StrengthMode::Stiff;
-  if (m == "size") return StrengthMode::Size;
   if (m == "surface") return StrengthMode::Surface;
-  return StrengthMode::Today;
+  return StrengthMode::Size;
 }
 
 inline bool to_stage2_on() { return strength_mode() != StrengthMode::Today; }
@@ -83,16 +91,18 @@ inline int recheck_fill_sub() {
 }
 
 // THE SHOWN MARGIN IS THE LOWER ONE (stage 2, interim; the reviewer's ruling of
-// 2026-11-27 16:34Z, maintainer-approved). TOPOPT_SHOWN=lower makes the margin shown
+// 2026-11-27 16:34Z, maintainer-approved). TOPOPT_SHOWN=lower (THE DEFAULT, also
+// when unset) makes the margin shown
 // for a finished version, and the margin it is judged on, the LOWER of the loop's
 // certificate and the finished file's re-check. The two are different analyses of
 // the voxels the surface cuts (ledger A-07) and today the re-check can show more
 // than the loop certified (the sample hook: 2.66 certified, 3.89 shown). With the
-// switch the screen never shows more than was certified. Unset = today's bytes.
+// switch the screen never shows more than was certified. TOPOPT_SHOWN=recheck is
+// the OLD behaviour (the file re-check is shown as it reads), today's bytes.
 // It goes when one judge flips with the real cut-voxel reading.
 inline bool shown_margin_lower_on() {
   const char* v = std::getenv("TOPOPT_SHOWN");
-  return v != nullptr && std::string(v) == "lower";
+  return v == nullptr || std::string(v) != "recheck";
 }
 
 // STAGE 4, RULES INSIDE THE OPTIMISER (started 2026-11-27 by the maintainer's word).
@@ -135,6 +145,16 @@ inline bool stage4_on(const char* piece) {
 inline bool to_connection_rule_on() {
   const char* v = std::getenv("TOPOPT_CONNECTION");
   return v != nullptr && std::string(v) == "support";
+}
+
+// STAGE 6, GENERATIVE (the maintainer's yes of 2026-11-28; plan in
+// docs/design/to-rebuild/stages/stage-6-generative.md). TOPOPT_GENERATIVE=on runs
+// the search for the lightest part that meets the strength he set, inside one run
+// (the stress constraint through PlsmOptions::constraint_hook). Unset or anything
+// else = today's bytes. Temporary, like the others.
+inline bool generative_on() {
+  const char* v = std::getenv("TOPOPT_GENERATIVE");
+  return v != nullptr && std::string(v) == "on";
 }
 
 }  // namespace topopt

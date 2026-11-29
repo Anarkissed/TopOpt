@@ -185,6 +185,12 @@ target_link_libraries(test_to_zoom_two_way PRIVATE topopt)
 add_test(NAME to_zoom_two_way CONFIGURATIONS Long COMMAND test_to_zoom_two_way)
 set_tests_properties(to_zoom_two_way PROPERTIES TIMEOUT 1800)
 
+# Stage 4a, a look tool: find_members on a real part's STL, written as JSON for pictures.
+# Manual only (needs a part file):
+#   to_member_find_part <part.stl> <voxel_mm> <max_long_side_voxels> <out.json> [max_thickness_voxels]
+add_executable(to_member_find_part tests/unit/tool_member_find_part.cpp)
+target_link_libraries(to_member_find_part PRIVATE topopt)
+
 # Stage 4a: the level-set optimiser's MMA step with m constraints at once
 # (plsm_mma_update_m): m = 1 the same bytes as today, textbook optima, an
 # infeasible start. Header-only, seconds.
@@ -203,6 +209,14 @@ add_test(NAME to_stage4_pocket COMMAND test_to_stage4_pocket)
 add_executable(test_to_stage4_load_path tests/unit/test_to_stage4_load_path.cpp)
 target_link_libraries(test_to_stage4_load_path PRIVATE topopt)
 add_test(NAME to_stage4_load_path COMMAND test_to_stage4_load_path)
+
+# Stage 4a, member finding: find_members (skeleton, thin members, their cut planes)
+# and section_force_stress (topopt/member_find.hpp) on a bar, an L-bracket, a block,
+# the two-member indeterminate case (found planes against hand-placed), a quarter
+# ring (print only), plus a 128 x 128 x 64 timing print. Seconds.
+add_executable(test_to_stage4_members tests/unit/test_to_stage4_members.cpp)
+target_link_libraries(test_to_stage4_members PRIVATE topopt)
+add_test(NAME to_stage4_members COMMAND test_to_stage4_members)
 
 # Stage 4b, overhang: overhang_measure and Langelaar's layer filter
 # (topopt/overhang_rule.hpp) on made 24^3 shapes against today's

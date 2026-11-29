@@ -1067,3 +1067,16 @@ The L bracket bent open; arms 8 thick for R = 4 and 6, 12 thick for R = 8, 16 th
 
 So: at R = 8 the reading is inside the bar (-3.5 %); at R = 6 it is 10 to 13 % under the extrapolated value (worse than the -8.3 % against 4 x); and at R = 12 IT STILL MISSES (-7 %), on a settled reference, and is worse than at 8. A reading that gets worse as the raiser gets gentler is missing a term: with a larger fillet on a thicker arm the stress at the corner is more and more the BENDING stress of the arm (falling linearly through its thickness) and less the 1 / r^2 concentration; the two full voxels behind the surface are fitted to A + B / r^2 alone, which bends the wrong way for a linear fall. By the ruling ("only if 12 still misses the 5 % bar, try the carry with the bending gradient"): next is the carry A + B / r^2 + C x depth through THREE full voxels on curved free surfaces, measured on all the shapes.
 
+### b11 (11-28): the closing evidence on the final build, size form + shown-lower; ALL PASSED
+
+Build c863716e, run 08:37 to 12:23, `agent-scratch/toreview/b11_close.out`. Certificate -> shown, per version (vf 0.68 / 0.52 / 0.38 / 0.26):
+
+| part | certificate | shown | accepted | time, peak memory |
+|---|---|---|---|---|
+| the stand, res 128 | 2.587 | 2.587 (re-check 2.597) | 1 of 1 | 433 s, 998 MB |
+| Top Motor Mount, res 96 | 1.648 / 1.66 / 1.667 / 1.694 | 1.648 / 1.657 / 1.666 / 1.679 | 4 of 4 | 2776 s, 915 MB |
+| the bracket, res 96 | 4.325 / 4.179 / 3.549 | the same (re-check 4.325 / 4.301 / 3.902) | 3 of 3 | 1712 s, 1029 MB |
+| the beam, res 64 | 5.649 / 4.563 / 2.928 / 1.962 | 5.649 / 4.563 / 2.928 / 1.87 (re-check 6.316 / 5.064 / 3.678 / 1.87) | 4 of 4 | 157 s, 119 MB |
+| the hook, res 64 | 4.341 / 3.713 / 2.664 | the same (re-check 4.759 / 4.556 / 3.891) | 3 of 3 | 6498 s, 337 MB |
+
+Test K (`to_same_job_twice`) passed, 1762 s; the lattice strength check (`to_stage1_lattice_check`, jobs A to D) passed, 43 s. No version refused. Still owed: the whole suite on the flipped tip (b12).

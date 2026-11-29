@@ -250,6 +250,8 @@ DECIDED by the maintainer, 2026-11-26 01:15 (on the pad, from the list above): "
 
 ## 0. Where the work stands (kept current; newest first)
 
+**2026-11-28. Stage 2 closing evidence b11 PASSED** (build c863716e, size form + shown-lower): five parts 15 accepted of 15, peak 1029 MB, test K passed 1762 s, lattice A to D passed; `stages/stage-2-report.md` filled, only the whole suite on the flipped tip open (`PENDING (suite)`, b12 after the switch-on commit).
+
 **2026-11-27, 22:10 EST. STOPPED AT 99 % WEEKLY USAGE by the maintainer's word ("Stop everything"); "Prepare to restart at midnight". RESUME HERE.**
 Everything of mine is stopped: the stage 4 builder (killed mid-task), the queued `wall.sh`, `s4.sh`, `b10_shown.sh` and their watchers; no lock held; the 20-minute work tick was deleted earlier (do not re-create it).
 HIS DECISIONS tonight: close stage 2 with the stopgap if the surface reading still misses after the round in hand; start stage 4 now.

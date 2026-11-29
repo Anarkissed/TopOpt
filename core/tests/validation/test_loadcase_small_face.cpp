@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -103,6 +104,9 @@ double force_mag(const Vec3& f) {
 }  // namespace
 
 int main() {
+  // This test is about the OLD voxel tagging (a sub-voxel face tags nothing), so it
+  // names it: TOPOPT_FACE_LOADS=face is the default since 2026-11-28.
+  setenv("TOPOPT_FACE_LOADS", "voxel", 1);
   // Capture the per-group log through the injectable sink.
   std::vector<std::string> log;
   LoadcaseLogFn prev = set_loadcase_log_sink(

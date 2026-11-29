@@ -107,6 +107,67 @@ Two parallel members, 2.5 and 6.5 voxels thick (cut faces off the voxel boundari
 
 The load SHARE between the members is right at the base grid (member 1 carries 0.382 of the tension against 0.383 at 4 x; axial forces within 0.5 %). Each member's own bending moment about the TRUE centroid is not (the thin member's +48 %): the coarse model's stiffness centre sits elsewhere; taking the section from the model's own fills removes it, and then the reading is within 0.4 % at 2.5 voxels through. So section-force stress with the model's own section HOLDS THE BAR on this indeterminate case, where the per-voxel peak is 1 to 7 % low. (The surface carry also holds here, within 0.6 %: these members are straight.) Still to do before it can be the reading under 8 voxels through: FINDING the members and their cut planes on a general shape (a skeleton), and a member that is curved or tapers.
 
+### 4a, finding thin members for the section-force reading (2026-11-28 14:40; `member_find.hpp`, header-only; test `to_stage4_members`; a builder's code; not called from the run path)
+
+What was built. `find_members(grid, density)` finds a part's thin members by itself: it measures how thick the part is at every voxel, thins the part down to a one-voxel "centre line" (a skeleton that keeps every hole and loop), splits that line at its junctions, ends and sharp corners, and keeps each stretch that is thinner than 6 voxels (a setting). Each member comes back with its centre line, its length, and a cut at its thinnest point (position, direction along the member, thickness there). The thickness is read across the member through the model's fills, so a member whose faces cut its voxels reads its true thickness (2.5 voxels reads 2.50). `section_force_stress(...)` reads the section-force stress at any such cut; it is the measuring arm's maths moved out of `to_strength_cut_skin`, which now calls it (re-run after the move: every printed number the same as the 12:35 run; only solve times differ).
+
+Test numbers (all pass): a bar 3 voxels thick gives one member, direction 0.0 degrees off the bar, thickness 3.000; an L-bracket with a 3-voxel arm and a 10-voxel arm gives exactly the thin arm; a solid block gives none. On the two-member indeterminate case both members are found (2.50 and 6.50 voxels; this case runs with the limit at 8, since one member is 6.5), and the section-force stress at the FOUND cuts equals the hand-placed reading to 0.00 % in tension and bending (the found cuts sit 0.5 to 1 mm from mid-span, where the forces are the same). Time on 128 x 128 x 64 (a plate with 64 posts and 8 bars): 0.15 s, 120 members.
+
+Not solved. A CURVED member: on a quarter ring 3 voxels thick in pure bending the reading is 12 % under the straight-beam M c / I and 19 % under the textbook curved-beam value at the inner face (printed only; the moment itself is read exactly; the section from the fills on a slanted cut is the likely error, and a curved member also needs the curved-beam formula). A TAPERED member (read as straight at its thinnest cut). JUNCTIONS: the regions where members meet are not read at all.
+
+### 4a, the section-force reading on a SLANTED cut and on a CURVED member (2026-11-28 15:05; `member_find.hpp`; test `to_stage4_members`, 30 checks pass; a builder's code; still not called from the run path, so every shipped byte is unchanged)
+
+What was wrong. On a cut that does not lie on a grid plane, the old reading took each voxel's fill as a smear over the voxel. That blurs the member's faces by about a voxel: the area comes out nearly right but the second moment does not, so the reading was 2 to 39 % off on a straight bar laid at an angle (the "old" column below). It was the slanted SECTION, not the forces: the moment is read exactly every time.
+
+The fix (candidate (ii) of the brief, the first one tried, with two refinements). Inside each partly filled voxel, a flat face is rebuilt: its direction from the fill gradient (smoothed over the neighbouring face voxels), its position so the material on its side is exactly the voxel's fill (the PLIC method of volume-of-fluid codes). The cut plane is sampled at 1/8 voxel, each sample square counting the exact share of it on the material side. The extreme fibre is taken from the outer voxel layer as an area, not from the outermost sample (one sliver in a thinly filled voxel otherwise moves it a quarter voxel). A cut on a grid plane uses the old slab rule unchanged: the bar, the L-bracket and the indeterminate case still read 0.00 %.
+
+Curved members. `member_cut(member)` fits a circle to the smoothed skeleton near the cut. When the radius is under 10 x the thickness and the arc bows by at least a voxel, the bending is read with the curved-beam (Winkler-Bach) formula at the inner and outer faces. Otherwise the member is read as straight, with its direction from a line fitted to the same points.
+
+STRAIGHT BAR, 12 voxels wide, laid at an angle, read at the found cut point with the bar's true direction; percent against the textbook N / A + M c / I (target 2 %):
+
+| angle, thickness | tension: old | tension: new | bending: old | bending: new |
+|---|---|---|---|---|
+| 0 deg, 3 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 0 deg, 4 | 0.00 | 0.00 | 0.00 | 0.00 |
+| 20 deg, 3 | +26.1 | +1.7 | +2.4 | -0.6 |
+| 20 deg, 4 | +7.6 | +0.5 | -8.0 | +0.7 |
+| 30 deg, 3 | +2.4 | +0.4 | -7.8 | +1.0 |
+| 30 deg, 4 | +3.0 | +0.0 | -16.0 | -0.5 |
+| 45 deg, 3 | -2.5 | -0.1 | -39.0 | -0.5 |
+| 45 deg, 4 | -4.4 | -0.5 | -5.9 | -1.3 |
+
+QUARTER RING in pure bending (thickness t radially and through), percent against the textbook curved-beam stress at the inner face (target 5 %; "straight" = the new section read with M c / I):
+
+| t, mean radius | old (fills, straight) | new section, straight | new + Winkler, fitted circle | new + Winkler, true centre |
+|---|---|---|---|---|
+| 3, 4 t | -14.1 | -8.7 | +1.2 | -0.2 |
+| 3, 8 t | -14.6 | -4.6 | -0.4 | -0.4 |
+| 4, 4 t | +1.6 | -8.4 | +0.2 | +0.3 |
+| 4, 8 t | -14.6 | -4.0 | -0.1 | +0.2 |
+| 6, 4 t | -5.6 | -7.7 | +1.5 | +1.6 |
+| 6, 8 t | -4.9 | -4.3 | -0.0 | -0.1 |
+
+All 16 bar rows (within 2 %) and all 6 ring rows (within 5 %; in fact within 2 %) are checks.
+
+Still not solved, stated plainly. FINDING the plane on a slanted member: `find_members` splits a slanted bar into short pieces (10 to 13 members of about 7 points at 20 to 30 degrees, 3 thick), because its +/- 3-point tangent on the staircase skeleton turns past the 45-degree corner limit. Read at the FOUND plane (printed, not checked), 12 of the 16 bar rows are within 2.2 %; 30 deg x 4 thick (a 4-point member, normal 13 degrees off) reads -5.4 / -5.8 %, and 45 deg x 3 thick (cut 17 voxels from the middle, near the loaded end, normal 16 degrees off and wrongly read as curved) reads -6.8 / -8.4 %. The fix belongs in the finder (a longer tangent window, or joining pieces whose directions agree), not in the reading. Tapered members and junctions: unchanged, not read.
+
+### 4a, the finder's OWN cut plane on slanted and curved members (2026-11-28 evening; `member_find.hpp`; test `to_stage4_members`, 48 checks pass; a builder's code; still not called from the run path, so every shipped byte is unchanged)
+
+What was wrong, two things. (1) The finder read the staircase centre line point by point (+/- 3 points), so the corner rule fired on every step. (2) Thinning a slanted plate leaves small side branches (about 3 voxels) and three-voxel triangles at steps; each made a junction, and a junction ends a member.
+What fixed it (three attempts, the limit). Directions now come from straight lines fitted by least squares: the tangent over about 2 thicknesses either side; a corner only where the lines fitted over one thickness behind and ahead turn more than 45 degrees; the cut normal over +/- max(6, 3 x thickness) points. A diagonal link beside a two-step path is not a link, and side branches no longer than the thickness + 1 are pruned. The cut is not taken within a thickness + 1 points of a member's ends (this fixed the 3 x 8 ring, whose cut had landed on its loaded end).
+
+At the FOUND plane, against the textbook (target 3 %, one member, normal within 5 degrees): every slanted bar is now ONE member, normals 0.0 to 0.9 degrees off (were 13 to 16). Tension / bending: 20 deg x 4: +0.5 / +0.7; 30 deg x 3: -1.0 / +0.4; 30 deg x 4: +0.1 / -0.1 (was -5.4 / -5.8); 45 deg x 3: -0.1 / -0.5 (was -6.8 / -8.4); 45 deg x 4: -0.0 / -0.6; 0 deg: 0.00. Rings (vs Winkler-Bach), all within 1.6 %, normals within 0.3 degrees. These are checks now.
+OUTSIDE TARGET, stated plainly: the 20 deg x 3 bar (one member, normal 0.3 degrees off) reads +7.6 % in tension (bending +2.4 %). The finder is not the cause: its cut moved to the bar's middle, and there the section read with the TRUE direction is also off (area -2.5 %, tension +12.0 %, bending +4.9 %; it was +1.4 / -0.9 % at the old cut 12 voxels away). The cut-node count is normal (65), so it is not a broken cut; the cause in the slanted section at that position is not found. Its rows are printed, not checked. Also seen: that member is read as curved (the bow test passes on a straight bar).
+Unchanged: the bar, the L-bracket (the real corner still splits: only the thin arm), the solid block (none), the indeterminate case (0.00 %). Time at 128 x 128 x 64: 0.16 s.
+
+### 4a, the finder tells RODS from PLATES and drops noise (2026-11-28 night; `member_find.hpp`; test `to_stage4_members`, 49 checks pass; a builder's code; still not called from the run path)
+
+What was wrong on real parts: thin walls and floors were thinned to winding curves and reported as members with cuts in arbitrary places; "members" under 1 cube through (edges, roughness); many members of 6 points or fewer.
+What the finder does now. Each thin solid cube gets a shape: its across direction is the direction the nearby solid spreads least; if the material along that direction is the limit (6 cubes) or more, it is BULK (the skin, edges and corners of a thick part). Otherwise it is a PLATE when a flat disc 6 thicknesses across fits in the solid around it, and a ROD when not. Members are built only from rod cubes, and a member thinner than 1.5 cubes or shorter than 2 thicknesses is dropped. Plate cubes are grouped into connected plate regions, reported apart (area, thinnest and median thickness, mean direction across, the cubes themselves) for a later wall rule; regions under (2 x thickness)^2 are dropped.
+Made shapes: a flat plate 20 x 20, 3 thick: one plate region, no member (only 2 cubes wider than the disc, so its rim and corners read rod: area 244 of 400). A bar 3 x 3: one member, no plate. The block: nothing. The L-bracket, the indeterminate case, every slanted bar and every ring: the same members and the same readings to the last printed digit. Time at 128 x 128 x 64: 0.6 s (was 0.16 s).
+Real parts (the look tool `to_member_find_part`; pictures in the reviewer's scratch, not in the repo). Top Motor Mount at 96 cubes: 156 members became 39 rod members and 12 plate regions; the thin floor is ONE region (5,393 mm2, median 2.25 cubes = 3.2 mm), with two smaller floor patches split off by bosses; the tower walls are plate regions. Stand at 128: 52 members became 3; the tower walls are plates (median 4 cubes = 4 mm), the side walls plates of 5.25 cubes. Hook at 64: no members (3 of its 4 old ones were stubs shorter than 2 thicknesses; the 4th sat on a web 2.5 cubes thick and 16 wide, now a plate); its eye has a quarter-fill film across it, which the across reading stops at.
+Still misread, stated plainly: about 30 short red members (2 cubes, 5 to 10 points) still run along the Top Motor Mount's floor rim and hole rims, where the floor's edge band is narrower than the disc; each region's "thinnest" (0.7 to 1.1 cubes) is a partly filled surface cube, not a real wall (the median is the number to trust); the hook shows a few plate cubes on its curved underside that look like surface, not a wall.
+
 ### 4a piece 5, first half: the load-path check as a standalone function (2026-11-28 04:55; `load_path.hpp`, header-only; test `to_stage4_load_path`; a builder's code; not yet called from the loop, which is the stage 3 helper's file)
 
 `load_path_check(grid, density, threshold 0.5, with_thinnest_link, connectivity 26)`: one flood fill from the anchors; a load group that reaches no anchor is unheld. It follows the rule the code already has (`voxel.hpp` 535 to 573; `walk_load_path`): printed = tag not Empty and density above 0.5, Load and Fixture voxels included; neighbours by face, EDGE or CORNER (26), on purpose: voxels that touch at a corner share a node and pass force; a Load voxel carved away counts as a broken path. Also a cheap "how near to breaking" measure: 1, 2 or 3 = the path survives no, one or two one-voxel erosions.
