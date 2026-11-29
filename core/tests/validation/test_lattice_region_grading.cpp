@@ -338,25 +338,35 @@ int main() {
       return s.margin_interlayer <= s.margin_in_plane ? gi : gp;
     };
     {
-      // Drawn-face loads: the peak is refused; the governing place is the held face's edge.
+      // Drawn-face loads, set here whatever the default or the environment says (restored
+      // before the checks): the peak is refused; the governing place is the held face's edge.
+      const char* was = std::getenv("TOPOPT_FACE_LOADS");
+      const std::string was_value = was ? was : "";
+      setenv("TOPOPT_FACE_LOADS", "face", 1);
       LatticeVariantJobResult peak_res;
       const std::string r = off_light("off_light, drawn face", "", &peak_res);
       const std::size_t o = r.find("\"one_density\": {");
       const double rr = num_after(r, "rho", o), uu = num_after(r, "upper_bound_graded_peak", o),
                    law = num_after(r, "law_search_rho", o), sp = num_after(r, "shipped_passes", o);
       const bool accepted = r.find("\"lattice_accepted\": true") != std::string::npos;
-      std::printf("[lattice-grading] whole part, 40 N, off, drawn-face loads: law answer %.4f, ships %.4f "
-                  "(peak %.4f) after %.0f shipped pass(es), accepted %s\n", law, rr, uu, sp,
-                  accepted ? "true" : "false");
-      CHECK(o != std::string::npos && sp >= 1 && std::fabs(rr - uu) <= 1e-9 && !accepted,
-            "§7 drawn-face loads: the graded peak is refused and the job is not accepted at it");
-      const Governs g_peak = say_pass("the peak's pass", peak_res);
       // The law answer's own pass: the same job with the region's band closed onto the law's
       // answer (whole_part carries no stated density), so what ships is the law answer.
       LatticeVariantJobResult law_res;
       char at[96];
       std::snprintf(at, sizeof(at), "\"rho_min\": %.10g, \"rho_max\": %.10g, ", law, law + 0.001);
-      (void)off_light("off_light at the law answer", at, &law_res);
+      const std::string r2 = off_light("off_light at the law answer", at, &law_res);
+      if (was) setenv("TOPOPT_FACE_LOADS", was_value.c_str(), 1);
+      else unsetenv("TOPOPT_FACE_LOADS");
+      const std::size_t o2 = r2.find("\"one_density\": {");
+      const double shipped_law = num_after(r2, "rho", o2);
+      std::printf("[lattice-grading] whole part, 40 N, off, drawn-face loads: law answer %.4f, ships %.4f "
+                  "(peak %.4f) after %.0f shipped pass(es), accepted %s; the law answer's job ships %.4f\n",
+                  law, rr, uu, sp, accepted ? "true" : "false", shipped_law);
+      CHECK(o != std::string::npos && sp >= 1 && std::fabs(rr - uu) <= 1e-9 && !accepted,
+            "§7 drawn-face loads: the graded peak is refused and the job is not accepted at it");
+      CHECK(o2 != std::string::npos && shipped_law >= law - 1e-9 && shipped_law <= law + 0.001 + 1e-9,
+            "§7 drawn-face loads: the law answer's job ships a density in its band [law, law + 0.001]");
+      const Governs g_peak = say_pass("the peak's pass", peak_res);
       const Governs g_law = say_pass("the law answer's pass", law_res);
       CHECK(g_peak.found && g_peak.from_face_mm <= 4.0 && g_law.found && g_law.from_face_mm <= 4.0,
             "§7 drawn-face loads: both passes are governed within one cell (4 mm) of the held face");
