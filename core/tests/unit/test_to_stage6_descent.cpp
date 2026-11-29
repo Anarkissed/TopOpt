@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -55,14 +56,16 @@ static int run_level(DescentState& s, const DescentOptions& o, StandIn& m) {
     if (s.phase != DescentPhase::Refused)
       descent_after_certify(s, o, m.certify ? kept * m.certify(kept_v) / m.margin(kept_v) : kept);
     if (s.phase == DescentPhase::Hold) continue;
-    if (s.phase == DescentPhase::Refused) {  // a met design ships if one certifies
-      const int i = descent_fall_back(s, [&m](const DescentCandidate& c) {
-        return m.certify ? c.fill[1] * m.certify(c.fill[0]) / m.margin(c.fill[0]) : c.fill[1];
-      });
-      if (i >= 0) {
-        kept = s.certified;
-        kept_v = s.met[static_cast<std::size_t>(i)].fill[0];
-      }
+    // Every ending: the lightest met design that certifies ships.
+    const int i = descent_ship_lightest(
+        s,
+        [&m](const DescentCandidate& c) {
+          return m.certify ? c.fill[1] * m.certify(c.fill[0]) / m.margin(c.fill[0]) : c.fill[1];
+        },
+        s.phase == DescentPhase::Done ? kept_v : std::numeric_limits<double>::infinity());
+    if (i >= 0) {
+      kept = s.certified;
+      kept_v = s.met[static_cast<std::size_t>(i)].fill[0];
     }
     return it + 1;
   }
@@ -188,8 +191,9 @@ int main() {
           "a raise sized from the hold's median: the 2 % cap, not 1 %");
   }
 
-  // 9. A level never throws away a design that met it: on a refusal the met
-  //    designs are certified lightest first and the first that passes ships.
+  // 9. A level ships the lightest design it has seen that certifies, however it
+  //    ended: on a refusal all met designs, on DONE those lighter than the one it
+  //    ended on, lightest first.
   {
     auto make = [](double v, double h) {
       DescentCandidate c;
@@ -203,7 +207,8 @@ int main() {
     s.phase = DescentPhase::Refused;
     s.reason = "still under the level";
     s.met = {make(0.40, 1.02), make(0.42, 1.05), make(0.44, 1.10)};
-    const int i = descent_fall_back(s, [](const DescentCandidate& c) { return c.volume < 0.41 ? 0.98 : 1.04; });
+    auto cert = [](const DescentCandidate& c) { return c.volume < 0.41 ? 0.98 : 1.04; };
+    const int i = descent_ship_lightest(s, cert);
     std::printf("        fall back: %s\n", s.reason.c_str());
     check(i == 1 && s.phase == DescentPhase::Done && s.certified == 1.04,
           "the lightest met design that certifies ships");
@@ -211,9 +216,25 @@ int main() {
     t.phase = DescentPhase::Refused;
     t.reason = "still under the level";
     t.met = {make(0.40, 1.02)};
-    const int j = descent_fall_back(t, [](const DescentCandidate&) { return 0.9; });
+    const int j = descent_ship_lightest(t, [](const DescentCandidate&) { return 0.9; });
     check(j == -1 && t.phase == DescentPhase::Refused && t.reason.find("none of") != std::string::npos,
           "refused only when no met design certifies, and the reason says so");
+    DescentState d = descent_start(1.0, 0.5);
+    d.phase = DescentPhase::Done;
+    d.certified = 1.08;
+    d.met = {make(0.40, 1.02), make(0.42, 1.05), make(0.44, 1.10)};
+    const int a = descent_ship_lightest(d, cert, 0.45);
+    std::printf("        done: %s\n", d.reason.c_str());
+    check(a == 1 && d.phase == DescentPhase::Done && d.certified == 1.04,
+          "a DONE level ships a lighter met design that certifies");
+    DescentState e = descent_start(1.0, 0.5);
+    e.phase = DescentPhase::Done;
+    e.certified = 1.08;
+    e.met = d.met;
+    int calls = 0;
+    const int b = descent_ship_lightest(e, [&](const DescentCandidate& c) { ++calls; return cert(c); }, 0.41);
+    check(b == -1 && e.phase == DescentPhase::Done && e.certified == 1.08 && calls == 1,
+          "a DONE level keeps its design when nothing lighter certifies (only lighter ones checked)");
   }
 
   std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

@@ -27,14 +27,16 @@
 //           `max_certify_raises` times, then REFUSED.
 //  MET      every iterate that reads at or above the level is offered to the
 //           level's list of met designs (`met`, the lightest `max_met` kept,
-//           one per target, the strongest at it). A level never throws away a
-//           design that met it (TOReview 2026-11-29): on a refusal, or when the
-//           final design fails the file check, descent_fall_back certifies the
-//           met designs lightest first and ships the first that passes; it
-//           refuses only when none does.
+//           one per target, the strongest at it). A level ships the lightest
+//           design it has seen that certifies at or above the level, however it
+//           ended (TOReview 2026-11-29): descent_ship_lightest certifies the met
+//           designs lighter than the one it ended on, lightest first, and ships
+//           the first that passes; a refused level is refused only when none
+//           does.
 // The next level carries on from where this one ended (descent_next_level).
 
 #include <functional>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -117,10 +119,14 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
 // loop carries on from the current design at the raised target) or REFUSED.
 void descent_after_certify(DescentState& s, const DescentOptions& o, double certified_margin);
 
-// On a refusal: the met designs, lightest first, through `certify`; the first at
-// or above the level ships (DONE, `certified` set, its index returned). -1 when
-// none passes: still REFUSED, the reason says so.
-int descent_fall_back(DescentState& s, const std::function<double(const DescentCandidate&)>& certify);
+// Every ending: the met designs lighter than `ended_volume` (the volume of the
+// design the level ended on; all of them on a refusal), lightest first, through
+// `certify`; the first at or above the level ships (DONE, `certified` set, its
+// index returned). -1 when none passes: a DONE level keeps the design it ended on
+// (already certified); a REFUSED one stays refused and the reason says so.
+int descent_ship_lightest(DescentState& s,
+                          const std::function<double(const DescentCandidate&)>& certify,
+                          double ended_volume = std::numeric_limits<double>::infinity());
 
 // The next level starts where `prev` ended: same target, counters reset.
 DescentState descent_next_level(const DescentState& prev, double level);

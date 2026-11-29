@@ -236,10 +236,10 @@ if(Eigen3_FOUND)
   target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
   add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
   add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  # Off (TOReview 2026-11-29: on again only when it passes). With the median raise
-  # and the met-design fall-back its level 1.5 is accepted, but certified 1.579,
-  # 5.3 % over the level where the test allows 5 %: the two raises of 2 % after
-  # the sag overshoot, and the lighter design that met it (24.0 %) is kept only
-  # for a refusal.
+  # Off (TOReview 2026-11-29: on again only when it passes). With every level
+  # shipping the lightest design that certifies, level 1.5 passes (1.556 at
+  # 24.3 %), but level 1.75 ships a design at 29.7 % that certifies 1.854, 6.0 %
+  # over: lighter AND stronger than the one it ended on (1.757 at 30.8 %), since
+  # the loop's iterates differ in shape, not only in weight.
   set_tests_properties(to_stage6_more_plate PROPERTIES DISABLED TRUE)
 endif()

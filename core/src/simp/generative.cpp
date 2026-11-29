@@ -146,14 +146,18 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     std::vector<char> watched;
     std::vector<double> last_fill;  // the design the loop evaluated last
     std::vector<double> kept_fill;  // the current hold's strongest design
+    double last_volume = 0.0, kept_volume = 0.0;  // their volumes, the loop's measure
     int last_iteration = 0;
 
     // Record the level in progress (DONE or REFUSED) and move to the next.
     // Returns true when no level is left.
     auto close_level = [&](int iteration) {
-      // A level never throws away a design that met it (TOReview 2026-11-29): on a
-      // refusal the met designs go through the file check, lightest first.
-      const int met = descent_fall_back(desc, [&](const DescentCandidate& c) { return certify(c.fill); });
+      // A level ships the lightest design it has seen that certifies at or above it,
+      // however it ended (TOReview 2026-11-29): the met designs lighter than the one
+      // it ended on go through the file check, lightest first.
+      const double ended_volume = !kept_fill.empty() ? kept_volume : last_volume;
+      const int met = descent_ship_lightest(
+          desc, [&](const DescentCandidate& c) { return certify(c.fill); }, ended_volume);
       GenerativeVersion v;
       v.level = levels[k];
       v.started_from = from;
@@ -211,11 +215,15 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
       rd.compliance = in.compliance;
       rd.volume = in.volume / n_active;
       last_fill = *in.fill;
+      last_volume = rd.volume;
       last_iteration = in.iteration;
       bool level_over = descent_step(desc, o.descent, rd);
       if (desc.met_slot >= 0) desc.met[static_cast<std::size_t>(desc.met_slot)].fill = *in.fill;
       if (desc.phase == DescentPhase::Descend) kept_fill.clear();
-      if (desc.best_now) kept_fill = *in.fill;
+      if (desc.best_now) {
+        kept_fill = *in.fill;
+        kept_volume = rd.volume;
+      }
       if (level_over && desc.phase == DescentPhase::Done) {
         descent_after_certify(desc, o.descent, certify(!kept_fill.empty() ? kept_fill : last_fill));
         level_over = desc.phase != DescentPhase::Hold;  // a miss raises and carries on

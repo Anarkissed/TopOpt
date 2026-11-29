@@ -208,21 +208,27 @@ void descent_after_certify(DescentState& s, const DescentOptions& o, double cert
                  certified_margin, s.level, static_cast<double>(s.certify_raises));
 }
 
-int descent_fall_back(DescentState& s,
-                      const std::function<double(const DescentCandidate&)>& certify) {
-  if (s.phase != DescentPhase::Refused) return -1;
+int descent_ship_lightest(DescentState& s,
+                          const std::function<double(const DescentCandidate&)>& certify,
+                          double ended_volume) {
+  const bool refused = s.phase == DescentPhase::Refused;
+  if (!refused && s.phase != DescentPhase::Done) return -1;
   for (std::size_t i = 0; i < s.met.size(); ++i) {
+    if (!refused && !(s.met[i].volume < ended_volume)) break;  // lightest first
     const double cm = certify(s.met[i]);
     if (cm >= s.level) {
       s.phase = DescentPhase::Done;
       s.certified = cm;
-      s.reason = fmt("kept the lightest design that met the level: %.1f %% of the space, "
-                     "certified %.3g (%.0f designs met it)",
-                     100.0 * s.met[i].volume, cm, static_cast<double>(s.met.size()));
+      s.reason = refused ? fmt("kept the lightest design that met the level: %.1f %% of the space, "
+                               "certified %.3g (%.0f designs met it)",
+                               100.0 * s.met[i].volume, cm, static_cast<double>(s.met.size()))
+                         : fmt("shipped the lightest design that met the level: %.1f %% of the space, "
+                               "certified %.3g (it ended at %.1f %%)",
+                               100.0 * s.met[i].volume, cm, 100.0 * ended_volume);
       return static_cast<int>(i);
     }
   }
-  if (!s.met.empty())
+  if (refused && !s.met.empty())
     s.reason += fmt("; none of the %.0f designs that met it in the loop passed the file check",
                     static_cast<double>(s.met.size()));
   return -1;
