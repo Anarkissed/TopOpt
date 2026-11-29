@@ -303,7 +303,12 @@ int main() {
   // Axial +X traction on the +X cap (face 1); anchor the -X cap (face 0). Sized
   // (empirically) so the SOLID margin sits above the 1.5 acceptance stop and the
   // weakening sweep crosses it mid-way.
-  const double kAxialForceN = 3550.0;
+  // 3550 N -> 5680 N (2026-11-28): with the drawn-face loads now the default
+  // (TOPOPT_FACE_LOADS=face) the solid bar's peak stress is no longer the hot spot in
+  // the voxels the load sits on (33.6 MPa under the old voxel loads, 18.6 under face
+  // loads, margin 1.635 -> 2.954), so 3550 N no longer brought the sweep across the
+  // 1.5 stop. 5680 N (x1.6) puts the face-load solid margin back near 1.85.
+  const double kAxialForceN = 5680.0;
   const bool kEnforceMinFeature = false;  // sweep: probe the full weakening curve
   ProductionLoadCase lc;
   lc.anchor_face_ids = {0};
