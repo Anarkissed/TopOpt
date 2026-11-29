@@ -1490,6 +1490,7 @@ SolverSettings fea_current_solver_settings() {
   s.mg_rearm_period = fea_matfree_mg_rearm_period();
   s.mg_parity_pad_mode = fea_mg_parity_pad_mode();
   s.mg_algebraic_level1 = fea_mg_algebraic_level1_enabled();
+  s.mg_coarse_switch = fea_mg_coarse_switch_enabled();
   return s;
 }
 

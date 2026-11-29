@@ -518,7 +518,24 @@ struct MgTuning {
   // after the hierarchy is built, so no state crosses solves.
   double lambda_safety = 1.1;
   int lambda_iters = 12;
+  // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on unless
+  // SolverSettings::mg_coarse_switch / fea_set_mg_coarse_switch turns it off).
+  // The halved (geometric) hierarchy runs first. Every `coarse_switch_window`
+  // cycles from the SECOND window on (the first sees the start-up rise of the
+  // residual), its pace is the fastest per-cycle contraction of the last three
+  // windows; when, at that pace, it still needs `coarse_switch_min_remaining`
+  // cycles or more, the algebraic hierarchy is built beside it and the solve
+  // switches. Round 3 (2026-11-28), chosen from per-window traces of 40 reference
+  // solves and five test shapes: no case more than 5 % slower than no switch,
+  // and 75 to 150 give the same decisions.
+  // `coarse_switch_cycles` > 0 (tests only): try at exactly that cycle instead.
+  int coarse_switch_cycles = 0;
+  int coarse_switch_window = 10;
+  double coarse_switch_min_remaining = 100.0;
 };
+// TEST ONLY: true makes build_mf_hierarchy_algebraic refuse, so a test can check
+// that a refused switch leaves the solve exactly as it was.
+inline thread_local bool g_test_refuse_algebraic = false;
 
 // The tuning in force on THIS thread. Thread-local, like the stagnation latch
 // and the parity-pad mode, because the driver issues a run's solves on one

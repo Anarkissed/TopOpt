@@ -37,6 +37,7 @@
 #include "topopt/fea.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -415,6 +416,10 @@ static_assert(!kMgAlgebraicLevel1LibraryDefaultOn,
               "library: the reference world is byte-identical only while every "
               "solve that did not explicitly ask for it takes the geometric "
               "hierarchy");
+// TO stage 5, section 4: the per-solve coarse-grid switch, ON by default (the
+// maintainer's word, 2026-11-28). Off = every solve takes the halved hierarchy
+// alone, byte for byte as before the switch. Thread-local like the flag above.
+thread_local bool g_mg_coarse_switch = true;
 
 // The LAST algebraic build's report, for observability only. No solver decision
 // reads it; run_info.json echoes it so an armed run can be audited and a
@@ -949,7 +954,7 @@ std::vector<Level> build_hierarchy(const SpMat& A0, int nx0, int ny0, int nz0,
 // REFUSED on this path rather than approximated.
 std::vector<Level> build_hierarchy_from_prolongators(
     const SpMat& A1, int cnx, int cny, int cnz, std::vector<int> cactive,
-    const std::vector<fea_detail::MgCoo>& Ps) {
+    const std::vector<fea_detail::MgCoo>& Ps, int bottom_cap = 0) {
   const fea_detail::MgTuning& t = g_mg_tuning;
   if (Ps.empty()) return {};
   if (t.smoother == fea_detail::MgSmoother::PointBlockJacobi) return {};
@@ -996,7 +1001,10 @@ std::vector<Level> build_hierarchy_from_prolongators(
 
   // The same two acceptance rules the geometric builder applies.
   if (static_cast<int>(levels.size()) < kMinLevels) return {};
-  if (levels.back().n > t.coarse_dof_cap) return {};
+  // The algebraic chain may end on a stalled bottom up to
+  // fea_detail::kAlgBottomCap (its caller passes it); every other caller keeps
+  // the plain cap.
+  if (levels.back().n > (bottom_cap > 0 ? bottom_cap : t.coarse_dof_cap)) return {};
 
   Level& bottom = levels.back();
   bottom.coarsest = true;
@@ -1425,12 +1433,30 @@ void mf_v_cycle(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
 // matvec and preconditioner are matrix-free. Returns false (with diagnostics) on
 // non-convergence within max_it or a non-finite iterate -> caller falls back.
 // All work vectors come from `S` (sized once), so the loop heap-allocates nothing.
+//
+// THE SWITCH'S PROBE (TO stage 5, section 4). At its checkpoints the
+// halved-grid PCG may ask try_switch() to build the algebraic hierarchy BESIDE
+// the one in use. Built: the PCG ends (returns false with `switched` set) and
+// the caller restarts on the new hierarchy. Refused: nothing changes and the
+// SAME PCG carries on, so a refusal costs no cycles. One attempt per solve.
+struct SwitchProbe {
+  int window = 0;              // cycles per checkpoint (fixed K: the attempt's cycle)
+  bool auto_mode = false;      // false: attempt at the first checkpoint (fixed K)
+  double min_remaining = 0.0;  // auto: attempt when at least this many cycles are predicted
+  std::function<bool()> try_switch;
+  bool tried = false, switched = false;
+  int at = 0;  // the cycle of the attempt
+  static constexpr int kRecent = 3;
+  double recent[kRecent] = {1.0, 1.0, 1.0};  // the last windows' per-cycle contraction
+  int nrecent = 0;
+};
+
 bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
               int max_it, Vec& x, int& iters, double& resid,
               fea_detail::RecycleReport* rec = nullptr,
               const Vec* x0 = nullptr, const MgOpts* opts_in = nullptr,
               int progress_window = 0, double progress_gain = 0.0,
-              int first_window = 0) {
+              int first_window = 0, SwitchProbe* probe = nullptr) {
   // `opts_in` is the safe retry's l1 recipe; null (every shipped call) reads the
   // tuning exactly as before.
   const MgOpts opts = opts_in != nullptr ? *opts_in : mg_opts_now();
@@ -1506,6 +1532,9 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
   double prog_prev = resid;
   double prog_min = std::numeric_limits<double>::infinity();
   int prog_next = first_window > 0 ? first_window : progress_window;
+  double sw_prev = resid;
+  double sw_min = std::numeric_limits<double>::infinity();
+  int sw_next = probe != nullptr ? probe->window : 0;
 
   const auto deadline = mg_attempt_deadline(kMgAttemptWallGuardSec);
   for (int k = 1; k <= max_it; ++k) {
@@ -1547,6 +1576,50 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
         prog_prev = prog_min;
         prog_min = std::numeric_limits<double>::infinity();
         prog_next += progress_window;
+      }
+    }
+    if (probe != nullptr && !probe->tried && probe->window > 0) {
+      sw_min = std::min(sw_min, resid);
+      if (k == sw_next) {
+        // ROUND 3 (2026-11-28; chosen from the per-window traces of 40 reference
+        // solves and the five test shapes). Fixed K attempts at cycle K. `auto`
+        // never judges the FIRST window: on nearly every solve the residual's
+        // 2-norm RISES there (1.1x to 14x the start), healthy or stuck alike, so it
+        // predicts nothing. From the second checkpoint on, rho = the FASTEST
+        // per-cycle contraction among the last kRecent windows (a PCG residual is
+        // noisy window to window and speeds up late, so the optimistic pace; an
+        // early lucky window ages out), and the cycles still needed at that pace
+        // are log(tol / best) / log(rho) (unbounded when rho >= 1). Attempt when
+        // they are at least `min_remaining` (100: on the traces any value from 75
+        // to 150 gives the same decisions). Deterministic: this solve's cycle
+        // counts and residuals only.
+        bool attempt = false;
+        if (!probe->auto_mode) {
+          attempt = true;
+        } else if (k > probe->window) {
+          const double w_rho = (sw_prev > 0.0 && sw_min > 0.0)
+                                   ? std::pow(sw_min / sw_prev, 1.0 / probe->window)
+                                   : 1.0;
+          for (int i = SwitchProbe::kRecent - 1; i > 0; --i)
+            probe->recent[i] = probe->recent[i - 1];
+          probe->recent[0] = w_rho;
+          probe->nrecent = std::min(probe->nrecent + 1, SwitchProbe::kRecent);
+          double rho = 1.0;
+          for (int i = 0; i < probe->nrecent; ++i) rho = std::min(rho, probe->recent[i]);
+          const double left = sw_min <= tol ? 0.0
+                              : rho < 1.0   ? std::log(tol / sw_min) / std::log(rho)
+                                            : std::numeric_limits<double>::infinity();
+          attempt = left >= probe->min_remaining;
+        }
+        if (attempt) {
+          probe->tried = true;
+          probe->at = k;
+          if (probe->try_switch()) { probe->switched = true; return false; }
+        } else {
+          sw_prev = sw_min;
+          sw_min = std::numeric_limits<double>::infinity();
+          sw_next += probe->window;
+        }
       }
     }
     precondition(r, S.zc);               // znew = M^{-1} r (reused buffer)
@@ -2170,6 +2243,7 @@ SpMat galerkin_a1_from_prolong(
 // and the caller builds the geometric hierarchy exactly as it always has.
 bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
                                   int nnz, MfHierarchy& out) {
+  if (fea_detail::g_test_refuse_algebraic) return false;  // TEST ONLY
   const fea_detail::MgTuning& tune = g_mg_tuning;
   fea_detail::AlgCoarsenStats st;
 
@@ -2247,7 +2321,8 @@ bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
   std::vector<Level> coarse;
   if (!Ps.empty())
     coarse = build_hierarchy_from_prolongators(
-        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps);
+        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps,
+        fea_detail::kAlgBottomCap);
 
   if (coarse.empty()) {
     // No chain below level 1. If A1 is small enough to be factored directly,
@@ -3135,8 +3210,57 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       const int win = stage5 ? kStage5Window : 0;
       const double gain = stage5 ? kStage5Gain : 0.0;
       const int first = stage5 ? kStage5FirstWindow : 0;
-      bool ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
-                         &rec, x0p, nullptr, win, gain, first);
+      // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on by default;
+      // fea_set_mg_coarse_switch). The halved (geometric) hierarchy runs with a
+      // PROBE (SwitchProbe above): at its checkpoint the algebraic hierarchy is
+      // built BESIDE it. Built: the halved hierarchy is freed and PCG RESTARTS
+      // from the current iterate on the algebraic one (one switch, so a restart,
+      // not flexible CG: Notay 2001; Knyazev & Lashuk 2007). Refused: the same
+      // PCG carries on untouched, so the solve is exactly the one without the
+      // switch. Peak memory during the attempt = both hierarchies. Every decision
+      // uses this solve only: no run state (test K). Not when the hierarchy is
+      // already algebraic (the opt-in level 1) or the system carries cubic
+      // lattice terms the algebraic builder does not take.
+      const bool switch_on = stage5 && !m.has_cubic &&
+                             (so != nullptr ? so->mg_coarse_switch : g_mg_coarse_switch) &&
+                             !(so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1);
+      const int switch_k = g_mg_tuning.coarse_switch_cycles;  // tests only
+      const bool switch_auto = switch_k <= 0 && g_mg_tuning.coarse_switch_window > 0;
+      bool ok = false;
+      if (switch_on && (switch_auto || switch_k < mg_cap)) {
+        MfHierarchy Halg;
+        SwitchProbe probe;
+        probe.window = switch_auto ? g_mg_tuning.coarse_switch_window : switch_k;
+        probe.auto_mode = switch_auto;
+        probe.min_remaining = switch_auto ? g_mg_tuning.coarse_switch_min_remaining : 0.0;
+        probe.try_switch = [&]() {
+          if (!build_mf_hierarchy_algebraic(m, nnx, nny, nnz, Halg) || Halg.m == nullptr) {
+            Halg = MfHierarchy{};
+            return false;
+          }
+          set_smoother_lambdas(Halg, stage_opts, g_mg_tuning.lambda_iters,
+                               g_mg_tuning.lambda_safety);
+          return true;
+        };
+        ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
+                      &rec, x0p, nullptr, win, gain, first, &probe);
+        diag.coarse_switch_cycles = probe.tried ? (probe.switched ? probe.at : -probe.at) : it;
+        if (probe.switched) {
+          const Vec xk = xg;
+          const int used = it;
+          H = std::move(Halg);  // the halved hierarchy is freed here
+          diag.coarse_switched = true;
+          scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
+          int it2 = 0;
+          ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap - used, xg, it2, res,
+                        &rec, &xk, nullptr, win, gain, first);
+          it = used + it2;
+        }
+      } else {
+        ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
+                      &rec, x0p, nullptr, win, gain, first);
+        diag.coarse_switch_cycles = it;
+      }
       // Cycles this solve burned on MG-CG: honest whether it converged or stagnated.
       diag.mg_cycles_attempted = it;
       shipped_it = it;
@@ -3839,6 +3963,17 @@ bool fea_set_mg_algebraic_level1(bool enable) {
 bool fea_mg_algebraic_level1_enabled() {
   if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_algebraic_level1;
   return g_mg_alg_level1;
+}
+
+// The per-solve coarse-grid switch's dial (TO stage 5, section 4): ON by default.
+bool fea_set_mg_coarse_switch(bool enable) {
+  const bool prev = g_mg_coarse_switch;
+  g_mg_coarse_switch = enable;
+  return prev;
+}
+bool fea_mg_coarse_switch_enabled() {
+  if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_coarse_switch;
+  return g_mg_coarse_switch;
 }
 
 MgAlgebraicLevel1Info fea_mg_algebraic_level1_info() {

@@ -87,6 +87,10 @@ add_executable(test_to_solver_smoother tests/unit/test_to_solver_smoother.cpp)
 target_link_libraries(test_to_solver_smoother PRIVATE topopt)
 target_include_directories(test_to_solver_smoother PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME to_solver_smoother COMMAND test_to_solver_smoother)
+add_executable(test_to_solver_switch tests/unit/test_to_solver_switch.cpp)
+target_link_libraries(test_to_solver_switch PRIVATE topopt)
+target_include_directories(test_to_solver_switch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_switch COMMAND test_to_solver_switch)
 # Test K: the same job twice in one process, an unrelated solve between, same
 # bytes. Runs the demo fixture through run_job, so it needs what test_cli needs.
 # First result on record 2026-11-25 (same shape both times; only 3MF ids and

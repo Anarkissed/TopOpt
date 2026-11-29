@@ -601,6 +601,13 @@ struct CgInfo {
   // counter standing still. 0 on the assembled (non-matrix-free) paths, which do
   // not route through the counted apply.
   long long matvecs = 0;
+  // TO stage 5, section 4 (the per-solve coarse-grid switch). Switched: the
+  // cycles on the halved hierarchy before the switch; tried but the algebraic
+  // hierarchy was refused: MINUS the cycle of the attempt (the solve then carried
+  // on unchanged); never tried: the cycles run. And whether this solve switched
+  // to the algebraic hierarchy.
+  int coarse_switch_cycles = 0;
+  bool coarse_switched = false;
 };
 
 // ── Process-global operator-apply counter (task 2026-08-02-iteration-phase-
@@ -1160,6 +1167,7 @@ struct SolverSettings {
   int mg_rearm_period = 0;
   int mg_parity_pad_mode = 1;                  // 0 off, 1 auto, 2 force
   bool mg_algebraic_level1 = false;
+  bool mg_coarse_switch = true;                // TO stage 5, section 4
 };
 // The values the setters have made this thread's defaults (what an entry point
 // without a SolverSettings would use now): the starting point for a caller that
@@ -1659,6 +1667,19 @@ static_assert(!kMgAlgebraicLevel1LibraryDefaultOn,
 // stagnation latch.
 bool fea_set_mg_algebraic_level1(bool enable);
 bool fea_mg_algebraic_level1_enabled();
+
+// THE PER-SOLVE COARSE-GRID SWITCH (TO stage 5, section 4; ON by default, the
+// maintainer's word 2026-11-28). Each multigrid solve starts on the halved
+// (geometric) hierarchy; when, from its second 10-cycle window on, it is
+// predicted to need 100 or more cycles still, the algebraic hierarchy (the
+// part's own material, as above) is built beside it and the SAME solve restarts
+// from its iterate on that one. A refused build leaves the solve exactly as it
+// was. Decided from this solve's own residuals only (test K). Measured on 40
+// reference solves: 889 s -> 129 s, no solve more than 5 % slower. Off: every
+// solve takes the halved hierarchy alone, byte for byte as before the switch.
+// Returns the previous value. Thread-local, like the parity-pad mode.
+bool fea_set_mg_coarse_switch(bool enable);
+bool fea_mg_coarse_switch_enabled();
 
 // Observability for the LAST algebraic hierarchy build on this thread. All zero
 // when the path never ran. `refused` with a non-empty reason means the build
