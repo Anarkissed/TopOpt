@@ -134,6 +134,7 @@ struct PlsmHookInput {
   const VoxelGrid* grid = nullptr;            // the solve grid
   const SimpParams* params = nullptr;         // as solved
   const std::vector<double>* fill = nullptr;  // `rho`: the very field the state solve used
+  const std::vector<double>* alpha = nullptr;  // the RBF coefficients that made fill
   const DesignMask* mask = nullptr;           // the EFFECTIVE mask the volume sum reads
   // one entry per load case: each scenario when there are scenarios, else one
   std::vector<const FeaSolution*> u;          // the scenario's warm field, or the solve's
