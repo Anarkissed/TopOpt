@@ -26,6 +26,7 @@
 // in through `wall_factor`, recomputed every `wall_factor_every` iterations and
 // held fixed between, as Le holds c.
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -83,6 +84,14 @@ struct GenerativeOptions {
   double settle_tol = 1e-3;      // relative volume change over the window
   int settle_window = 5;
   double ceiling_use = 0.95;     // today's ceiling rule
+  // AIM ABOVE THE LEVEL (TOReview 2026-11-29, step 2 of stage-6-real-generative.md):
+  // each level's loop holds its certificate at level x (1 + aim), capped at
+  // ceiling_use x the ceiling and never under the level, so that the full-detail
+  // file check passes on its first try. The version is still met at the level.
+  // 0 here, so generative_levels (the tiny shapes, its own reading) has none: at 0.10 the
+  // U2 and plate bars failed and every small part came out heavier. The job path, judged
+  // by the bracket's own reading, sets today's kStrengthenDelta (TOReview 2026-11-29 14:08Z).
+  double aim = 0.0;
   // The certified margin of a finished fill. Empty: the run's own reading on a
   // tight solve (strength / the largest reading, the worst load case).
   std::function<double(const std::vector<double>& fill)> certify;
@@ -214,6 +223,27 @@ struct GenerativeShapesResult {
 };
 
 inline constexpr int kGenerativeShapes = 3;  // the plan's N, until the job's `shapes` key
+
+// How many shapes this run makes: kGenerativeShapes, or TOPOPT_GEN_SHAPES=1..3
+// (TOReview 2026-11-29: one shape saves the heavy slot on a strength-only run).
+// Anything else, or unset, is kGenerativeShapes.
+inline int generative_shape_count() {
+  const char* v = std::getenv("TOPOPT_GEN_SHAPES");
+  if (v == nullptr || v[1] != '\0' || v[0] < '1' || v[0] > '3') return kGenerativeShapes;
+  return v[0] - '0';
+}
+
+// The job path's aim above each level (GenerativeOptions::aim): `unset` (the job
+// path passes today's kStrengthenDelta, TOReview 2026-11-29 14:08Z, ONE JUDGE);
+// TOPOPT_GEN_AIM=<number from 0 to 0.5> sets it for a measuring run (0: no aim).
+// Anything else is `unset`.
+inline double generative_job_aim(double unset) {
+  const char* v = std::getenv("TOPOPT_GEN_AIM");
+  if (v == nullptr || *v == '\0') return unset;
+  char* end = nullptr;
+  const double a = std::strtod(v, &end);
+  return *end == '\0' && a >= 0.0 && a <= 0.5 ? a : unset;
+}
 
 // The index (into generative_level_values(o.target_margin, o.level_offsets)) of
 // the sturdiest level at or under o.ceiling_use x ceiling_margin; -1 when none.

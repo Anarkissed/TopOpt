@@ -352,6 +352,11 @@ MinimizePlasticResult strengthen_versions(
   write_stl_file(ceiling_stl, keep_largest_component(marching_cubes(G, filled, 0.5)));
   p_step = "ceiling";
   say(0);
+  // STAGE 6, ONE JUDGE: the build direction the ceiling was certified at, when one
+  // was chosen for the run (bake "auto", no direction declared). Read only under
+  // the switch (the generative block below).
+  Vec3 gen_chosen_dir{0.0, 0.0, 0.0};
+  bool gen_dir_chosen = false;
   {
     const AnalyzeJobResult ceil =
         analyze_job(job, job_dir, join_path(work, "ceiling"), materials, rules,
@@ -359,6 +364,10 @@ MinimizePlasticResult strengthen_versions(
     sr.ceiling_margin = ceil.analysis.margin_effective;
     sr.ceiling_unheld = ceil.unheld_scenario;
     strengthen_cap_site(sr, G, ceil.analysis.von_mises_field, model);
+    if (generative_on() && ceil.analysis.build_direction_auto_applied) {
+      gen_chosen_dir = ceil.analysis.applied_build_dir;
+      gen_dir_chosen = true;
+    }
   }
 
   // The coarse problem: the same job at half the resolution.
@@ -439,8 +448,31 @@ MinimizePlasticResult strengthen_versions(
     go.target_margin = sr.margin_required;
     go.strength = 0.0;  // set on the first call: the filled design reads the ceiling
     go.ceiling_use = kStrengthenCeilingUse;
+    // ONE JUDGE (TOReview 2026-11-29 12:04Z, 14:08Z). Every level's certificate is
+    // the bracket's own coarse reading: a rung's certification of the design on the
+    // coarse domain (certify_design_on_domain, the code minimize_plastic's rungs
+    // run), read as the bracket reads a rung (margin_of above): accepted gives
+    // margin_effective; a design under the required margin gives its margin (it
+    // fails every level); one failing for another reason (a severed load path,
+    // contact held by sliding) reads 0. The aim is today's bracket's: x (1 +
+    // kStrengthenDelta) above each level, capped by the ceiling rule
+    // (TOPOPT_GEN_AIM overrides it for a measuring run).
+    // BUILD DIRECTION: the function scores and applies no orientation. The job
+    // path certifies at resolve_build_direction(options) unless an orientation is
+    // chosen for the run (bake "auto" with no direction declared); the app sends
+    // bake "off" (RemoteRunner.swift), so every app job agrees as it stands. When
+    // one is chosen, the direction the ceiling was certified at is declared here.
+    go.aim = generative_job_aim(kStrengthenDelta);
+    MinimizePlasticOptions gen_cert_opts = coarse_opts;
+    if (gen_dir_chosen) gen_cert_opts.build_direction = gen_chosen_dir;
+    GenerativeFallback::Hooks gen_hooks;
+    gen_hooks.certify = [&coarse, &material, gen_cert_opts](const std::vector<double>& fill) {
+      const FixedDesignAnalysis a =
+          certify_design_on_domain(coarse.grid, material, coarse.bcs, gen_cert_opts, fill);
+      return a.accepted || a.margin_effective < gen_cert_opts.margin_stop ? a.margin_effective : 0.0;
+    };
     GenerativeFallback fb(go, sr.ceiling_margin, go.start_volume_fraction,
-                          go.start_volume_fraction, "seed");
+                          go.start_volume_fraction, "seed", gen_hooks);
     p_step = "generative";
     p_last = 0;
     const auto tg = std::chrono::steady_clock::now();
@@ -539,14 +571,14 @@ MinimizePlasticResult strengthen_versions(
           generative_level_values(go.target_margin, go.level_offsets)[static_cast<std::size_t>(shapes_out.top_level)];
       GenerativeOptions gtop = go;
       gtop.level_offsets = {go.level_offsets[static_cast<std::size_t>(shapes_out.top_level)]};
-      for (int k = 2; k <= kGenerativeShapes; ++k) {
+      for (int k = 2; k <= generative_shape_count(); ++k) {  // TOPOPT_GEN_SHAPES=1 asks for shape 1 only
         GenerativeShape sk;
         sk.shape = k;
         sk.recipe = shape_recipe(k, ShapeRecipeKind::HolePattern, box_min, box_max, CG.spacing);
         sk.recipe_json = shape_recipe_json(sk.recipe);
         const std::vector<double> start = shape_recipe_start(CG, coarse_mask, sk.recipe);
         const double svf = std::clamp(generative_active_fraction(CG, coarse_mask, start), 1e-3, 1.0);
-        GenerativeFallback fk(gtop, sr.ceiling_margin, svf, svf, "recipe " + std::to_string(k));
+        GenerativeFallback fk(gtop, sr.ceiling_margin, svf, svf, "recipe " + std::to_string(k), gen_hooks);
         const auto tk = std::chrono::steady_clock::now();
         const int runs_before = runs;
         VoxelGrid grid_k;
@@ -928,7 +960,16 @@ MinimizePlasticResult strengthen_versions(
                                           "repaired design")
                        .design;
       const double ratio = verified > 0.0 ? target / verified : 2.0;
-      vf = std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
+      if (generative_on() && verified > 0.0 && verified < target) {
+        // GENERATIVE (TOReview 2026-11-29): a margin miss adds the least the miss calls
+        // for, aimed like the first try at target x (1 + kStrengthenDelta) with today's
+        // exponent, and no x1.25 floor (on the v4 stand the floor took a 1.40 against
+        // 1.5 to 1.79). Any other refusal keeps today's rule.
+        vf = std::min(1.0, vf * std::pow(target * (1.0 + kStrengthenDelta) / verified,
+                                         1.0 / kStrengthenGamma));
+      } else {
+        vf = std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
+      }
     }
     vr.seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

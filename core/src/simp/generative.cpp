@@ -115,6 +115,7 @@ struct GenerativeFallback::State {
   GenerativeOptions o;
   Hooks hooks;
   std::vector<double> levels;
+  std::vector<double> aims;  // what each level's loop holds its certificate at (GenerativeOptions::aim)
   std::size_t k = 0;  // the level in progress
   std::string from;
   std::chrono::steady_clock::time_point t_level = std::chrono::steady_clock::now();
@@ -226,6 +227,12 @@ struct GenerativeFallback::State {
     v.tightenings = desc.raises + desc.certify_raises;
     v.seconds = seconds_since(t_level);
     v.stop_reason = desc.reason;
+    if (aims[k] > levels[k] * (1.0 + 1e-12)) {  // the descent's "x the level" reads against the aim
+      char aimed[80];
+      std::snprintf(aimed, sizeof aimed, " (the loop aimed at %.4g, %.2f x the level)", aims[k],
+                    aims[k] / levels[k]);
+      v.stop_reason += aimed;
+    }
     // The loop's coefficients belong to the iterate it ships (its best
     // compliance), not to this one; none are kept until it can ship the hook's.
     v.alpha.clear();
@@ -292,7 +299,8 @@ struct GenerativeFallback::State {
     }
     t_level = std::chrono::steady_clock::now();
     if (loop_holds_it) {
-      desc = descent_next_level(desc, levels[k]);
+      desc = descent_next_level(desc, aims[k]);
+      if (aims[k] > levels[k]) desc.pass_level = levels[k];
       kept_fill.clear();
       it_level = iteration;
       return false;
@@ -300,7 +308,8 @@ struct GenerativeFallback::State {
     restart = true;
     restart_fill = shipped_fill;
     restart_fraction = shipped_fill.empty() ? seed_fraction : shipped_fraction;
-    desc = descent_start(levels[k], restart_fraction, o.max_movement_mm);
+    desc = descent_start(aims[k], restart_fraction, o.max_movement_mm);
+    if (aims[k] > levels[k]) desc.pass_level = levels[k];
     kept_fill.clear();
     return false;
   }
@@ -314,6 +323,11 @@ GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceilin
   s.o = o;
   s.hooks = std::move(hooks);
   s.levels = generative_level_values(o.target_margin, o.level_offsets);
+  // Each level's loop aims above it (TOReview 2026-11-29): level x (1 + aim), capped at
+  // today's ceiling rule and never under the level.
+  for (const double level : s.levels)
+    s.aims.push_back(std::max(level, std::min(level * (1.0 + std::max(o.aim, 0.0)),
+                                              o.ceiling_use * ceiling_margin)));
   s.from = started_from;
   s.run_volume_fraction = run_volume_fraction;
   s.seed_fraction = start_fraction;
@@ -334,7 +348,10 @@ GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceilin
     v.reason = why;
     s.result.versions.push_back(std::move(v));
   }
-  if (s.k < s.levels.size()) s.desc = descent_start(s.levels[s.k], start_fraction, o.max_movement_mm);
+  if (s.k < s.levels.size()) {
+    s.desc = descent_start(s.aims[s.k], start_fraction, o.max_movement_mm);
+    if (s.aims[s.k] > s.levels[s.k]) s.desc.pass_level = s.levels[s.k];
+  }
 }
 
 bool GenerativeFallback::finished() const { return s_->k >= s_->levels.size(); }

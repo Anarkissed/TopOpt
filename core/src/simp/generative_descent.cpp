@@ -11,9 +11,9 @@ namespace topopt {
 
 namespace {
 
-std::string fmt(const char* f, double a, double b = 0.0, double c = 0.0) {
+std::string fmt(const char* f, double a, double b = 0.0, double c = 0.0, double d = 0.0) {
   char buf[160];
-  std::snprintf(buf, sizeof buf, f, a, b, c);
+  std::snprintf(buf, sizeof buf, f, a, b, c, d);
   return buf;
 }
 
@@ -210,6 +210,12 @@ void descent_after_certify(DescentState& s, const DescentOptions& o, double cert
     raise_target(s, o, s.level / std::max(certified_margin, 1e-12) - 1.0);
     return;
   }
+  if (s.pass_level > 0.0 && certified_margin >= s.pass_level) {  // met at the level, under the aim
+    s.phase = DescentPhase::Done;
+    s.reason = fmt("the file check found %.2f: at the level %.2f, under the aim %.2f after %.0f raises",
+                   certified_margin, s.pass_level, s.level, static_cast<double>(s.certify_raises));
+    return;
+  }
   s.phase = DescentPhase::Refused;
   s.reason = fmt("the file check found %.2f, under the level %.2f, after %.0f raises",
                  certified_margin, s.level, static_cast<double>(s.certify_raises));
@@ -220,9 +226,15 @@ int descent_ship_lightest(DescentState& s,
                           double ended_volume) {
   const bool refused = s.phase == DescentPhase::Refused;
   if (!refused && s.phase != DescentPhase::Done) return -1;
+  int at_pass = -1;  // refused: the lightest met design at or above pass_level (under the aim)
+  double at_pass_cm = 0.0;
   for (std::size_t i = 0; i < s.met.size(); ++i) {
     if (!refused && !(s.met[i].volume < ended_volume)) break;  // lightest first
     const double cm = certify(s.met[i]);
+    if (refused && at_pass < 0 && s.pass_level > 0.0 && cm >= s.pass_level && cm < s.level) {
+      at_pass = static_cast<int>(i);
+      at_pass_cm = cm;
+    }
     if (cm >= s.level) {
       s.phase = DescentPhase::Done;
       s.certified = cm;
@@ -234,6 +246,15 @@ int descent_ship_lightest(DescentState& s,
                                100.0 * s.met[i].volume, cm, 100.0 * ended_volume);
       return static_cast<int>(i);
     }
+  }
+  if (at_pass >= 0) {  // none at the aim: the lightest met at the level ships
+    const DescentCandidate& c = s.met[static_cast<std::size_t>(at_pass)];
+    s.phase = DescentPhase::Done;
+    s.certified = at_pass_cm;
+    s.reason = fmt("kept the lightest design that met the level %.2f, under the aim %.2f: "
+                   "%.1f %% of the space, certified %.3g",
+                   s.pass_level, s.level, 100.0 * c.volume, at_pass_cm);
+    return at_pass;
   }
   if (refused && !s.met.empty())
     s.reason += fmt("; none of the %.0f designs that met it in the loop passed the file check",

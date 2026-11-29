@@ -24,7 +24,9 @@
 //             strongest is optimistic by construction; TOReview 2026-11-29).
 //  CERTIFY  descent_after_certify, on the finished design: at or above L stays
 //           DONE; a miss raises one step and holds again, at most
-//           `max_certify_raises` times, then REFUSED.
+//           `max_certify_raises` times, then DONE at or above `pass_level` when
+//           one is set (the version is met at its level, under the aim), else
+//           REFUSED.
 //  MET      every iterate that reads at or above the level is offered to the
 //           level's list of met designs (`met`, the lightest `max_met` kept,
 //           one per target, the strongest at it). A level ships the lightest
@@ -89,6 +91,10 @@ struct DescentCandidate {
 
 struct DescentState {
   double level = 0.0;
+  // THE PASS LINE under an aim (TOReview 2026-11-29 14:08Z, ONE JUDGE): the loop aims at
+  // `level`; a version is still met at `pass_level` once the certify raises are spent
+  // (descent_after_certify, descent_ship_lightest). 0: none, `level` is both.
+  double pass_level = 0.0;
   double max_movement_mm = 0.0;  // 0 = no limit
   double target = 0.0;           // volume fraction the loop is pinned to
   DescentPhase phase = DescentPhase::Descend;
