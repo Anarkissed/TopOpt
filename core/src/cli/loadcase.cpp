@@ -567,6 +567,8 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     const std::vector<NodalLoad> tl = group_loads(
         gg, group.face_ids, group.region_ids, force, "load group " + std::to_string(gi));
     external.insert(external.end(), tl.begin(), tl.end());
+    setup.external_load_group_sizes.push_back(tl.size());
+    setup.external_load_group_ids.push_back(gi);
     // Retain the load faces on the MAIN grid (Load voxels are implicitly
     // FrozenSolid, so the surface the traction sits on is never optimized away).
     for (int fid : group.face_ids) {
