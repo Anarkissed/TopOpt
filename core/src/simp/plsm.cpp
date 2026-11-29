@@ -1128,28 +1128,23 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
               if (g > 0.1) tgt[v] = ext[v] / g;
             }
       const double t_rf0 = steady_s();
-      // Stage 3: a NARROW-BAND re-fit: warm-started from the current coefficients,
-      // solving only for the knots whose reach touches the surface band (any voxel
-      // of weight 1); the rest keep their values (plsm_solve_normal).
-      std::vector<char> free_knots;
-      if (surf.on && surf.fit_band_voxels > 0.0) {
-        free_knots.assign(L.count(), 0);
-        for (std::size_t v = 0; v < n; ++v) {
-          if (!(w[v] > 0.5)) continue;
-          for (std::size_t q = Psi.row[v]; q < Psi.row[v + 1]; ++q)
-            free_knots[static_cast<std::size_t>(Psi.col[q])] = 1;
-        }
-      }
       // Stage 3 (TOReview 11-28 (b)): the band-weighted re-fit by IC(0)-preconditioned
       // CG; the Jacobi CG ran Top Motor Mount's every re-fit to the 2,000 cap.
+      // ★ EVERY KNOT IS SOLVED FOR (TOReview 11-29 05:31Z, the loose specks). The
+      // re-fit used to solve only the knots whose reach touched the surface band
+      // (188f7705: the far ones stalled the Jacobi CG at its cap): the knots a
+      // retreating surface left behind kept stale values, nothing held phi's sign
+      // there, and it crossed zero 2-12 voxels behind the surface -- 31 of the 55
+      // loose pieces on the stand at 64 appeared on the iteration right after a
+      // re-fit, every one out of empty voxels. Solved for, the far knots fit the
+      // clamped distance at their 0.01 weight, which holds the sign; the shifted
+      // IC does not stall on them. Warm-started from the current coefficients.
       const PlsmFitResult rf =
           surf.on && surf.fit_band_voxels > 0.0
               ? plsm_solve_normal_ic(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations,
-                                     1e-10, threads, L, &alpha,
-                                     free_knots.empty() ? nullptr : &free_knots)
+                                     1e-10, threads, L, &alpha)
               : plsm_solve_normal(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations, 1e-10,
-                                  threads, surf.on ? &alpha : nullptr,
-                                  free_knots.empty() ? nullptr : &free_knots);
+                                  threads, surf.on ? &alpha : nullptr);
       refit_wall_s += steady_s() - t_rf0;
       ++out.refits;
       refit_cg_iters_max = std::max(refit_cg_iters_max, rf.cg_iters);
