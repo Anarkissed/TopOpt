@@ -6,7 +6,13 @@
 # test); stage 3 adds --gate.
 add_executable(test_to_surface_known_shapes tests/unit/test_to_surface_known_shapes.cpp)
 target_link_libraries(test_to_surface_known_shapes PRIVATE topopt)
-add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes)
+add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes --gate)
+
+# Stage 1, face loads: a loaded node with no material in a re-checked file
+# (load_void_nodes.hpp). Pure C++/std, under a second.
+add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
+target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
+add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
 # Stage 1, face loads: a loaded node with no material in a re-checked file
 # (load_void_nodes.hpp). Pure C++/std, under a second.
@@ -178,6 +184,15 @@ if(TARGET test_lattice_strength)
   set_tests_properties(to_stage1_lattice_masks PROPERTIES TIMEOUT 7200)
 endif()
 
+# Tests B, F and J (stage 3): drawn faces exact after export, ripple at 1 to 10 mm,
+# and one clean solid, on the export meshed from the optimiser's function. The
+# drawn parts are built with Manifold and the export cuts with it.
+if(manifold_FOUND)
+  add_executable(test_to_surface_export tests/unit/test_to_surface_export.cpp)
+  target_link_libraries(test_to_surface_export PRIVATE topopt manifold::manifold)
+  add_test(NAME to_surface_export COMMAND test_to_surface_export --gate)
+endif()
+
 # A tool, not a test: writes the made sample part (an L-bracket with a filled
 # corner) and its job, for the measurements his own parts cannot give.
 add_executable(to_sample_part tests/tools/to_sample_part.cpp)
@@ -230,3 +245,45 @@ add_test(NAME to_stage4_members COMMAND test_to_stage4_members)
 add_executable(test_to_stage4_overhang tests/unit/test_to_stage4_overhang.cpp)
 target_link_libraries(test_to_stage4_overhang PRIVATE topopt)
 add_test(NAME to_stage4_overhang COMMAND test_to_stage4_overhang)
+
+# Stage 6a.1, test U1: the strength check's adjoint and the movement's derivative
+# against central finite differences on a 12 x 6 x 4 beam, two scenarios
+# (topopt/stress_constraint.hpp). Needs the graded solver, so Eigen-gated. Seconds.
+if(Eigen3_FOUND)
+  add_executable(test_to_stage6_stress tests/unit/test_to_stage6_stress.cpp)
+  target_link_libraries(test_to_stage6_stress PRIVATE topopt)
+  add_test(NAME to_stage6_stress COMMAND test_to_stage6_stress)
+  # Stage 6, shapes first: recipes repeat bit for bit, holes touch only Active
+  # voxels, the overlap and its gradient, "the same as shape k" at 0.9. Milliseconds.
+  add_executable(test_to_stage6_shapes tests/unit/test_to_stage6_shapes.cpp)
+  target_link_libraries(test_to_stage6_shapes PRIVATE topopt)
+  add_test(NAME to_stage6_shapes COMMAND test_to_stage6_shapes)
+  # Stage 6, continue from a finished design: the saved state round-trips bit for
+  # bit and a damaged file is refused. Milliseconds.
+  add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
+  target_link_libraries(test_to_stage6_state PRIVATE topopt)
+  add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
+  # Stage 6a, test U2: one shape heaviest first on a 16 x 6 x 6 cantilever by the
+  # fallback (plan section 2b), against today's method in miniature on the same
+  # beam. Tiny; about 35 seconds on one thread.
+  add_executable(test_to_stage6_levels tests/unit/test_to_stage6_levels.cpp)
+  target_link_libraries(test_to_stage6_levels PRIVATE topopt)
+  add_test(NAME to_stage6_levels COMMAND test_to_stage6_levels)
+  # Stage 6a first release (plan section 2b): the fallback's descent, hold, raise
+  # and certify rules and the levels heaviest first, on a stand-in for the loop.
+  # No solver; milliseconds.
+  add_executable(test_to_stage6_descent tests/unit/test_to_stage6_descent.cpp)
+  target_link_libraries(test_to_stage6_descent PRIVATE topopt)
+  add_test(NAME to_stage6_descent COMMAND test_to_stage6_descent)
+  # Stage 6a: the fallback, U2's code and settings unchanged, on two more tiny
+  # shapes of a different kind: an L bracket with a notch, and a plate clamped at
+  # both ends carrying two loads at once. Each well under a minute on one thread.
+  # Per level (TOReview 2026-11-29, final): the shipped design certifies at or
+  # above the level, is no heavier than the design the level ended on, and the
+  # shipped or the ended design is within 5 % over.
+  add_executable(test_to_stage6_more_shapes tests/unit/test_to_stage6_more_shapes.cpp)
+  target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
+  add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
+  add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
+  add_test(NAME to_stage6_U4_shapes COMMAND test_to_stage6_more_shapes shapes L)
+endif()

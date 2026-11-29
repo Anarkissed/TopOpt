@@ -1,0 +1,308 @@
+# Real generative design: where the app stands, and the steps to get there
+
+Written 2026-11-29 by TOGenerative for the maintainer, on TOReview's order of 10:29Z. Reading only: no code changed, nothing built, no run started. Every statement about what exists cites the code (file:line) or a run folder and is marked **VERIFIED** (read or run by me) or **INFERRED** (reasoned from what I read, not checked). Line numbers are on branch `claude/togenerative-stage6` at 5c54939d (the app's files are #362's and identical here).
+
+The pictures are kept out of this public repository (they show his parts). They are in `~/dev/TopOpt/agent-scratch/togenerative/pics/real/` and were sent to him with this file. `render_real.py` beside them makes each one from the run folders, read in place.
+
+---
+
+## In plain words, for you
+
+### The short answer
+
+1. **Your app already has the three marks that real generative tools ask for.** "Protect" is the "keep this exactly" mark. The tools call it *preserve geometry*. "Keep-out" boxes and "Keep clear" are the "stay out of here" marks: the tools call them *obstacles*. "Allow growth" is the space the part may fill: the *design space*. I checked each one in the app's code and in your v4 stand's job file.
+2. **When you draw an "Allow growth" box, the optimiser does not start from your drawn part.** It fills the whole box with a pattern of holes and grows the part from there. This is true in both modes, "Minimize plastic" and "Redesign to strengthen". I read it in the code and see it in the pictures below.
+3. **Your drawn part still decides three things.**
+   - The faces you tagged: loads, bolts and Protect.
+   - In "Minimize plastic", how much plastic the optimiser may use: 68 %, 52 %, 38 % or 26 % of your drawn part's weight.
+   - Without a box, everything: the optimiser can then only take plastic away from inside your drawn part.
+4. **So the "must stay" set-up was never the missing piece.** What is missing for real generative design is:
+   - aiming at **strength inside the optimiser** (today it aims at stiffness and checks strength after each try);
+   - outcomes that **really differ** from each other;
+   - **print rules inside the optimiser** (today they are checked after);
+   - the **smooth surface** (built in stage 3 and reviewed, but not switched on in this line yet);
+   - the **screens** that show the outcomes and let you pick one and carry on.
+
+### What the runs show
+
+"Margin" below means how many times the design load the part holds before it breaks. Your setting asks for 1.5. Above 1.5 is strong enough; below is too weak.
+
+- **Your Base** (picture `base_below.png`, seen from underneath):
+  - **As drawn: 63 g, margin 0.66.** Too weak: it holds two thirds of the load.
+  - **Both methods grew a new body under the tray**, in the box you allowed. Neither copied your drawn shape.
+  - **Today's method: 120 g, margin 1.68.** Strong enough.
+  - **Generative: 93 g, margin 1.55.** Strong enough, and **23 % lighter than today's** for the same job. Good. (Measured from the files' own volumes, the gap is 19 %: 151 g against 187 g. Either way Generative is lighter here.)
+  - Generative's second version: 177 g, margin 1.83.
+  - A third version at margin 2.0 is out of reach: even the whole box filled solid holds only 1.97.
+- **Your v4 stand** (pictures `stand_marks.png`, `stand_setup.png`, `stand_shapes.png`, `stand_versions.png`):
+  - **As drawn: 86 g, margin 2.75.** Already strong enough, so the job is to make it lighter.
+  - **Generative: version 1 44 g, margin 1.79.** About half your drawn stand's weight, and strong enough. Good.
+  - Generative's versions 2 and 3: 47 g at margin 1.87, and 51 g at margin 2.12. Three different strengths.
+  - **Today's method: version 1 41 g, margin 1.55.** Strong enough, and **8 % lighter than Generative's version 1**. On this part, today's method wins the lightest version.
+  - Today's version 2: 48 g at margin 1.84, about level with Generative's version 2. Today's version 3 came out the same design as its version 2; Generative's version 3 is a separate, stronger one.
+  - Why Generative lost version 1: **each of its versions came out too weak on the first try** (version 1: margin 1.08) and was repaired twice by adding plastic. The repairs overshot: it aimed at 1.5 and ended at 1.79. Today's method aims 10 % above your margin from the start, and its version 1 passed first time. Bad for Generative. Step 2 is meant to remove the overshoot; not yet proven.
+  - All grams here are the run's own count, as for the Base. Measured from the files' volumes, today's version 1 is 11 % lighter (41.0 g against 46.3 g).
+  - Time on the Mac: Generative 71 minutes, today's method 54 minutes. Generative is slower: its two extra shapes took 11 of the 17 extra minutes.
+  - **What you marked decides most of the shape here.** You protected 23 faces. From where their regions sit, they are the pocket's walls, the round holes and the bottom (picture `stand_marks.png`). The pocket and a slot must stay empty. The optimiser only adds the supports between those pieces.
+  - That is also why **the three starting shapes look alike**. The second and third share 57 % and 67 % of their new material with the earlier ones. They are genuinely different starts, but your marks leave little room.
+- **Your older stand**: nothing to design. The protected pieces alone already hold 4 times the load, so every version came out the same.
+
+### The steps from here (details in section 4)
+
+1. **Your v4 stand with only its true connections kept** (your decision, no new code). You tell us which of the 23 protected faces must stay as drawn. We run Generative with only those, and you see the body it grows.
+2. **Stop Generative's overshoot.** Each strength level aims a little above your margin, as today's method does, so the first try passes and no repair adds plastic. A small change in my files. Done when your v4 stand's version 1 passes first time and is no heavier than today's 41 g.
+3. **Generative in the app.** The app shows the three shapes and the three strengths; you pick a shape and it carries on.
+4. **The smooth surface on.** No more staircase surfaces on the printed file.
+5. **Strength inside the optimiser.** One run aims straight at your margin, in place of many tries. Expected to be lighter again; not yet known how much.
+6. **Print rules inside the optimiser.** Overhangs and the thinnest wall, while the shape is made, not patched after.
+7. **Outcomes that really differ.** Each one from a different choice, such as print direction, style or strength.
+8. **One button** for all of it.
+
+### What I need from you
+
+1. On the v4 stand: **which protected faces must stay exactly as drawn?** For example the pocket's walls, the bolt holes, the bottom. Everything else becomes free (step 1).
+2. **Must every part keep a flat bottom plate**, or only where you protect the bottom face?
+3. Later, for step 6: **the overhang angle** (45 degrees is the usual value), and whether the print direction is yours to set or the app's to choose.
+4. Later, for step 7: **how many outcomes** you want to choose from, and **which choices should make them differ**.
+
+---
+
+## Technical part
+
+### 1. How topology works in the app today, end to end
+
+#### 1a. What he marks in the app, and where it lands in job.json
+
+The app builds the job in `RunRequest` (`AppModel.swift:369-445`, `makeRunRequest`) and writes job.json in `RemoteRunner.swift:696-1113` (`buildJobJSON`).
+
+| his mark (on-screen name) | his tap or the app's | job.json | evidence |
+|---|---|---|---|
+| Load (faces + force) | his tap | `loads.groups[{face_ids, force}]`; 2+ scenarios in `loads.scenarios` | `RemoteRunner.swift:986`, `:994` VERIFIED |
+| Fixed / anchor | his tap | `loads.anchor_face_ids` | `RemoteRunner.swift:876-878` VERIFIED |
+| "Protect" (a face's own skin kept solid, to a depth) | his tap only: "Purely explicit — absence means not protected" | `loads.face_protections` (+ `face_protection_depth_mm`, or per-face depths) | `ForceModel.swift:455-457`; `ProjectModel.swift:932-960`; `RemoteRunner.swift:1062-1110` VERIFIED. Two of his other actions also set it: the lattice "exclude" paint (`ProjectModel.swift:3553-3589`) and lattice-under (`FlexibleLatticeUnder.swift:317`) VERIFIED |
+| exact Protect (the export there is the CAD itself) | **the app, from Protect**: per protected flat face a thin box slab of the Protect depth, per fully protected round hole a cylinder of bore + depth; never past the frozen Protect layer | top-level `keep_regions` | `ProtectKeepRegions.swift:5-17`, `ProjectModel.swift:915-930`, `AppModel.swift:444`, `RemoteRunner.swift:1111-1112` VERIFIED |
+| "Keep clear" (a bolt's path or the space in front of a face stays empty) | **the app, automatically, for every anchored bore** (his per-group switch, on by default for an anchor); his tap for any other face; his drawn primitives | `loads.clearances[{kind, face_id or geometry, distances}]` | `ProjectModel.swift:810-880`, `:2488-2496`; `RemoteRunner.swift:1027-1060` VERIFIED |
+| "Allow growth" (the design box) | his drawing | `design_box` (only the FIRST positive box) | `DesignBox.swift:424-427`; `RemoteRunner.swift:761-764` VERIFIED |
+| Negative box ("Keep-out", "the optimizer must leave this region empty") | his drawing | `keep_outs` (boxes only; negative cylinders and positive boxes after the first are NOT sent, his answer of 2026-10-24) | `DesignBox.swift:429-438`; `RemoteRunner.swift:765-769` VERIFIED |
+| "Minimize plastic" on / off | his switch | `mode: "minimize_plastic"`, `loads.minimize_plastic` | `RemoteRunner.swift:704`, `:864`; `LadderMode.swift:25-60` VERIFIED |
+| "Redesign to strengthen" | his switch (Minimize plastic off) **and** a design box **and** the Mac worker; on the iPad it shows "Runs on your Mac" | `loads.redesign: "strengthen"` | `RedesignToStrengthen.swift:27-75`; `RemoteRunner.swift:875` VERIFIED |
+| safety margin, print settings | his settings | `loads.safety_margin`, `layer_height_mm`, wall widths and loops, `infill_percent`, solid layers | `AppModel.swift:438-441`; `RemoteRunner.swift:864-873`, `:1005`, `:1020-1025` VERIFIED |
+
+**His v4 stand's job** (`agent-scratch/toreview/baseline/standv4/job.json`, written by the app 2026-11-20; VERIFIED): mode `minimize_plastic` (Minimize plastic ON) with a design box of 127 x 65 x 70 mm; 1 load group (402 N along +y on face 50); 6 anchor faces; 23 protected faces at 1 mm; 12 bolt clearances (4 on anchored faces, 6 drawn by hand; the run's log lists them); 63 keep regions (Protect's slabs and cylinders); 2 keep-outs (the pocket, 40 x 22 x 70 mm, and a slot above it); material PA12. Picture `stand_marks.png` draws the 63 regions (cylinders drawn as their bounding boxes) and the 2 keep-outs.
+
+#### 1b. How the core turns each into the design space and the loads
+
+- **Parsing** (`job.cpp`): top-level keys `job.cpp:550-554`; loads keys `:654-657`; `redesign` must be "strengthen" `:1078-1083`; keep regions `:1206-1248`; design box and keep-outs (keep-outs need a box) `:1250-1259`. VERIFIED
+- **Loads and anchors land on the drawn faces' own nodes.** The run log says so: "anchors: the drawn faces' own nodes, 612 held on 6 anchors" (`opt24/gen3_standv4_on/run.stdout`). VERIFIED (log). The tagging code itself I did not trace tonight. INFERRED
+- **A pad of solid material behind each anchor and load face**, sized by the core: `want_pad = minimize_plastic || (growth && kGrowthPathAnchorPad)` (`loadcase.cpp:1089`). On the v4 stand: "13.39 mm of material behind the face -> pad 1.64 mm" (log). VERIFIED
+- **Protect**: each protected face's skin is frozen solid to its depth (`loadcase.cpp:1094-1262`). The v4 log: "face-protection face=50 voxels_frozen=770 depth=1 ... status=ok", one line per face. VERIFIED
+- **Keep regions**: the part's own material inside each region is frozen solid (`loadcase.cpp:1263-1282`). VERIFIED
+- **Design box**: handed to the optimiser with the keep-outs (`loadcase.cpp:1286-1289`). A growth run with no box gets a minimal box around the part, and the receipt says so (`:1290-1311`). VERIFIED
+- **Redesign to strengthen** sets `domain_box_only` and `volume_basis_domain` (`loadcase.cpp:1340-1343`): the part outside the box is emptied (`minimize_plastic.cpp:695-700`) and fractions are of the box, not of the part. VERIFIED
+- **Keep clear and Protect's air** become a "must stay empty" overlay; the frozen part wins where they meet (`loadcase.cpp:1350-1376`; `minimize_plastic.cpp:766-781`). VERIFIED
+- **The design space** (`minimize_plastic.cpp`):
+  - no box: the part's own grid, every drawn cube free, the rest empty (`:619-631`, `:762-765`). VERIFIED
+  - a box: `expand_design_domain` with `freeze_imported_part = false`, the default (`pipeline.hpp:280-290`; `minimize_plastic.cpp:636-664`). The comment reads: "handoff 080 made the imported part an Active/REMOVABLE region, so only the 1-voxel Load/Fixture BC skin is pinned". The whole box is free; pads, Protect skins and keep regions are frozen solid; keep-outs and clearances are frozen empty. VERIFIED
+
+#### 1c. The modes, and what each starts from (the heart of his question)
+
+| mode | design space | the start | how much plastic | where the drawn body constrains |
+|---|---|---|---|---|
+| Minimize plastic, **no box** | the drawn part only | a regular pattern of holes inside the drawn part (`plsm.cpp:396-420`); each later rung from the rung before | 68, 52, 38, 26 % of the drawn part (`loadcase.hpp:121-130`; the run logs it: "ladder: REDUCTION [0.68, 0.52, 0.38, 0.26 x the part]") | **everywhere**: the result can only be a subset of the drawn part. VERIFIED |
+| Minimize plastic, **with a box** (his v4 job as the app sent it) | the whole box minus keep-outs | **the hole pattern over the whole box**, not the drawn part (`plsm.cpp:396-420`: the seed is the hole array unless a design is handed in; rung 0 hands none in, `minimize_plastic.cpp:1798-1811`) | the same fractions **of the drawn part's volume**, spread anywhere in the box (`minimize_plastic.cpp:1592-1609`, "part_relative") | only through his tagged faces (loads, anchors, pads, Protect, keep regions) and **the amount of plastic** (tied to the drawn part's volume). VERIFIED in code; the picture `stand_setup.png` (right) shows today's result on his v4 stand: the drawn sloping sides are gone and new supports stand in their place (`baseline/standv4/out_fix/variant_068.stl`, the 68 % rung, margin 1.89, run 2026-11-21 at res 96) |
+| Redesign to strengthen (Mac, box) | the box only (the part outside it emptied) | the reference is the drawn part, certified as drawn (`to_strengthen.inc:312-322`); the ceiling is the box filled solid, certified (`:323-360`); the search runs at half resolution, at least 48 (`:365-372`); its first coarse run starts from the hole pattern over the box, later ones from the latest coarse design (`:381-388`) | searched: version 1 just meets his margin, versions 2 and 3 each 10 % over the version before on its verified margin (`:31-37`); a target above 0.95 x the ceiling is refused (`:664-690`) | only through his tagged faces and as a yardstick: the drawn part's margin is reported, and the overlap with the drawn part is measured ("essentially your original" above 0.9, `:896-898`, `:954`). VERIFIED |
+| Generative (stage 6 switch `TOPOPT_GENERATIVE=on`, `to_stage_switch.hpp:151-158`; not in the app) | as Redesign to strengthen | shape 1 from the hole pattern; shapes 2 and 3 from numbered hole-pattern recipes (`shape_recipe.hpp`); one loop lowers the plastic level by level, heaviest first: margin 2.0, 1.75, 1.5 (`to_strengthen.inc:426-560`) | the lightest design the loop reaches at each level, certified per level, then verified like the others | as Redesign to strengthen. VERIFIED |
+
+The growth ladder (1.55 / 1.25 / 1.10 x the part, `loadcase.hpp:126-128`) is the Minimize-plastic-off path without the strengthen key. When the app reaches it today I did not trace (the strengthen key goes out whenever a box exists and the Mac runs it; the iPad does not offer it). INFERRED
+
+**What his drawn body does, in one list** (VERIFIED from the rows above):
+- With no box it is the outer limit of the result.
+- With a box it is **not** the start and **not** the limit. It still gives:
+  - the faces the loads, bolts and Protect sit on;
+  - the pads behind loaded and anchored faces;
+  - the exact surface inside Protect's regions;
+  - in Minimize plastic, the amount of plastic;
+  - in Redesign to strengthen, the reference margin.
+
+#### 1d. Versions, verify, finish, export
+
+- **Fine run** at the job's resolution from the passing coarse design, its loose pieces taken out (`to_strengthen.inc:756-780`). VERIFIED
+- **Verify**: the exported solid is re-cut into cubes and certified by `analyze_job`, the same check `topopt-cli analyze` runs (`:785-790`). Up to 2 repairs, each adding material by the shortfall (`:921-930`); status "verified" or "repaired" (`:953`). VERIFIED
+- **Export**: `variant_export_model_mesh` with the keep regions (`:789-790`, `:838-839`). Inside each keep region the file carries the CAD's own surface: "(export − K) ∪ (part ∩ K)" (`ProtectKeepRegions.swift:5-7`). Elsewhere the surface is today's smoothed cube surface. Stage 3's smooth surface is not in this line (section 3, row 8). VERIFIED
+- **Bake orientation** is off in his v4 job (`"bake_build_orientation": "off"`), so the files are in the model's frame. VERIFIED (job.json)
+
+### 2. What real generative design is (stage 6 research, `stage-6-generative.md` section 1, and `01-research.md` 3b)
+
+**What the commercial tools take as input.**
+- *Autodesk Fusion* (its help page "Design space", read through a search summary on 2026-11-29; the page itself was not opened):
+  - **preserve geometry**: bodies that must be in the final shape;
+  - **obstacle geometry**: bodies that must stay empty, with an optional offset;
+  - an **optional starting shape**: with none, it "will simply build one that encompasses the preserves";
+  - the **design space**: the bodies that take part.
+- Its objectives: **minimise mass with a safety factor**, or maximise stiffness with a mass target; an optional displacement limit (Fusion help, "Specify objectives", search summary only; `stage-6-generative.md` section 1 table).
+- *Vlah, Žavbi, Vukašinović 2020* (DESIGN 2020, 10.1017/dsd.2020.165; sections 4 to 7 read):
+  - the run was "minimize mass, Sf ≥ 1";
+  - more than 100 designs in 8 groups, in 2.5 hours;
+  - the variety came from 4 materials x 4 ways of making the part, compared side by side by mass and stress.
+
+**What the literature adds** (each paper's reading is recorded in `stage-6-generative.md` section 1; papers in `agent-scratch/togenerative/papers`, read in place):
+- **The lightest part under a strength limit is solved inside one run**, not by trial: Le et al. 2010 (10.1007/s00158-009-0440-y); Picelli et al. 2018 on a level set (10.1016/j.cma.2017.09.001, about 200 to 900 iterations); Salazar de Troya and Tortorelli 2020 in 3D (10.1007/s00158-020-02618-z, 368 iterations).
+- **Stiffness first and strength fixed after "is not sufficient"**: Holmberg et al. 2013 (10.1007/s00158-012-0880-7). That is what today's search does.
+- **Print rules belong inside the loop**: Langelaar 2016 and 2017, Gaynor and Guest 2016, Allaire 2017 (`01-research.md` 3b).
+- **"Generative" means several outcomes to choose from**: Krish 2011; Matejka 2018; diversity constraints, Wang et al. 2018 (10.1007/s00158-017-1762-9); deflation, Papadopoulos et al. 2021 (10.1137/20M1326209); a path down from solid, Suresh 2013 (10.1007/s00158-013-0899-4).
+
+**So "generative" differs from optimising a drawn part in seven ways.** It starts from:
+1. connection geometry only (preserve);
+2. obstacles;
+3. a design space, not the drawn body.
+
+And it delivers:
+4. the lightest mass that meets a strength target;
+5. several genuinely different outcomes;
+6. print rules inside;
+7. smooth bodies a CAD tool can take.
+
+### 3. The gap, one row per capability
+
+Columns: **App** = in the app as it is; **Core** = in the core's run path today; **Stage 6** = built in stage 6 so far, behind its switch; **Elsewhere, off** = built in the rebuild but not on; **Missing** = what has to be built and by whom.
+
+| # | capability | App | Core | Stage 6 | Elsewhere, off | Missing, and who |
+|---|---|---|---|---|---|---|
+| 1 | keep this exactly (preserve) | Protect, per face, to a depth; exact Protect regions (1a) VERIFIED | frozen solid; the export carries the CAD there (1b, 1d) VERIFIED | - | - | nothing for the method. A cosmetic choice: Protect is a skin on drawn faces, not a separate body; enough for bolts, pockets and seats. INFERRED |
+| 2 | stay out (obstacles) | Keep-out boxes; Keep clear, automatic for anchored bores (1a) VERIFIED | frozen empty (1b) VERIFIED | - | - | negative CYLINDERS and positive boxes after the first are drawn but not sent (`DesignBox.swift:429-438`): #362 (app, job contract) and the core (a cylinder keep-out). VERIFIED |
+| 3 | design space | Allow growth, the first box only VERIFIED | the box, the drawn part free inside it (1b) VERIFIED | - | - | a design space other than a box: not asked for yet; his decision. INFERRED |
+| 4 | not started from the drawn part | yes, whenever a box is drawn VERIFIED | hole pattern over the box (1c) VERIFIED | recipes for shapes 2 and 3 VERIFIED | - | nothing. Minimize plastic still ties the amount of plastic to the drawn part's volume (1c): for real generative the amount comes from strength (row 5). VERIFIED |
+| 5 | lightest mass for a strength target | the safety margin (one number) VERIFIED | Redesign to strengthen: a search of up to 6 half-resolution runs per version, stiffness optimised, strength checked after (`to_strengthen.inc:20-45`) VERIFIED | the fallback: one loop lowers the plastic level by level, each level certified (`generative.cpp`; U2, U4 pass) VERIFIED. On real parts: Base version 1 23 % lighter than today's; v4 stand version 1 8 % HEAVIER, every version repaired twice (the coarse levels 1.54 to 2.06 read lower at full detail: 1.08, 1.31, 1.74) VERIFIED | stress inside the loop: designed (`stage-6-generative.md` 2, method A) and the hook described (4.7); waits for stage 3's release | the stress constraint in the loop: me (core); the hook in `plsm.cpp`: TOSurface (TOReview's routing); measured on Base and v4 against the fallback. VERIFIED (status), the gain INFERRED |
+| 6 | several genuinely different outcomes | 3 versions from one search VERIFIED | they differ only in strength, so they look alike VERIFIED | 3 shapes from different hole patterns at the sturdiest level; a shape 90 % like an earlier one is hidden (`generative.cpp`, U4) VERIFIED. On real parts they look alike (v4: 57 % and 67 % shared) VERIFIED | - | variety from INPUTS (print direction, style, margin, material, as the tools do) and KeepAway (needs row 5's loop constraint): me (core); his decision on which inputs. INFERRED |
+| 7 | print rules inside | checked after VERIFIED | thin spots pushed out, loose pieces joined, after the run (`stage-4-rules-in-the-optimiser.md` lines 7, 17-28) VERIFIED | - | stage 4a: one-line wall (`TOPOPT_STAGE4=wall`), sealed pockets (`pocket`), thin-member notice (`member`); overhang and load-path functions built but not called (`stage-4-rules-in-the-optimiser.md` 53-180; `to_stage_switch.hpp:108-135`) VERIFIED | stage 4b: overhang along the print direction, smallest wall and hole during the run (after stages 3 and 5): the lead; his decisions on the angle and orientation. VERIFIED (status) |
+| 8 | smooth bodies | today's smoothed cube surface VERIFIED (pictures) | as the app | - | stage 3 (TOSurface): the surface from the optimiser's own function; closing report bd651611 on `claude/topopt-stage-3-surfaces-7f58fd`; NOT in this line (`git merge-base --is-ancestor` false) VERIFIED | review, merge and release: TOReview, #362 |
+| 9 | show the outcomes, pick one, carry on | no VERIFIED | `strengthen/generative/shapes.json` and `.togds` saves exist only behind the switch VERIFIED | the contract (`stage-6-generative.md` 5.1: the shapes block, `shapes`, `continue_from`) VERIFIED | - | the screens and the job keys: #362, after release 25 (TOReview's word, 09:20Z); `continue_from` in the core: me |
+| 10 | a strength number that holds | one number VERIFIED | stage 2's reading; for PA12 "no published stress-reading length: this material keeps today's strength reading (one voxel)" (v4 log) VERIFIED | - | - | a material length for PA12 (and his PA6): data, his question (stage 2). VERIFIED |
+| 11 | a stiffness limit | not asked VERIFIED (`01-research.md` 3b inputs) | the deflection is reported (`max_deflection_mm`) VERIFIED | - | - | his decision whether to ask; then a second constraint in the loop (row 5's machinery). INFERRED |
+
+**Honest findings from the real runs** (all VERIFIED from the run folders named):
+- **Older stand** (`opt24/gen2_stand64_on`, `toreview/g2.out`):
+  - as drawn margin 5.80, the box filled solid 6.90;
+  - the frozen pieces alone certify 4.04 at 2.1 % of the box, which is 2.7 x the 1.5 level;
+  - so all three levels are the same design: 81.0 g, verified 4.72, "held at the smallest volume".
+  - Nothing is left to design there.
+- **Base** (`opt24/gen2_base64_on`, `_off`; grams below are the runs' own counts, `mass_grams`; by file volume the versions 1 are 150.7 g and 186.9 g, so 19 % in place of 23 %; the on run was built before the memory fix 1995701d, so its 3.25 GB peak is the old figure):
+  - as drawn 63.0 g, margin 0.66;
+  - today: version 1 120.0 g at 1.68, versions 2 and 3 unreachable;
+  - Generative: version 1 92.5 g at 1.55 (**23 % lighter than today's version 1**), version 2 177.1 g at 1.83, version 3 (target 2.0) refused before any run because it is above 0.95 x the box filled solid (1.97);
+  - overlap with the drawn part: 0.43 and 0.27 (Generative), 0.36 (today). A new body, not the drawn tray.
+- **Tiny job sensitivity** (`stage-6-generative.md`, limits): a change in the fifth digit of the strength scale moved the descent at iteration 103. The verified margin went from 3.33 to 2.74. The file check, not the loop, is the judge.
+- **One design in place of three** when a floor binds: the older stand above, and the L-shaped test part's shapes 2 and 3 (floor-limited, `stage-6-generative.md` 6a.3).
+- **The versions come from one loop**, so they are the same shape at three weights. The shapes come from different starts, but on his v4 stand his marks fix most of the material (picture `stand_marks.png` beside `stand_shapes.png`).
+  - Which faces the 23 are: INFERRED from where the 63 keep regions sit (`job.json`, listed by position):
+    - slabs on the pocket's four inner walls (faces at x = ±20.3 mm and y = 10.8 mm over z 0 to 69, and the front wall around its holes);
+    - cylinders on the 6 round holes in the front wall (axis along y);
+    - cylinders on the 6 upright holes in the foot (axis along z);
+    - slabs on the bottom face.
+  - The 6 anchors are, INFERRED, the foot's 6 upright holes: their Protect counts come in two sizes of three (56 and 84 cells), as the foot's holes do (7.1 and 9.1 mm regions). The front holes are all one size.
+  - "The optimiser only adds the supports between them": INFERRED from the pictures; the frozen cells themselves are not in the run folder.
+- **v4 stand** (`opt24/gen3_standv4_on`, `_off`; built from TOReview's tip with stage 6 at 5c54939d and the void-load fix 75b6644c, `toreview/g3.sh`):
+  - as drawn 85.8 g, margin 2.75; the box filled solid 5.26 (`out/report.json`, strengthen block);
+  - Generative's loop: levels 2.0, 1.75, 1.5 certified on the half-resolution grid at 2.06, 1.79, 1.54, keeping 4.7, 3.2 and 2.6 % of the box; shapes 2 and 3 new, sharing 57 % and 67 % (`strengthen/generative/shapes.json`);
+  - versions: 44.2 g at 1.79, 46.9 g at 1.87, 51.2 g at 2.12, each **repaired twice**. The first fine files verified 1.08, 1.31 and 1.74, up to 30 % below their coarse certificates (1.54, 1.79, 2.06);
+  - overlap with the drawn part 0.40, 0.41 and 0.45; deflection 0.57, 0.44 and 0.45 mm;
+  - the run: 4,246 s, peak 549 MB;
+  - today's method (off, `opt24/gen3_standv4_off`; `run.stderr` ends rc 0 after 3,243 s, peak 515 MB; `out/report.json`): version 1 target 1.5, verified 1.55, 40.6 g, no repair, overlap with the drawn part 0.37; version 2 target 1.71 (1.1 x 1.55), repaired once, 47.8 g at 1.84; version 3 target 2.03, merged, "the same design as version 2", 48.0 g at 2.03. Its coarse search for version 1 ran 6 runs and chose 4.06 % of the box (run.stderr). The script's limiter printed "TIME LIMIT" at 06:09 but the run went on to finish (`toreview/g3.out`; that zsh runs the trap only after the running child returns is INFERRED from the times);
+  - **comparison on the runs' own counts** (`mass_grams`, printed cubes at the fine grid, `pipeline.hpp:1413-1415`): version 1 today 40.6 g at 1.55 against Generative 44.2 g at 1.79 (today 8 % lighter); version 2 47.8 g at 1.84 against 46.9 g at 1.87 (level); version 3 merged against 51.2 g at 2.12. By file volume x PA12's 1.01 g/cm3: today's version 1 41.0 g, Generative's 46.3, 49.7 and 55.5 g;
+  - Generative's version 1 attempts, by file: 34.6 g (verified 1.08), 41.2 g (1.40), 46.3 g (1.79);
+  - why it lost version 1, VERIFIED in part: today's search aims 10 % above the target (`kStrengthenDelta = 0.10`, `to_strengthen.inc:38`) and brackets the amount with real coarse runs; Generative's loop stops a level at 1.02 to 1.03 x the level (the log's "settled at 1.03 x the level") and kept 2.6 % of the box for version 1 against today's 4.06 %. That the coarse-to-fine gap is the deeper cause is INFERRED from the attempts above;
+  - an earlier attempt at today's run (03:28, before the void-load fix 75b6644c) ended "load applied to a void DOF" after 1,011 s; its files were replaced by this run;
+  - the third run TOReview named (gen4, the 63 keep regions removed) was cancelled by TOReview as low value and is left out.
+
+### 4. The plan: from today to real generative
+
+Ordered so that he sees a generated body on his own v4 stand as early as possible. No dates. A size only where a run supports it.
+
+1. **"Connections only" on the v4 stand** (no code).
+   - *Built*: nothing. TOReview runs Generative on a copy of his v4 job, keeping only the protected faces he names (plus the loads, bolts, keep-outs and box). I render it.
+   - *Done when*: he sees, on his v4 stand, a body grown only from his connections, with its grams and verified margin beside his drawn stand's 86 g and 2.75.
+   - *Depends on*: his answer (decision 1); the heavy slot.
+   - *Who*: TOReview (run), me (pictures).
+   - *Size*: one run. The Generative run with his marks took 71 minutes on the Mac (4,246 s, three shapes, peak 549 MB).
+   - *Not known*: how much changes. If the pocket walls and the bolt holes must stay, the supports between them are what can change.
+2. **Stop the fallback's overshoot.**
+   - *Built*: each level's loop target set above the level by the same 10 % today's search uses (`kStrengthenDelta`, `to_strengthen.inc:38`), in my files (`generative.cpp`, `to_strengthen.inc`'s generative block), behind the switch.
+   - *Done when*: on his v4 stand, Generative's version 1 passes its file check on the first try and is no heavier than today's version 1 (40.6 g at 1.55); the Base keeps its lead.
+   - *Depends on*: nothing new; one v4 run and one Base run in the heavy slot.
+   - *Who*: me; TOReview reviews and runs.
+   - *Not known*: whether 10 % is enough on every part. The first files fell short by up to 28 % (1.08 against 1.5), so a fixed aim may not cover it; the coarse-to-fine gap itself is the deeper cause (INFERRED).
+   - *Status, 2026-11-29 (TOReview's order of 11:38Z)*: built behind the switch.
+     - The repair by the miss is ON: a margin miss grows the amount by (target x 1.1 / verified)^(1 / 0.75) (today's `kStrengthenDelta` and `kStrengthenGamma`), with no x1.25 floor. No small test misses, so only the v4 stand exercises it.
+     - The level aim is built but OFF by default. At 0.10 the U2 bar failed on levels 2.0 and 1.75 and the plate bar on all three, even measured from the aim. The small parts came out heavier: plate 38.6 / 33.4 / 28.9 % of the space against 33.8 / 29.8 / 24.1 %; tiny job 2.49 g at 3.11 against 2.30 g at 2.74. `TOPOPT_GEN_AIM=0.10` turns it on for a measuring run.
+     - `TOPOPT_GEN_SHAPES=1` runs shape 1 only (the tiny job: 138 s against 228 s).
+     - With the aim off, U2, L, plate, U4, descent, shapes and state pass with the same figures as before. The switch unset gives the same bytes as before on the tiny job (only timings, paths and the build fingerprint differ).
+     - Waiting: TOReview's ruling on the aim, and the v4 run against today's 40.6 g at 1.55.
+   - *Status, ONE JUDGE (TOReview's orders of 12:04Z and 14:08Z)*: built behind the switch.
+     - The job path certifies every level with the bracket's own coarse reading. That reading is `certify_design_on_domain` (TOSurface's extraction, merged from 131852e6), read the way the bracket reads a coarse run: accepted gives `margin_effective`, a design failing for another reason reads 0.
+     - The job path aims at today's x 1.1 above each level, capped by the ceiling rule. Once the two raises are spent, a design at or above the level still ships, and its note says it landed under the aim. `generative_levels` (the small shapes, its own reading) keeps no aim: U2, L, plate, U4, descent, shapes and state pass as before.
+     - Build direction: the function applies no orientation. The app sends bake "off" (`RemoteRunner.swift:973`), so every app job certifies at one fixed direction in the ceiling, the bracket and the file check alike. A job on bake "auto" with no direction declared gets the ceiling's chosen direction declared for the reading.
+     - Tiny job: 2.57 g at 3.86 on the first file check, no repair (coarse reading 2.25, where Generative's own reading gave 2.72 and 2.30 g at 2.74). On this part the bracket's reading is the cautious one; the v4 stand decides. The switch unset gives the same bytes as aec226db.
+3. **Generative in the app (the fallback, as built).**
+   - *Built*:
+     - the shapes block in report.json and the pick screen (#362, after release 25);
+     - `continue_from` in the core, so a picked shape carries on to the lighter levels (me);
+     - the switch's flip after its gate (TOReview).
+   - *Done when*: on his iPad, his v4 stand run on the Mac shows 3 shapes, he picks one, and gets its 3 strengths with grams and verified margins.
+   - *Depends on*: step 2; release 25 shipped; stage 6's gate.
+   - *Who*: #362, me, TOReview.
+   - *Not known*: the run time with shapes on the Base: 3 shapes add 2 runs at the sturdiest level (stage 6a.3).
+4. **The smooth surface.**
+   - *Built*: stage 3 merged, its switch flipped, released.
+   - *Done when*: his v4 stand's version file has no staircase, and the drawn faces are exact.
+   - *Depends on*: TOReview's review of bd651611; #362's release.
+   - *Who*: TOSurface, TOReview, #362.
+   - *Not known*: its effect on Generative's numbers. The surface changes what the file check certifies, so the margins move.
+5. **Strength inside the optimiser** (method A of `stage-6-generative.md`).
+   - *Built*: the hook in `plsm.cpp` (TOSurface, `stage-6-generative.md` 4.7, after stage 3's release); the stress constraint (Kennedy's induced form, normalised as Le and Picelli do) in my files.
+   - *Done when*: on his Base and v4 stand, one run per shape reaches each level, verified within 5 % of the target with no repair, and is lighter than today's method's version (on the v4 stand today's version 1 is 40.6 g at 1.55).
+   - *Depends on*: step 4.
+   - *Who*: TOSurface, me.
+   - *Not known*:
+     - whether it is lighter than the fallback on his parts;
+     - the run time (one extra solve per step);
+     - the PA12 strength reading (gap row 10).
+6. **Print rules inside the optimiser** (stage 4b).
+   - *Built*: overhang along the print direction and the smallest wall and hole during the run.
+   - *Done when*: his v4 stand's versions print with no supports in the free region and no wall under one line.
+   - *Depends on*: steps 4 and 5; stage 5's speed.
+   - *Who*: the lead.
+   - *Needs his decisions*: the overhang angle; who sets the print direction.
+7. **Outcomes that really differ.**
+   - *Built*: shapes from different INPUTS (print direction, style, margin; material if he wants), and KeepAway (each new shape kept away from the earlier ones, using step 5's constraint machinery).
+   - *Done when*: on his v4 stand the shapes share under half of their new material, each still verified.
+   - *Depends on*: steps 5 and 6.
+   - *Who*: me; the screens are #362's.
+   - *Needs his decision*: which inputs, and how many outcomes.
+   - *Not known*: how much room his marks leave. On the v4 stand they fix most of the material (gap row 6).
+8. **One button** (stage 9).
+   - *Built*: one small job block and one flow, with the outcomes side by side.
+   - *Who*: #362 and UI-Notes.
+
+**What needs his decision, all in one place:**
+- step 1: which protected faces stay;
+- the flat bottom plate (overview, decision 2);
+- step 6: the overhang angle and the print direction;
+- step 7: which inputs make the outcomes differ, and how many outcomes;
+- gap row 10: the material data for the strength reading;
+- gap row 11: whether to ask for a stiffness limit.
+
+### 5. Evidence with pictures
+
+All read in place from `~/dev/TopOpt/agent-scratch/toreview/opt24/` and `baseline/standv4/`. Rendered by `agent-scratch/togenerative/render_real.py`. The drawn parts are shown as the analysis cubes (2 mm on the stand), so they look stepped.
+
+- `stand_marks.png`: his v4 stand as drawn; Protect's 63 regions (red); the 2 keep-outs (sand).
+- `stand_setup.png`:
+  - as drawn (86 g, margin 2.75);
+  - the box filled solid (margin 5.26: the strongest the space allows);
+  - today's Minimize plastic on his v4 job (68 % of the drawn part, margin 1.89): the drawn sloping sides are gone, so even today the box run does not keep the drawn body.
+- `stand_shapes.png`: the three Generative shapes at the sturdiest level (margin 2.0), on the rough half-resolution grid (`strengthen/generative/shape<k>_level0.togds`): margins 2.06, 2.02, 2.05; 4.7, 5.1 and 4.5 % of the box; shapes 2 and 3 new (57 % and 67 % shared).
+- `stand_versions.png`: today's three (41 g at 1.55; 48 g at 1.84; version 3 the same as 2) above Generative's three (44 g at 1.79, 47 g at 1.87, 51 g at 2.12); the runs' own grams.
+- `base_below.png`: his Base from underneath:
+  - as drawn (63 g, 0.66);
+  - today's version 1 (120 g, 1.68);
+  - Generative versions 1 (93 g, 1.55) and 2 (177 g, 1.83).
