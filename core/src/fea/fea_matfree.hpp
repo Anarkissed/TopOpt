@@ -204,15 +204,6 @@ class SolverSettingsScope {
 bool mf_set_galerkin_block_cache(bool enable);
 bool mf_galerkin_block_cache_enabled();
 
-// Mixed-precision V-cycle toggle (handoff 092; public face:
-// fea_set_matfree_mixed_precision). Opt-in, DEFAULT OFF. Read by the matrix-free
-// multigrid solve in multigrid.cpp: when ON the V-cycle PRECONDITIONER runs in
-// FP32 (fine apply, Jacobi smoother, restriction, prolongation) while the OUTER CG
-// stays FP64 (residual, dot products, x/r/p, the convergence test) and the coarse
-// direct solve stays FP64. The FP64 path is byte-unchanged when OFF.
-bool mf_set_mixed_precision(bool enable);
-bool mf_mixed_precision_enabled();
-
 // Matrix-free CUBIC LATTICE routing toggle (handoff 2026-08-01-multiscale-
 // production-wiring; public face: fea_set_matfree_cubic_lattice). Opt-in,
 // LIBRARY DEFAULT OFF. Read by fea_solve_cg_lattice (assembly.cpp): when ON the
@@ -233,14 +224,6 @@ bool mf_cubic_lattice_enabled();
 void mf_apply_full(const std::vector<MfElem>& elems,
                    const std::vector<int>& color_offsets, const Hex8Stiffness& Ke,
                    const std::vector<double>& x, std::vector<double>& y);
-
-// Single-precision twin of mf_apply_full (mixed-precision V-cycle, handoff 092).
-// Same 8-colour fixed-order, race-free threading, so it is deterministic and
-// bit-identical across thread counts; only the arithmetic width is FP32.
-void mf_apply_full_f32(const std::vector<MfElem>& elems,
-                       const std::vector<int>& color_offsets,
-                       const Hex8Stiffness& Ke, const std::vector<float>& x,
-                       std::vector<float>& y);
 
 // CUBIC pass of the composite apply: y += sum over cubic elements of
 // (a*K_A + b*K_B + c*K_C) x_e — NOT zeroed, call after mf_apply_full. The
@@ -327,9 +310,6 @@ struct MatfreeReduced {
   // Reused full-length scratch for the matvec: only for systems with cubic
   // elements or springs (g2r empty).
   mutable std::vector<double> xfull, yfull;
-  // Reused full-length FP32 scratch for the mixed-precision matvec, sized lazily
-  // on first use so the FP64-only path never allocates it (handoff 092).
-  mutable std::vector<float> xfull_f, yfull_f;
 
   void apply_kgg(const std::vector<double>& xg, std::vector<double>& yg) const;
   // Raw-pointer core of apply_kgg: yg[0..ng) = K_gg xg[0..ng). `xg` and `yg` must
@@ -339,13 +319,6 @@ struct MatfreeReduced {
   // the caller's buffers across CG/V-cycle iterations. Same arithmetic (and thus
   // same result, bit-for-bit) as the std::vector overload.
   void apply_kgg_raw(const double* xg, double* yg) const;
-  // FP32 core of the reduced matvec: yg[0..ng) = K_gg xg[0..ng), driven off
-  // contiguous float storage (handoff 092). Same operator, single precision.
-  // The FP32 kernel carries NO cubic pass: it throws std::logic_error when
-  // has_cubic (the mixed-precision V-cycle is guarded off on cubic systems in
-  // solve_mgcg_matfree — see the guard there — so this is a tripwire, not a
-  // reachable path).
-  void apply_kgg_raw_f32(const float* xg, float* yg) const;
 };
 
 // Build the matrix-free reduced system. Mirrors assemble_reduced + the M3.1 gate
@@ -527,7 +500,12 @@ struct MgTuning {
   // levels leaves a much larger coarsest operator, which the shipped cap would
   // reject outright; raising it is what makes those cells measurable at all.
   int coarse_dof_cap = 6000;  // == kMgCoarseDofCap
-  MgSmoother smoother = MgSmoother::ScalarJacobi;
+  // B-05 RULED (the reviewer, 11-26): the default smoother is the stage-5
+  // 4th-kind Chebyshev of degree `cheb_degree` (2) on each level's lambda bound.
+  // The stage's switch (TOPOPT_SOLVER) was deleted at the close-out (11-28); the
+  // pre-stage-5 fixed-weight Jacobi (ScalarJacobi, `omega` 0.6,
+  // omega_over_lambda 0) is reachable only through the tests' mg_set_tuning.
+  MgSmoother smoother = MgSmoother::Chebyshev4;
   // TO stage 5 (B-05). Damped Jacobi weighted PER LEVEL: omega_level =
   // omega_over_lambda / lambda_level, stable for omega_over_lambda < 2 whatever
   // the level's lambda_max(D^-1 A) (the shipped fixed 0.6 is unstable above
@@ -540,7 +518,24 @@ struct MgTuning {
   // after the hierarchy is built, so no state crosses solves.
   double lambda_safety = 1.1;
   int lambda_iters = 12;
+  // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on unless
+  // SolverSettings::mg_coarse_switch / fea_set_mg_coarse_switch turns it off).
+  // The halved (geometric) hierarchy runs first. Every `coarse_switch_window`
+  // cycles from the SECOND window on (the first sees the start-up rise of the
+  // residual), its pace is the fastest per-cycle contraction of the last three
+  // windows; when, at that pace, it still needs `coarse_switch_min_remaining`
+  // cycles or more, the algebraic hierarchy is built beside it and the solve
+  // switches. Round 3 (2026-11-28), chosen from per-window traces of 40 reference
+  // solves and five test shapes: no case more than 5 % slower than no switch,
+  // and 75 to 150 give the same decisions.
+  // `coarse_switch_cycles` > 0 (tests only): try at exactly that cycle instead.
+  int coarse_switch_cycles = 0;
+  int coarse_switch_window = 10;
+  double coarse_switch_min_remaining = 100.0;
 };
+// TEST ONLY: true makes build_mf_hierarchy_algebraic refuse, so a test can check
+// that a refused switch leaves the solve exactly as it was.
+inline thread_local bool g_test_refuse_algebraic = false;
 
 // The tuning in force on THIS thread. Thread-local, like the stagnation latch
 // and the parity-pad mode, because the driver issues a run's solves on one

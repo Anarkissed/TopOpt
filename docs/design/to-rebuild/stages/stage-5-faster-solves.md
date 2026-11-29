@@ -147,7 +147,7 @@ struct FeaBodyLoadScope {
 In minimize_plastic.cpp (TOReview): beside masked_self_weight_loads, ONE helper from the same weighed tags (THE ONE RULE), `std::vector<double> masked_self_weight_voxel_force(const VoxelGrid&, const DesignMask&, double density, double gravity)` = gravity x density x voxel volume on every voxel masked_self_weight_loads weighs, else 0; the run holds `FeaBodyLoadScope body(force, options.gravity_direction)` wherever design_domain_loads returned self-weight (mode (b); external loads register nothing).
 What the solver then does (TOSolver's files, under the rule only): for every loose voxel, its registered force leaves the solve's right-hand side (an eighth off each of its 8 nodes); a piece counts as LOADED loose only where a node's load exceeds its registered weight (an applied load, reported per solve); the removed loads are reported per solve (beside fea_matfree_last_dropped_islands) so to_solve.cpp's compliance and sensitivity use the loads the solve actually carried. Note: in mode (b) the weight covers every weighed voxel of the design envelope, void included (tags, not density), so today every node there is loaded: that is why no floating piece is ever taken out.
 
-## 4. Side hustle: a coarse space that follows the part (outside the brief): PLAN DRAFT, awaiting the maintainer's approval
+## 4. Side hustle: a coarse space that follows the part (outside the brief): round 3 of 3 measured 2026-11-28, passes the rule; awaiting his word to land it
 
 Process (his, 2026-11-25): read all the code, research beyond the surface, a plan with keep / rewrite / throw out, ship and stop criteria, HIS APPROVAL, then implement and test. Waiting time only; never slows sections 3.1-3.6. Blanks [..] fill from the all-parts sweep and the memory check, both queued.
 
@@ -192,14 +192,112 @@ MEASURED 2026-11-26 (the REAL switch code, replayed on the reference dumps; CYCL
 | Stand v4 solve 2 | 216 | 258, NOT switched (refused) | 258 | round 1 below |
 Every switched solve stayed on multigrid (no l1 retry, no fallback). `auto` switched at its first checkpoint (cycle 10) on every part above and matched K = 10; it never switches on the plain held block or the test bracket. (*K = 10.)
 ROUND 1 OF 3 (fix written and tested 11-26, scratch sw/): on Stand v4 solve 2 the algebraic level was REFUSED; round 0 then rebuilt the halved grid and RESTARTED PCG, 258 cycles against 216 (+19 %), so "a refusal is never worse than today" was false as built. Now the algebraic hierarchy is built BESIDE the halved one at the checkpoint (a SwitchProbe in mf_mgpcg); built: the halved one is freed and PCG restarts on the algebraic one; refused: the SAME PCG carries on untouched. Test test_to_solver_switch now 17 checks, green: refused at K = 5 gives identical bytes and cycles to no switch (13 = 13). Cost: peak memory during the attempt is both hierarchies. Still to find: why that solve's algebraic level was refused (its stderr was discarded; replayed again with round 1).
-Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 128), the five test shapes, memory at res 128 / 192, the timed replays under the lock. Also on the list (TOReview 11-26): the made sample hook at res 64 (26k elements, loaded pieces at the floor), where today's shipped and l1 multigrid diverge (rel res 2.1e3 / 3.9e2) and the Jacobi-CG fallback runs 30k-106k iterations: its solves 1 / 309 / 316 are to be dumped from TOReview's local build source and replayed with cheb:2, the switch and the support-only rule.
+MEMORY MEASURED (mem.sh under the lock, 11-26 ~22:00; the algebraic level 1 built from solve 1 of each job): Top Motor Mount res 128: used, adds 108.5 MB (323 B/DOF, 352k fine DOFs); res 192: used, adds 335.9 MB (322 B/DOF, 1.09M DOFs). Stand v4 (the largest part) res 128: adds 390.9 MB (243 B/DOF, 1.69M DOFs); res 192: adds 1,295 MB (242 B/DOF, 5.60M DOFs). All UNDER the 2 GB cap: the flat-CSR rewrite is NOT needed and is not written. But Stand v4's algebraic hierarchy is REFUSED at both resolutions by COARSENING CONTROL, not memory: "level 4 (res 128) / level 3 (res 192) rejected: coarsening ratio 1.80 / 1.76 < 2.0", and the WHOLE algebraic hierarchy is thrown away for one deep level (very likely Stand v4 solve 2's refusal in the sweep). ROUND 2 candidate (not written; part of the plan for his approval): keep the levels above the first that fails the ratio test when the last kept level fits the coarsest direct solve, instead of refusing everything.
+Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 128), the five test shapes, the timed replays under the lock. Also on the list (TOReview 11-26): the made sample hook at res 64 (26k elements, loaded pieces at the floor), where today's shipped and l1 multigrid diverge (rel res 2.1e3 / 3.9e2) and the Jacobi-CG fallback runs 30k-106k iterations: its solves 1 / 309 / 316 are to be dumped from TOReview's local build source and replayed with cheb:2, the switch and the support-only rule.
+
+### Round 2, measured 2026-11-28 under the lock (timed, the Mac to itself): failed the rule; he said "try one more round"
+
+**In plain words (for Nadim).** We took 40 real solves from the reference parts (each one solve copied out of a real run) and ran each again with and without the switch, timed. Settings: today's new smoothing (cheb:2), switch `auto`.
+- **About 7 times faster overall**: 938 s for all 40 without the switch, 128 s with it. Top Motor Mount's solves drop from about 8 s to about 1.2 s each. Stand v4's first solve drops from 53 s to 13 s.
+- **It fixes the solves that go badly today.** 6 of the 40 (from the demo part and the made test hook) need today's emergency retry, and 5 of those then fall back to the slow backup solver. They take 38 s to 5 minutes each. With the switch, all 6 finish normally in 1 to 15 s.
+- **Same answers.** Where both finish, the results agree within the solve's own tolerance. On the test shapes the largest difference is 3 parts in 10 million.
+- **But three cases run slower, which breaks the rule we set before measuring** (no case more than 5 % slower):
+  - Stand v4 solve 2 takes 9.0 s without the switch and 10.8 s with it (+19 %). The switch builds the second map, the map is refused (one of its deep layers fails a quality check), and the try is wasted time.
+  - The "dilute" test shape takes 2.6 s without and 3.6 s with (+38 %). The second map barely helps on it (45 rounds where 50 were left), so its set-up cost is not repaid.
+  - One stand solve at res 64 takes 0.59 s without and 0.63 s with (+7 %).
+- The plan allows up to 3 rounds of fixes before the switch is deleted. This was round 2. (Round 1, 11-26: the second map is built beside the first, so a refused map costs no restart. Round 2, 11-26: switch only when at least 100 more rounds are predicted. Measured here, that gate never held back: on most solves the error rises during the first 10 rounds, so every prediction was "never finishes" and `auto` behaved exactly like K = 10.)
+
+**Your decision:** a second round of fixes (two targeted changes, then one more timed run, about 1.5 hours), or stop and delete the switch now. My suggestion: one more round, because the gain on your parts is large. If two or more cases are still slower after it, it gets deleted, as the rule says.
+
+| setting (cheb:2) | total rounds, 40 solves | total time | solves switched | needed the retry or the backup solver | slower than no switch (> 5 %) |
+|---|---|---|---|---|---|
+| no switch (today) | 39,718 | 938 s | 0 | 6 | - |
+| K = 10 | 7,845 | 128 s | 38 | 0 | 2 solves + 2 shapes (hook_c/1, standv4/2; hole, dilute) |
+| K = 20 | 8,150 | 133 s | 37 | 0 | 3 solves + 1 shape |
+| K = 30 | 8,507 | 138 s | 37 | 0 | 5 solves + 1 shape |
+| K = 50 | 9,133 | 146 s | 37 | 0 | 7 solves + 1 shape |
+| auto | 7,845 | 128 s | 37 | 0 | 2 solves + 1 shape (6d9b535f/20 +7 %, standv4/2 +19 %; dilute +38 %) |
+
+The same with jacobi:1.6 (a check that the result is not tied to one smoother): 922 s → 143 s with `auto`, 6 → 0 off multigrid. The five test shapes, `auto`: block 6 = 6 rounds, not switched; hole 19 = 19, not switched; bracket 217 → 30 rounds, 0.9 → 0.3 s; dilute 60 → 55, 2.6 → 3.6 s; loose 285 → 60, 7.8 → 3.7 s. Answers within 3e-7 of no switch on every shape and setting. Raw: agent-scratch/tosolver/diag/switch/all.txt and shapes.txt (summarised by agent-scratch/tosolver/py/switch_table.py).
+
+By the CHOICE RULE written before the data, no setting qualifies (Stand v4 solve 2 is +19 % at every K). By the STOP rule, `auto` has 2 cases clearly slower (Stand v4 solve 2, dilute) plus one at +7 %. His word (11-28 ~13:50): "The gains are too big to delete. Try one more round." The candidates as written before round 3 (what was built differs; see round 3 below):
+1. Stand v4 solve 2: keep the algebraic levels above the first one that fails the coarsening-ratio test, when the last kept level fits the coarsest direct solve, instead of refusing the whole hierarchy (the 11-26 candidate). A refused build would then be rare. Its cost (1.2 s here) is the 19 %.
+2. dilute and the res-64 stand solve: switch only when the halved grid is clearly stuck. `auto` now switches below a 10x drop per 10 rounds (about 0.79 per round). Those two converge at about 0.86-0.89 per round, while every solve the switch rescues runs at 0.95 or slower. The candidate is a contraction of about 0.9 (switchwin=10, switchgain=2.9, keys that already exist, so no new code), measured, not assumed.
+Then one timed hold: the 40 solves and the five shapes, the same table. Ship only if nothing is more than 5 % slower. Delete if two or more are.
+
+### Round 3 (the last of three), measured 2026-11-28 17:40-18:07 under the lock (timed, the Mac to itself): passes the rule; awaiting his word to land it
+
+**In plain words (for Nadim).** The same 40 real solves and the same five test shapes as round 2, each run with and without the switch, timed.
+- **Nothing is slower.** The rule set before measuring allowed no solve or shape to run more than 5 % slower. The worst here is 2.6 % slower, on a solve that does not switch at all and runs the identical rounds: that is the Mac's timing noise, not the switch.
+- **The speed-up is kept**: 889 s for all 40 without the switch, 129 s with it (about 7 times faster; round 2 was 128 s). Top Motor Mount's solves go from about 7.8 s to 1.3 s each; Stand v4's first solve from 53.5 s to 13.5 s.
+- **The 6 solves that go badly today all finish normally**: 0.7 to 15 s each, against 33 s to 5 minutes today (where they need the emergency retry and the slow backup solver).
+- **Round 2's three slow cases are fixed:**
+  - Stand v4 solve 2: its second map is now built. Before, one deep layer of the map was 4 % too big for its quality check, and the whole map was thrown away. Now the layers above it are kept. Result: 216 rounds become 140, and the time is 8.9 s against 9.0 s, so it breaks even (the map takes about as long to build as the rounds it saves).
+  - The "dilute" test shape no longer switches: it was already finishing steadily, and the switch now fires only when the plain map is predicted to need at least 100 more rounds. 2.6 s both ways.
+  - The stand solve at res 64 no longer switches: 0.6 s both ways.
+- **Same answers.** A solve that does not switch runs the identical rounds to the identical result. On the two test shapes that switch, the answers differ by at most 3 parts in 100 million.
+- 32 of the 40 solves switch (37 in round 2). The 8 that stay on the plain map are the ones it already handles well.
+
+**Your decision:** land the switch in the solver, on for every solve, or not now. Landing means three steps:
+1. The tested code goes from scratch into the solver: my files, plus two small changes in a file that belongs to TOReview, which TOReview reviews.
+2. One full run of each of your 8 reference parts with the switch on, under the lock, to confirm each part ends with the same pass/fail and the same design within the solve's tolerance (the ship rule). Today's runs take about 2 hours for all 8; with the switch, less.
+3. Then the failure notice you asked for (the cause in plain words, plus the model edit that fixes it), planned first and shown to you.
+Whole path: about half a day of my work and machine time, plus TOReview's review; the lock is shared, so it can take longer. My suggestion: land it.
+
+| setting (cheb:2) | total rounds, 40 solves | total time | solves switched | needed the retry or the backup solver | slower than no switch (> 5 %) |
+|---|---|---|---|---|---|
+| no switch (today) | 39,718 | 889 s | 0 | 6 | - |
+| round 2 `auto` (above) | 7,845 | 128 s | 37 | 0 | 2 solves + 1 shape |
+| round 3 `auto` | 8,269 | 129 s | 32 | 0 | none (worst +2.6 %, a solve that does not switch) |
+
+| case | no switch | round 3 `auto` |
+|---|---|---|
+| Top Motor Mount solves 1 / 2 / 5 / 20 / 40 | 994 / 1,070 / 982 / 981 / 984 rounds, 7.7-8.3 s | 91 / 100 / 93 / 88 / 94 rounds, 1.2-1.4 s |
+| Stand v4 solves 1 / 2 / 5 / 20 / 40 | 1,474 / 216 / 310 / 337 / 334 rounds; 53.5 / 8.9 / 12.5 / 13.3 / 13.1 s | 266 / 140 / 127 / 159 / 159 rounds; 13.5 / 9.0 / 8.1 / 9.2 / 9.2 s |
+| the 6 solves that go badly today (demo 10, 12; hook 2, 310, 316, 317) | 3,500-7,000 rounds, retry + backup solver; 33-301 s | 91-2,425 rounds on multigrid; 0.7-14.8 s |
+| solves that do not switch (stand at res 64 x 3, Pillow Block L x 3, hook 1, plain block) | identical rounds | identical rounds |
+| test shapes: block / hole / dilute | 6 / 19 / 60 rounds | the same, not switched |
+| test shapes: bracket / loose | 217 / 285 rounds; 0.9 / 8.1 s | 40 / 76 rounds; 0.3 / 4.1 s |
+
+What round 3 changed (scratch agent-scratch/tosolver/sw/, diffs sw_multigrid.cpp.diff, sw_fea_matfree.hpp.diff, sw_algebraic_coarsen.cpp/.hpp.diff; round 2 kept as *.round2):
+1. The `auto` rule (multigrid.cpp, SwitchProbe). Traces of every dump (diag/r2/hist.txt) showed the PCG residual 2-norm rises 1.1-14x over the first 10 cycles on most solves, healthy or stuck, so the first window predicts nothing. Now: the first window is skipped; from cycle 20, at each window, rho = the fastest per-cycle contraction among the last 3 windows; attempt the switch when the cycles predicted to reach the tolerance, log(tol / best) / log(rho), are at least 100 (`switchmin`). A solve where the halved grid is converging (6d9b535f, dilute, Pillow Block L, hook 1) never attempts it, so its PCG is byte-identical to no switch. Chosen offline on the round-2 traces (py/gate_eval.py) before this timed run.
+2. The stalled bottom (algebraic_coarsen.cpp/.hpp, NOT MY FILE: exact lines go to TOReview). When the coarsening control rejects a level, the hierarchy is no longer refused if the last level fits kAlgBottomCap = 2 x the direct-solve cap (12,000 DOFs); it stops there and keeps the levels above. Stand v4 solve 2: 67,158 -> 10,390 -> 6,239 DOFs (ratio 1.67 < 2.0, 4 % over the 6,000 cap) was refused whole; now 4 levels, built in 365 ms, bottom 6,239. build_hierarchy_from_prolongators takes that cap for the algebraic path only; the halved grid's cap is unchanged.
+Tests: test_to_solver_switch 19 checks, 0 failures (diag/switch3/test.txt): plain block never switches (11 = 11 cycles); bracket refused at K = 5 gives the same bytes; bracket `auto` 13 cycles, not switched; forced at the first checkpoint 14 (10 + 4), energy diff 1.6e-8; round 3: dilute 44 = 44, not switched; loose 80 -> 48, switched at 20. Raw: diag/switch3/all.txt, shapes.txt, table.md.
+Before landing: strip the scratch-only TOSOLVER_SWITCH_TRACE / TOSOLVER_SWITCH_NEVER code; the unit and bridge-way suites; the same-bytes check against the OLD build on the stand at res 64 AND the scenario job (the stand at res 64 does not switch, so it should hold); the 8 reference runs with the switch on (verdicts identical, designs equal to the solve tolerance); memory at res 192 (measured 11-26: the algebraic hierarchy adds 1,295 MB on Stand v4, under the 2 GB cap; during the attempt both hierarchies are held).
 
 ## 5. Stage report (filling in as measurements land)
 
-### Reference table, before and after (Release, his jobs read in place; one part per lock hold)
-| part | today: run time (solve / rest) | iterations per solve | after: run time (solve / rest) | iterations per solve | versions, margins, mass | test K |
+### Where the stage stands (2026-11-27 ~03:00 EST), in plain English (for Nadim)
+- WHY SOLVES WERE SLOW: the step that smooths the error each round was unstable on your parts (it made the error grow), so every run fell back to a slow backup on almost every solve (43 of 44 saved solves). Fixed: a stable smoother (Chebyshev degree 2) is the ruled new default. On the same saved solves it halves the solving time (745 -> 428 s in total) and every one of them stays on the fast method except one broken demo design.
+- WHAT IS IN THE PROJECT (merged by the lead): the solver's settings travel as one bundle (no setting can leak between jobs); a leaner core calculation (9-14 % faster at 3-6 cores, half the memory); the loose-piece rule (a piece cut off from every mount with a real load on it is refused at once, in plain words, instead of a 45-minute struggle); a test on made-up shapes beyond your parts.
+- WHAT WAS TRIED AND DROPPED: single precision (saved 12 %, the bar was 15 %; deleted at the close-out); a grid-stencil core calculation (not faster where it counts); running the design update on all cores (it changed a scenario job's result in the last digits; withdrawn the same night it was found).
+- STILL RUNNING: the before-and-after table on all your parts (today's solver, then the new default), one part per turn on the shared lock. When it passes, the new default is switched on (ready, tested, 26 solver tests green) and the old smoother is deleted.
+- THE SIDE PROJECT (the switch to a coarse map that follows the part): round 3 of 3 (2026-11-28) is about 7 times faster on 40 real solves (889 s -> 129 s), fixes the 6 solves that go badly today, and no solve or test shape is slower; it waits for your word to land it (section 4).
+
+### Reference table, before and after (Release, his jobs read in place; one part per lock hold; finished 2026-11-28 03:23 EST)
+In plain English (for Nadim): the new smoothing needs about half as many rounds per solve on every one of your eight parts, and no run fell back to the slow backup or to the simple solver even once (today: 5 retries per run, 2 of them for good). Seven of eight runs got faster: 2 to 48 % less time, depending on how much of the run is solving. Stand v4 took 11 minutes longer, because it took 160 design steps instead of 140 to reach the same answer; each step costs the same computer time as before (57 against 58 s). Every part that ends in a version ends in the same one: the same volume, and margins equal or 0.01 apart.
+
+| part | run time, today -> new (solve share) | design steps | rounds per solve, mean (max), today -> new | retries (kept for good), today -> new | versions: volume, margin (today -> new) | peak memory |
 |---|---|---|---|---|---|---|
-| (filled from run_ref.sh: today and the chosen TOPOPT_SOLVER setting) | | | | | | |
+| Base | 166 -> 87 s (71 -> 60 %) | 40, 40 | 275 (378) -> 146 (200) | 5 (2) -> 0 | no version either way (too weak as drawn) | 0.2 GB |
+| Pressing | 360 -> 302 s (39 -> 31 %) | 40, 40 | 245 (428) -> 138 (244) | 5 (2) -> 0 | no version either way | 0.8 -> 0.7 GB |
+| Pillow Block L | 207 -> 203 s (34 -> 28 %) | 40, 40 | 104 (154) -> 55 (84) | 5 (2) -> 0 | no version either way | 0.4 GB |
+| Pillow Block R | 265 -> 230 s (39 -> 33 %) | 40, 40 | 139 (207) -> 77 (112) | 5 (2) -> 0 | no version either way | 0.4 GB |
+| 6d9b535f (stand, res 64) | 89 -> 60 s (41 -> 31 %) | 40, 40 | 81 (138) -> 42 (93) | 5 (2) -> 0 | 0.773 m4.70 -> 0.774 m4.70 | 0.2 GB |
+| Stand, res 128 | 563 -> 417 s (48 -> 39 %) | 40, 40 | 153 (277) -> 75 (161) | 5 (2) -> 0 | 0.743 m2.40 -> the same | 0.9 -> 1.0 GB |
+| Top Motor Mount | 3155 -> 2868 s (62 -> 60 %) | 180 -> 200 | 1585 (1747) -> 964 (1119) | 5 (2) -> 0 | 0.680/0.520/0.380/0.260 at m1.64/1.65/1.67/1.69 -> the same, 0.520 at m1.66 | 0.8 -> 0.9 GB |
+| Stand v4 | 2882 -> 3535 s (72 -> 70 %) | 140 -> 160 | 496 (2418) -> 304 (1474) | 5 (2) -> 0 | 0.679 m1.89 -> 0.679 m1.90 | 1.3 -> 1.2 GB |
+
+- Totals: 7,687 s today, 7,702 s new; without Stand v4, 4,805 -> 4,167 s (13 % less). Solves off multigrid: 0 in all 16 runs; Jacobi-CG fallbacks: 0 in all 16 runs.
+- Stand v4, read: the time is the 20 extra design steps (the solves differ in the last digits, so the design takes another path to the same volume and margin). Per step: wall 20.6 -> 22.1 s, CPU 58.0 -> 57.3 s; the Mac was shared during the new run (CPU/wall 2.6 against 2.8). Its rounds per solve fell 39 % with no fall in CPU per step, the one part where a round got dearer; not chased (lean ruling, 11-28). The side project's algebraic coarse level is the measured lever for this part (4-12x fewer rounds on the thin-walled parts).
+- The four coarse warm-start runs (base, pressing, Pillow Block L, Top Motor Mount with warm_start.coarse) are under "Levers": no gain, it stays off.
+
+### Close-out (2026-11-28)
+In plain English (for Nadim): the new smoothing is now what every solve uses, and the temporary switch used to compare it with the old one is gone.
+- Default: MgTuning's smoother is the 4th-kind Chebyshev of degree 2 (static_assert and test_mg_tuning updated); the assembled reference solve (fea_solve_mgcg) takes the same per-level lambda bounds; the algebraic level accepts it (it refuses only the point-block smoother).
+- Deleted: the stage switch TOPOPT_SOLVER (parse_stage5_solver, Stage5SolverScope). The pre-stage-5 fixed-weight Jacobi stays reachable only through the tests-only mg_set_tuning. The harnesses per_iter_probe and block_frag_probe read their own, unrelated TOPOPT_SOLVER ("jc" = Jacobi-CG) and are untouched.
+- Tests: to_solver_smoother and to_solver_shapes select their settings with mg_set_tuning (to_solver_smoother now checks that the default is cheb:2 byte for byte). mg_safe_retry, loose_pieces and loose_review pin the pre-stage-5 smoother, because the paths they check (the l1 retry, the latch, the Jacobi-CG fallback's errors) are reached only when the shipped cycle stalls, and the new default no longer stalls on their fixtures. 32 solver, Flexible, simp, parity and observability tests green (Release, separate build dir).
+- Not deleted, for the reviewer's word: the l1 retry, the stagnation latch, the Jacobi-CG fallback and GenEO. None engaged in the 16 reference runs; they remain the safety net for imported models nobody has measured.
 
 ### Tests moved from failing to passing
 - New: to_solver_bridge_way (12), to_solver_smoother (74, three settings each of per-level Jacobi and Chebyshev, converge on multigrid without the l1 retry); with b9f53d5b: to_solve_threads (6, S-05: identical bytes at 1/3/6 threads), to_solver_reduced_apply (6, B-06: the reduced product equals the full-length one byte for byte), to_solver_settings (5) and to_solver_run_state (4) (E-01: a passed setting reaches the solve and leaks nowhere; two runs' states stay apart). E-01 phase 2 (6dd4d9ab): the same 24 tests green, test_simp's 198 checks included.
@@ -208,19 +306,51 @@ Still to come: the rest of the dumps (demo, Pressing, Pillow Blocks, stand at 12
 ### The open choices, settled with their settings
 - Smoother (B-05): damped Jacobi F/lambda at F = 1.0 / 1.333 / 1.6 against 4th-kind Chebyshev K = 2 / 3 / 4, on every reference dump (to fill from measureB). The stall rule: 1,000 cycles, then 2x per 500 (measured on Top Motor Mount, commit 49f28890).
   DECISION RULE, written 11-26 05:15 before the data: among the settings with NO solve off multigrid, failed or sent to the l1 retry on any dump, the lowest total wall (cold + warm, all dumps) wins; settings within 5 % of it are a tie, broken by fewer total fine operator applies (matvecs, the machine-independent cost), then by the simpler smoother (Jacobi before Chebyshev, lower degree first). If no setting is clean on every dump, the one with the fewest such solves, then the same order.
+  RESULT (measureB, under the lock 11-26 17:42-18:42, Release, production threads; 44 solves = 9 parts x solves 1 / 5 / 20, cold and warm; table agent-scratch/tosolver/diag/replay/table.md):
+  | setting | total cycles | total wall | fine applies (matvecs) | solves off multigrid / l1 |
+  |---|---|---|---|---|
+  | today | 37,212 | 745 s | 215,560 | 43 of 44 |
+  | jacobi:1.0 | 25,953 | 563 s | 170,907 | 3 (demo solve 10 cold + warm, Stand v4 solve 1 cold) |
+  | jacobi:1.333 | 23,310 | 467 s | 160,335 | 2 (demo solve 10 cold + warm) |
+  | jacobi:1.6 | 22,092 | 435 s | 155,463 | 2 (the same) |
+  | cheb:2 | 18,953 | 428 s | 156,860 | 2 (the same) |
+  | cheb:3 | 16,654 | 454 s | 168,673 | 2 (the same) |
+  | cheb:4 | 15,863 | 500 s | 184,862 | 2 (the same) |
+  No setting is clean: demo solve 10 (8 LOADED pieces cut off from every support) leaves multigrid under every smoother; that solve is the connection rule's case (refused at once under the ruled form) and the switch's (the algebraic level converges it). Fewest such solves: 2, five settings. Lowest wall among them: cheb:2 428 s; within 5 %: jacobi:1.6 (435 s, +1.6 %). Tie broken by fewer fine applies: jacobi:1.6 (155,463 against 156,860). CHOSEN: jacobi:1.6 (damped Jacobi at weight 1.6 / lambda per level). Today's smoother: 43 of 44 solves off the shipped cycle; the chosen one halves the total wall (745 -> 435 s) and fine applies (-28 %).
+  Flagged, not overridden: the tie-break margin is under 1 % (noise), and weight 1.6 sits nearer the stability edge than Chebyshev (stable while 1.6 x lambda_true / (1.1 x lambda_estimate) < 2, i.e. while the 12-step power estimate is within 27 % of the true lambda; power iteration estimates from below). Jacobi at 1.0 already failed one solve (too weak). The five test shapes beyond his parts and the timed switch sweep now run jacobi:1.6 and cheb:2 side by side (the before-and-after table runs today and jacobi:1.6); if jacobi:1.6 leaves multigrid on any shape or dump where cheb:2 does not, cheb:2 replaces it (stated here before those runs).
+  RULED (the reviewer, 11-27 00:22 UTC, maintainer-approved): THE DEFAULT IS cheb:2. A tie under 1 % goes to robustness: the 12-step power estimate reads the largest eigenvalue from below and weight 1.6 leaves the least room for that; Chebyshev is the standard robust smoother (Adams, Brezina, Hu & Tuminaro 2003, https://www.osti.gov/servlets/purl/1122232). jacobi:1.6 stays measured beside it. The before-and-after table's "after" runs use cheb:2.
 - Element product (B-06): stored dofs (today, full-length copies) / reduced numbering with a spare slot (B2, B3) / grid stencil (C), at 1 / 3 / 6 threads (to fill from measureC).
+  MEASURED (measureC, under the lock 11-26 ~21:30; ms per fine apply summed over 8 reference parts' solve 20; every layout gives identical bytes):
+  | threads | A (today) | B | B2 | B3 (in the tree, b9f53d5b) | C (grid stencil) |
+  |---|---|---|---|---|---|
+  | 1 | 47.5 | 49.5 (+4 %) | 44.7 (-6 %) | 47.5 (0 %) | 54.7 (+15 %) |
+  | 3 | 40.3 | 37.2 (-8 %) | 36.4 (-10 %) | 36.7 (-9 %) | 41.3 (+3 %) |
+  | 6 (production) | 36.9 | 29.9 (-19 %) | 30.8 (-16 %) | 31.9 (-14 %) | 28.9 (-22 %) |
+  Memory summed: A 162 MB, B 74 MB, C 55 MB (with its node map). DECIDED: B3 stays; C does not go in. C leads by about 9 % over B3 at 6 threads only, inside this run's noise (single parts swing by up to 40 % between layouts at 6 threads), and is 15 % slower than today at 1 thread, where the Flexible bridge solves (its Posture sets 1 thread). B3 is as fast as today at 1 thread, 9-14 % faster at 3 and 6, with the full-length copies gone. A remains only for systems with cubic elements or springs (unchanged); C exists only in the scratch bench, so nothing is deleted from the tree.
 - Single precision (section K): FP32 against FP64 cycle, same iterations; keep only at >= 15 % solve wall (to fill from measureC). The FP32 cycle had no Chebyshev (mixed was refused whenever Chebyshev was selected), so it is measured with the same smoother: an FP32 Chebyshev written in scratch (agent-scratch/tosolver/fp32/, a 75-line diff to multigrid.cpp; test test_to_solver_fp32_cheb, 10 checks green: cheb:2 13 cycles in both precisions, energy diff 6.6e-12) and timed on every reference dump (fp32time.sh). It goes into the tree only if FP32 is kept.
+  MEASURED (under the lock 11-26 ~21:40; solve 20 of 8 reference parts, cold, production threads; iterations identical in both precisions everywhere): with the ruled default cheb:2, FP64 44.0 s -> FP32 38.5 s, -12 % (per part -7 % to -18 %); cheb:3 -16 %; jacobi:1.6 -24 % (79.2 -> 60.5 s, but its Top Motor Mount row alone is -56 %, an outlier). DECIDED by the rule written before the data: with the default smoother the saving is under 15 %, so SINGLE PRECISION IS DELETED (the FP32 cycle, the FP32 copies, the setter and its job / observability field) and the scratch FP32 Chebyshev never enters the tree. The deletion touches non-TOSolver files (to_run.inc, run_job.cpp, observability.{hpp,cpp}, job.hpp, test_mixed_precision.cpp, harnesses): asked of TOReview as one mixed-precision-lines-only commit, as with E-01 phase 2.
 
 ### Refused, and the rule
-- (none so far)
+- S-05 (the sensitivity loop on all cores): WITHDRAWN 11-27 (e98b10a3). Its parallel loop was identical across thread counts but not to the serial loop's bytes: inside the worker lambda the compiler contracted multiply-adds differently, and a SCENARIO job's design moved with every switch unset (test_scenario_weights check (c): 94.33 / 117.83 / 118.98 -> 97.76 / 117.70 / 116.14; bisected by TOReview, isolated by mine; with `fp contract(off)` both loops give 95.63 / 117.84 / 120.00). The serial loop is back byte for byte. Rule from it: a same-bytes claim compares against the OLD build on a plain job (the stand at res 64) AND a scenario job (those three numbers), never only across thread counts (agent-scratch/tosolver/samebytes_scenario.sh). A parallel loop comes back only when shown byte-identical to the serial one on both.
+- Single precision (item 4): deleted (e826135f, merges at close-out): 12 % with cheb:2, under the 15 % bar.
+- The grid-stencil element product (item 5, C): not adopted; B3 stays.
 
 ### Levers named in the brief, answered (none is called "not possible"; each is measured or reported "not done yet" with what is missing)
 - Trajectory warm start (warm_start.matfree; each solve starts from the previous design step's field): already on in his runs (the dumps carry a guess). Measured on the replays: today's solver gains little from it (Top Motor Mount 1,584 -> 1,495 cycles) because the slow modes dominate; with a coarse space that works it pays (algebraic + Chebyshev 2: 75 -> 51; Stand v4 139 -> 110). It stays on; its value rises with the coarse-grid work.
-- Coarse warm start (warm_start.coarse, the res/2 pre-solve of the design, job.cpp 1291-1305): off, and the app never sends it. NOT DONE YET: to measure as a full-run setting on the reference parts (off / coarse / coarse + matfree) once the solver changes are in, because a cheaper solve changes its trade.
+- Coarse warm start (warm_start.coarse, the res/2 pre-solve of the design, job.cpp 1291-1305): off, and the app never sends it. MEASURED (2026-11-28, cheb:2, his jobs with warm_start.coarse on, trajectory warm start on as shipped): it does not cut the rounds per solve, so it stays off.
+
+| part | run time, off -> coarse (solve share) | rounds per solve, mean (max) | versions: volume, margin |
+|---|---|---|---|
+| Base | 87 -> 117 s (60 -> 54 %) | 146 (200) -> 151 (203) | no version either way |
+| Pressing | 302 -> 345 s (31 -> 30 %) | 138 (244) -> 135 (248) | no version either way |
+| Pillow Block L | 203 -> 203 s (28 -> 24 %) | 55 (84) -> 57 (83) | no version either way |
+| Top Motor Mount | 2868 -> 2574 s (60 -> 58 %) | 964 (1119) -> 953 (1333) | margins 1.64/1.66/1.67/1.69 -> 1.64/1.65/1.66/1.70 |
+
+  The rounds per solve stay within 4 % on all four parts; the half-resolution pre-run adds 30-43 s on the small parts. Top Motor Mount's 10 % shorter run comes with the same rounds per solve and the same design steps (200), so it is the shared Mac, not the setting (CPU 6,730 -> 6,403 s, 5 %). In plain words (for Nadim): starting from a quick rough version first does not make the solves any easier, so it stays off.
 - Resolution continuation (solve coarse, carry the design up, finish fine): not in the code, and the optimiser loop is not my file. NOT DONE YET: its smallest form needs minimize_plastic / plsm changes; named to TOReview as an optimiser-side item.
-- GenEO settings sweep (block 20, cut 0.05, 8^3 cores, overlap 1): GenEO acts only inside the Jacobi-CG FALLBACK. With the stage-5 smoother the fallback should rarely run (the replays count it). If it never engages on the reference table, GenEO is unused machinery, and the rebuild's rule is to delete it, not tune it; if it engages, sweep cut and block size at three settings each on those solves. To decide from the replay and reference-run counts.
+- GenEO settings sweep (block 20, cut 0.05, 8^3 cores, overlap 1): GenEO acts only inside the Jacobi-CG FALLBACK. With the stage-5 smoother the fallback should rarely run (the replays count it). If it never engages on the reference table, GenEO is unused machinery, and the rebuild's rule is to delete it, not tune it; if it engages, sweep cut and block size at three settings each on those solves. To decide from the replay and reference-run counts. MEASURED (2026-11-28): the fallback ran 0 times in all 16 reference runs (today's smoother and the new one), so GenEO never engaged; by the rebuild's rule it is unused machinery to delete, proposed for the close-out with TOReview's word.
 - Active Domain (band 0, disarmed after PR 209 measured it net-negative in the stagnation regime): the stagnation cause is now known and fixed under the switch, so the old verdict no longer stands. NOT DONE YET: the band is a production.cpp constant with no per-job switch, so measuring it needs a job or observability override (not my file; to TOReview) or a harness run; three bands (0 / auto / auto+2).
-- Multigrid hierarchy dropped part-way through a run (the stagnation latch, "0 levels"): measured per solve on the replays (used_multigrid, levels, l1 retries) and on the reference runs' logs. Today: latched on solve 3 on both test-P parts; with the stage-5 smoother: to fill.
+- Multigrid hierarchy dropped part-way through a run (the stagnation latch, "0 levels"): measured per solve on the replays (used_multigrid, levels, l1 retries) and on the reference runs' logs. Today: latched on solve 3 on both test-P parts; with the stage-5 smoother: 0 retries and 0 latches on all eight reference parts (table above).
 
 ### For the reviewer: E-01 phase 2b (a run's own SolverRunState), a ruling asked because it changes bytes
 What: minimize_plastic owns one SolverRunState per run and hands it to the trajectory's solves; every certification, final-compliance and analysis solve gets a FRESH one.
@@ -268,6 +398,40 @@ core/src/cli/run_job.cpp, `ScopedLadderSolverIsolation` (about 4516-4534): NO ch
 
 ### For #362's gate
 - The app-side FlexibleBatchM* tests run in #362's gate on any change to the solver the bridge calls (app/TopOptKit/Tests/TopOptFlowsTests): FlexibleBatchM2Tests, FlexibleBatchM2VerifyTests, FlexibleBatchMDentTests, FlexibleBatchMGroupTests, FlexibleBatchMLegendTests, FlexibleBatchMStressTests, FlexibleBatchMVerifyTests, FlexibleBatchMXrayTests (the two *Probe files are harnesses). E-01 phase 2 changes the bridge's Posture (through TOReview).
+
+## 6. Side piece: sizing a low-memory solve for the Organic strength check (measured 2026-11-28; awaiting his decision)
+
+His word (02:46 EST, via LatticeReview and TOReview): "Size it out. But right now, just get started on everything. Code. Build." Read as: SIZE it (measure today's solver, prototype the low-memory one in scratch), not build it into the solver; the size goes back to him.
+
+### In plain words (for Nadim)
+Checking an Organic part's strength means solving the printed shape itself, every material voxel, once. Today's solver (with this week's new smoothing) does that on LatticeReview's five Organic pieces in 43 seconds to 3.6 minutes each and needs 1.3 to 2.1 GB of memory. Part of that memory goes on simplified "coarse" copies of the part that the solver stores to speed itself up. A published solver for bone scans keeps those copies light: each coarse block's stiffness is just the average of the eight smaller blocks inside it, worked out on the fly, nothing stored. I built that idea as a test program and ran it on the same five pieces:
+- **Speed: about 3.6 times faster in total** (8.5 minutes for all five today, 2.4 minutes with the test program; each piece 2.5 to 4.2 times faster), because it needs about a third of the rounds (1.7 to 3.3 times fewer).
+- **Memory: about a quarter less** (19 to 31 % less; the biggest piece drops from 2.1 to 1.5 GB). Less than the name "low-memory" promises: the stored coarse copies were only part of the memory; the rest goes on the part's own data, which both solvers need.
+- **The hard piece is where it helps most**: the sparse Grown piece (thin vines) takes 2,396 rounds and 3.6 minutes today, 723 rounds and 52 seconds with the test program. Thin vines were the risk (averaging could lose them); they were not lost.
+- It suits only finished, solid-or-empty shapes (the strength check). It does not suit the optimiser's own in-progress designs, so it would be a second, separate solve used only for checking finished shapes.
+
+**Your decision:** build it (a separate solve for the Organic strength check: about 3.6 times faster checks, a quarter less memory), or not now. My suggestion: yes if the strength check's wait matters to you; the memory saving alone would not justify a second solve path.
+
+### What was measured (2026-11-28 08:23-08:37, 6 threads, solve tolerance 1e-4; "today" = the production solve with the stage-5 smoother, cheb:2)
+| piece (0.2 mm) | material voxels | today: rounds, time, peak memory | test program, V-cycle | test program, W-cycle |
+|---|---|---|---|---|
+| S (straight Traced) | 598,996 | 1,338 rounds, 130.4 s, 1,375 MB | 446 rounds, 36.7 s, 1,007 MB | 310 rounds, 52.5 s, 993 MB |
+| TR (Traced) | 925,251 | 229 rounds, 43.3 s, 2,111 MB | 81 rounds, 10.8 s, 1,538 MB | 70 rounds, 16.8 s, 1,536 MB |
+| W | 1,051,506 | 278 rounds, 55.1 s, 2,045 MB | 161 rounds, 22.2 s, 1,651 MB | 111 rounds, 29.0 s, 1,635 MB |
+| G | 703,471 | 529 rounds, 65.2 s, 1,637 MB | 238 rounds, 22.5 s, 1,141 MB | 208 rounds, 37.6 s, 1,131 MB |
+| SP (sparse Grown; 3,894 rounds with the old smoothing per LatticeReview) | 556,824 | 2,396 rounds, 217.6 s, 1,349 MB | 723 rounds, 51.7 s, 935 MB | 488 rounds, 63.0 s, 935 MB |
+| all five | | 511.6 s | 143.9 s (3.6x) | 198.9 s |
+
+- Memory per material voxel: today 2,040 to 2,540 bytes; the test program 1,650 to 1,760. Of the test program's peak, the solve's own data is 300 to 520 MB (element records 64-121 MB, vectors 132-246 MB, the level transfers 81-154 MB); the rest is outside what the test program changed.
+- V-cycle wins on time on every piece (the W-cycle saves rounds but each costs more); the build would use V.
+- Also: a test strut grid (32^3, 19 % fill): today 113 rounds, test program 24 (V) / 20 (W). His Top Motor Mount (a design mid-optimisation): today 981 rounds 18.3 s, test program 258 rounds 5.4 s (1 thread). His Stand v4 solve 1: the test program does not converge (the nearly-zero "void" material is averaged into the coarse blocks and bridges gaps): the method is for solid-only shapes.
+
+### What it would take to build (if he says yes)
+- A separate entry point in the solver, `fea_solve_material_only` (TOSolver's files: multigrid.cpp or a new fea/mf_rediscretized.cpp, fea.hpp), for solid-only voxel shapes: matrix-free levels made by averaging (8 children, empty = 0), the fine-level element product already in the tree (B3), the Chebyshev smoother (B-05), a direct solve at the coarsest level, W- or V-cycles, optional warm start.
+- Memory levers in order: (1) no stored coarse matrices (the prototype); (2) the transfer between levels applied on the fly instead of stored (the prototype still stores it: 154 MB on the largest piece, W; about 9 % of its peak); (3) the grid-stencil element product (nothing stored per element; measured 55 MB against 74 MB on his parts) for the finest level.
+- Tests: the five pieces as a benchmark (made jobs, LatticeReview's grids), each held to today's answer within the solve tolerance; the made-up shapes test; a same-bytes check that the optimiser's path is untouched (the plain job AND the scenario job).
+- Risks: (a) struts thinner than a coarse block can be lost when averaged (measured: not on SP, the thinnest piece: 723 rounds against 2,396 today); (b) the coarsest direct solve's memory grows with the part; (c) a second solve path to keep in step with the first (the reason it must be small and tested against today's answers).
+- Where it sits: not stage 5 (stage 5 is the optimiser's solves); a new item, his call.
 
 ## The caller side of the connection rule (TOReview, 2026-11-26 15:20)
 

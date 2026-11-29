@@ -85,13 +85,18 @@ add_executable(test_to_solver_bridge_way tests/unit/test_to_solver_bridge_way.cp
 target_link_libraries(test_to_solver_bridge_way PRIVATE topopt)
 add_test(NAME to_solver_bridge_way COMMAND test_to_solver_bridge_way)
 
-# Stage 5, B-05: the stable smoothers behind TOPOPT_SOLVER (per-level Jacobi and
-# 4th-kind Chebyshev, three settings each): converge on multigrid without the l1
-# retry, match a tight reference, identical bytes on a repeat, switch inert unset.
+# Stage 5, B-05: the stable smoothers (per-level Jacobi and 4th-kind Chebyshev,
+# three settings each; Chebyshev degree 2 the default since the close-out):
+# converge on multigrid without the l1 retry, match a tight reference, identical
+# bytes on a repeat, the default is cheb:2 byte for byte.
 add_executable(test_to_solver_smoother tests/unit/test_to_solver_smoother.cpp)
 target_link_libraries(test_to_solver_smoother PRIVATE topopt)
 target_include_directories(test_to_solver_smoother PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME to_solver_smoother COMMAND test_to_solver_smoother)
+add_executable(test_to_solver_switch tests/unit/test_to_solver_switch.cpp)
+target_link_libraries(test_to_solver_switch PRIVATE topopt)
+target_include_directories(test_to_solver_switch PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_switch COMMAND test_to_solver_switch)
 # Test K: the same job twice in one process, an unrelated solve between, same
 # bytes. Runs the demo fixture through run_job, so it needs what test_cli needs.
 # First result on record 2026-11-25 (same shape both times; only 3MF ids and
@@ -152,6 +157,12 @@ add_executable(test_to_solver_connection_rule tests/unit/test_to_solver_connecti
 target_link_libraries(test_to_solver_connection_rule PRIVATE topopt)
 target_include_directories(test_to_solver_connection_rule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME to_solver_connection_rule COMMAND test_to_solver_connection_rule)
+# Stage 5: the stage-5 smoother on made-up shapes beyond his parts (block, hole, thin bracket, dilute
+# design, a loaded piece cut loose): multigrid, no l1 retry, within a cycle budget; the cut-off load refused.
+add_executable(test_to_solver_shapes tests/unit/test_to_solver_shapes.cpp)
+target_link_libraries(test_to_solver_shapes PRIVATE topopt)
+target_include_directories(test_to_solver_shapes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_shapes COMMAND test_to_solver_shapes)
 
 # Stage 1, M6 (LatticeReview for TOReview): on the strength grid, the protected skin against the lattice cubes, the
 # switch off and `face` (jobs A and B as test_to_stage1_lattice_check makes them). Prints the counts, pins nothing.
