@@ -10197,10 +10197,6 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
                j_wall_line_width_mm, j_wall_line_width_outer_mm,
                j_top_solid_layers, j_bottom_solid_layers, j_top_solid_mm,
                j_bottom_solid_mm, j_pad_mm] = job.loads;
-  // NOT CARRIED YET, on purpose (TO rebuild stage 1): the Manual pad. The TO rebuild
-  // reads it where it reads TOPOPT_PAD_MM (TOReview's to wire); named here so the
-  // ledger stays complete.
-  (void)j_pad_mm;
   // NOT CARRIED, on purpose (notes30): the solid top / bottom skins the user set are PRINTER profile values, like
   // `layer_height_mm` below: no load case, solve or ladder reads them. The TO rebuild's printed-grams figure reads them
   // from `job.loads` directly. Named here so the ledger stays complete.
@@ -10222,6 +10218,9 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
   (void)j_layer_height_mm;
 
   ProductionLoadCase lc;
+  // The Manual pad (release 25): >= 0 is a fixed pad in mm, and the job wins over
+  // TOPOPT_PAD_MM; the default -1 keeps the automatic pad.
+  lc.pad_mm = j_pad_mm;
   // ★ THE REGION LAYER travels verbatim (task 2026-08-14-face-regions §1): the
   // specs are RESOLVED once inside build_production_loadcase, against the model
   // it voxelizes, so the job never carries a resolved member list that could
