@@ -119,6 +119,8 @@ struct GenerativeFallback::State {
   std::string from;
   std::chrono::steady_clock::time_point t_level = std::chrono::steady_clock::now();
   int it_level = 0;
+  int level_iterations = 0;  // hook calls of the level in progress, across runs
+  bool last_below_floor = false;  // the last reading was under the floor
   DescentState desc;
   double run_volume_fraction = 0.0;
   double strength = 0.0;
@@ -137,6 +139,8 @@ struct GenerativeFallback::State {
   std::vector<double> restart_fill;
   double restart_fraction = 0.0;
   bool run_closed_level = false;  // this run closed at least one level
+  int plateau_restarts = 0;       // of the level in progress
+  bool continue_level = false;    // the next run carries the open level on
   // The loop's own problem, copied on the first call when a hook is not given.
   bool own_problem = false;
   VoxelGrid grid;
@@ -215,7 +219,8 @@ struct GenerativeFallback::State {
     v.volume_fraction = hooks.fraction(v.fill);
     v.ended_margin = met >= 0 ? ended_margin : v.certified_margin;
     v.ended_volume_fraction = met >= 0 ? hooks.fraction(ended_fill) : v.volume_fraction;
-    v.steps = iteration - it_level;
+    v.steps = level_iterations;
+    (void)iteration;
     v.tightenings = desc.raises + desc.certify_raises;
     v.seconds = seconds_since(t_level);
     v.stop_reason = desc.reason;
@@ -247,9 +252,20 @@ struct GenerativeFallback::State {
       shipped_fraction = met >= 0 ? desc.met[static_cast<std::size_t>(met)].volume
                                   : !kept_fill.empty() ? kept_volume : last_volume;
     }
-    const bool limited = v.floor_limited;
+    if (v.accepted && !v.floor_limited && desc.target <= o.descent.min_target + 1e-12) {
+      v.at_smallest_volume = true;
+      char why[200];
+      std::snprintf(why, sizeof why,
+                    "held at the smallest volume: %.1f %% of the space, certified %.3g, %.2f x the level",
+                    100.0 * v.volume_fraction, v.certified_margin, v.certified_margin / levels[k]);
+      v.stop_reason = why;
+      v.reason = why;
+    }
+    const bool limited = v.floor_limited || v.at_smallest_volume;
     result.versions.push_back(std::move(v));
     run_closed_level = true;
+    level_iterations = 0;
+    plateau_restarts = 0;
     if (++k == levels.size()) return true;
     if (limited) {  // every lighter level ships the same design, with no further run
       const GenerativeVersion top = result.versions.back();  // a copy: the vector grows below
@@ -259,6 +275,15 @@ struct GenerativeFallback::State {
         c.steps = 0;
         c.tightenings = 0;
         c.seconds = 0.0;
+        if (c.at_smallest_volume) {
+          char why[200];
+          std::snprintf(why, sizeof why,
+                        "held at the smallest volume: the same design as level %.4g, certified %.3g, "
+                        "%.2f x this level",
+                        top.level, top.certified_margin, top.certified_margin / c.level);
+          c.reason = why;
+          c.stop_reason = why;
+        }
         result.versions.push_back(std::move(c));
       }
       return true;
@@ -342,6 +367,8 @@ PlsmHookOutput GenerativeFallback::operator()(const PlsmHookInput& in) {
   s.last_fill = *in.fill;
   s.last_volume = rd.volume;
   s.last_iteration = in.iteration;
+  s.last_below_floor = rd.below_floor;
+  ++s.level_iterations;
   bool level_over = descent_step(s.desc, s.o.descent, rd);
   if (s.desc.met_slot >= 0) s.desc.met[static_cast<std::size_t>(s.desc.met_slot)].fill = *in.fill;
   if (s.desc.phase == DescentPhase::Descend) s.kept_fill.clear();
@@ -378,7 +405,8 @@ void GenerativeFallback::begin_run(double run_volume_fraction) {
   s.restart = false;
   s.run_closed_level = false;
   s.last_fill.clear();
-  s.kept_fill.clear();
+  if (!s.continue_level) s.kept_fill.clear();
+  s.continue_level = false;
   s.it_level = 0;
 }
 
@@ -387,8 +415,26 @@ bool GenerativeFallback::close_after_run(const std::string& loop_stop_reason) {
   if (s.k >= s.levels.size()) return false;
   if (s.restart) return true;  // the hook stopped the run for the next level
   if (s.last_fill.empty()) return false;  // the hook never ran
-  // The loop stopped on its own (its iteration limit) first: the level in
-  // progress is judged by the file check on its kept design.
+  // A PLATEAU STOP MAY NOT END A LEVEL that is still over its band, above the
+  // floor and above the smallest volume (TOReview 2026-11-29: on the stand the
+  // loop's compliance went flat after 12 iterations, the frozen part carrying
+  // the stiffness, and level 2.0 shipped at 76 %). The level carries on in a new
+  // run from the design the loop stopped on, at its volume; its descent state
+  // goes on unchanged. At most kPlateauRestarts such restarts per level.
+  constexpr int kPlateauRestarts = 40;
+  if (loop_stop_reason.find("plateau") != std::string::npos &&
+      s.desc.headroom > s.o.descent.band && !s.last_below_floor &&
+      s.desc.target > s.o.descent.min_target + 1e-12 && s.plateau_restarts < kPlateauRestarts) {
+    ++s.plateau_restarts;
+    s.restart = true;
+    s.restart_fill = s.last_fill;
+    s.restart_fraction = s.last_volume;
+    s.continue_level = true;
+    return true;
+  }
+  // The loop stopped on its own first (its iteration limit, or a plateau with the
+  // level within its band, under the floor or at the smallest volume): the level
+  // in progress is judged by the file check on its kept design.
   const double cm = s.hooks.certify(!s.kept_fill.empty() ? s.kept_fill : s.last_fill);
   s.desc.certified = cm;
   s.desc.phase = cm >= s.levels[s.k] ? DescentPhase::Done : DescentPhase::Refused;
@@ -501,7 +547,9 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     };
     // One run carries the levels while the loop holds each shipped design; a new
     // run starts the next level from the shipped design otherwise (the hand-on).
-    for (std::size_t run = 0; run <= o.level_offsets.size(); ++run) {
+    // Bounded: a level closes in each run, or carries on after a plateau stop at
+    // most 40 times (close_after_run).
+    for (std::size_t run = 0; run < 41 * (o.level_offsets.size() + 1); ++run) {
       SimpOptions so_r = so_run;
       PlsmOptions p_r = p;
       if (run > 0 && !fb.restart_fill().empty()) {

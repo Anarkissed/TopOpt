@@ -115,6 +115,10 @@ struct GenerativeVersion {
   // it with them; `reason` says "thinnest member". Every lighter level after it
   // ships the same design, also floor-limited, with no further run.
   bool floor_limited = false;
+  // HELD AT THE SMALLEST VOLUME (TOReview 2026-11-29): the level reached the
+  // smallest volume the search may hold with strength to spare; every lighter
+  // level after it ships the same design, with no further run.
+  bool at_smallest_volume = false;
 };
 
 struct GenerativeResult {
