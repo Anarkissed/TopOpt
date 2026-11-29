@@ -37,7 +37,7 @@ The other mode ("reduce") does something different. It tries four fixed weights,
 
 The papers also confirm the danger with thin walls (next section of the technical part) and that nobody has a cheap trick for very different-looking designs. Variety stays your three margins.
 
-**A proposed change, waiting for your word (2026-11-28 evening).** Tonight's tests showed that the strength-driven search is not ready: on a small test beam it kept far more plastic than today's method. TOReview and I propose a simpler first version that keeps today's proven optimiser and finds the weight in one run per version. Section 2b explains it in plain words: what you get, what it gives up, and how it is measured against today.
+**A change you approved (2026-11-28 late evening: "Yes, go with the simpler version").** Tonight's tests showed that the strength-driven search is not ready: on a small test beam it kept far more plastic than today's method. So the first version keeps today's proven optimiser and finds the weight in one run per version; the strength-driven search stays switched off as the next improvement. Section 2b explains it in plain words: what you get, what it gives up, and how it is measured against today.
 
 **What the big commercial tools do.** Autodesk Fusion's generative design offers the same goal: minimise mass while keeping a safety factor, with an optional limit on how far the part may move. In a published comparison it took 2.5 hours in the cloud and gave more than 100 designs in 8 groups. The variety came from different materials and different ways of making the part. So this plan matches what they do. Variety beyond your three margins is an idea for later, not part of this plan.
 
@@ -154,7 +154,7 @@ In every case the certificate keeps stage 2's reading, and the shown margin stay
 
 (1) A, one cluster, heaviest first (his order), shape 1 only; (2) today's bracket; each at his three levels (150 / 175 / 200 %). Shapes: recipe (i) starting patterns against recipe (ii) keep away, three shapes each, judged by overlap and by printed grams at M + 0.5. Then, if A misses the gate or the reviewer asks: (3) C, local constraints; (4) A with three clusters.
 
-## 2b. 6a's first release: the fallback (PROPOSED 2026-11-28 evening; waiting for his word)
+## 2b. 6a's first release: the fallback (APPROVED 2026-11-28 late evening: his words, "Yes, go with the simpler version")
 
 **In plain words.** The first version of the new search would keep today's optimiser exactly as it is: the one that makes the stiffest shape for a given amount of plastic, which is proven and stable. What changes is how the weight is found. Today the app guesses a weight, builds a whole design, checks it, and repeats, up to nine times per version. The new way makes one run per version. During that run the app removes a little plastic at a time and checks the strength at every step. It stops when the strength reaches your level, finishes the shape, and checks the file. The next, lighter version carries on from there, so the order stays heaviest first, as you decided. Shapes first, the saved recipes and "carry on from a finished design" all stay as planned.
 
