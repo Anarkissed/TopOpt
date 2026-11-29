@@ -155,6 +155,10 @@ struct PlsmHookOutput {
   // With minimise_volume: this iterate meets the hook's own constraints. The
   // lightest such iterate is the one that ships (plsm.cpp).
   bool feasible = false;
+  // > 0: the volume the loop holds from this iteration on, in its own units (active_sum:
+  // the summed fill of the active voxels; today's is volume_fraction x n_active). With
+  // minimise_volume false this is today's stiffness loop with a target the hook lowers.
+  double target_volume = 0.0;
 };
 using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
 
@@ -475,6 +479,7 @@ struct PlsmRunResult {
     double asym_span_min = 0.0, asym_span_max = 0.0;  // min / max of upp - low after the step
     std::vector<double> dg_max;      // per constraint: max |d g / d coefficient| after the scatter
     double dobj_max = 0.0;           // the same for the objective's gradient (dv or dc)
+    bool converged = true;           // PlsmMmaMInfo::converged (false: a stage hit its cap)
   };
   std::vector<HookDiag> hook_diag;
 };

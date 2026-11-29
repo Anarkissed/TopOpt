@@ -189,31 +189,33 @@ inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
 //
 // What is the SAME as the one-constraint step: the asymptote rule (asyinit 0.5,
 // asyincr 1.2, asydecr 0.7, clamps 0.01..10 xrange), albefa 0.1, raa0 1e-5, the
-// 1.001/0.001 split for every function, the move box, the closed-form primal
-// minimiser, and the objective rescale by its largest gradient.
+// 1.001/0.001 split for every function and the move box. The objective is
+// rescaled to max |grad| = 1 in the variables normalised to [0, 1].
 //
 // What is NEW, and why:
-//  * the dual has m variables lambda_i >= 0 and is maximised by a PROJECTED
-//    NEWTON method (Bertsekas' active set: lambda_i = 0 with a negative gradient
-//    stays fixed; the rest take a Newton step on the dual Hessian, then an
-//    Armijo backtracking / expanding line search on the dual value, which is
-//    concave, so every accepted step goes uphill);
+//  * the subproblem is solved by Svanberg's primal-dual interior-point method
+//    (his "subsolv"; see step 3 in the function), in place of the projected
+//    Newton on the dual it had until 2026-11-28, which stopped at lambda = 0
+//    with a constraint broken when most variables sat on their move bounds;
 //  * Svanberg's artificial variables y_i >= 0 with cost c_i y_i + y_i^2 / 2
 //    (d_i = 1, c_i = `c_art`, default 1e4): if the move box cannot reach
 //    feasibility in one step, the subproblem is still solvable, lambda_i stops
 //    at c_i + y_i instead of running to infinity, and the step moves as far
 //    toward feasibility as the box allows. Constraints should be scaled to
-//    order 1 so that c_art = 1e4 is "large" against the (rescaled, max |grad|
-//    = 1) objective.
+//    order 1 so that c_art = 1e4 is "large" against the objective, rescaled to
+//    max |grad| = 1 in the variables normalised to [0, 1].
 //
 // Inputs: dg[i] is dg_i/dx (size N each), g[i] is g_i(x) (<= 0 is feasible).
 
 struct PlsmMmaMInfo {
   std::vector<double> lambda;  // dual multipliers, in the RESCALED objective's units
   std::vector<double> y;       // artificial variables (0 when the step is feasible)
-  double obj_scale = 1.0;      // max |dc|; lambda * obj_scale is the true multiplier
-  int dual_iters = 0;
-  double dual_proj_grad = 0.0; // largest projected dual gradient at exit
+  double obj_scale = 1.0;      // max |dc| x range; lambda * obj_scale is the true multiplier
+  int dual_iters = 0;          // Newton iterations of the interior-point solve, all stages
+  double dual_proj_grad = 0.0; // the largest relaxed-KKT residual at exit
+  bool converged = true;       // false: a stage hit its iteration cap (200; 3000 in all)
+                               // or no step lowered the residual; the step returned is
+                               // the last interior point, NOT a silent lambda = 0
   bool delegated = false;      // true when m = 1 went to plsm_mma_update
 };
 
@@ -261,13 +263,22 @@ inline std::vector<double> plsm_mma_update_general(
     if (d.size() != N)
       throw std::invalid_argument("plsm_mma_update_general: dg size mismatch");
 
+  const double xrange = xmax - xmin;
+  // The objective is rescaled so that max |dc| x xrange = 1: max |grad| = 1 in
+  // the variables NORMALISED to [0, 1], the scaling Svanberg's settings (the cost
+  // c_art of an artificial variable included) assume. Rescaling to max |dc| = 1
+  // in the RAW variables inflated the objective against the constraints by
+  // xrange: on a linear objective with two active constraints at variable scale
+  // 1000 the multipliers needed passed c_art and the step left both constraints
+  // broken (to_stage4_mma check (d), 2026-11-28). With this rescale the
+  // subproblem is the same at any variable scale.
   std::vector<double> dc = dc_in;
   double dc_scale = 0.0;
   for (double v : dc) dc_scale = std::max(dc_scale, std::fabs(v));
+  if (xrange > 0.0) dc_scale *= xrange;
   if (dc_scale > 0.0)
     for (double& v : dc) v /= dc_scale;
 
-  const double xrange = xmax - xmin;
   const double asyinit = 0.5, asyincr = 1.2, asydecr = 0.7;
   const double albefa = 0.1, raa0 = 1e-5;
 
@@ -320,152 +331,236 @@ inline std::vector<double> plsm_mma_update_general(
     if (bhi[e] < alo[e]) bhi[e] = alo[e];
   }
 
-  // 3. The dual. For a given lambda >= 0 the primal minimiser is closed form per
-  //    variable; W(lambda) is concave, its gradient is g~_i(x(lambda)) - b_i - y_i.
-  const double d_art = 1.0;
-  auto primal = [&](const std::vector<double>& lam, std::size_t e, double& P,
-                    double& Q) {
-    P = p0[e];
-    Q = q0[e];
-    for (std::size_t i = 0; i < m; ++i) {
-      P += lam[i] * pc[i][e];
-      Q += lam[i] * qc[i][e];
-    }
-    const double pl = std::sqrt(P), ql = std::sqrt(Q);
-    double xt = (pl + ql) > 0.0 ? (pl * st.low[e] + ql * st.upp[e]) / (pl + ql)
-                                : x[e];
-    if (xt < alo[e]) xt = alo[e];
-    if (xt > bhi[e]) xt = bhi[e];
-    return xt;
-  };
-  auto dual = [&](const std::vector<double>& lam, std::vector<double>* grad,
-                  std::vector<double>* hess) {
-    double W = 0.0;
-    std::vector<double> gt(m, 0.0), gp(m, 0.0);
-    if (hess) hess->assign(m * m, 0.0);
-    for (std::size_t e = 0; e < N; ++e) {
-      double P, Q;
-      const double xe = primal(lam, e, P, Q);
-      const double ux = st.upp[e] - xe, xl = xe - st.low[e];
-      W += P / ux + Q / xl;
-      for (std::size_t i = 0; i < m; ++i)
-        gt[i] += pc[i][e] / ux + qc[i][e] / xl;
-      if (hess && xe > alo[e] && xe < bhi[e]) {
-        const double D = 2.0 * P / (ux * ux * ux) + 2.0 * Q / (xl * xl * xl);
-        if (D > 0.0) {
-          for (std::size_t i = 0; i < m; ++i)
-            gp[i] = pc[i][e] / (ux * ux) - qc[i][e] / (xl * xl);
-          for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < m; ++j)
-              (*hess)[i * m + j] -= gp[i] * gp[j] / D;
-        }
-      }
-    }
-    for (std::size_t i = 0; i < m; ++i) {
-      const double yi = std::max(0.0, (lam[i] - c_art) / d_art);
-      W += -lam[i] * b[i] + c_art * yi + 0.5 * d_art * yi * yi - lam[i] * yi;
-      if (grad) (*grad)[i] = gt[i] - b[i] - yi;
-      if (hess && lam[i] > c_art) (*hess)[i * m + i] -= 1.0 / d_art;
-    }
-    return W;
-  };
+  // 3. THE SUBPROBLEM, BY SVANBERG'S PRIMAL-DUAL INTERIOR-POINT METHOD (his
+  //    "subsolv": K. Svanberg, "MMA and GCMMA - two methods for nonlinear
+  //    optimization", KTH notes, 2007, section 5), written from its equations
+  //    (TOReview's ruling, 2026-11-28 22:17Z). Settings a0 = 1, a_i = 0,
+  //    c_i = c_art, d_i = 1 (z then decouples and goes to 0). The KKT conditions
+  //    with every complementarity relaxed to eps are solved by Newton steps on the
+  //    system reduced to the m multipliers:
+  //      [G Dx^-1 G^T + diag(1/Dy + s/lambda)] dlambda
+  //          = d_lambda + d_y / Dy - G (d_x / Dx),
+  //    with G_ie = p_ie / (U-x)^2 - q_ie / (x-L)^2, Dx = 2 (P/(U-x)^3 + Q/(x-L)^3)
+  //    + xi/(x-alpha) + eta/(beta-x), Dy = d + mu/y; then dx, dy and the
+  //    complementarity updates. Each step goes at most 0.99 of the way to any
+  //    bound (the 1.01 factor) and is halved until the residual norm falls;
+  //    eps runs 1, 0.1, ... down to kEpsMin. Serial and in a fixed order.
+  //    It replaces a projected Newton on the concave dual with a line search,
+  //    which on the stage 6 beam (most variables on their move bounds, the dual
+  //    piecewise flat) stopped at lambda = 0 with a constraint broken on half
+  //    the iterations. A variable whose box is empty is held at it.
+  const double a0 = 1.0, d_art = 1.0;
+  constexpr double kEpsMin = 1e-12;
+  constexpr int kStageCap = 200, kTotalCap = 3000, kHalvings = 50;
+  std::vector<char> fixed(N, 0);
+  for (std::size_t e = 0; e < N; ++e)
+    fixed[e] = (bhi[e] - alo[e] > 1e-14 * (1.0 + std::fabs(xrange))) ? 0 : 1;
 
-  std::vector<double> lam(m, 0.0), grad(m, 0.0), H;
-  std::vector<double> tol(m, 0.0);
-  for (std::size_t i = 0; i < m; ++i)
-    tol[i] = 1e-11 * (std::fabs(b[i]) + std::fabs(g[i])) + 1e-300;
-  int dual_it = 0;
-  double pg_max = 0.0;
-  for (; m > 0 && dual_it < 200; ++dual_it) {
-    const double W = dual(lam, &grad, &H);
-    // Projected gradient and the free set.
-    bool done = true;
-    pg_max = 0.0;
-    std::vector<std::size_t> F;
-    for (std::size_t i = 0; i < m; ++i) {
-      const double pg = (lam[i] > 0.0) ? grad[i] : std::max(grad[i], 0.0);
-      pg_max = std::max(pg_max, std::fabs(pg));
-      if (std::fabs(pg) > tol[i]) done = false;
-      if (lam[i] > 0.0 || grad[i] > 0.0) F.push_back(i);
-    }
-    if (done || F.empty()) break;
-    const std::size_t k = F.size();
-    std::vector<double> A(k * k, 0.0), r(k, 0.0), z;
-    double dmax = 0.0;
-    for (std::size_t a = 0; a < k; ++a) {
-      r[a] = grad[F[a]];
-      for (std::size_t c = 0; c < k; ++c) A[a * k + c] = -H[F[a] * m + F[c]];
-      dmax = std::max(dmax, A[a * k + a]);
-    }
-    const double mu = dmax > 0.0 ? 1e-12 * dmax : 1.0;
-    for (std::size_t a = 0; a < k; ++a) A[a * k + a] += mu;
-    std::vector<double> dir(m, 0.0);
-    bool newton = plsm_mma_detail::dense_solve(A, r, k, z);
-    double slope = 0.0;
-    if (newton) {
-      for (std::size_t a = 0; a < k; ++a) {
-        dir[F[a]] = z[a];
-        slope += grad[F[a]] * z[a];
-      }
-    }
-    if (!newton || !(slope > 0.0)) {
-      for (std::size_t a = 0; a < k; ++a) dir[F[a]] = grad[F[a]];
-    }
-    auto trial = [&](double t) {
-      std::vector<double> l2(m);
-      for (std::size_t i = 0; i < m; ++i) l2[i] = std::max(0.0, lam[i] + t * dir[i]);
-      return l2;
-    };
-    auto armijo = [&](const std::vector<double>& l2, double W2) {
-      double s = 0.0;
-      for (std::size_t i = 0; i < m; ++i) s += grad[i] * (l2[i] - lam[i]);
-      return std::isfinite(W2) && W2 >= W + 1e-4 * s && s > 0.0;
-    };
-    double t = 1.0;
-    std::vector<double> best = trial(t);
-    double Wb = dual(best, nullptr, nullptr);
-    if (armijo(best, Wb)) {
-      // Expand while the dual keeps rising (a flat or regularised direction).
-      for (int ex = 0; ex < 80; ++ex) {
-        std::vector<double> l2 = trial(2.0 * t);
-        const double W2 = dual(l2, nullptr, nullptr);
-        if (!(std::isfinite(W2) && W2 > Wb)) break;
-        t *= 2.0;
-        best = l2;
-        Wb = W2;
-      }
-    } else {
-      bool ok = false;
-      for (int bt = 0; bt < 60 && !ok; ++bt) {
-        t *= 0.5;
-        best = trial(t);
-        Wb = dual(best, nullptr, nullptr);
-        ok = armijo(best, Wb);
-      }
-      if (!ok) break;
-    }
-    double dl = 0.0, lmax = 0.0;
-    for (std::size_t i = 0; i < m; ++i) {
-      dl = std::max(dl, std::fabs(best[i] - lam[i]));
-      lmax = std::max(lmax, std::fabs(lam[i]));
-    }
-    lam = best;
-    if (dl <= 1e-15 * (1.0 + lmax)) break;
-  }
-
-  std::vector<double> xnew(N, 0.0);
+  struct Ip {
+    std::vector<double> x, xsi, eta, y, lam, mu, s;
+    double z = 1.0, zet = 1.0;
+  };
+  Ip v;
+  v.x.assign(N, 0.0);
+  v.xsi.assign(N, 0.0);
+  v.eta.assign(N, 0.0);
   for (std::size_t e = 0; e < N; ++e) {
-    double P, Q;
-    xnew[e] = primal(lam, e, P, Q);
+    if (fixed[e]) {
+      v.x[e] = alo[e];
+      continue;
+    }
+    v.x[e] = 0.5 * (alo[e] + bhi[e]);
+    v.xsi[e] = std::max(1.0, 1.0 / (v.x[e] - alo[e]));
+    v.eta[e] = std::max(1.0, 1.0 / (bhi[e] - v.x[e]));
   }
+  v.y.assign(m, 1.0);
+  v.lam.assign(m, 1.0);
+  v.mu.assign(m, std::max(1.0, 0.5 * c_art));
+  v.s.assign(m, 1.0);
+
+  // The residual of the relaxed KKT system: its norm, and its largest entry.
+  auto residual = [&](const Ip& w, double eps, double& rmax) {
+    double r2 = 0.0;
+    rmax = 0.0;
+    auto acc = [&](double r) {
+      r2 += r * r;
+      rmax = std::max(rmax, std::fabs(r));
+    };
+    std::vector<double> gv(m, 0.0);
+    for (std::size_t e = 0; e < N; ++e) {
+      const double ux = st.upp[e] - w.x[e], xl = w.x[e] - st.low[e];
+      double P = p0[e], Q = q0[e];
+      for (std::size_t i = 0; i < m; ++i) {
+        P += w.lam[i] * pc[i][e];
+        Q += w.lam[i] * qc[i][e];
+        gv[i] += pc[i][e] / ux + qc[i][e] / xl;
+      }
+      if (fixed[e]) continue;
+      acc(P / (ux * ux) - Q / (xl * xl) - w.xsi[e] + w.eta[e]);
+      acc(w.xsi[e] * (w.x[e] - alo[e]) - eps);
+      acc(w.eta[e] * (bhi[e] - w.x[e]) - eps);
+    }
+    for (std::size_t i = 0; i < m; ++i) {
+      acc(c_art + d_art * w.y[i] - w.mu[i] - w.lam[i]);
+      acc(gv[i] - w.y[i] + w.s[i] - b[i]);
+      acc(w.mu[i] * w.y[i] - eps);
+      acc(w.lam[i] * w.s[i] - eps);
+    }
+    acc(a0 - w.zet);
+    acc(w.zet * w.z - eps);
+    return std::sqrt(r2);
+  };
+
+  bool ip_ok = true;
+  int newton_total = 0;
+  double rmax = 0.0;
+  std::vector<double> Gm(m * N, 0.0), delx(N, 0.0), diagx(N, 0.0), gvec(m, 0.0);
+  for (double eps = 1.0; eps > 0.5 * kEpsMin; eps *= 0.1) {
+    double rnorm = residual(v, eps, rmax);
+    int stage_it = 0;
+    while (rmax > 0.9 * eps && stage_it < kStageCap && newton_total < kTotalCap) {
+      ++stage_it;
+      ++newton_total;
+      // The reduced Newton system.
+      std::fill(gvec.begin(), gvec.end(), 0.0);
+      for (std::size_t e = 0; e < N; ++e) {
+        const double ux = st.upp[e] - v.x[e], xl = v.x[e] - st.low[e];
+        double P = p0[e], Q = q0[e];
+        for (std::size_t i = 0; i < m; ++i) {
+          P += v.lam[i] * pc[i][e];
+          Q += v.lam[i] * qc[i][e];
+          gvec[i] += pc[i][e] / ux + qc[i][e] / xl;
+        }
+        if (fixed[e]) {
+          for (std::size_t i = 0; i < m; ++i) Gm[i * N + e] = 0.0;
+          delx[e] = 0.0;
+          diagx[e] = 1.0;
+          continue;
+        }
+        const double ux2 = ux * ux, xl2 = xl * xl, xa = v.x[e] - alo[e], bx = bhi[e] - v.x[e];
+        for (std::size_t i = 0; i < m; ++i) Gm[i * N + e] = pc[i][e] / ux2 - qc[i][e] / xl2;
+        delx[e] = P / ux2 - Q / xl2 - eps / xa + eps / bx;
+        diagx[e] = 2.0 * (P / (ux2 * ux) + Q / (xl2 * xl)) + v.xsi[e] / xa + v.eta[e] / bx;
+      }
+      std::vector<double> dely(m), diagy(m), dellam(m), blam(m), A(m * m, 0.0), dlam(m, 0.0);
+      for (std::size_t i = 0; i < m; ++i) {
+        dely[i] = c_art + d_art * v.y[i] - v.lam[i] - eps / v.y[i];
+        diagy[i] = d_art + v.mu[i] / v.y[i];
+        dellam[i] = gvec[i] - v.y[i] - b[i] + eps / v.lam[i];
+        double gdx = 0.0;
+        for (std::size_t e = 0; e < N; ++e)
+          if (!fixed[e]) gdx += Gm[i * N + e] * delx[e] / diagx[e];
+        blam[i] = dellam[i] + dely[i] / diagy[i] - gdx;
+        for (std::size_t j = 0; j <= i; ++j) {
+          double sum = 0.0;
+          for (std::size_t e = 0; e < N; ++e)
+            if (!fixed[e]) sum += Gm[i * N + e] * Gm[j * N + e] / diagx[e];
+          A[i * m + j] = A[j * m + i] = sum;
+        }
+        A[i * m + i] += v.s[i] / v.lam[i] + 1.0 / diagy[i];
+      }
+      if (m > 0 && !plsm_mma_detail::dense_solve(A, blam, m, dlam)) {
+        ip_ok = false;
+        break;
+      }
+      const double delz = a0 - eps / v.z;
+      const double dz = -delz * v.z / v.zet;
+      Ip d;
+      d.x.assign(N, 0.0);
+      d.xsi.assign(N, 0.0);
+      d.eta.assign(N, 0.0);
+      for (std::size_t e = 0; e < N; ++e) {
+        if (fixed[e]) continue;
+        double gl = 0.0;
+        for (std::size_t i = 0; i < m; ++i) gl += Gm[i * N + e] * dlam[i];
+        const double xa = v.x[e] - alo[e], bx = bhi[e] - v.x[e];
+        d.x[e] = -delx[e] / diagx[e] - gl / diagx[e];
+        d.xsi[e] = -v.xsi[e] + eps / xa - v.xsi[e] * d.x[e] / xa;
+        d.eta[e] = -v.eta[e] + eps / bx + v.eta[e] * d.x[e] / bx;
+      }
+      d.y.assign(m, 0.0);
+      d.lam = dlam;
+      d.mu.assign(m, 0.0);
+      d.s.assign(m, 0.0);
+      for (std::size_t i = 0; i < m; ++i) {
+        d.y[i] = -dely[i] / diagy[i] + dlam[i] / diagy[i];
+        d.mu[i] = -v.mu[i] + eps / v.y[i] - v.mu[i] * d.y[i] / v.y[i];
+        d.s[i] = -v.s[i] + eps / v.lam[i] - v.s[i] * dlam[i] / v.lam[i];
+      }
+      d.z = dz;
+      d.zet = -v.zet + eps / v.z - v.zet * dz / v.z;
+      // The longest step that keeps every positive quantity positive (0.99 of the
+      // way), never more than a full Newton step.
+      double stm = 1.0;
+      auto keep_pos = [&](double val, double dv) { stm = std::max(stm, -1.01 * dv / val); };
+      for (std::size_t e = 0; e < N; ++e) {
+        if (fixed[e]) continue;
+        keep_pos(v.xsi[e], d.xsi[e]);
+        keep_pos(v.eta[e], d.eta[e]);
+        stm = std::max(stm, -1.01 * d.x[e] / (v.x[e] - alo[e]));
+        stm = std::max(stm, 1.01 * d.x[e] / (bhi[e] - v.x[e]));
+      }
+      for (std::size_t i = 0; i < m; ++i) {
+        keep_pos(v.y[i], d.y[i]);
+        keep_pos(v.lam[i], d.lam[i]);
+        keep_pos(v.mu[i], d.mu[i]);
+        keep_pos(v.s[i], d.s[i]);
+      }
+      keep_pos(v.z, d.z);
+      keep_pos(v.zet, d.zet);
+      double steg = 1.0 / stm;
+      // Halve until the residual norm falls.
+      Ip t = v;
+      double rnew = 2.0 * rnorm, rmax_new = rmax;
+      int halvings = 0;
+      while (rnew > rnorm && halvings < kHalvings) {
+        ++halvings;
+        for (std::size_t e = 0; e < N; ++e) {
+          if (fixed[e]) continue;
+          t.x[e] = v.x[e] + steg * d.x[e];
+          t.xsi[e] = v.xsi[e] + steg * d.xsi[e];
+          t.eta[e] = v.eta[e] + steg * d.eta[e];
+        }
+        for (std::size_t i = 0; i < m; ++i) {
+          t.y[i] = v.y[i] + steg * d.y[i];
+          t.lam[i] = v.lam[i] + steg * d.lam[i];
+          t.mu[i] = v.mu[i] + steg * d.mu[i];
+          t.s[i] = v.s[i] + steg * d.s[i];
+        }
+        t.z = v.z + steg * d.z;
+        t.zet = v.zet + steg * d.zet;
+        rnew = residual(t, eps, rmax_new);
+        steg *= 0.5;
+      }
+      if (!(rnew <= rnorm)) {
+        ip_ok = false;  // no step lowered the residual
+        break;
+      }
+      v = t;
+      rnorm = rnew;
+      rmax = rmax_new;
+    }
+    if (!ip_ok) break;
+    if (rmax > 0.9 * eps) {
+      ip_ok = false;  // a stage ran out of iterations
+      break;
+    }
+  }
+
+  std::vector<double> xnew = v.x;
   if (info) {
-    info->lambda = lam;
-    info->y.assign(m, 0.0);
+    // An interior point never sets a multiplier exactly to 0: a constraint with
+    // clear slack s_i keeps lambda_i = eps / s_i (3e-12 on check (b3)). It is
+    // REPORTED as 0 when the slack is clear (s_i > 1e-6) and lambda_i s_i is at
+    // the last eps; the step itself is untouched.
+    info->lambda = v.lam;
     for (std::size_t i = 0; i < m; ++i)
-      info->y[i] = std::max(0.0, (lam[i] - c_art) / d_art);
+      if (v.s[i] > 1e-6 && v.lam[i] * v.s[i] <= 10.0 * kEpsMin) info->lambda[i] = 0.0;
+    info->y = v.y;
     info->obj_scale = dc_scale > 0.0 ? dc_scale : 1.0;
-    info->dual_iters = dual_it;
-    info->dual_proj_grad = pg_max;
+    info->dual_iters = newton_total;
+    info->dual_proj_grad = rmax;  // the largest KKT residual at exit
+    info->converged = ip_ok;
     info->delegated = false;
   }
 

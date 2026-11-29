@@ -17,7 +17,8 @@
 //       and a contact-set change mid-run (Krylov recycling on, so a basis is carried
 //       across solves) gives the same field as a cold solve of the new set: the change
 //       drops the caches built on the old operator (#362's condition 1);
-//   (d) the bearing margin converges: under 5 % change from res 64 to res 96, the
+//   (d) the bearing margin converges from res 64 to res 96 (under 10 % on the size
+//       form, the default; under 5 % with TOPOPT_STRENGTH=today), the
 //       springs carrying the load (not the tangential stabilisation), and the glued
 //       margin printed beside it. (Res 32 puts 4 voxels across the bore's radius: too
 //       coarse to judge.)
@@ -39,6 +40,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -220,36 +222,58 @@ int main() {
   }
 
   // ── (d) the margin converges ─────────────────────────────────────────────────
-  try {
-    double bearing[3] = {0, 0, 0}, glued[3] = {0, 0, 0};
-    const int res[3] = {48, 64, 96};
-    for (int r = 0; r < 3; ++r) {
-      const std::string out = std::string(TMP_DIR) + "/bearing_plate_" + std::to_string(res[r]);
-      const AnalyzeJobResult b =
-          analyze_job(plate_job(model, res[r], "bearing"), dir, out + "_b", materials, rules);
-      const AnalyzeJobResult g =
-          analyze_job(plate_job(model, res[r], "glued"), dir, out + "_g", materials, rules);
-      bearing[r] = b.analysis.margin_effective;
-      glued[r] = g.analysis.margin_effective;
-      std::printf("[bearing] res %d: margin bearing %.4f (%d contact solve(s), springs carry "
-                  "%.1f %% of the load), glued %.4f\n",
-                  res[r], bearing[r], b.analysis.contact_rounds,
-                  100.0 * b.analysis.contact_load_share, glued[r]);
-      CHECK(b.analysis.contact_rounds >= 2 && b.analysis.contact_rounds <= 6 &&
-                b.analysis.contact_settled,
-            "(d) the certification ran the contact loop and it settled");
-      CHECK(b.analysis.contact_load_share > 0.95 &&
-                b.analysis.contact_tangent_share < kAnchorsSlidingShare &&
-                !b.analysis.contact_held_by_sliding,
-            "(d) the springs carry the load, not the sliding springs");
+  // Run twice (the reviewer's ruling of 2026-11-29 04:04Z): under the defaults the
+  // strength number is the size form, judged at that form's own ruled bar, 10 % across
+  // resolutions (the reviewer's stage 2 ruling); under TOPOPT_STRENGTH=today the old
+  // form keeps its 5 % bar, so both forms stay guarded.
+  for (int form = 0; form < 2; ++form) {
+    const bool today = form == 1;
+    const double bar = today ? 0.05 : 0.10;
+    const char* name = today ? "TOPOPT_STRENGTH=today" : "defaults (size form)";
+    const char* had = std::getenv("TOPOPT_STRENGTH");
+    const std::string before = had ? had : "";
+    if (today) setenv("TOPOPT_STRENGTH", "today", 1);
+    try {
+      double bearing[3] = {0, 0, 0}, glued[3] = {0, 0, 0};
+      const int res[3] = {48, 64, 96};
+      for (int r = 0; r < 3; ++r) {
+        const std::string out = std::string(TMP_DIR) + "/bearing_plate_" +
+                                std::to_string(res[r]) + (today ? "_today" : "");
+        const AnalyzeJobResult b =
+            analyze_job(plate_job(model, res[r], "bearing"), dir, out + "_b", materials, rules);
+        const AnalyzeJobResult g =
+            analyze_job(plate_job(model, res[r], "glued"), dir, out + "_g", materials, rules);
+        bearing[r] = b.analysis.margin_effective;
+        glued[r] = g.analysis.margin_effective;
+        std::printf("[bearing] %s, res %d: margin bearing %.4f (%d contact solve(s), springs "
+                    "carry %.1f %% of the load), glued %.4f\n",
+                    name, res[r], bearing[r], b.analysis.contact_rounds,
+                    100.0 * b.analysis.contact_load_share, glued[r]);
+        CHECK(b.analysis.contact_rounds >= 2 && b.analysis.contact_rounds <= 6 &&
+                  b.analysis.contact_settled,
+              "(d) the certification ran the contact loop and it settled");
+        CHECK(b.analysis.contact_load_share > 0.95 &&
+                  b.analysis.contact_tangent_share < kAnchorsSlidingShare &&
+                  !b.analysis.contact_held_by_sliding,
+              "(d) the springs carry the load, not the sliding springs");
+      }
+      const double change = std::fabs(bearing[2] - bearing[1]) / bearing[1];
+      std::printf("[bearing] %s, change 64 -> 96: bearing %.2f %% (bar %.0f %%), glued %.2f %%\n",
+                  name, 100.0 * change, 100.0 * bar,
+                  100.0 * std::fabs(glued[2] - glued[1]) / glued[1]);
+      CHECK(change < bar, today
+                              ? "(d) TOPOPT_STRENGTH=today: the bearing margin changes under 5 % "
+                                "from res 64 to 96"
+                              : "(d) defaults (size form): the bearing margin changes under 10 % "
+                                "from res 64 to 96");
+    } catch (const std::exception& e) {
+      ++g_failures;
+      std::fprintf(stderr, "FAIL: (d) %s threw: %s\n", name, e.what());
     }
-    const double change = std::fabs(bearing[2] - bearing[1]) / bearing[1];
-    std::printf("[bearing] change 64 -> 96: bearing %.2f %%, glued %.2f %%\n", 100.0 * change,
-                100.0 * std::fabs(glued[2] - glued[1]) / glued[1]);
-    CHECK(change < 0.05, "(d) the bearing margin changes under 5 % from res 64 to 96");
-  } catch (const std::exception& e) {
-    ++g_failures;
-    std::fprintf(stderr, "FAIL: (d) threw: %s\n", e.what());
+    if (today) {
+      if (had) setenv("TOPOPT_STRENGTH", before.c_str(), 1);
+      else unsetenv("TOPOPT_STRENGTH");
+    }
   }
 
   // ── (e) the sliding guard ─────────────────────────────────────────────────────

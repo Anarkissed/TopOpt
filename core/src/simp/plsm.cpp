@@ -604,6 +604,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   };
   const double target_volume =
       options.volume_fraction * static_cast<double>(fb.n_active);
+  // Stage 6 (maintainer's decision 11-28, TOReview 22:32Z): the volume the loop holds;
+  // today's target until a constraint hook sets PlsmHookOutput::target_volume.
+  double target_now = target_volume;
 
   // `active_volume_at` is non-increasing in `offset` by construction (psi_sum >= 0
   // for both bases, and raising phi can only move material out of a sub-level
@@ -704,7 +707,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
     const double offset = (hooked && it > 1 && hook_out.minimise_volume)
                               ? 0.0
-                              : solve_offset(target_volume);
+                              : solve_offset(target_now);
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
     sync();
@@ -781,7 +784,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         hin.loads.push_back(&loads);
       }
       hin.volume = active_sum;
-      hin.volume_target = target_volume;
+      hin.volume_target = target_now;
       hin.compliance = sc.compliance;
       hook_out = plsm.constraint_hook(hin);
       if (hook_out.dg_dfill.size() != hook_out.g.size())
@@ -790,6 +793,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         if (d.size() != n)
           throw std::invalid_argument("plsm_optimize: constraint hook: a dg_dfill is not one value per voxel");
       hook_stop_now = hook_out.stop;
+      // Stage 6: a new volume target, held from here (this iteration's volume
+      // constraint and every later offset); minimise_volume stays false.
+      if (hook_out.target_volume > 0.0) target_now = hook_out.target_volume;
     }
 
     if (sc.compliance < best_compliance) {
@@ -992,7 +998,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       for (double& c : dc) c = -c;  // material IN lowers compliance
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
-      const double g0 = active_sum - target_volume;
+      const double g0 = active_sum - target_now;
       // ★ THE MOVE LIMIT IS A LENGTH, NOT A FRACTION, AND PR 324's FIRST MMA RUN
       // IS WHY. Core's MMA takes `move` as a fraction of the design range because
       // its range is [rho_min, 1] and a fraction of that is a density step. An
@@ -1033,6 +1039,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           d.obj_scale = minfo.obj_scale;
           d.dual_iters = minfo.dual_iters;
           d.dual_proj_grad = minfo.dual_proj_grad;
+          d.converged = minfo.converged;
           d.move = mv;
           if (!mma_state.low.empty()) {
             d.asym_span_min = std::numeric_limits<double>::infinity();
