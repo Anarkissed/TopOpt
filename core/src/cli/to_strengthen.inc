@@ -12,6 +12,7 @@
 // include and reopened.
 }  // namespace
 }  // namespace topopt
+#include "topopt/design_state.hpp"
 #include "topopt/generative.hpp"
 namespace topopt {
 namespace {
@@ -448,42 +449,51 @@ MinimizePlasticResult strengthen_versions(
     // One run carries the levels while the loop holds each shipped design; the
     // next level starts a new run from the shipped design otherwise (the hand-on).
     // Bounded: a level closes in each run, or carries on after a plateau stop at
-    // most 40 times (GenerativeFallback::close_after_run).
-    for (std::size_t run = 0; run < 41 * 4 && !fb.finished(); ++run) {
-      MinimizePlasticOptions o = coarse_opts;
-      double start_vf = go.start_volume_fraction;
-      o.initial_design.clear();
-      if (run > 0 && !fb.restart_fill().empty()) {
-        if (fb.restart_fill().size() == coarse_domain.grid.voxel_count()) {
-          o.initial_design = fb.restart_fill();
-          start_vf = std::clamp(fb.restart_fraction(), 1e-3, 1.0);
-        } else {
-          std::fprintf(stderr, "[generative] the shipped design is on a %zu-voxel grid, the coarse "
-                               "domain has %zu: the next level starts from the seed\n",
-                       fb.restart_fill().size(), coarse_domain.grid.voxel_count());
+    // most 40 times (GenerativeFallback::close_after_run). `first`: the first
+    // run's start design on the coarse domain (a shape's recipe), or null for the
+    // loop's own seed; `grid_out`: the solved coarse grid.
+    auto run_fallback = [&](GenerativeFallback& f, const std::vector<double>* first, double first_vf,
+                            VoxelGrid& grid_out) {
+      for (std::size_t run = 0; run < 41 * 4 && !f.finished(); ++run) {
+        MinimizePlasticOptions o = coarse_opts;
+        double start_vf = go.start_volume_fraction;
+        o.initial_design.clear();
+        if (run == 0 && first != nullptr) {
+          o.initial_design = *first;
+          start_vf = first_vf;
         }
+        if (run > 0 && !f.restart_fill().empty()) {
+          if (f.restart_fill().size() == coarse_domain.grid.voxel_count()) {
+            o.initial_design = f.restart_fill();
+            start_vf = std::clamp(f.restart_fraction(), 1e-3, 1.0);
+          } else {
+            std::fprintf(stderr, "[generative] the shipped design is on a %zu-voxel grid, the coarse "
+                                 "domain has %zu: the next level starts from the seed\n",
+                         f.restart_fill().size(), coarse_domain.grid.voxel_count());
+          }
+        }
+        o.volume_fraction_ladder = {start_vf};
+        o.plsm.move = go.move;
+        o.plsm.max_iterations = 400;
+        o.plsm.margin_probe_every = 0;
+        o.plsm.constraint_hook = f;
+        if (emit_progress)
+          o.progress = [&](std::size_t, std::size_t, int it) {
+            p_last = std::max(p_last, it);
+            say(p_base + it);
+          };
+        f.begin_run(start_vf);
+        MinimizePlasticResult cr =
+            minimize_plastic(coarse.grid, material, job.material, coarse.bcs, rules, o);
+        ++runs;
+        p_base += p_last;
+        p_last = 0;
+        why_stop = cr.evaluated.empty() ? std::string() : cr.evaluated.front().plsm_stop_reason;
+        grid_out = std::move(cr.solved_grid);
+        if (!f.close_after_run(why_stop)) break;
       }
-      o.volume_fraction_ladder = {start_vf};
-      o.plsm.move = go.move;
-      o.plsm.max_iterations = 400;
-      o.plsm.margin_probe_every = 0;
-      o.plsm.constraint_hook = fb;
-      if (emit_progress)
-        o.progress = [&](std::size_t, std::size_t, int it) {
-          p_last = std::max(p_last, it);
-          say(p_base + it);
-        };
-      fb.begin_run(start_vf);
-      MinimizePlasticResult cr =
-          minimize_plastic(coarse.grid, material, job.material, coarse.bcs, rules, o);
-      ++runs;
-      p_base += p_last;
-      p_last = 0;
-      why_stop = cr.evaluated.empty() ? std::string() : cr.evaluated.front().plsm_stop_reason;
-      gen_grid = std::move(cr.solved_grid);
-      if (!fb.close_after_run(why_stop)) break;
-    }
-    p_base = 0;
+    };
+    run_fallback(fb, nullptr, 0.0, gen_grid);
     gen = fb.finish();
     std::fprintf(stderr, "[generative] %d coarse run(s) (%s), %.1f s, ceiling %.4g, levels from margin %.4g\n",
                  runs, coarse_opts.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set: no hook",
@@ -498,23 +508,130 @@ MinimizePlasticResult strengthen_versions(
                    gv.certified_margin, gv.volume_fraction,
                    gv.accepted ? gv.stop_reason.c_str() : gv.reason.c_str());
     std::fflush(stderr);
-    // Diagnostics only, off by default (TOPOPT_GEN_DUMP=<folder>): each level's
-    // coarse design with the coarse grid's tags, for the load-path and thickness
-    // reading (TOReview 2026-11-29).
-    if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
-      for (std::size_t i = 0; i < gen.versions.size(); ++i) {
-        const GenerativeVersion& gv = gen.versions[i];
-        if (gv.fill.size() != gen_grid.voxel_count()) continue;
-        std::FILE* fp =
-            std::fopen((std::string(dir) + "/coarse_level_" + std::to_string(i) + ".bin").c_str(), "wb");
-        if (fp == nullptr) continue;
-        const int dims[3] = {gen_grid.nx, gen_grid.ny, gen_grid.nz};
-        std::fwrite(dims, sizeof(int), 3, fp);
-        std::fwrite(&gv.level, sizeof(double), 1, fp);
-        std::fwrite(gen_grid.tags.data(), 1, gen_grid.tags.size(), fp);
-        std::fwrite(gv.fill.data(), sizeof(double), gv.fill.size(), fp);
+    // SHAPES FIRST (plan section 2, his decision of 2026-11-28; TOReview
+    // 2026-11-29): shape 1 is the run above, every level, and carries on to the
+    // versions below until the pick screen exists. Shapes 2 to kGenerativeShapes
+    // start from their numbered hole-pattern recipe, laid on the design box in mm,
+    // and run the sturdiest level the ceiling lets run, for the pick. Each design
+    // is saved (design_state.hpp) and the block of plan section 5.1 is written to
+    // strengthen/generative/shapes.json.
+    GenerativeShapesResult shapes_out;
+    shapes_out.ceiling_margin = sr.ceiling_margin;
+    shapes_out.top_level = generative_top_level(go, sr.ceiling_margin);
+    const VoxelGrid& CG = coarse_domain.grid;
+    Vec3 box_min = CG.origin;
+    Vec3 box_max{CG.origin.x + CG.nx * CG.spacing, CG.origin.y + CG.ny * CG.spacing,
+                 CG.origin.z + CG.nz * CG.spacing};
+    if (options.design_box.has_value()) {
+      box_min = options.design_box->min;
+      box_max = options.design_box->max;
+    }
+    {
+      GenerativeShape s1;
+      s1.shape = 1;
+      s1.recipe = shape_recipe(1, ShapeRecipeKind::HolePattern, box_min, box_max, CG.spacing);
+      s1.recipe_json = shape_recipe_json(s1.recipe);
+      s1.result = gen;
+      shapes_out.shapes.push_back(std::move(s1));
+    }
+    if (shapes_out.top_level >= 0) {
+      shapes_out.top_margin =
+          generative_level_values(go.target_margin, go.level_offsets)[static_cast<std::size_t>(shapes_out.top_level)];
+      GenerativeOptions gtop = go;
+      gtop.level_offsets = {go.level_offsets[static_cast<std::size_t>(shapes_out.top_level)]};
+      for (int k = 2; k <= kGenerativeShapes; ++k) {
+        GenerativeShape sk;
+        sk.shape = k;
+        sk.recipe = shape_recipe(k, ShapeRecipeKind::HolePattern, box_min, box_max, CG.spacing);
+        sk.recipe_json = shape_recipe_json(sk.recipe);
+        const std::vector<double> start = shape_recipe_start(CG, coarse_mask, sk.recipe);
+        const double svf = std::clamp(generative_active_fraction(CG, coarse_mask, start), 1e-3, 1.0);
+        GenerativeFallback fk(gtop, sr.ceiling_margin, svf, svf, "recipe " + std::to_string(k));
+        const auto tk = std::chrono::steady_clock::now();
+        const int runs_before = runs;
+        VoxelGrid grid_k;
+        run_fallback(fk, &start, svf, grid_k);
+        sk.result = fk.finish();
+        shapes_out.shapes.push_back(std::move(sk));
+        generative_judge_shape(shapes_out.shapes, shapes_out.top_margin, coarse_mask);
+        const GenerativeShape& done = shapes_out.shapes.back();
+        const GenerativeVersion& gv = done.result.versions.front();
+        std::fprintf(stderr,
+                     "[generative] shape %d (holes, %d per short side): level %.4g %s, coarse certified "
+                     "%.4g, share kept %.4f, %d iterations, %d run(s), %.1f s; %s\n",
+                     k, done.recipe.holes_per_short_side, gv.level, gv.accepted ? "accepted" : "refused",
+                     gv.certified_margin, gv.volume_fraction, gv.steps, runs - runs_before,
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - tk).count(),
+                     done.same_as > 0
+                         ? ("the same as shape " + std::to_string(done.same_as) + " (overlap " +
+                            std::to_string(done.overlap_max) + ")").c_str()
+                         : done.overlaps.empty() ? (gv.accepted ? "nothing to compare" : gv.reason.c_str())
+                                                 : ("a new shape (largest overlap " +
+                                                    std::to_string(done.overlap_max) + ")").c_str());
+        std::fflush(stderr);
+      }
+    }
+    p_base = 0;
+    {
+      const std::string gdir = join_path(work, "generative");
+      std::filesystem::create_directories(gdir);
+      const std::vector<double> lv = generative_level_values(go.target_margin, go.level_offsets);
+      for (GenerativeShape& sh : shapes_out.shapes) {
+        sh.states.assign(sh.result.versions.size(), std::string());
+        for (std::size_t i = 0; i < sh.result.versions.size(); ++i) {
+          const GenerativeVersion& v = sh.result.versions[i];
+          if (!v.accepted || v.fill.size() != gen_grid.voxel_count()) continue;
+          int li = 0;
+          while (li + 1 < static_cast<int>(lv.size()) &&
+                 std::abs(lv[static_cast<std::size_t>(li)] - v.level) > 1e-9)
+            ++li;
+          DesignState st;
+          st.shape_id = sh.shape;
+          st.level_index = li;
+          st.target_margin = v.level;
+          st.recipe_json = sh.recipe_json;
+          st.nx = gen_grid.nx;
+          st.ny = gen_grid.ny;
+          st.nz = gen_grid.nz;
+          st.spacing_mm = gen_grid.spacing;
+          st.origin = gen_grid.origin;
+          st.fill = v.fill;
+          const std::string name =
+              "shape" + std::to_string(sh.shape) + "_level" + std::to_string(li) + ".togds";
+          std::string err;
+          if (design_state_save(join_path(gdir, name), st, &err))
+            sh.states[i] = "strengthen/generative/" + name;
+          else
+            std::fprintf(stderr, "[generative] %s not saved: %s\n", name.c_str(), err.c_str());
+        }
+      }
+      if (std::FILE* fp = std::fopen(join_path(gdir, "shapes.json").c_str(), "wb")) {
+        const std::string js = generative_shapes_json(shapes_out, go);
+        std::fwrite(js.data(), 1, js.size(), fp);
+        std::fputc('\n', fp);
         std::fclose(fp);
       }
+    }
+    // Diagnostics only, off by default (TOPOPT_GEN_DUMP=<folder>): each level's
+    // coarse design with the coarse grid's tags, for the load-path and thickness
+    // reading (TOReview 2026-11-29); shape k's sturdiest design as coarse_shape_<k>.bin.
+    if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
+      auto dump = [&](const std::string& name, double level, const std::vector<double>& fill) {
+        if (fill.size() != gen_grid.voxel_count()) return;
+        std::FILE* fp = std::fopen((std::string(dir) + "/" + name).c_str(), "wb");
+        if (fp == nullptr) return;
+        const int dims[3] = {gen_grid.nx, gen_grid.ny, gen_grid.nz};
+        std::fwrite(dims, sizeof(int), 3, fp);
+        std::fwrite(&level, sizeof(double), 1, fp);
+        std::fwrite(gen_grid.tags.data(), 1, gen_grid.tags.size(), fp);
+        std::fwrite(fill.data(), sizeof(double), fill.size(), fp);
+        std::fclose(fp);
+      };
+      for (std::size_t i = 0; i < gen.versions.size(); ++i)
+        dump("coarse_level_" + std::to_string(i) + ".bin", gen.versions[i].level, gen.versions[i].fill);
+      for (const GenerativeShape& sh : shapes_out.shapes)
+        if (const std::vector<double>* f = generative_top_fill(sh, shapes_out.top_margin))
+          dump("coarse_shape_" + std::to_string(sh.shape) + ".bin", shapes_out.top_margin, *f);
     }
   }
   for (int k = 0; k < 3; ++k) {

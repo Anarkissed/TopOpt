@@ -753,46 +753,170 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
   return result;
 }
 
-std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
-                                   int shape_id, const std::string& recipe_json) {
-  auto num = [](double x) {
-    if (!std::isfinite(x)) return std::string("null");
-    char b[40];
-    std::snprintf(b, sizeof b, "%.6g", x);
-    return std::string(b);
-  };
-  auto quote = [](const std::string& s) {
-    std::string q = "\"";
-    for (char c : s) {
-      if (c == '"' || c == '\\') q += '\\';
-      q += c;
-    }
-    return q + "\"";
-  };
-  std::string j = "{\"schema\":1,\"target_margin\":" + num(o.target_margin) + ",\"levels\":[";
+namespace {
+
+std::string gj_num(double x) {
+  if (!std::isfinite(x)) return std::string("null");
+  char b[40];
+  std::snprintf(b, sizeof b, "%.6g", x);
+  return std::string(b);
+}
+
+std::string gj_quote(const std::string& s) {
+  std::string q = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') q += '\\';
+    q += c;
+  }
+  return q + "\"";
+}
+
+std::string gj_head(const GenerativeOptions& o, double ceiling_margin) {
+  std::string j = "{\"schema\":1,\"target_margin\":" + gj_num(o.target_margin) + ",\"levels\":[";
   for (std::size_t i = 0; i < o.level_offsets.size(); ++i)
-    j += (i ? "," : "") + num(o.target_margin + o.level_offsets[i]);
-  j += "],\"max_movement_mm\":" + (o.max_movement_mm > 0.0 ? num(o.max_movement_mm) : std::string("null"));
-  j += ",\"ceiling_margin\":" + num(r.ceiling_margin);
-  j += ",\"shapes\":[{\"shape\":" + std::to_string(shape_id) + ",\"recipe\":" +
-       (recipe_json.empty() ? std::string("null") : recipe_json) +
-       ",\"same_as\":null,\"overlap_max\":null,\"versions\":[";
+    j += (i ? "," : "") + gj_num(o.target_margin + o.level_offsets[i]);
+  j += "],\"max_movement_mm\":" + (o.max_movement_mm > 0.0 ? gj_num(o.max_movement_mm) : std::string("null"));
+  j += ",\"ceiling_margin\":" + gj_num(ceiling_margin);
+  return j;
+}
+
+// The versions array of one shape; `states` (one per version, "" = none) or null.
+std::string gj_versions(const GenerativeResult& r, const std::vector<std::string>* states) {
+  std::string j = "[";
   for (std::size_t i = 0; i < r.versions.size(); ++i) {
     const GenerativeVersion& v = r.versions[i];
+    const std::string state = states && i < states->size() ? (*states)[i] : std::string();
     j += i ? "," : "";
-    j += "{\"level\":" + num(v.level) + ",\"status\":" + quote(v.accepted ? "accepted" : "refused") +
-         ",\"certified_margin\":" + num(v.certified_margin) +
+    j += "{\"level\":" + gj_num(v.level) + ",\"status\":" + gj_quote(v.accepted ? "accepted" : "refused") +
+         ",\"certified_margin\":" + gj_num(v.certified_margin) +
          ",\"shown_margin\":null,\"printed_grams\":null,\"solid_grams\":null" +
-         ",\"volume_fraction\":" + num(v.volume_fraction) + ",\"movement_mm\":[";
-    for (std::size_t m = 0; m < v.movement_mm.size(); ++m) j += (m ? "," : "") + num(v.movement_mm[m]);
+         ",\"volume_fraction\":" + gj_num(v.volume_fraction) + ",\"movement_mm\":[";
+    for (std::size_t m = 0; m < v.movement_mm.size(); ++m) j += (m ? "," : "") + gj_num(v.movement_mm[m]);
     j += "],\"steps\":" + std::to_string(v.steps) + ",\"tightenings\":" + std::to_string(v.tightenings) +
-         ",\"seconds\":" + num(v.seconds) + ",\"started_from\":" + quote(v.started_from) +
-         ",\"state\":null,\"stop_reason\":" + quote(v.stop_reason) +
-         ",\"reason\":" + (v.reason.empty() ? std::string("null") : quote(v.reason)) +
+         ",\"seconds\":" + gj_num(v.seconds) + ",\"started_from\":" + gj_quote(v.started_from) +
+         ",\"state\":" + (state.empty() ? std::string("null") : gj_quote(state)) +
+         ",\"stop_reason\":" + gj_quote(v.stop_reason) +
+         ",\"reason\":" + (v.reason.empty() ? std::string("null") : gj_quote(v.reason)) +
          ",\"worst_site_mm\":null}";
   }
-  j += "]}]}";
+  return j + "]";
+}
+
+}  // namespace
+
+std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
+                                   int shape_id, const std::string& recipe_json) {
+  std::string j = gj_head(o, r.ceiling_margin);
+  j += ",\"shapes\":[{\"shape\":" + std::to_string(shape_id) + ",\"recipe\":" +
+       (recipe_json.empty() ? std::string("null") : recipe_json) +
+       ",\"same_as\":null,\"overlap_max\":null,\"versions\":";
+  j += gj_versions(r, nullptr);
+  j += "}]}";
   return j;
+}
+
+std::string generative_shapes_json(const GenerativeShapesResult& r, const GenerativeOptions& o) {
+  std::string j = gj_head(o, r.ceiling_margin);
+  j += ",\"sturdiest_level\":" + (r.top_level >= 0 ? gj_num(r.top_margin) : std::string("null"));
+  j += ",\"shapes\":[";
+  for (std::size_t i = 0; i < r.shapes.size(); ++i) {
+    const GenerativeShape& sh = r.shapes[i];
+    j += i ? "," : "";
+    j += "{\"shape\":" + std::to_string(sh.shape) + ",\"recipe\":" +
+         (sh.recipe_json.empty() ? std::string("null") : sh.recipe_json) +
+         ",\"same_as\":" + (sh.same_as > 0 ? std::to_string(sh.same_as) : std::string("null")) +
+         ",\"overlap_max\":" + (sh.overlaps.empty() ? std::string("null") : gj_num(sh.overlap_max)) +
+         ",\"shown\":" + (sh.shown ? "true" : "false") + ",\"versions\":" + gj_versions(sh.result, &sh.states) +
+         "}";
+  }
+  return j + "]}";
+}
+
+// ── SHAPES FIRST (plan section 2; TOReview 2026-11-29) ─────────────────────────
+
+int generative_top_level(const GenerativeOptions& o, double ceiling_margin) {
+  const std::vector<double> levels = generative_level_values(o.target_margin, o.level_offsets);
+  for (std::size_t i = 0; i < levels.size(); ++i)
+    if (!(levels[i] > o.ceiling_use * ceiling_margin)) return static_cast<int>(i);
+  return -1;
+}
+
+double generative_active_fraction(const VoxelGrid& grid, const DesignMask& mask,
+                                  const std::vector<double>& fill) {
+  return active_fraction(grid, mask, fill);
+}
+
+const std::vector<double>* generative_top_fill(const GenerativeShape& shape, double top_margin) {
+  for (const GenerativeVersion& v : shape.result.versions)
+    if (std::abs(v.level - top_margin) <= 1e-9 * std::max(1.0, top_margin))
+      return v.accepted && !v.fill.empty() ? &v.fill : nullptr;
+  return nullptr;
+}
+
+void generative_judge_shape(std::vector<GenerativeShape>& shapes, double top_margin,
+                            const DesignMask& mask) {
+  if (shapes.empty()) return;
+  GenerativeShape& c = shapes.back();
+  c.overlaps.clear();
+  c.overlap_max = 0.0;
+  c.same_as = 0;
+  c.shown = true;
+  const std::vector<double>* cf = generative_top_fill(c, top_margin);
+  if (cf == nullptr) return;  // nothing to compare: shown with its refusal
+  std::vector<std::vector<double>> earlier;
+  std::vector<int> ids;
+  for (std::size_t i = 0; i + 1 < shapes.size(); ++i) {
+    if (shapes[i].same_as != 0) continue;  // a repeat is compared through the shape it repeats
+    const std::vector<double>* f = generative_top_fill(shapes[i], top_margin);
+    if (f == nullptr || f->size() != cf->size()) continue;
+    earlier.push_back(*f);
+    ids.push_back(shapes[i].shape);
+  }
+  if (earlier.empty()) return;
+  const SameShape ss = same_shape_as(earlier, *cf, mask);
+  c.overlaps = ss.overlaps;
+  c.overlap_max = ss.overlap_max;
+  if (ss.same_as >= 0) {
+    c.same_as = ids[static_cast<std::size_t>(ss.same_as)];
+    c.shown = false;
+  }
+}
+
+GenerativeShapesResult generative_shapes(const VoxelGrid& grid, const SimpParams& params,
+                                         const std::vector<DirichletBC>& bcs,
+                                         const std::vector<NodalLoad>& loads,
+                                         const SimpOptions& base, const DesignMask& mask,
+                                         const PlsmOptions& plsm, const GenerativeOptions& o,
+                                         int shapes, const Vec3& box_min, const Vec3& box_max) {
+  if (shapes < 1) throw std::invalid_argument("generative_shapes: at least one shape");
+  GenerativeShapesResult out;
+  // Shape 1: today's run, every level, from the loop's own seed.
+  GenerativeShape first;
+  first.shape = 1;
+  first.recipe = shape_recipe(1, ShapeRecipeKind::HolePattern, box_min, box_max, grid.spacing);
+  first.recipe_json = shape_recipe_json(first.recipe);
+  first.result = generative_levels(grid, params, bcs, loads, base, mask, plsm, o);
+  out.ceiling_margin = first.result.ceiling_margin;
+  out.top_level = generative_top_level(o, out.ceiling_margin);
+  out.shapes.push_back(std::move(first));
+  if (out.top_level < 0) return out;  // the ceiling refuses every level: one shape says so
+  out.top_margin = generative_level_values(o.target_margin, o.level_offsets)[static_cast<std::size_t>(out.top_level)];
+  // Shapes 2 and on: the sturdiest level only, from their recipe's start.
+  GenerativeOptions top = o;
+  top.level_offsets = {o.level_offsets[static_cast<std::size_t>(out.top_level)]};
+  for (int k = 2; k <= shapes; ++k) {
+    GenerativeShape sk;
+    sk.shape = k;
+    sk.recipe = shape_recipe(k, ShapeRecipeKind::HolePattern, box_min, box_max, grid.spacing);
+    sk.recipe_json = shape_recipe_json(sk.recipe);
+    const std::vector<double> start = shape_recipe_start(grid, mask, sk.recipe);
+    sk.result = generative_levels(grid, params, bcs, loads, base, mask, plsm, top, start);
+    for (GenerativeVersion& v : sk.result.versions)
+      if (v.started_from == "start design") v.started_from = "recipe " + std::to_string(k);
+    out.shapes.push_back(std::move(sk));
+    generative_judge_shape(out.shapes, out.top_margin, mask);
+  }
+  return out;
 }
 
 }  // namespace topopt

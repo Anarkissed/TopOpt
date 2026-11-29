@@ -15,11 +15,17 @@
 // is within 5 % over (the search landed near the level). Each lighter than the
 // one before.
 // Usage: test_to_stage6_more_shapes L|plate. Tiny; one thread.
+// U4 (plan section 7; TOReview 2026-11-29, shapes first): test_to_stage6_more_shapes
+// shapes L|plate runs generative_shapes (3 shapes) twice on the shape: each recipe
+// run twice gives the same bytes; shape 1 gives the same bytes as generative_levels
+// (today's run); every later shape is reported at the sturdiest level with its
+// overlap with the earlier new shapes, or with its refusal.
 
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -114,9 +120,10 @@ static Shape make_plate() {
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const auto t0 = std::chrono::steady_clock::now();
-  const std::string which = argc > 1 ? argv[1] : "";
+  const bool u4 = argc > 2 && std::string(argv[1]) == "shapes";
+  const std::string which = argc > 1 ? argv[u4 ? 2 : 1] : "";
   if (which != "L" && which != "plate") {
-    std::printf("usage: test_to_stage6_more_shapes L|plate\n");
+    std::printf("usage: test_to_stage6_more_shapes [shapes] L|plate\n");
     return 2;
   }
   const Shape s = which == "L" ? make_l() : make_plate();
@@ -157,6 +164,52 @@ int main(int argc, char** argv) {
 
   const GenerativeResult r = generative_levels(g, P, s.bcs, s.loads, base, s.mask, p, o);
   char line[260];
+  if (u4) {
+    auto same_fill = [](const std::vector<double>& x, const std::vector<double>& y) {
+      return x.size() == y.size() && (x.empty() || std::memcmp(x.data(), y.data(), x.size() * sizeof(double)) == 0);
+    };
+    auto same_result = [&](const GenerativeResult& x, const GenerativeResult& y) {
+      if (x.versions.size() != y.versions.size()) return false;
+      for (std::size_t i = 0; i < x.versions.size(); ++i) {
+        const GenerativeVersion &a = x.versions[i], &b = y.versions[i];
+        if (!same_fill(a.fill, b.fill) || a.accepted != b.accepted || a.steps != b.steps ||
+            std::memcmp(&a.certified_margin, &b.certified_margin, sizeof(double)) != 0 || a.reason != b.reason)
+          return false;
+      }
+      return true;
+    };
+    const Vec3 bmin{0.0, 0.0, 0.0}, bmax{double(g.nx), double(g.ny), double(g.nz)};
+    const GenerativeShapesResult a = generative_shapes(g, P, s.bcs, s.loads, base, s.mask, p, o, 3, bmin, bmax);
+    const GenerativeShapesResult b = generative_shapes(g, P, s.bcs, s.loads, base, s.mask, p, o, 3, bmin, bmax);
+    check(a.shapes.size() == 3 && a.top_level >= 0, "three shapes, at the sturdiest level the ceiling lets run");
+    check(!a.shapes.empty() && same_result(a.shapes[0].result, r), "shape 1 is today's run: the same bytes as generative_levels");
+    bool twice = a.shapes.size() == b.shapes.size();
+    bool reported = true;
+    for (std::size_t i = 0; twice && i < a.shapes.size(); ++i) {
+      const GenerativeShape &x = a.shapes[i], &y = b.shapes[i];
+      twice = twice && x.recipe_json == y.recipe_json && x.same_as == y.same_as && x.overlaps == y.overlaps &&
+              same_result(x.result, y.result);
+      const GenerativeVersion* v = nullptr;
+      for (const GenerativeVersion& c : x.result.versions)
+        if (std::fabs(c.level - a.top_margin) < 1e-9) v = &c;
+      if (v == nullptr) { reported = false; continue; }
+      std::string overlaps;
+      for (double ov : x.overlaps) overlaps += (overlaps.empty() ? "" : ", ") + std::to_string(ov).substr(0, 5);
+      std::printf("        shape %d (%s, %d per short side%s): level %.2f %s, certified %.4f, share %.4f, %d iterations; %s%s%s\n",
+                  x.shape, x.recipe.kind == ShapeRecipeKind::Solid ? "the loop's seed" : "holes",
+                  x.recipe.holes_per_short_side, x.recipe.staggered ? ", staggered" : "", v->level,
+                  v->accepted ? "accepted" : "REFUSED", v->certified_margin, v->volume_fraction, v->steps,
+                  x.same_as > 0 ? ("the same as shape " + std::to_string(x.same_as) + ", not shown").c_str()
+                                : (i == 0 ? "first shape" : "a new shape"),
+                  overlaps.empty() ? "" : "; overlaps ", overlaps.c_str());
+      if (i > 0) reported = reported && ((v->accepted && !x.overlaps.empty()) || (!v->accepted && !v->reason.empty()));
+    }
+    check(twice, "each recipe run twice gives the same bytes (the designs, margins, overlaps and verdicts)");
+    check(reported, "every later shape is reported at the sturdiest level: its overlaps, or its refusal");
+    std::printf("%s (%d failed), %.1f s\n", g_fail == 0 ? "PASS" : "FAIL", g_fail,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return g_fail == 0 ? 0 : 1;
+  }
   std::snprintf(line, sizeof line, "ceiling (solid) margin %.4f (made 4 by construction)", r.ceiling_margin);
   check(std::fabs(r.ceiling_margin - 4.0) < 1e-6, line);
   bool lighter = r.versions.size() == 3, heavier_shipped = true;
