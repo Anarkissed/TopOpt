@@ -100,23 +100,38 @@ int main() {
   char line[240];
   std::snprintf(line, sizeof line, "ceiling (solid) margin %.4f (made 4 by construction)", r.ceiling_margin);
   check(std::fabs(r.ceiling_margin - 4.0) < 1e-6, line);
-  bool all_ok = r.versions.size() == 3, lighter = true;
+  bool all_ok = r.versions.size() == 3, lighter = true, heavier_shipped = true;
+  double last_share = 2.0;  // the last shipped level's share
   for (std::size_t i = 0; i < r.versions.size(); ++i) {
     const GenerativeVersion& v = r.versions[i];
     std::snprintf(line, sizeof line,
                   "level %.2f: %s, certified %.4f (%.2f %% over), solid share %.4f; ended on %.4f at %.4f; %d steps, %d tightening(s), %.1f s, from %s, stop %s",
-                  v.level, v.accepted ? "accepted" : "REFUSED", v.certified_margin,
-                  100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.ended_margin,
-                  v.ended_volume_fraction, v.steps, v.tightenings, v.seconds, v.started_from.c_str(),
-                  v.stop_reason.c_str());
-    const bool ok = v.accepted && v.certified_margin >= v.level &&
-                    v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
-                    (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level);
+                  v.level, !v.accepted ? "REFUSED" : v.floor_limited ? "FLOOR-LIMITED" : "accepted",
+                  v.certified_margin, 100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction,
+                  v.ended_margin, v.ended_volume_fraction, v.steps, v.tightenings, v.seconds,
+                  v.started_from.c_str(), v.accepted ? v.stop_reason.c_str() : v.reason.c_str());
+    // A level the floor keeps out of reach is refused for its "thinnest member": a
+    // pass while every heavier level shipped (TOReview 2026-11-29).
+    const bool thin = !v.accepted && v.reason.find("thinnest member") != std::string::npos;
+    // The bar (TOReview 2026-11-29, 05:32Z): the shipped design certifies at or above
+    // the level; and either the level ended done (no heavier than the ended design,
+    // and the shipped or the ended design within 5 %), or it is floor-limited.
+    const bool ended_done = !v.floor_limited && v.ended_margin >= v.level;
+    const bool ok = (thin && heavier_shipped) ||
+                    (v.accepted && v.certified_margin >= v.level &&
+                     (v.floor_limited ||
+                      (ended_done && v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
+                       (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level))));
     check(ok, line);
     all_ok = all_ok && ok;
-    if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;
+    heavier_shipped = heavier_shipped && v.accepted;
+    if (v.accepted) {  // a floor-limited level is no heavier; any other is lighter
+      if (v.floor_limited ? v.volume_fraction > last_share + 1e-12 : !(v.volume_fraction < last_share))
+        lighter = false;
+      last_share = v.volume_fraction;
+    }
   }
-  check(lighter, "each level is lighter than the one before (heaviest first)");
+  check(lighter, "each shipped level is lighter than the one before (no heavier when floor-limited)");
 
   // Today's method in miniature: stiffness at a weight, the weight bracketed (up to
   // 6 runs, as kStrengthenCoarseRuns), the strength checked after each run.
@@ -145,8 +160,9 @@ int main() {
       lo = vf;
     }
   }
-  const double gen_vf = r.versions.size() == 3 ? r.versions[2].volume_fraction : 1.0;
-  std::snprintf(line, sizeof line, "level 1.5 share %.4f against today's bracket %.4f (4 runs)", gen_vf, pass_vf);
+  const double gen_vf = r.versions.size() == 3 && r.versions[2].accepted ? r.versions[2].volume_fraction : 1.0;
+  std::snprintf(line, sizeof line, "level 1.5 share %.4f against today's bracket %.4f (4 runs)%s", gen_vf, pass_vf,
+                r.versions.size() == 3 && !r.versions[2].accepted ? " (level 1.5 refused)" : "");
   check(gen_vf <= pass_vf + 1e-9, line);
 
   // Optional: write each design for pictures (TOPOPT_GEN_DUMP=<folder>).

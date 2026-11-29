@@ -159,23 +159,39 @@ int main(int argc, char** argv) {
   char line[260];
   std::snprintf(line, sizeof line, "ceiling (solid) margin %.4f (made 4 by construction)", r.ceiling_margin);
   check(std::fabs(r.ceiling_margin - 4.0) < 1e-6, line);
-  bool lighter = r.versions.size() == 3;
+  bool lighter = r.versions.size() == 3, heavier_shipped = true;
+  double last_share = 2.0;  // the last shipped level's share
   int total = 0;
   for (std::size_t i = 0; i < r.versions.size(); ++i) {
     const GenerativeVersion& v = r.versions[i];
     total += v.steps;
     std::snprintf(line, sizeof line,
                   "level %.2f: %s, certified %.4f (%.2f %% over), share kept %.4f; ended on %.4f at %.4f; %d iterations, %d raise(s), %.1f s, stop %s",
-                  v.level, v.accepted ? "accepted" : "REFUSED", v.certified_margin,
-                  100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.ended_margin,
-                  v.ended_volume_fraction, v.steps, v.tightenings, v.seconds, v.stop_reason.c_str());
-    check(v.accepted && v.certified_margin >= v.level &&
-              v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
-              (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level),
+                  v.level, !v.accepted ? "REFUSED" : v.floor_limited ? "FLOOR-LIMITED" : "accepted",
+                  v.certified_margin, 100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction,
+                  v.ended_margin, v.ended_volume_fraction, v.steps, v.tightenings, v.seconds,
+                  v.accepted ? v.stop_reason.c_str() : v.reason.c_str());
+    // A level the floor keeps out of reach is refused for its "thinnest member": a
+    // pass while every heavier level shipped (TOReview 2026-11-29).
+    const bool thin = !v.accepted && v.reason.find("thinnest member") != std::string::npos;
+    // The bar (TOReview 2026-11-29, 05:32Z): the shipped design certifies at or above
+    // the level; and either the level ended done (no heavier than the ended design,
+    // and the shipped or the ended design within 5 %), or it is floor-limited.
+    const bool ended_done = !v.floor_limited && v.ended_margin >= v.level;
+    check((thin && heavier_shipped) ||
+              (v.accepted && v.certified_margin >= v.level &&
+               (v.floor_limited ||
+                (ended_done && v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
+                 (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level)))),
           line);
-    if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;
+    heavier_shipped = heavier_shipped && v.accepted;
+    if (v.accepted) {  // a floor-limited level is no heavier; any other is lighter
+      if (v.floor_limited ? v.volume_fraction > last_share + 1e-12 : !(v.volume_fraction < last_share))
+        lighter = false;
+      last_share = v.volume_fraction;
+    }
   }
-  check(lighter, "three levels, each lighter than the one before (heaviest first)");
+  check(lighter, "three levels, each shipped one lighter than the one before (no heavier when floor-limited)");
 
   if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
     for (std::size_t i = 0; i < r.versions.size(); ++i) {

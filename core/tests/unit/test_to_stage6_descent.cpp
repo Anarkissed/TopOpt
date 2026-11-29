@@ -27,6 +27,7 @@ struct StandIn {
   std::function<double(double)> movement;          // empty: not read
   double drift = 0.0;   // the margin sags by this share while a target is held
   std::function<double(double)> certify;           // empty: the reading
+  std::function<bool(double)> thin;                // under the floor at this volume
   double v = 0.95;      // the shape's volume, lagging the target
 };
 
@@ -45,6 +46,7 @@ static int run_level(DescentState& s, const DescentOptions& o, StandIn& m) {
     if (m.movement) r.movement_mm = m.movement(m.v);
     r.compliance = 1.0 / (m.v * m.v);
     r.volume = m.v;
+    r.below_floor = m.thin && m.thin(m.v);
     const double read = r.margin;
     const bool stop = descent_step(s, o, r);
     if (s.met_slot >= 0) s.met[static_cast<std::size_t>(s.met_slot)].fill = {m.v, read};
@@ -235,6 +237,23 @@ int main() {
     const int b = descent_ship_lightest(e, [&](const DescentCandidate& c) { ++calls; return cert(c); }, 0.41);
     check(b == -1 && e.phase == DescentPhase::Done && e.certified == 1.08 && calls == 1,
           "a DONE level keeps its design when nothing lighter certifies (only lighter ones checked)");
+  }
+
+  // 10. THE FLOOR (TOReview 2026-11-29): under volume 0.6 every design has a member
+  //     under the floor; the margin would reach the level at 0.52. Nothing under the
+  //     floor is met or ships, and the level ships at or above the floor.
+  {
+    StandIn m;
+    m.margin = [](double v) { return 4.0 * std::pow(v, 1.5); };
+    m.thin = [](double v) { return v < 0.6; };
+    DescentState s = descent_start(1.5, 0.95);
+    run_level(s, o, m);
+    bool met_above = true;
+    for (const DescentCandidate& c : s.met) met_above = met_above && c.volume >= 0.6;
+    std::printf("        floor: %s at volume %.3f, %d under-floor readings, %s\n",
+                s.phase == DescentPhase::Done ? "done" : "REFUSED", kept_v, s.floor_misses, s.reason.c_str());
+    check(s.phase == DescentPhase::Done && kept_v >= 0.6 && met_above && s.floor_misses > 0,
+          "the floor: nothing under it is met or ships; the level ships at or above it");
   }
 
   std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

@@ -6,6 +6,16 @@
 // namespace topopt, so every name resolves exactly as before. Do not compile
 // it on its own and do not include it anywhere else.
 
+// STAGE 6 (TOReview 2026-11-29): the generative dispatch below needs
+// generative.hpp, which run_job.cpp does not include. This file is included
+// inside namespace topopt { namespace { ... } }, so both are closed around the
+// include and reopened.
+}  // namespace
+}  // namespace topopt
+#include "topopt/generative.hpp"
+namespace topopt {
+namespace {
+
 // ── "REDESIGN TO STRENGTHEN" (CORE LIST item 50) ─────────────────────────────
 // The reviewer's brief of 2026-10-24 22:59, approved 01:52 (arm B dropped), with
 // the search changed after the sample (02:16): the margin can sit on a plateau
@@ -415,6 +425,96 @@ MinimizePlasticResult strengthen_versions(
   MinimizePlasticResult out;
   double prev_vf = 0.0, prev_verified = 0.0;
   bool prev_ok = true;  // the version before was built (version 1 builds on nothing)
+  // STAGE 6, GENERATIVE (TOPOPT_GENERATIVE=on; TOReview 2026-11-29). The three
+  // versions' coarse designs come from ONE coarse run of the loop, the bracket's
+  // own (minimize_plastic forwards options.plsm.constraint_hook), carrying the
+  // fallback's levels heaviest first: M + 0.5, M + 0.25, M. Version 1 = M,
+  // 2 = M + 0.25, 3 = M + 0.5. Step 2 (fine run, finish, verify, repairs) is as
+  // today. Unset: nothing here runs.
+  GenerativeResult gen;
+  VoxelGrid gen_grid;
+  if (generative_on() && sr.ceiling_unheld.empty()) {
+    GenerativeOptions go;
+    go.target_margin = sr.margin_required;
+    go.strength = 0.0;  // set on the first call: the filled design reads the ceiling
+    go.ceiling_use = kStrengthenCeilingUse;
+    GenerativeFallback fb(go, sr.ceiling_margin, go.start_volume_fraction,
+                          go.start_volume_fraction, "seed");
+    p_step = "generative";
+    p_last = 0;
+    const auto tg = std::chrono::steady_clock::now();
+    int runs = 0;
+    std::string why_stop;
+    // One run carries the levels while the loop holds each shipped design; the
+    // next level starts a new run from the shipped design otherwise (the hand-on).
+    for (std::size_t run = 0; run < 4 && !fb.finished(); ++run) {
+      MinimizePlasticOptions o = coarse_opts;
+      double start_vf = go.start_volume_fraction;
+      o.initial_design.clear();
+      if (run > 0 && !fb.restart_fill().empty()) {
+        if (fb.restart_fill().size() == coarse_domain.grid.voxel_count()) {
+          o.initial_design = fb.restart_fill();
+          start_vf = std::clamp(fb.restart_fraction(), 1e-3, 1.0);
+        } else {
+          std::fprintf(stderr, "[generative] the shipped design is on a %zu-voxel grid, the coarse "
+                               "domain has %zu: the next level starts from the seed\n",
+                       fb.restart_fill().size(), coarse_domain.grid.voxel_count());
+        }
+      }
+      o.volume_fraction_ladder = {start_vf};
+      o.plsm.move = go.move;
+      o.plsm.max_iterations = 400;
+      o.plsm.margin_probe_every = 0;
+      o.plsm.constraint_hook = fb;
+      if (emit_progress)
+        o.progress = [&](std::size_t, std::size_t, int it) {
+          p_last = std::max(p_last, it);
+          say(p_base + it);
+        };
+      fb.begin_run(start_vf);
+      MinimizePlasticResult cr =
+          minimize_plastic(coarse.grid, material, job.material, coarse.bcs, rules, o);
+      ++runs;
+      p_base += p_last;
+      p_last = 0;
+      why_stop = cr.evaluated.empty() ? std::string() : cr.evaluated.front().plsm_stop_reason;
+      gen_grid = std::move(cr.solved_grid);
+      if (!fb.close_after_run(why_stop)) break;
+    }
+    p_base = 0;
+    gen = fb.finish();
+    std::fprintf(stderr, "[generative] %d coarse run(s) (%s), %.1f s, ceiling %.4g, levels from margin %.4g\n",
+                 runs, coarse_opts.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set: no hook",
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - tg).count(),
+                 sr.ceiling_margin, sr.margin_required);
+    for (const GenerativeVersion& gv : gen.versions)
+      std::fprintf(stderr,
+                   "[generative] level %.4g: %s, coarse certified %.4g, share kept %.4f, %d iterations, "
+                   "ended %.4g at %.4f, shipped %.4g at %.4f; %s\n",
+                   gv.level, gv.accepted ? "accepted" : "refused", gv.certified_margin,
+                   gv.volume_fraction, gv.steps, gv.ended_margin, gv.ended_volume_fraction,
+                   gv.certified_margin, gv.volume_fraction,
+                   gv.accepted ? gv.stop_reason.c_str() : gv.reason.c_str());
+    std::fflush(stderr);
+    // Diagnostics only, off by default (TOPOPT_GEN_DUMP=<folder>): each level's
+    // coarse design with the coarse grid's tags, for the load-path and thickness
+    // reading (TOReview 2026-11-29).
+    if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
+      for (std::size_t i = 0; i < gen.versions.size(); ++i) {
+        const GenerativeVersion& gv = gen.versions[i];
+        if (gv.fill.size() != gen_grid.voxel_count()) continue;
+        std::FILE* fp =
+            std::fopen((std::string(dir) + "/coarse_level_" + std::to_string(i) + ".bin").c_str(), "wb");
+        if (fp == nullptr) continue;
+        const int dims[3] = {gen_grid.nx, gen_grid.ny, gen_grid.nz};
+        std::fwrite(dims, sizeof(int), 3, fp);
+        std::fwrite(&gv.level, sizeof(double), 1, fp);
+        std::fwrite(gen_grid.tags.data(), 1, gen_grid.tags.size(), fp);
+        std::fwrite(gv.fill.data(), sizeof(double), gv.fill.size(), fp);
+        std::fclose(fp);
+      }
+    }
+  }
   for (int k = 0; k < 3; ++k) {
     const auto t0 = std::chrono::steady_clock::now();
     StrengthenVersionReport vr;
@@ -424,13 +524,16 @@ MinimizePlasticResult strengthen_versions(
     p_step = "search";
     say(0);
     vr.stress_cut = 0.0;  // the old ladder's field; the target rule says what it is now
-    vr.target_rule = k == 0 ? "your safety margin"
+    vr.target_rule = generative_on() && k > 0
+                         ? std::string(k == 1 ? "your safety margin + 0.25" : "your safety margin + 0.5")
+                     : k == 0 ? "your safety margin"
                             : "10% over version " + std::to_string(k) + "'s verified margin";
     const double target =
-        k == 0 ? sr.margin_required
+        generative_on() ? sr.margin_required + 0.25 * k
+                        : k == 0 ? sr.margin_required
                : std::max(kStrengthenLadderStep, kStrengthenStepOver) * prev_verified;
     vr.target_margin = target;
-    if (!prev_ok) {
+    if (!prev_ok && !generative_on()) {  // generative: each level stands on its own
       vr.status = "unreachable";
       vr.note = "version " + std::to_string(k) + " was not built, so there is nothing to " +
                 "build 10% over";
@@ -465,7 +568,22 @@ MinimizePlasticResult strengthen_versions(
     double pass_vf = -1.0, fail_vf = -1.0, best_m = -1.0;
     std::vector<double> pass_design;  // the passing coarse design (coarse grid)
     VoxelGrid pass_grid;
-    while (vr.coarse_runs < kStrengthenCoarseRuns) {
+    std::string gen_note;  // generative: why its level made no design
+    if (generative_on()) {  // the level's design from the generative run, in place of the bracket
+      const std::size_t gi = gen.versions.size() == 3 ? static_cast<std::size_t>(2 - k) : gen.versions.size();
+      if (gi < gen.versions.size() && gen.versions[gi].accepted && !gen.versions[gi].fill.empty() &&
+          gen.versions[gi].fill.size() == gen_grid.voxel_count()) {
+        pass_vf = vf = gen.versions[gi].volume_fraction;
+        pass_design = gen.versions[gi].fill;
+        pass_grid = gen_grid;
+        if (gen.versions[gi].floor_limited) vr.note = gen.versions[gi].reason;  // "thinnest member".
+      } else {
+        gen_note = gi < gen.versions.size() && !gen.versions[gi].reason.empty()
+                       ? gen.versions[gi].reason
+                       : "the generative run made no design for it";
+      }
+    }
+    while (!generative_on() && vr.coarse_runs < kStrengthenCoarseRuns) {
       std::vector<double> cseed;
       if (!coarse_last.empty()) {
         StrengthenStart cs = clean_strengthen_start(coarse_domain.grid, coarse_last,
@@ -509,7 +627,7 @@ MinimizePlasticResult strengthen_versions(
                     "no fraction of the box reached it on the coarse grid (best "
                     "margin %.4g)",
                     best_m);
-      vr.note = note;
+      vr.note = generative_on() ? gen_note : std::string(note);
       vr.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
                        .count();
       sr.versions.push_back(vr);
