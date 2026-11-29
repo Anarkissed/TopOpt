@@ -529,6 +529,204 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
   return out;
 }
 
+// ── ★ STAGE 3 (TOReview 11-28 (b)): THE BAND-WEIGHTED FIT, PRECONDITIONED ─────
+// The same system as plsm_solve_normal, (A^T W A + lambda I) alpha = A^T W f on the
+// free knots, but ASSEMBLED on the knot lattice's stencil and solved by CG with an
+// INCOMPLETE CHOLESKY (IC(0)) preconditioner. The band weights (1 in the surface band,
+// plsm_band_far_weight() outside) leave the diagonal-scaled system so ill-conditioned
+// that the Jacobi CG ran Top Motor Mount's every re-fit to its 2,000 cap without
+// reaching 1e-10 (1.3e-8 at 96, 3e-6 at 32). Measured on 22 saved re-fits (Top Motor
+// Mount at 32, the stand at 64): 8 to 16 iterations to the same 1e-10, true residual
+// checked. Everything is serial and in a fixed order: the same bytes at any thread
+// count. The stopping rule is plsm_solve_normal's (the recursive residual against
+// tol * |b|, b over all knots).
+inline PlsmFitResult plsm_solve_normal_ic(const PlsmCsr& A, const PlsmCsr& At,
+                                          const std::vector<double>& rhs_f,
+                                          const std::vector<double>& w, double lambda,
+                                          int max_iters, double tol, int threads,
+                                          const PlsmKnotLattice& L,
+                                          const std::vector<double>* x0 = nullptr,
+                                          const std::vector<char>* free_knots = nullptr) {
+  const std::size_t m = A.cols;
+  PlsmFitResult out;
+  out.alpha.assign(m, 0.0);
+  if (x0 != nullptr && x0->size() == m) out.alpha = *x0;
+  const long mx = L.mx, my = L.my;
+  auto coord = [&](long k, int& a, int& b, int& c) {
+    a = static_cast<int>(k % mx);
+    b = static_cast<int>((k / mx) % my);
+    c = static_cast<int>(k / (mx * my));
+  };
+  // The free knots, compactly.
+  std::vector<int> ci(m, -1);
+  std::vector<long> knot;
+  for (std::size_t k = 0; k < m; ++k)
+    if (free_knots == nullptr || (*free_knots)[k]) {
+      ci[k] = static_cast<int>(knot.size());
+      knot.push_back(static_cast<long>(k));
+    }
+  const std::size_t f = knot.size();
+  // The stencil's half-width, from the data (two knots couple when one sample sees both).
+  int hw = 0;
+  for (std::size_t v = 0; v < A.rows; ++v) {
+    int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-1, -1, -1};
+    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
+      int c3[3];
+      coord(A.col[p], c3[0], c3[1], c3[2]);
+      for (int d = 0; d < 3; ++d) { lo[d] = std::min(lo[d], c3[d]); hi[d] = std::max(hi[d], c3[d]); }
+    }
+    for (int d = 0; d < 3; ++d) if (hi[d] >= lo[d]) hw = std::max(hw, hi[d] - lo[d]);
+  }
+  // The stencil's linear offsets order like its index only when each axis is longer
+  // than the stencil; a lattice that small is cheap for the Jacobi CG.
+  if (L.mx <= 2 * hw || L.my <= 2 * hw || L.mz <= 2 * hw)
+    return plsm_solve_normal(A, At, rhs_f, w, lambda, max_iters, tol, threads, x0, free_knots);
+  const int S = 2 * hw + 1, S3 = S * S * S, c0 = S3 / 2;
+  std::vector<long> off(static_cast<std::size_t>(S3));
+  auto oidx = [&](int a, int b, int c) {
+    return (a < -hw || a > hw || b < -hw || b > hw || c < -hw || c > hw)
+               ? -1 : (a + hw) + S * ((b + hw) + S * (c + hw));
+  };
+  for (int o = 0; o < S3; ++o)
+    off[static_cast<std::size_t>(o)] = (o % S - hw) + mx * ((o / S) % S - hw + my * (o / (S * S) - hw));
+  // N = A^T W A + lambda I on the free knots, row i = knot[i], column = stencil offset.
+  std::vector<double> N(f * static_cast<std::size_t>(S3), 0.0);
+  for (std::size_t v = 0; v < A.rows; ++v) {
+    const double wv = w[v];
+    if (wv == 0.0) continue;
+    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
+      const int ip = ci[static_cast<std::size_t>(A.col[p])];
+      if (ip < 0) continue;
+      int ai, bi, cc;
+      coord(A.col[p], ai, bi, cc);
+      double* row = &N[static_cast<std::size_t>(ip) * S3];
+      for (std::size_t q = A.row[v]; q < A.row[v + 1]; ++q) {
+        if (ci[static_cast<std::size_t>(A.col[q])] < 0) continue;
+        int aj, bj, cj;
+        coord(A.col[q], aj, bj, cj);
+        row[oidx(aj - ai, bj - bi, cj - cc)] += wv * A.val[p] * A.val[q];
+      }
+    }
+  }
+  for (std::size_t i = 0; i < f; ++i) N[i * S3 + c0] += lambda;
+  // IC(0) on N's own pattern: Lf row i holds L[i][o] for o < c0 and the pivot at c0.
+  // comb[o * S3 + p] = the offset index of (offset o) + (offset p), or -1.
+  std::vector<int> comb(static_cast<std::size_t>(S3) * S3, -1);
+  for (int o = 0; o < c0; ++o)
+    for (int p = 0; p < c0; ++p)
+      comb[static_cast<std::size_t>(o) * S3 + p] =
+          oidx(o % S - hw + p % S - hw, (o / S) % S - hw + (p / S) % S - hw,
+               o / (S * S) - hw + p / (S * S) - hw);
+  // A plain IC(0) can meet a non-positive pivot on these matrices (Top Motor Mount at 32:
+  // CG breakdowns in two versions of four), so the factor is SHIFTED when it must be:
+  // N + s diag(N), s = 0, 1e-3, 1e-2, 1e-1, 1, the first s whose every pivot stays
+  // above 1e-12 of its diagonal (Manteuffel's shifted incomplete Cholesky).
+  std::vector<double> Lf(f * static_cast<std::size_t>(S3), 0.0);
+  const double shifts[5] = {0.0, 1e-3, 1e-2, 1e-1, 1.0};
+  for (double shift : shifts) {
+    bool ok = true;
+    std::fill(Lf.begin(), Lf.end(), 0.0);
+    for (std::size_t i = 0; i < f && ok; ++i) {
+      double* Li = &Lf[i * S3];
+      const double* Ni = &N[i * S3];
+      for (int o = 0; o < c0; ++o) {
+        if (Ni[o] == 0.0) continue;
+        const int jc = ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])];
+        const double* Lj = &Lf[static_cast<std::size_t>(jc) * S3];
+        double s = Ni[o];
+        for (int p = 0; p < c0; ++p) {
+          if (Lj[p] == 0.0) continue;
+          const int q = comb[static_cast<std::size_t>(o) * S3 + p];
+          if (q >= 0 && q < c0) s -= Li[q] * Lj[p];
+        }
+        Li[o] = s / Lj[c0];
+      }
+      const double dd = Ni[c0] * (1.0 + shift);
+      double d = dd;
+      for (int o = 0; o < c0; ++o) d -= Li[o] * Li[o];
+      if (!(d > 1e-12 * dd)) { ok = false; break; }
+      Li[c0] = std::sqrt(d);
+    }
+    if (ok) break;
+    if (shift == shifts[4])  // never reached on the parts measured; Jacobi as a floor
+      for (std::size_t i = 0; i < f; ++i) {
+        double* Li = &Lf[i * S3];
+        std::fill(Li, Li + S3, 0.0);
+        Li[c0] = std::sqrt(N[i * S3 + c0]);
+      }
+  }
+  auto nmul = [&](const std::vector<double>& x, std::vector<double>& y) {  // compact vectors
+    for (std::size_t i = 0; i < f; ++i) {
+      const double* Ni = &N[i * S3];
+      double a = 0.0;
+      for (int o = 0; o < S3; ++o)
+        if (Ni[o] != 0.0) a += Ni[o] * x[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])])];
+      y[i] = a;
+    }
+  };
+  auto precond = [&](const std::vector<double>& r, std::vector<double>& z) {
+    for (std::size_t i = 0; i < f; ++i) {  // L y = r
+      const double* Li = &Lf[i * S3];
+      double a = r[i];
+      for (int o = 0; o < c0; ++o)
+        if (Li[o] != 0.0) a -= Li[o] * z[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])])];
+      z[i] = a / Li[c0];
+    }
+    for (std::size_t ii = f; ii-- > 0;) {  // L^T z = y, column-oriented
+      const double* Li = &Lf[ii * S3];
+      z[ii] /= Li[c0];
+      for (int o = 0; o < c0; ++o)
+        if (Li[o] != 0.0) z[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[ii] + off[static_cast<std::size_t>(o)])])] -= Li[o] * z[ii];
+    }
+  };
+
+  // The right-hand side and the warm start's residual, as plsm_solve_normal forms them.
+  std::vector<double> b(m, 0.0);
+  {
+    std::vector<double> wf(A.rows);
+    for (std::size_t i = 0; i < A.rows; ++i) wf[i] = w[i] * rhs_f[i];
+    plsm_spmv(At, wf, b, threads);
+  }
+  std::vector<double> rfull = b;
+  if (x0 != nullptr && x0->size() == m) {
+    std::vector<double> t(A.rows), q(m);
+    plsm_spmv(A, out.alpha, t, threads);
+    for (std::size_t i = 0; i < t.size(); ++i) t[i] *= w[i];
+    plsm_spmv(At, t, q, threads);
+    for (std::size_t k = 0; k < m; ++k) rfull[k] -= q[k] + lambda * out.alpha[k];
+  }
+  std::vector<double> r(f), z(f, 0.0), p(f), Ap(f), x(f, 0.0);
+  for (std::size_t i = 0; i < f; ++i) r[i] = rfull[static_cast<std::size_t>(knot[i])];
+  const double bnorm = std::sqrt(plsm_dot(b, b));
+  const double target = tol * (bnorm > 0.0 ? bnorm : 1.0);
+  precond(r, z);
+  p = z;
+  double rz = plsm_dot(r, z);
+  bool broke = false;
+  for (int it = 0; it < max_iters; ++it) {
+    const double rn = std::sqrt(plsm_dot(r, r));
+    out.rel_resid = bnorm > 0.0 ? rn / bnorm : rn;
+    if (rn <= target) { out.cg_iters = it; break; }
+    nmul(p, Ap);
+    const double pAp = plsm_dot(p, Ap);
+    if (!(pAp > 0.0) || !(rz > 0.0)) { out.cg_iters = it; broke = true; break; }
+    const double a = rz / pAp;
+    for (std::size_t i = 0; i < f; ++i) { x[i] += a * p[i]; r[i] -= a * Ap[i]; }
+    precond(r, z);
+    const double rz1 = plsm_dot(r, z);
+    const double beta = rz1 / rz;
+    rz = rz1;
+    for (std::size_t i = 0; i < f; ++i) p[i] = z[i] + beta * p[i];
+    out.cg_iters = it + 1;
+  }
+  // A breakdown (Top Motor Mount at 32, one re-fit in 44: stopped at 1.4 after 29
+  // steps): the Jacobi CG from the same start, today's answer.
+  if (broke)
+    return plsm_solve_normal(A, At, rhs_f, w, lambda, max_iters, tol, threads, x0, free_knots);
+  for (std::size_t i = 0; i < f; ++i) out.alpha[static_cast<std::size_t>(knot[i])] += x[i];
+  return out;
+}
+
 // φ from α, on ANY lattice — the F-refined one included. The surface is
 // extracted from THIS, never from a resample of it.
 inline std::vector<double> plsm_evaluate(const PlsmKnotLattice& L, PlsmBasisKind b,

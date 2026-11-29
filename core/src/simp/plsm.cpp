@@ -507,9 +507,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     if (surf.fit_band_voxels > 0.0)  // stage 3: as the re-fit below
       for (std::size_t v = 0; v < n; ++v)
         if (std::fabs(phi[v]) > surf.fit_band_voxels * h) w[v] = plsm_band_far_weight();
+    // Stage 3 (TOReview 11-28 (b)): the band-weighted system by IC(0)-preconditioned
+    // CG (plsm_basis.hpp); off: today's Jacobi CG, the same bytes.
     const PlsmFitResult fr =
-        plsm_solve_normal(Psi, PsiT, target, w, plsm.ridge,
-                          plsm.fit_cg_iterations, 1e-10, threads);
+        surf.on && surf.fit_band_voxels > 0.0
+            ? plsm_solve_normal_ic(Psi, PsiT, target, w, plsm.ridge,
+                                   plsm.fit_cg_iterations, 1e-10, threads, L)
+            : plsm_solve_normal(Psi, PsiT, target, w, plsm.ridge,
+                                plsm.fit_cg_iterations, 1e-10, threads);
     alpha = fr.alpha;
   }
   auto sync = [&]() { plsm_spmv(Psi, alpha, phi, threads); };
@@ -1135,10 +1140,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
             free_knots[static_cast<std::size_t>(Psi.col[q])] = 1;
         }
       }
+      // Stage 3 (TOReview 11-28 (b)): the band-weighted re-fit by IC(0)-preconditioned
+      // CG; the Jacobi CG ran Top Motor Mount's every re-fit to the 2,000 cap.
       const PlsmFitResult rf =
-          plsm_solve_normal(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations, 1e-10,
-                            threads, surf.on ? &alpha : nullptr,
-                            free_knots.empty() ? nullptr : &free_knots);
+          surf.on && surf.fit_band_voxels > 0.0
+              ? plsm_solve_normal_ic(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations,
+                                     1e-10, threads, L, &alpha,
+                                     free_knots.empty() ? nullptr : &free_knots)
+              : plsm_solve_normal(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations, 1e-10,
+                                  threads, surf.on ? &alpha : nullptr,
+                                  free_knots.empty() ? nullptr : &free_knots);
       refit_wall_s += steady_s() - t_rf0;
       ++out.refits;
       refit_cg_iters_max = std::max(refit_cg_iters_max, rf.cg_iters);
