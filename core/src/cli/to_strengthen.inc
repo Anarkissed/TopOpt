@@ -472,6 +472,24 @@ MinimizePlasticResult strengthen_versions(
                    gv.certified_margin, gv.volume_fraction,
                    gv.accepted ? gv.stop_reason.c_str() : gv.reason.c_str());
     std::fflush(stderr);
+    // Diagnostics only, off by default (TOPOPT_GEN_DUMP=<folder>): each level's
+    // coarse design with the coarse grid's tags, for the load-path and thickness
+    // reading (TOReview 2026-11-29).
+    if (const char* dir = std::getenv("TOPOPT_GEN_DUMP")) {
+      for (std::size_t i = 0; i < gen.versions.size(); ++i) {
+        const GenerativeVersion& gv = gen.versions[i];
+        if (gv.fill.size() != gen_grid.voxel_count()) continue;
+        std::FILE* fp =
+            std::fopen((std::string(dir) + "/coarse_level_" + std::to_string(i) + ".bin").c_str(), "wb");
+        if (fp == nullptr) continue;
+        const int dims[3] = {gen_grid.nx, gen_grid.ny, gen_grid.nz};
+        std::fwrite(dims, sizeof(int), 3, fp);
+        std::fwrite(&gv.level, sizeof(double), 1, fp);
+        std::fwrite(gen_grid.tags.data(), 1, gen_grid.tags.size(), fp);
+        std::fwrite(gv.fill.data(), sizeof(double), gv.fill.size(), fp);
+        std::fclose(fp);
+      }
+    }
   }
   for (int k = 0; k < 3; ++k) {
     const auto t0 = std::chrono::steady_clock::now();
