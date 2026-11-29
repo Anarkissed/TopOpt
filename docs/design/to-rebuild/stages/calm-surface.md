@@ -116,6 +116,27 @@ TOReview): the row "Calm surface" Off / Auto / Manual; Manual opens two lines, "
 "Bump size" (mm). Captions of five words or fewer, the detail in an (i). Auto is offered once step F
 fixes its number.
 
+## His ruling, 11-29 (after the true-Auto research)
+
+In his words: "stick with percentages for now with an (i) that explains in a table or something
+that 'on a part this big, this percentage removed this size bumps'. At least until we have
+confirmed things from a larger pool of test models."
+
+- **Manual stays "Strength, %".** The research (`calm-auto-research.md`) shows 1-3 % calms bumps of
+  about 0.1 mm only; the useful range is about 10-100 %. The range in the job schema (now 0-20) is
+  set from the step D sweep.
+- **The (i) holds a measured table:** part, its size, strength %, the bump size it removed (mm),
+  and the grams and certified margin against Off. Measured on a POOL of test parts (TOReview's
+  baseline: the v4 stand, stand128, Top Motor Mount, base, carriage, the two pillows, pressing,
+  pressing box), at low resolution, switch unset (his default), then the v4 stand and Top Motor
+  Mount at full size.
+- **Auto stays the plan's:** the strength he picks from the pictures (step F). The self-adjusting
+  Auto of the research (the bump size from the part's own member thickness and the printer's line
+  width) waits for the pool to confirm it. Its two readings (beta, eta) are logged in every
+  measuring run (`TOPOPT_CALM_LOG`), so the pool tests it at no extra cost.
+- "Bump size removed" is measured, not predicted: the lump gauge at several patch sizes, Off
+  against each strength, and the tightest inside rounding on the optimised surface.
+
 ## Steps and marks
 
 | | step | mark |
