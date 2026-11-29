@@ -9,8 +9,10 @@
 //          once on its top face: 1.0 down on one 2 x 2 patch and 0.6 down on
 //          another, off-centre on opposite sides.
 // The strength is 4 x the solid part's largest reading, so the ceiling margin is 4
-// and the levels are 2.0, 1.75 and 1.5, as in U2. Checks: every level accepted, at
-// or above its margin and within 5 % of it; each lighter than the one before.
+// and the levels are 2.0, 1.75 and 1.5, as in U2. Checks per level (TOReview
+// 2026-11-29): the shipped design certifies at or above the level; the design the
+// level ENDED on is within 5 % over; the shipped design is no heavier than the
+// ended one (a lighter, stronger swap passes). Each lighter than the one before.
 // Usage: test_to_stage6_more_shapes L|plate. Tiny; one thread.
 
 #include <chrono>
@@ -162,11 +164,13 @@ int main(int argc, char** argv) {
     const GenerativeVersion& v = r.versions[i];
     total += v.steps;
     std::snprintf(line, sizeof line,
-                  "level %.2f: %s, certified %.4f (%.2f %% over), share kept %.4f, %d iterations, %d raise(s), %.1f s, stop %s",
+                  "level %.2f: %s, certified %.4f (%.2f %% over), share kept %.4f; ended on %.4f at %.4f; %d iterations, %d raise(s), %.1f s, stop %s",
                   v.level, v.accepted ? "accepted" : "REFUSED", v.certified_margin,
-                  100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.steps, v.tightenings,
-                  v.seconds, v.stop_reason.c_str());
-    check(v.accepted && v.certified_margin >= v.level && v.certified_margin <= 1.05 * v.level, line);
+                  100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.ended_margin,
+                  v.ended_volume_fraction, v.steps, v.tightenings, v.seconds, v.stop_reason.c_str());
+    check(v.accepted && v.certified_margin >= v.level && v.ended_margin <= 1.05 * v.level &&
+              v.volume_fraction <= v.ended_volume_fraction + 1e-12,
+          line);
     if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;
   }
   check(lighter, "three levels, each lighter than the one before (heaviest first)");

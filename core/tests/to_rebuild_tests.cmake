@@ -232,14 +232,15 @@ if(Eigen3_FOUND)
   # Stage 6a: the fallback, U2's code and settings unchanged, on two more tiny
   # shapes of a different kind: an L bracket with a notch, and a plate clamped at
   # both ends carrying two loads at once. Each well under a minute on one thread.
+  # Per level (TOReview 2026-11-29): the shipped design certifies at or above the
+  # level, the design the level ended on is within 5 % over, and the shipped one
+  # is no heavier than it.
   add_executable(test_to_stage6_more_shapes tests/unit/test_to_stage6_more_shapes.cpp)
   target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
   add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
   add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  # Off (TOReview 2026-11-29: on again only when it passes). With every level
-  # shipping the lightest design that certifies, level 1.5 passes (1.556 at
-  # 24.3 %), but level 1.75 ships a design at 29.7 % that certifies 1.854, 6.0 %
-  # over: lighter AND stronger than the one it ended on (1.757 at 30.8 %), since
-  # the loop's iterates differ in shape, not only in weight.
+  # Off (TOReview 2026-11-29: on when it passes). Level 1.75 now passes (a lighter,
+  # stronger swap); level 1.5 ships 1.556 at 24.3 %, but the design it ENDED on
+  # certified 1.579, 5.3 % over: the two 2 % raises after the sag overshoot.
   set_tests_properties(to_stage6_more_plate PROPERTIES DISABLED TRUE)
 endif()

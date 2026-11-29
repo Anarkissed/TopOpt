@@ -156,6 +156,8 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
       // however it ended (TOReview 2026-11-29): the met designs lighter than the one
       // it ended on go through the file check, lightest first.
       const double ended_volume = !kept_fill.empty() ? kept_volume : last_volume;
+      const std::vector<double>& ended_fill = !kept_fill.empty() ? kept_fill : last_fill;
+      const double ended_margin = desc.certified;  // before a lighter design replaces it
       const int met = descent_ship_lightest(
           desc, [&](const DescentCandidate& c) { return certify(c.fill); }, ended_volume);
       GenerativeVersion v;
@@ -166,6 +168,8 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
                         : !kept_fill.empty() ? kept_fill : last_fill;
       v.certified_margin = desc.certified > 0.0 ? desc.certified : certify(v.fill);
       v.volume_fraction = active_fraction(grid, mask, v.fill);
+      v.ended_margin = met >= 0 ? ended_margin : v.certified_margin;
+      v.ended_volume_fraction = met >= 0 ? active_fraction(grid, mask, ended_fill) : v.volume_fraction;
       v.steps = iteration - it_level;
       v.tightenings = desc.raises + desc.certify_raises;
       v.seconds = seconds_since(t_level);

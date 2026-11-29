@@ -104,6 +104,11 @@ struct GenerativeVersion {
   std::vector<double> alpha;     // the loop's shipped coefficients, last run
   std::vector<double> normalisation;  // Le's c per load case, at the end
   std::vector<double> movement_mm;    // per load case, of the kept design
+  // Report only: the design the level ENDED on, before the lightest certified
+  // design it had seen replaced it (the same as above when none did): its
+  // certificate (0 when it had none, a refusal) and its share.
+  double ended_margin = 0.0;
+  double ended_volume_fraction = 0.0;
 };
 
 struct GenerativeResult {
