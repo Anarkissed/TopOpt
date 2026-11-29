@@ -439,6 +439,7 @@ MinimizePlasticResult strengthen_versions(
     go.target_margin = sr.margin_required;
     go.strength = 0.0;  // set on the first call: the filled design reads the ceiling
     go.ceiling_use = kStrengthenCeilingUse;
+    go.aim = generative_job_aim();  // 0 unless TOPOPT_GEN_AIM (0.10 = kStrengthenDelta); TOReview 2026-11-29
     GenerativeFallback fb(go, sr.ceiling_margin, go.start_volume_fraction,
                           go.start_volume_fraction, "seed");
     p_step = "generative";
@@ -539,7 +540,7 @@ MinimizePlasticResult strengthen_versions(
           generative_level_values(go.target_margin, go.level_offsets)[static_cast<std::size_t>(shapes_out.top_level)];
       GenerativeOptions gtop = go;
       gtop.level_offsets = {go.level_offsets[static_cast<std::size_t>(shapes_out.top_level)]};
-      for (int k = 2; k <= kGenerativeShapes; ++k) {
+      for (int k = 2; k <= generative_shape_count(); ++k) {  // TOPOPT_GEN_SHAPES=1 asks for shape 1 only
         GenerativeShape sk;
         sk.shape = k;
         sk.recipe = shape_recipe(k, ShapeRecipeKind::HolePattern, box_min, box_max, CG.spacing);
@@ -928,7 +929,16 @@ MinimizePlasticResult strengthen_versions(
                                           "repaired design")
                        .design;
       const double ratio = verified > 0.0 ? target / verified : 2.0;
-      vf = std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
+      if (generative_on() && verified > 0.0 && verified < target) {
+        // GENERATIVE (TOReview 2026-11-29): a margin miss adds the least the miss calls
+        // for, aimed like the first try at target x (1 + kStrengthenDelta) with today's
+        // exponent, and no x1.25 floor (on the v4 stand the floor took a 1.40 against
+        // 1.5 to 1.79). Any other refusal keeps today's rule.
+        vf = std::min(1.0, vf * std::pow(target * (1.0 + kStrengthenDelta) / verified,
+                                         1.0 / kStrengthenGamma));
+      } else {
+        vf = std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
+      }
     }
     vr.seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();

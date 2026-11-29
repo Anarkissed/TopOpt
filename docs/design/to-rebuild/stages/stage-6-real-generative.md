@@ -231,6 +231,12 @@ Ordered so that he sees a generated body on his own v4 stand as early as possibl
    - *Depends on*: nothing new; one v4 run and one Base run in the heavy slot.
    - *Who*: me; TOReview reviews and runs.
    - *Not known*: whether 10 % is enough on every part. The first files fell short by up to 28 % (1.08 against 1.5), so a fixed aim may not cover it; the coarse-to-fine gap itself is the deeper cause (INFERRED).
+   - *Status, 2026-11-29 (TOReview's order of 11:38Z)*: built behind the switch.
+     - The repair by the miss is ON: a margin miss grows the amount by (target x 1.1 / verified)^(1 / 0.75) (today's `kStrengthenDelta` and `kStrengthenGamma`), with no x1.25 floor. No small test misses, so only the v4 stand exercises it.
+     - The level aim is built but OFF by default. At 0.10 the U2 bar failed on levels 2.0 and 1.75 and the plate bar on all three, even measured from the aim. The small parts came out heavier: plate 38.6 / 33.4 / 28.9 % of the space against 33.8 / 29.8 / 24.1 %; tiny job 2.49 g at 3.11 against 2.30 g at 2.74. `TOPOPT_GEN_AIM=0.10` turns it on for a measuring run.
+     - `TOPOPT_GEN_SHAPES=1` runs shape 1 only (the tiny job: 138 s against 228 s).
+     - With the aim off, U2, L, plate, U4, descent, shapes and state pass with the same figures as before. The switch unset gives the same bytes as before on the tiny job (only timings, paths and the build fingerprint differ).
+     - Waiting: TOReview's ruling on the aim, and the v4 run against today's 40.6 g at 1.55.
 3. **Generative in the app (the fallback, as built).**
    - *Built*:
      - the shapes block in report.json and the pick screen (#362, after release 25);
