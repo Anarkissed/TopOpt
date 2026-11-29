@@ -30,12 +30,21 @@
 #include <string>
 #include <vector>
 
+#include "topopt/generative_descent.hpp"
 #include "topopt/plsm.hpp"
 #include "topopt/stress_constraint.hpp"
 
 namespace topopt {
 
+// The switch's value (plan section 2b, approved 2026-11-28): "on" runs the
+// FALLBACK, today's stiffness loop with the hook lowering its volume target until
+// the strength reading reaches the level (generative_descent.hpp); "stress" runs
+// the strength-driven update below, kept for the refinement.
+enum class GenerativeMode { Fallback, Stress };
+
 struct GenerativeOptions {
+  GenerativeMode mode = GenerativeMode::Fallback;
+  DescentOptions descent;  // the fallback's rules
   double target_margin = 1.5;                            // M, his number
   std::vector<double> level_offsets = {0.5, 0.25, 0.0};  // heaviest first (his rule)
   double strength = 0.0;  // the stress the margin divides, already cut for infill

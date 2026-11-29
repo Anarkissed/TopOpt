@@ -11,9 +11,12 @@
 //  DESCEND  while the headroom r is above the band (r > 1.03): lower the target
 //           by min(2 %, max(0.25 %, (r - 1) x 10 %)) of the current target. r is
 //           margin / L, or, with a movement limit, the smaller of that and
-//           limit / movement.
+//           limit / movement; while descending, the largest of the last
+//           `descend_window` readings (one jittery reading does not end it).
 //  HOLD     once r is within the band or under it: keep the target until the
-//           loop's compliance has settled over the window. Then:
+//           loop's compliance has settled over the window. Then, judged on the
+//           hold's STRONGEST iterate (all of them weigh the same, the loop pins
+//           the volume; the driver keeps that one, flagged by `best_now`):
 //             r >= 1, within the band (or after a raise, or at the floor): DONE;
 //             r above the band and no raise yet: descend again;
 //             r < 1: RAISE one step and hold again, at most `max_raises` times,
@@ -37,7 +40,11 @@ struct DescentOptions {
   int max_certify_raises = 2;
   double settle_tol = 1e-3; // relative compliance spread over the window
   int settle_window = 5;
-  int max_hold_iterations = 60;  // a hold that never settles is judged here
+  // A hold that never settles is judged here. Today's loop jitters about a settled
+  // shape by more than the settle test allows (16 x 6 x 6 beam, move 0.1,
+  // 2026-11-29: no hold settled), so most holds end here.
+  int max_hold_iterations = 15;
+  int descend_window = 3;
   double min_target = 0.02;      // the floor, as a fraction of the changeable volume
   double max_target = 1.0;
 };
@@ -64,6 +71,9 @@ struct DescentState {
   int iterations = 0;
   int hold_iterations = 0;
   std::vector<double> window;    // the hold's compliance values since the last change
+  std::vector<double> recent;    // the descent's last readings
+  double hold_best = -1.0;       // the hold's largest r so far
+  bool best_now = false;         // this reading is the hold's strongest so far: keep its design
   std::string reason;            // plain line once DONE or REFUSED
 };
 

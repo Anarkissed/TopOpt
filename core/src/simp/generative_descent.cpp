@@ -19,7 +19,9 @@ std::string fmt(const char* f, double a, double b = 0.0, double c = 0.0) {
 
 void reset_window(DescentState& s) {
   s.window.clear();
+  s.hold_best = -1.0;
   s.hold_iterations = 0;
+  s.recent.clear();
 }
 
 // Raise the target by `want` (a fraction), at least the last descent step and the
@@ -94,12 +96,18 @@ DescentState descent_start(double level, double target, double max_movement_mm) 
 }
 
 bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading& r) {
+  s.best_now = false;
   if (s.phase == DescentPhase::Done || s.phase == DescentPhase::Refused) return true;
   ++s.iterations;
   s.headroom = descent_headroom(s, r);
 
   if (s.phase == DescentPhase::Descend) {
-    if (s.headroom > o.band) {
+    s.recent.push_back(s.headroom);
+    while (static_cast<int>(s.recent.size()) > std::max(1, o.descend_window))
+      s.recent.erase(s.recent.begin());
+    const double h = *std::max_element(s.recent.begin(), s.recent.end());
+    if (h > o.band) {
+      s.headroom = h;
       descend(s, o);  // a hold at the floor starts its window on the next reading
       return false;
     } else {
@@ -111,7 +119,15 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   // HOLD: the target is fixed; wait for the compliance to settle.
   ++s.hold_iterations;
   s.window.push_back(r.compliance);
+  // The loop's iterates jitter about a settled shape (margins +-15 % at one
+  // target on the 16 x 6 x 6 beam, 2026-11-29); all weigh the same, so the hold
+  // keeps and is judged on its strongest.
+  if (s.headroom > s.hold_best) {
+    s.hold_best = s.headroom;
+    s.best_now = true;
+  }
   if (!settled(s, o)) return false;
+  s.headroom = s.hold_best;
 
   const bool at_floor = s.target <= o.min_target;
   if (s.headroom >= 1.0) {

@@ -28,7 +28,10 @@ struct StandIn {
   double v = 0.95;      // the shape's volume, lagging the target
 };
 
-// Run one level to DONE or REFUSED (certify included). Returns iterations.
+// Run one level to DONE or REFUSED (certify included). Returns iterations. `kept`
+// is the margin of the design the driver keeps (the hold's strongest), `kept_v`
+// its volume.
+static double kept = 0.0, kept_v = 0.0;
 static int run_level(DescentState& s, const DescentOptions& o, StandIn& m) {
   int age = 0;
   double last_target = s.target;
@@ -39,9 +42,14 @@ static int run_level(DescentState& s, const DescentOptions& o, StandIn& m) {
     r.margin = m.margin(m.v) * (1.0 - m.drift * (1.0 - std::exp(-age / 3.0)));
     if (m.movement) r.movement_mm = m.movement(m.v);
     r.compliance = 1.0 / (m.v * m.v);
-    if (!descent_step(s, o, r)) continue;
+    const bool stop = descent_step(s, o, r);
+    if (s.best_now) {
+      kept = r.margin;
+      kept_v = m.v;
+    }
+    if (!stop) continue;
     if (s.phase == DescentPhase::Refused) return it + 1;
-    descent_after_certify(s, o, m.certify ? m.certify(m.v) : r.margin);
+    descent_after_certify(s, o, m.certify ? kept * m.certify(kept_v) / m.margin(kept_v) : kept);
     if (s.phase != DescentPhase::Hold) return it + 1;
   }
   return 3000;
@@ -68,30 +76,30 @@ int main() {
     for (std::size_t k = 0; k < levels.size(); ++k) {
       if (k > 0) s = descent_next_level(s, levels[k]);
       const int its = run_level(s, o, m);
-      const double got = m.margin(m.v) / levels[k];
+      const double got = kept / levels[k];
       std::printf("        level %.2f: %s, %.3f x, volume %.1f %%, %d iterations, %d raises\n",
                   levels[k], s.phase == DescentPhase::Done ? "done" : "NOT DONE", got,
-                  100.0 * m.v, its, s.raises + s.certify_raises);
+                  100.0 * kept_v, its, s.raises + s.certify_raises);
       ok = ok && s.phase == DescentPhase::Done && got >= 1.0 && got <= 1.05 && its < 400;
-      lighter = lighter && m.v < prev_v;
-      prev_v = m.v;
+      lighter = lighter && kept_v < prev_v;
+      prev_v = kept_v;
     }
     check(ok, "every level done, certified at or above it and within 5 %, under 400 iterations");
     check(lighter, "each level lighter than the one above");
   }
 
-  // 3. The margin sags 4 % while a target is held: the hold finds it under the
-  //    level and raises (at most twice); the kept design holds the level.
+  // 3. The margin sags 4 % while a target is held: the hold keeps its strongest
+  //    design, which holds the level.
   {
     StandIn m;
     m.margin = [](double v) { return 4.0 * std::pow(v, 1.5); };
     m.drift = 0.04;
     DescentState s = descent_start(1.5, 0.95);
     run_level(s, o, m);
-    const double got = m.margin(m.v) * (1.0 - m.drift) / 1.5;
-    std::printf("        sag: %.3f x, %d raises\n", got, s.raises);
-    check(s.phase == DescentPhase::Done && s.raises >= 1 && s.raises <= 2 && got >= 1.0,
-          "a sag under the level is raised back over it");
+    const double got = kept / 1.5;
+    std::printf("        sag: kept %.3f x, %d raises\n", got, s.raises);
+    check(s.phase == DescentPhase::Done && s.raises <= 2 && got >= 1.0,
+          "with a sag, the kept design holds the level");
   }
 
   // 4. The file check reads 3 % lower than the loop: a certified miss raises the
@@ -127,8 +135,8 @@ int main() {
     m.movement = [](double v) { return 0.2 / v; };
     DescentState s = descent_start(1.5, 0.95, 0.4);
     run_level(s, o, m);
-    const double mv = m.movement(m.v);
-    std::printf("        movement: %.3f mm at volume %.1f %%\n", mv, 100.0 * m.v);
+    const double mv = m.movement(kept_v);
+    std::printf("        movement: %.3f mm at volume %.1f %%\n", mv, 100.0 * kept_v);
     check(s.phase == DescentPhase::Done && mv <= 0.4 && mv >= 0.4 / 1.05,
           "the movement limit holds, within 5 %");
   }
