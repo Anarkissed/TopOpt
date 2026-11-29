@@ -237,6 +237,11 @@ Ordered so that he sees a generated body on his own v4 stand as early as possibl
      - `TOPOPT_GEN_SHAPES=1` runs shape 1 only (the tiny job: 138 s against 228 s).
      - With the aim off, U2, L, plate, U4, descent, shapes and state pass with the same figures as before. The switch unset gives the same bytes as before on the tiny job (only timings, paths and the build fingerprint differ).
      - Waiting: TOReview's ruling on the aim, and the v4 run against today's 40.6 g at 1.55.
+   - *Status, ONE JUDGE (TOReview's orders of 12:04Z and 14:08Z)*: built behind the switch.
+     - The job path certifies every level with the bracket's own coarse reading. That reading is `certify_design_on_domain` (TOSurface's extraction, merged from 131852e6), read the way the bracket reads a coarse run: accepted gives `margin_effective`, a design failing for another reason reads 0.
+     - The job path aims at today's x 1.1 above each level, capped by the ceiling rule. Once the two raises are spent, a design at or above the level still ships, and its note says it landed under the aim. `generative_levels` (the small shapes, its own reading) keeps no aim: U2, L, plate, U4, descent, shapes and state pass as before.
+     - Build direction: the function applies no orientation. The app sends bake "off" (`RemoteRunner.swift:973`), so every app job certifies at one fixed direction in the ceiling, the bracket and the file check alike. A job on bake "auto" with no direction declared gets the ceiling's chosen direction declared for the reading.
+     - Tiny job: 2.57 g at 3.86 on the first file check, no repair (coarse reading 2.25, where Generative's own reading gave 2.72 and 2.30 g at 2.74). On this part the bracket's reading is the cautious one; the v4 stand decides. The switch unset gives the same bytes as aec226db.
 3. **Generative in the app (the fallback, as built).**
    - *Built*:
      - the shapes block in report.json and the pick screen (#362, after release 25);

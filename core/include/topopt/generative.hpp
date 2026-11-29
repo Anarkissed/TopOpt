@@ -88,8 +88,9 @@ struct GenerativeOptions {
   // each level's loop holds its certificate at level x (1 + aim), capped at
   // ceiling_use x the ceiling and never under the level, so that the full-detail
   // file check passes on its first try. The version is still met at the level.
-  // OFF (0) pending TOReview's ruling of 2026-11-29: at 0.10 (today's kStrengthenDelta) the
-  // U2 and plate bars failed and every small part came out heavier.
+  // 0 here, so generative_levels (the tiny shapes, its own reading) has none: at 0.10 the
+  // U2 and plate bars failed and every small part came out heavier. The job path, judged
+  // by the bracket's own reading, sets today's kStrengthenDelta (TOReview 2026-11-29 14:08Z).
   double aim = 0.0;
   // The certified margin of a finished fill. Empty: the run's own reading on a
   // tight solve (strength / the largest reading, the worst load case).
@@ -232,15 +233,16 @@ inline int generative_shape_count() {
   return v[0] - '0';
 }
 
-// The job path's aim above each level (GenerativeOptions::aim): 0, none, until
-// TOReview rules (2026-11-29); TOPOPT_GEN_AIM=<number from 0 to 0.5> sets it for a
-// measuring run, e.g. 0.10 = today's kStrengthenDelta. Anything else is 0.
-inline double generative_job_aim() {
+// The job path's aim above each level (GenerativeOptions::aim): `unset` (the job
+// path passes today's kStrengthenDelta, TOReview 2026-11-29 14:08Z, ONE JUDGE);
+// TOPOPT_GEN_AIM=<number from 0 to 0.5> sets it for a measuring run (0: no aim).
+// Anything else is `unset`.
+inline double generative_job_aim(double unset) {
   const char* v = std::getenv("TOPOPT_GEN_AIM");
-  if (v == nullptr || *v == '\0') return 0.0;
+  if (v == nullptr || *v == '\0') return unset;
   char* end = nullptr;
   const double a = std::strtod(v, &end);
-  return *end == '\0' && a >= 0.0 && a <= 0.5 ? a : 0.0;
+  return *end == '\0' && a >= 0.0 && a <= 0.5 ? a : unset;
 }
 
 // The index (into generative_level_values(o.target_margin, o.level_offsets)) of

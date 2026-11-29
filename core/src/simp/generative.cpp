@@ -300,6 +300,7 @@ struct GenerativeFallback::State {
     t_level = std::chrono::steady_clock::now();
     if (loop_holds_it) {
       desc = descent_next_level(desc, aims[k]);
+      if (aims[k] > levels[k]) desc.pass_level = levels[k];
       kept_fill.clear();
       it_level = iteration;
       return false;
@@ -308,6 +309,7 @@ struct GenerativeFallback::State {
     restart_fill = shipped_fill;
     restart_fraction = shipped_fill.empty() ? seed_fraction : shipped_fraction;
     desc = descent_start(aims[k], restart_fraction, o.max_movement_mm);
+    if (aims[k] > levels[k]) desc.pass_level = levels[k];
     kept_fill.clear();
     return false;
   }
@@ -346,7 +348,10 @@ GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceilin
     v.reason = why;
     s.result.versions.push_back(std::move(v));
   }
-  if (s.k < s.levels.size()) s.desc = descent_start(s.aims[s.k], start_fraction, o.max_movement_mm);
+  if (s.k < s.levels.size()) {
+    s.desc = descent_start(s.aims[s.k], start_fraction, o.max_movement_mm);
+    if (s.aims[s.k] > s.levels[s.k]) s.desc.pass_level = s.levels[s.k];
+  }
 }
 
 bool GenerativeFallback::finished() const { return s_->k >= s_->levels.size(); }
