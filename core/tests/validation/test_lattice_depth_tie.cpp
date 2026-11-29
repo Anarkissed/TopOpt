@@ -25,7 +25,6 @@
 
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -113,9 +112,6 @@ std::string job_with(double protection_mm, double region_mm, bool with_face_id) 
 }  // namespace
 
 int main() {
-  // §0a pins the OLD voxel protection (effective depth = layers x spacing), so the
-  // test names it: TOPOPT_FACE_LOADS=face (depths in mm) is the default since 2026-11-28.
-  setenv("TOPOPT_FACE_LOADS", "voxel", 1);
   const std::string demo_dir = DEMO_FIXTURE_DIR;
   const StepModel model = topopt::import_step_file(demo_dir + "/l-bracket.step");
   const int resolution = 24;
