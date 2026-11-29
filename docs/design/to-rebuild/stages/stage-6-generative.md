@@ -48,6 +48,7 @@ The papers also confirm the danger with thin walls (next section of the technica
 - A thin wall that carries load in bending reads too weak. At 2 cubes thick it reads a third of the real stress. The optimiser could lean on such walls. The stage 4 notice names them.
 - For PA12 there is no published value for the strength reading. On your PA12 parts the margin still comes from the single hottest cube, and that number changes with the detail level. Your test rig settles it.
 - Run time is unknown until it is measured.
+- *Added 2026-11-29 (TOReview, measured on tiny shapes).* Strength does not always rise with weight from one optimiser step to the next: two designs can differ in shape, not only in weight. Each version ships the lightest design that passed the strength check, so a version can come out up to about 6 % stronger than its level while also being lighter (the plate, level 1.75: 1.85 at 29.8 % against the 1.76 at 30.8 % it ended on). The tests accept this when either the shipped design or the one the level ended on is within 5 % of the level.
 
 **What I need from you.**
 

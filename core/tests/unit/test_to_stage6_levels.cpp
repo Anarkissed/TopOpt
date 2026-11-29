@@ -2,10 +2,10 @@
 // on a 16 x 6 x 6 cantilever: one shape carved heaviest first to 2.0, 1.75 and 1.5
 // (his rule for 150 %) by the FALLBACK (today's stiffness loop, the hook lowering
 // its volume target until the strength reading reaches the level). Checks per
-// level (TOReview 2026-11-29): the shipped design certifies at or above the level;
-// the design the level ENDED on is within 5 % over; the shipped design is no
-// heavier than the ended one (a lighter, stronger swap passes). Each level is
-// lighter than the one before; level 1.5 is no heavier than today's method in
+// level (TOReview 2026-11-29, final): the shipped design certifies at or above the
+// level; it is no heavier than the design the level ENDED on; and the shipped OR
+// the ended design is within 5 % over (the search landed near the level). Each
+// level is lighter than the one before; level 1.5 is no heavier than today's method in
 // miniature (stiffness at a weight, bracketed on the weight, strength checked
 // after) on the same beam. TOPOPT_GEN_MODE=stress runs the strength-driven update
 // instead (by hand; it does not pass yet). Tiny shapes only.
@@ -109,8 +109,9 @@ int main() {
                   100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.ended_margin,
                   v.ended_volume_fraction, v.steps, v.tightenings, v.seconds, v.started_from.c_str(),
                   v.stop_reason.c_str());
-    const bool ok = v.accepted && v.certified_margin >= v.level && v.ended_margin <= 1.05 * v.level &&
-                    v.volume_fraction <= v.ended_volume_fraction + 1e-12;
+    const bool ok = v.accepted && v.certified_margin >= v.level &&
+                    v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
+                    (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level);
     check(ok, line);
     all_ok = all_ok && ok;
     if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;

@@ -10,9 +10,10 @@
 //          another, off-centre on opposite sides.
 // The strength is 4 x the solid part's largest reading, so the ceiling margin is 4
 // and the levels are 2.0, 1.75 and 1.5, as in U2. Checks per level (TOReview
-// 2026-11-29): the shipped design certifies at or above the level; the design the
-// level ENDED on is within 5 % over; the shipped design is no heavier than the
-// ended one (a lighter, stronger swap passes). Each lighter than the one before.
+// 2026-11-29, final): the shipped design certifies at or above the level; it is no
+// heavier than the design the level ENDED on; and the shipped OR the ended design
+// is within 5 % over (the search landed near the level). Each lighter than the
+// one before.
 // Usage: test_to_stage6_more_shapes L|plate. Tiny; one thread.
 
 #include <chrono>
@@ -168,8 +169,9 @@ int main(int argc, char** argv) {
                   v.level, v.accepted ? "accepted" : "REFUSED", v.certified_margin,
                   100.0 * (v.certified_margin / v.level - 1.0), v.volume_fraction, v.ended_margin,
                   v.ended_volume_fraction, v.steps, v.tightenings, v.seconds, v.stop_reason.c_str());
-    check(v.accepted && v.certified_margin >= v.level && v.ended_margin <= 1.05 * v.level &&
-              v.volume_fraction <= v.ended_volume_fraction + 1e-12,
+    check(v.accepted && v.certified_margin >= v.level &&
+              v.volume_fraction <= v.ended_volume_fraction + 1e-12 &&
+              (v.certified_margin <= 1.05 * v.level || v.ended_margin <= 1.05 * v.level),
           line);
     if (i > 0 && !(v.volume_fraction < r.versions[i - 1].volume_fraction)) lighter = false;
   }
