@@ -771,6 +771,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       hin.grid = &grid;
       hin.params = &params;
       hin.fill = &rho;
+      hin.alpha = &alpha;  // the alpha that built rho (the offset applied before build_fields)
       hin.mask = &eff;
       if (!options.scenarios.empty()) {
         for (std::size_t s = 0; s < options.scenarios.size(); ++s) {
