@@ -34,6 +34,8 @@
 #include <gp_Pnt.hxx>
 #include <gp_Trsf.hxx>
 
+#include "topopt/level_surface.hpp"
+
 namespace topopt {
 namespace {
 
@@ -228,7 +230,8 @@ StepModel import_step_file(const std::string& path,
   BRepGProp::VolumeProperties(shape, props);
   model.brep_volume = props.Mass();
 
-  Tessellated t = tessellate(shape, tess.linear_deflection, tess.angular_deflection);
+  const StepTessellation& use = tess;
+  Tessellated t = tessellate(shape, use.linear_deflection, use.angular_deflection);
   // STEP MESH REPAIR (his 2040 Extrusion Stand, 2026-10-29: the app closed it since
   // 2026-10-23 with StepMeshRepair.swift, the worker refused it "not watertight").
   // A valid B-rep can tessellate with cracks: (T1) a pole of a degenerated edge (a
@@ -246,9 +249,9 @@ StepModel import_step_file(const std::string& path,
       t = std::move(t1);
     } else {
       for (const double fraction : {0.5, 0.25}) {
-        const double d = tess.linear_deflection * fraction;
+        const double d = use.linear_deflection * fraction;
         BRepTools::Clean(shape);  // force BRepMesh to mesh again, finer
-        Tessellated tf = tessellate(shape, d, tess.angular_deflection);
+        Tessellated tf = tessellate(shape, d, use.angular_deflection);
         const int n = drop_repeated_index_triangles(tf);
         if (!repair_accepted(tf, wanted)) continue;
         std::fprintf(stderr, "[step] mesh repaired: re-meshed at %.3g mm, %d pole sliver(s) dropped (%s)\n",
@@ -262,6 +265,33 @@ StepModel import_step_file(const std::string& path,
   model.triangle_face = std::move(t.triangle_face);
   if (model.mesh.empty())
     throw StepError("STEP tessellation produced no triangles: " + path);
+  // TO rebuild stage 3 (ledger I-02): the drawn part's own triangles become the
+  // print file's drawn faces, so with the switch on the part is meshed to the
+  // 0.02 mm target (0.01 mm chord, 0.1 rad) -- and that ONE mesh makes the grid, the
+  // tags, the loads and the export's cut. Two meshes disagreed where it shows: a
+  // 0.1 mm chord lies up to 0.1 mm inside a bolt hole, so a loaded voxel whose
+  // centre sat in that sliver was solid in the solve and empty in the finished
+  // file's re-check, and the load landed on nothing (his Top Motor Mount at 64,
+  // stage 1 + 3: every version refused, "the file could not be re-checked").
+  // Kept only when it is watertight.
+  if (to_surface_on() && tess.linear_deflection > 0.01) {
+    BRepTools::Clean(shape);
+    Tessellated tf = tessellate(shape, 0.01, std::min(0.1, tess.angular_deflection));
+    (void)drop_repeated_index_triangles(tf);
+    // The import's own rule for a mesh that replaces the first one: closed, oriented,
+    // positive volume, every face that had a triangle keeps one (its tags ride on it).
+    const std::set<int> wanted(model.triangle_face.begin(), model.triangle_face.end());
+    if (repair_accepted(tf, wanted)) {
+      model.coarse_mesh = std::move(model.mesh);  // TOReview 11-28: see step.hpp
+      model.coarse_triangle_face = std::move(model.triangle_face);
+      model.coarse_chord_mm = tess.linear_deflection;
+      model.mesh = std::move(tf.mesh);
+      model.triangle_face = std::move(tf.triangle_face);
+    }
+    else
+      std::fprintf(stderr, "[step] the 0.01 mm copy is not closed or lost a face; the part keeps "
+                           "the 0.1 mm mesh (%s)\n", path.c_str());
+  }
   return model;
 }
 

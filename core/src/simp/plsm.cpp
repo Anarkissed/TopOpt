@@ -47,14 +47,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <stdexcept>
 #include <string>
 
+#include "topopt/level_surface.hpp"
 #include "topopt/plsm_frac.hpp"
 #include "topopt/plsm_kernel.hpp"
 #include "topopt/plsm_mma.hpp"
 #include "topopt/plsm_topology.hpp"
+#include "topopt/to_stage_switch.hpp"
 
 namespace topopt {
 namespace {
@@ -116,11 +120,54 @@ double discrete_weight_from(double dc, double rho_min) {
 }
 
 PlsmBasisKind parse_basis(const std::string& s) {
-  if (s == "gaussian") return PlsmBasisKind::Gaussian;
-  if (s == "wendland") return PlsmBasisKind::Wendland;
+  PlsmBasisKind b;
+  if (plsm_parse_basis(s, b)) return b;
   throw std::invalid_argument(
-      "plsm_optimize: basis must be \"gaussian\" or \"wendland\", got \"" + s +
-      "\"");
+      "plsm_optimize: basis must be \"gaussian\", \"wendland\", \"wendland_c4\" or "
+      "\"bspline\", got \"" + s + "\"");
+}
+
+// ── TO rebuild stage 3: THE FUNCTION CARRIED ACROSS THE DRAWN FACES ─────────
+//
+// Outside the part (Empty voxels) nothing acts on phi -- no density, no
+// sensitivity -- so before this its zero set floated in the band between the
+// last part voxel and the drawn face, a smoothed copy of the voxel staircase.
+// The print surface is now phi cut by the drawn part, so phi there must carry the
+// design's own decision out to the face: each Empty voxel within `layers` of the
+// part takes the value of its nearest part voxel (breadth-first, six neighbours,
+// in index order, so it is the same every run) before the re-distance and the
+// fit. Where the design keeps the skin the solid now reaches past the drawn face
+// and the cut makes the face; where it cuts, the wall runs on through the face.
+void extend_into_empty(const VoxelGrid& grid, std::vector<double>& phi, int layers) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const std::size_t n = grid.voxel_count();
+  std::vector<int> depth(n, -1);
+  std::vector<std::size_t> front, next;
+  for (std::size_t v = 0; v < n; ++v)
+    if (grid.tags[v] != VoxelTag::Empty) {
+      depth[v] = 0;
+      front.push_back(v);
+    }
+  for (int d = 1; d <= layers && !front.empty(); ++d) {
+    next.clear();
+    for (std::size_t v : front) {
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k},
+                            {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+      for (const auto& q : nb) {
+        if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= nx || q[1] >= ny || q[2] >= nz) continue;
+        const std::size_t u = plsm_at(nx, ny, q[0], q[1], q[2]);
+        if (depth[u] >= 0) continue;
+        depth[u] = d;
+        phi[u] = phi[v];
+        next.push_back(u);
+      }
+    }
+    std::sort(next.begin(), next.end());
+    front.swap(next);
+  }
 }
 
 }  // namespace
@@ -261,7 +308,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   const double h = grid.spacing;
   const double eta = plsm.eta_voxels * h;
   const int threads = plsm_hw_threads(plsm.threads);
-  const PlsmBasisKind basis = parse_basis(plsm.basis);
+  // TO rebuild stage 3: with the switch on, the basis and its reach are the
+  // stage's (level_surface.hpp), and the function is carried across the drawn
+  // faces (extend_into_empty).
+  const SurfaceSwitch surf = to_surface_switch();
+  const PlsmBasisKind basis =
+      surf.on ? (surf.basis_set ? surf.basis : PlsmBasisKind::BSpline3) : parse_basis(plsm.basis);
+  const double support =
+      plsm_effective_support(basis, surf.on && surf.basis_set ? surf.reach : plsm.support);
   const int fk = plsm.frac_samples;
 
   // ★ THE MASK THE RUN ACTUALLY HOLDS FROZEN, not a second opinion about it.
@@ -289,10 +343,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         "and all three must be > 0 — or all three zero to derive them from the "
         "grid. A partial spec would honour one axis and invent the others.");
   if (!any) knots = plsm_knots_for_grid(grid);
+  if (!any && surf.on && (surf.knot_line_widths > 0.0 || surf.knot_voxels > 0.0) && h > 0.0) {
+    // Stage 3: the knot spacing in print line widths (ledger P-03) or, for a
+    // measurement arm, in voxels; floored at ONE voxel (a crease-free basis at the
+    // voxel is still smooth; the plan's 2-4 line widths are under two voxels at
+    // every resolution he runs).
+    const double lw = plsm.line_width_mm > 0.0 ? plsm.line_width_mm : 0.45;
+    const double per = std::max(1.0, surf.knot_voxels > 0.0 ? surf.knot_voxels
+                                                            : surf.knot_line_widths * lw / h);
+    knots.dx = knots.dy = knots.dz = per;
+  }
 
   PlsmRunResult out;
-  out.lattice = plsm_make_lattice(nx, ny, nz, knots.dx, knots.dy, knots.dz,
-                                  plsm.support);
+  out.lattice = plsm_make_lattice(nx, ny, nz, knots.dx, knots.dy, knots.dz, support);
   out.basis_kind = basis;
   out.eta_voxels = plsm.eta_voxels;
   out.ersatz = plsm.ersatz;
@@ -428,19 +491,30 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // not a distance. The edge-ratio crossing interpolation is well defined for ANY
   // monotone field and is what the seed needs; RS applies from the first re-fit
   // onward, once phi genuinely is a distance function.
+  const int extend_layers =
+      surf.on ? static_cast<int>(std::ceil(support * knots.dx)) + 2 : 0;
+  if (extend_layers > 0) extend_into_empty(grid, phi, extend_layers);
   plsm_reinitialise(nx, ny, nz, phi, h, plsm.reinit_sweeps, false);
 
   // ── the seed fit: the SAME weighted least squares plsm_probe runs ─────────
   std::vector<double> alpha;
   {
     std::vector<double> target(n, 0.0);
-    const std::vector<double> w(n, 1.0);
+    std::vector<double> w(n, 1.0);
     for (std::size_t v = 0; v < n; ++v)
       target[v] = std::max(-plsm.clamp_voxels * h,
                            std::min(plsm.clamp_voxels * h, phi[v]));
+    if (surf.fit_band_voxels > 0.0)  // stage 3: as the re-fit below
+      for (std::size_t v = 0; v < n; ++v)
+        if (std::fabs(phi[v]) > surf.fit_band_voxels * h) w[v] = plsm_band_far_weight();
+    // Stage 3 (TOReview 11-28 (b)): the band-weighted system by IC(0)-preconditioned
+    // CG (plsm_basis.hpp); off: today's Jacobi CG, the same bytes.
     const PlsmFitResult fr =
-        plsm_solve_normal(Psi, PsiT, target, w, plsm.ridge,
-                          plsm.fit_cg_iterations, 1e-10, threads);
+        surf.on && surf.fit_band_voxels > 0.0
+            ? plsm_solve_normal_ic(Psi, PsiT, target, w, plsm.ridge,
+                                   plsm.fit_cg_iterations, 1e-10, threads, L)
+            : plsm_solve_normal(Psi, PsiT, target, w, plsm.ridge,
+                                plsm.fit_cg_iterations, 1e-10, threads);
     alpha = fr.alpha;
   }
   auto sync = [&]() { plsm_spmv(Psi, alpha, phi, threads); };
@@ -509,8 +583,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   };
   // f_v at one ACTIVE cell, at a rigid offset of the level set. The mollified
   // value is the default; both agree on the volume they measure to 0.037%.
+  // Stage 3 (ledger P-16): with the switch on the hard 1/64-step count is gone.
+  const bool mollified = plsm.frac_mollified || surf.on;
   auto frac_at = [&](std::size_t v, double offset) {
-    return plsm.frac_mollified
+    return mollified
                ? plsm_frac_of_soft(
                      fcache, v,
                      plsm_frac_eps(frac_gs[v], h, fk, plsm.frac_eps_mult), offset)
@@ -614,6 +690,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // bracket is far wider than the part; 100 halvings take it to machine
   // precision.
   auto solve_offset = [&](double want) {
+    if (surf.on) {
+      // Stage 3 (ledger P-05): the offset is near zero after the previous fold, so
+      // a bracket grown from one voxel and halved to 1e-10 voxel needs about 40
+      // volume passes where the fixed +-400 mm bracket took 100.
+      double lo = -h, hi = h;
+      for (int g = 0; g < 30 && active_volume_at(lo) < want; ++g) lo *= 2.0;
+      for (int g = 0; g < 30 && active_volume_at(hi) > want; ++g) hi *= 2.0;
+      while (hi - lo > 1e-10 * h) {
+        const double mid = 0.5 * (lo + hi);
+        if (active_volume_at(mid) > want) lo = mid; else hi = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
     double lo = -400.0, hi = 400.0;
     if (active_volume_at(lo) < want) return lo;
     if (active_volume_at(hi) > want) return hi;
@@ -655,6 +744,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
+  int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
+  double refit_rel_resid_max = 0.0;
+  double refit_wall_s = 0.0;
   FeaSolution warm;
   bool have_warm = false;
   bool non_convergent = false;
@@ -663,6 +755,37 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   double non_convergent_tolerance = 0.0;
   bool cancelled = false;
   int done_iters = 0;
+
+  // ── ★ THE STEP-BACK (connection rule only; TOReview 2026-11-27 01:26Z, from the
+  //    reviewer's ruling 00:22Z). Under TOPOPT_CONNECTION=support a state solve
+  //    REFUSES a design whose applied load reaches no support (FeaLoadUnheld, a
+  //    SolverNonConvergence), and today that ends the rung. Here the rung keeps the
+  //    design of its last state solve that succeeded (alpha as solved, and the MMA
+  //    state that goes with it; the sub-cell cache is rebuilt from alpha at the top
+  //    of every iteration, so alpha carries it), and on an unheld load it goes back
+  //    to that design with the move limit halved, up to kStepBacksPerRung times. The
+  //    fourth unheld load, and any real non-convergence, end the rung as today.
+  //    Switch off = today's bytes: nothing is kept, and move_scale stays 1.0 (an
+  //    exact multiply). TOPOPT_STEP_BACK=off turns it off under the rule too, for
+  //    the off/on measurement.
+  const bool connection_rule = to_connection_rule_on();
+  const bool step_back_on = connection_rule && [] {
+    const char* v = std::getenv("TOPOPT_STEP_BACK");
+    return v == nullptr || std::string(v) != "off";
+  }();
+  constexpr int kStepBacksPerRung = 3;
+  int step_backs = 0;
+  double move_scale = 1.0;
+  int kept_iter = 0;  // 0 = no state solve of this rung has succeeded yet
+  std::vector<double> kept_alpha;
+  PlsmMmaState kept_mma;
+  int kept_mma_iter = 0;
+  ScenarioSolveState kept_scenarios;
+  // SimpOptimizeResult::stop_cause_load_unheld (TOReview c4d5e24a): under the rule,
+  // why the rung ended non-convergent (1 an unheld load, 0 a real non-convergence),
+  // because a step-back makes the solver's counter grow without ending the rung on
+  // it. -1 with the rule off.
+  int stop_cause_load_unheld = -1;
 
   // Bound BEFORE the loop, because the per-iteration record is part of
   // `SimpOptimizeResult`'s contract and is filled as the loop runs.
@@ -731,6 +854,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // significant figures. The FINAL compliance solve below and every
     // certification solve stay TIGHT and COLD.
     SimpCompliance sc;
+    const long long unheld0 = connection_rule ? fea_matfree_load_unheld_count() : 0;
     try {
       // LOAD SCENARIOS: every scenario, each warm-started, the smooth max governs.
       sc = !options.scenarios.empty()
@@ -742,7 +866,35 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                            (plsm.warm_start && have_warm) ? &warm : nullptr,
                            nullptr, options.solver);
     } catch (const SolverNonConvergence& e) {
+      if (step_back_on && kept_iter > 0 && step_backs < kStepBacksPerRung &&
+          fea_matfree_load_unheld_count() > unheld0) {
+        // An unheld load, not a solver that failed: back to the kept design. `warm`
+        // was not touched by the refused solve (it throws before the assignment
+        // below), so it is still the kept design's solution.
+        ++step_backs;
+        move_scale *= 0.5;
+        alpha = kept_alpha;
+        mma_state = kept_mma;
+        mma_iter = kept_mma_iter;
+        if (!options.scenarios.empty()) scenario_state = kept_scenarios;
+        sync();  // phi follows alpha before the next offset bisection reads it
+        int pieces = 0;
+        long long voxels = 0;
+        fea_matfree_last_load_unheld(&pieces, &voxels);
+        std::fprintf(stderr,
+                     "[step-back] rung vf %.4g: the load lost its path at iteration %d "
+                     "(%d piece(s), %lld voxels cut off); back to iteration %d, move limit "
+                     "halved (%d of %d)\n",
+                     options.volume_fraction, it, pieces, voxels, kept_iter, step_backs,
+                     kStepBacksPerRung);
+        // A step-back iteration records nothing: no row in iterations.csv (its
+        // number is skipped), no keyframe or observe call, and done_iters is not
+        // set by it (stage 3 file, TOReview's pre-review 11-27).
+        continue;
+      }
       non_convergent = true;
+      if (connection_rule)
+        stop_cause_load_unheld = fea_matfree_load_unheld_count() > unheld0 ? 1 : 0;
       // The CG iteration count the failing solve reached (simp.hpp's contract), not
       // the design step; and the tolerance it ran at.
       non_convergent_iteration = e.iterations;
@@ -751,6 +903,13 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       break;
     }
     if (plsm.warm_start) { warm = sc.solution; have_warm = true; }
+    if (step_back_on) {  // the design this solve succeeded on, before MMA moves it
+      kept_iter = it;
+      kept_alpha = alpha;
+      kept_mma = mma_state;
+      kept_mma_iter = mma_iter;
+      if (!options.scenarios.empty()) kept_scenarios = scenario_state;
+    }
     if (bearing && it % kPlsmContactEvery == 0)
       (void)contact_update(contact_bcs, sc.solution.u);
     out.total_solve_wall_s += sc.t_solve_ms / 1000.0;
@@ -833,7 +992,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // would make the rule select the worst design in the run. The same is true
     // of a certification solve that did not converge.
     if (margin_rule && it % plsm.margin_probe_every == 0) {
-      const PlsmMarginProbe mp = plsm.margin_probe(rho);
+      // Test P (TOReview's ruling 11-28): with the switch on, the probe starts from
+      // this iteration's solution of the same rho (same tolerance); off, it is cold.
+      const PlsmMarginProbe mp = plsm.margin_probe(
+          rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
       out.margin_probe_iterations.push_back(it);
       out.margin_probe_values.push_back(mp.margin);
       out.margin_probe_load_path_ok.push_back(
@@ -1012,7 +1174,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       const int steps = plsm.step_substeps > 0 ? plsm.step_substeps : 1;
       const double want_dphi = plsm.gamma * steps * h;
       const double xrange = 2.0 * alpha_bound;
-      const double mv = plsm.move * want_dphi / (xrange * psi_max);
+      const double mv = plsm.move * want_dphi / (xrange * psi_max) * move_scale;
       if (hooked && (hook_out.minimise_volume || !hook_out.g.empty())) {
         // Stage 6: the objective is the volume (gradient dv) when the hook asks,
         // else compliance (dc); the constraints are today's volume constraint
@@ -1073,17 +1235,105 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // design variable stays the coefficients. PR 324's ablation measured this as
     // what holds |grad phi| near 1 — which keeps the band the width eta claims,
     // which keeps the volume measure from drifting.
-    if (plsm.refit_every > 0 && it % plsm.refit_every == 0) {
-      std::vector<double> pr = phi;
+    // ★ STAGE 3: THE SLOPE HELD AT EVERY CERTIFIED DESIGN. The re-fit re-normalises
+    // phi (slope one in the surface band); between re-fits the MMA steps steepen it
+    // (his stand and Top Motor Mount: median slope 2.5-6 at the shipped design,
+    // peaks in the hundreds). With the switch on the re-fit runs one iteration
+    // EARLIER, at the end of iteration 4, 9, 14 ..., so the design every margin
+    // probe certifies (iteration 10, 20 ...) -- the one that ships -- is a freshly
+    // re-normalised function (Wei 2018; research 3a candidate 3).
+    const bool refit_now =
+        plsm.refit_every > 0 &&
+        (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
+    if (refit_now) {
+      std::vector<double> ext = phi;  // phi carried across the drawn faces
+      if (extend_layers > 0) extend_into_empty(grid, ext, extend_layers);
+      std::vector<double> pr = ext;
       plsm_reinitialise(nx, ny, nz, pr, h, plsm.reinit_sweeps, false);
       std::vector<double> tgt(n, 0.0);
-      const std::vector<double> w(n, 1.0);
+      std::vector<double> w(n, 1.0);
       for (std::size_t v = 0; v < n; ++v)
         tgt[v] = std::max(-plsm.clamp_voxels * h,
                           std::min(plsm.clamp_voxels * h, pr[v]));
+      // Stage 3: only the band near the surface carries geometry, so the fit may
+      // spend its accuracy there (plsm_solve_normal's W) -- and in that band the
+      // target is phi RE-NORMALISED, phi / |grad phi| (Wei 2018), not the grid
+      // re-distance: the same zero set exactly, slope one. The re-distance, whose
+      // grid crossing moves the surface by a fraction of a voxel, is kept only away
+      // from the surface, where it sets the slope.
+      if (surf.fit_band_voxels > 0.0)
+        for (int kz = 0; kz < nz; ++kz)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              const std::size_t v = plsm_at(nx, ny, i, j, kz);
+              if (std::fabs(pr[v]) > surf.fit_band_voxels * h) {
+                w[v] = plsm_band_far_weight();
+                continue;
+              }
+              const double g = plsm_grad_mag(nx, ny, nz, ext, i, j, kz, h);
+              if (g > 0.1) tgt[v] = ext[v] / g;
+            }
+      const double t_rf0 = steady_s();
+      // Stage 3 (TOReview 11-28 (b)): the band-weighted re-fit by IC(0)-preconditioned
+      // CG; the Jacobi CG ran Top Motor Mount's every re-fit to the 2,000 cap.
+      // ★ EVERY KNOT IS SOLVED FOR (TOReview 11-29 05:31Z, the loose specks). The
+      // re-fit used to solve only the knots whose reach touched the surface band
+      // (188f7705: the far ones stalled the Jacobi CG at its cap): the knots a
+      // retreating surface left behind kept stale values, nothing held phi's sign
+      // there, and it crossed zero 2-12 voxels behind the surface -- 31 of the 55
+      // loose pieces on the stand at 64 appeared on the iteration right after a
+      // re-fit, every one out of empty voxels. Solved for, the far knots fit the
+      // clamped distance at their 0.01 weight, which holds the sign; the shifted
+      // IC does not stall on them. Warm-started from the current coefficients.
       const PlsmFitResult rf =
-          plsm_solve_normal(Psi, PsiT, tgt, w, plsm.ridge,
-                            plsm.fit_cg_iterations, 1e-10, threads);
+          surf.on && surf.fit_band_voxels > 0.0
+              ? plsm_solve_normal_ic(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations,
+                                     1e-10, threads, L, &alpha)
+              : plsm_solve_normal(Psi, PsiT, tgt, w, plsm.ridge, plsm.fit_cg_iterations, 1e-10,
+                                  threads, surf.on ? &alpha : nullptr);
+      refit_wall_s += steady_s() - t_rf0;
+      ++out.refits;
+      refit_cg_iters_max = std::max(refit_cg_iters_max, rf.cg_iters);
+      refit_rel_resid_max = std::max(refit_rel_resid_max, rf.rel_resid);
+      // ★ NOT SILENT (ledger P-11): how far the re-fit moved the surface, at the
+      // centre of every ACTIVE cell the surface passes near, |dphi| / |grad phi|.
+      // Measured only with the stage 3 switch on: its one reader is the [plsm] line
+      // printed under that switch, and off it cost a whole-grid spmv, two gradients
+      // per band voxel and a sort on every re-fit (TOReview's pre-review, 11-27).
+      if (surf.on) {
+        std::vector<double> after(n, 0.0);
+        plsm_spmv(Psi, rf.alpha, after, threads);
+        double mx = 0.0, s2 = 0.0;
+        long long cnt = 0;
+        std::vector<double> moves;
+        for (int kz = 0; kz < nz; ++kz)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              const std::size_t v = plsm_at(nx, ny, i, j, kz);
+              if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+              if (std::fabs(phi[v]) > h) continue;
+              // Only where phi has a slope worth the name: on a nearly flat phi the
+              // quotient below reads any small change as a huge move.
+              // The surface's own move: the distance to it before (phi / |grad phi|)
+              // against after. The fit re-normalises phi on purpose, so comparing the
+              // values themselves would read that rescaling as a move.
+              const double g = plsm_grad_mag(nx, ny, nz, phi, i, j, kz, h);
+              const double ga = plsm_grad_mag(nx, ny, nz, after, i, j, kz, h);
+              if (!(g > 0.5) || !(ga > 0.5)) continue;
+              const double d = std::fabs(after[v] / ga - phi[v] / g);
+              moves.push_back(d);
+              mx = std::max(mx, d);
+              s2 += d * d;
+              ++cnt;
+            }
+        if (!moves.empty()) {
+          std::sort(moves.begin(), moves.end());
+          out.refit_move_p90_mm =
+              std::max(out.refit_move_p90_mm, moves[static_cast<std::size_t>(0.9 * (moves.size() - 1))]);
+        }
+        out.refit_move_max_mm = std::max(out.refit_move_max_mm, mx);
+        if (cnt > 0) out.refit_move_rms_mm = std::max(out.refit_move_rms_mm, std::sqrt(s2 / cnt));
+      }
       alpha = rf.alpha;
       sync();
     }
@@ -1264,6 +1514,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
 
   out.total_wall_s = steady_s() - t_run0;
+  if (surf.on)
+    std::fprintf(stderr,
+                 "[plsm] basis %s reach %.1f knots %.2f vox: %d iterations, %d re-fits, "
+                 "re-fit moved the surface (worst re-fit, where |grad phi| > 0.5): rms %.3f, "
+                 "90th pct %.3f, max %.3f mm; fit CG up to %d iterations, residual up to %.1e, "
+                 "re-fits took %.1f s of %.1f s\n",
+                 plsm_basis_name(basis), support, knots.dx, done_iters, out.refits,
+                 out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
+                 refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
+                 steady_s() - t_run0);
   out.best_iteration = best_iter;
   out.margin_peak_iteration = peak_iter > 0 ? peak_iter : 0;
   out.margin_peak = peak_iter > 0 ? peak_margin : 0.0;
@@ -1273,6 +1533,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   r.iterations = done_iters;
   r.cancelled = cancelled;
   r.non_convergent = non_convergent;
+  r.stop_cause_load_unheld = stop_cause_load_unheld;
   r.non_convergent_iteration = non_convergent_iteration;
   r.non_convergent_residual = non_convergent_residual;
   r.non_convergent_tolerance = non_convergent_tolerance;
@@ -1349,10 +1610,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // the number a caller reads must belong to the field it reads beside it. It is
   // also the only compliance a loosened trajectory may be compared against, which
   // is what makes the S3 accuracy table meaningful.
+  long long final_unheld0 = 0;
   try {
     // CERTIFIED (the compliance reported beside the shipped field): the
     // solver's floating-speck drop (multigrid safe retry, arm G) is forbidden.
     FeaIslandDropForbid no_island_drop;
+    final_unheld0 = connection_rule ? fea_matfree_load_unheld_count() : 0;
     const SimpCompliance fc =
         !options.scenarios.empty()
             ? simp_scenarios_compliance(grid, params, r.physical_density, options.scenarios,
@@ -1364,6 +1627,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     r.compliance = fc.compliance;
   } catch (const SolverNonConvergence& e) {
     r.non_convergent = true;
+    if (connection_rule)
+      r.stop_cause_load_unheld = fea_matfree_load_unheld_count() > final_unheld0 ? 1 : 0;
     r.non_convergent_iteration = e.iterations;
     r.non_convergent_residual = e.residual;
     r.non_convergent_tolerance = tol_tight;

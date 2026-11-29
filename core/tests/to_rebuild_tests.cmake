@@ -6,7 +6,7 @@
 # test); stage 3 adds --gate.
 add_executable(test_to_surface_known_shapes tests/unit/test_to_surface_known_shapes.cpp)
 target_link_libraries(test_to_surface_known_shapes PRIVATE topopt)
-add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes)
+add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes --gate)
 
 # Stage 1, face loads: a loaded node with no material in a re-checked file
 # (load_void_nodes.hpp). Pure C++/std, under a second.
@@ -165,6 +165,15 @@ if(TARGET test_lattice_strength)
     TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
   add_test(NAME to_stage1_lattice_masks CONFIGURATIONS Long COMMAND test_to_stage1_lattice_masks)
   set_tests_properties(to_stage1_lattice_masks PROPERTIES TIMEOUT 7200)
+endif()
+
+# Tests B, F and J (stage 3): drawn faces exact after export, ripple at 1 to 10 mm,
+# and one clean solid, on the export meshed from the optimiser's function. The
+# drawn parts are built with Manifold and the export cuts with it.
+if(manifold_FOUND)
+  add_executable(test_to_surface_export tests/unit/test_to_surface_export.cpp)
+  target_link_libraries(test_to_surface_export PRIVATE topopt manifold::manifold)
+  add_test(NAME to_surface_export COMMAND test_to_surface_export --gate)
 endif()
 
 # A tool, not a test: writes the made sample part (an L-bracket with a filled

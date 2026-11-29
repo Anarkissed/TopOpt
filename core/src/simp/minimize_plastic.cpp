@@ -2530,9 +2530,11 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       // loop/export disagreement this repository has already paid for once. The
       // run then keeps the compliance-plateau rule and says so.
       PlsmOptions plsm_opts = options.plsm;
+      plsm_opts.line_width_mm = options.wall_line_width_mm;  // TO stage 3 (P-03)
       if (plsm_opts.margin_probe_every > 0 && !options.multiscale_lattice) {
         plsm_opts.margin_probe =
-            [&](const std::vector<double>& density) -> PlsmMarginProbe {
+            [&](const std::vector<double>& density,
+                const FeaSolution* warm) -> PlsmMarginProbe {
           PlsmMarginProbe mp;
           const auto t0 = std::chrono::steady_clock::now();
           mp.load_path_ok = load_path_connected(G, density, kIso);
@@ -2544,7 +2546,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
               /*score_build_orientation=*/false,
               /*build_direction_inferred=*/false,
               /*auto_apply_build_orientation=*/false, kIso,
-              /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, probe_view.get());
+              /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, probe_view.get(), warm);
           mp.margin = a.margin.worst_case;
           if (to_stage1_on() && a.max_von_mises > 0.0 &&
               a.von_mises_field.size() == G.tags.size()) {
