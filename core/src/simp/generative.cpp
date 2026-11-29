@@ -151,11 +151,15 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     // Record the level in progress (DONE or REFUSED) and move to the next.
     // Returns true when no level is left.
     auto close_level = [&](int iteration) {
+      // A level never throws away a design that met it (TOReview 2026-11-29): on a
+      // refusal the met designs go through the file check, lightest first.
+      const int met = descent_fall_back(desc, [&](const DescentCandidate& c) { return certify(c.fill); });
       GenerativeVersion v;
       v.level = levels[k];
       v.started_from = from;
       v.accepted = desc.phase == DescentPhase::Done;
-      v.fill = !kept_fill.empty() ? kept_fill : last_fill;
+      v.fill = met >= 0 ? desc.met[static_cast<std::size_t>(met)].fill
+                        : !kept_fill.empty() ? kept_fill : last_fill;
       v.certified_margin = desc.certified > 0.0 ? desc.certified : certify(v.fill);
       v.volume_fraction = active_fraction(grid, mask, v.fill);
       v.steps = iteration - it_level;
@@ -205,9 +209,11 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
       }
       rd.margin = worst > 0.0 ? o.strength / worst : std::numeric_limits<double>::infinity();
       rd.compliance = in.compliance;
+      rd.volume = in.volume / n_active;
       last_fill = *in.fill;
       last_iteration = in.iteration;
       bool level_over = descent_step(desc, o.descent, rd);
+      if (desc.met_slot >= 0) desc.met[static_cast<std::size_t>(desc.met_slot)].fill = *in.fill;
       if (desc.phase == DescentPhase::Descend) kept_fill.clear();
       if (desc.best_now) kept_fill = *in.fill;
       if (level_over && desc.phase == DescentPhase::Done) {

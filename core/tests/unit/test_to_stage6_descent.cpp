@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "topopt/generative_descent.hpp"
@@ -42,15 +43,28 @@ static int run_level(DescentState& s, const DescentOptions& o, StandIn& m) {
     r.margin = m.margin(m.v) * (1.0 - m.drift * (1.0 - std::exp(-age / 3.0)));
     if (m.movement) r.movement_mm = m.movement(m.v);
     r.compliance = 1.0 / (m.v * m.v);
+    r.volume = m.v;
+    const double read = r.margin;
     const bool stop = descent_step(s, o, r);
+    if (s.met_slot >= 0) s.met[static_cast<std::size_t>(s.met_slot)].fill = {m.v, read};
     if (s.best_now) {
       kept = r.margin;
       kept_v = m.v;
     }
     if (!stop) continue;
-    if (s.phase == DescentPhase::Refused) return it + 1;
-    descent_after_certify(s, o, m.certify ? kept * m.certify(kept_v) / m.margin(kept_v) : kept);
-    if (s.phase != DescentPhase::Hold) return it + 1;
+    if (s.phase != DescentPhase::Refused)
+      descent_after_certify(s, o, m.certify ? kept * m.certify(kept_v) / m.margin(kept_v) : kept);
+    if (s.phase == DescentPhase::Hold) continue;
+    if (s.phase == DescentPhase::Refused) {  // a met design ships if one certifies
+      const int i = descent_fall_back(s, [&m](const DescentCandidate& c) {
+        return m.certify ? c.fill[1] * m.certify(c.fill[0]) / m.margin(c.fill[0]) : c.fill[1];
+      });
+      if (i >= 0) {
+        kept = s.certified;
+        kept_v = s.met[static_cast<std::size_t>(i)].fill[0];
+      }
+    }
+    return it + 1;
   }
   return 3000;
 }
@@ -86,6 +100,11 @@ int main() {
     }
     check(ok, "every level done, certified at or above it and within 5 %, under 400 iterations");
     check(lighter, "each level lighter than the one above");
+    bool met_ok = !s.met.empty() && static_cast<int>(s.met.size()) <= o.max_met;
+    for (std::size_t i = 0; i < s.met.size(); ++i)
+      met_ok = met_ok && s.met[i].headroom >= 1.0 && s.met[i].fill.size() == 2 &&
+               (i == 0 || s.met[i - 1].volume <= s.met[i].volume);
+    check(met_ok, "the met designs: at most 3, each at or above the level, lightest first");
   }
 
   // 3. The margin sags 4 % while a target is held: the hold keeps its strongest
@@ -149,6 +168,52 @@ int main() {
     run_level(s, o, m);
     check(s.phase == DescentPhase::Done && s.target <= o.min_target + 1e-15,
           "held at the smallest volume");
+  }
+
+  // 8. A raise is sized from the hold's median reading, not its strongest
+  //    (TOReview 2026-11-29): strongest 0.99, typical 0.87, so the 2 % cap.
+  {
+    DescentState s = descent_start(1.0, 0.5);
+    DescentReading r;
+    r.margin = 0.99;
+    r.compliance = 1.0;
+    descent_step(s, o, r);  // to HOLD
+    for (int i = 0; i < 30 && s.raises == 0; ++i) {
+      r.margin = 0.87;
+      r.compliance = 1.0 + 0.01 * (i % 2);  // never settles: the 15-iteration cap ends it
+      descent_step(s, o, r);
+    }
+    std::printf("        raise: target %.5f (0.5 / 0.98 = %.5f)\n", s.target, 0.5 / 0.98);
+    check(s.raises == 1 && std::fabs(s.target - 0.5 / 0.98) < 1e-12,
+          "a raise sized from the hold's median: the 2 % cap, not 1 %");
+  }
+
+  // 9. A level never throws away a design that met it: on a refusal the met
+  //    designs are certified lightest first and the first that passes ships.
+  {
+    auto make = [](double v, double h) {
+      DescentCandidate c;
+      c.volume = v;
+      c.headroom = h;
+      c.target = v;
+      c.fill = {v};
+      return c;
+    };
+    DescentState s = descent_start(1.0, 0.5);
+    s.phase = DescentPhase::Refused;
+    s.reason = "still under the level";
+    s.met = {make(0.40, 1.02), make(0.42, 1.05), make(0.44, 1.10)};
+    const int i = descent_fall_back(s, [](const DescentCandidate& c) { return c.volume < 0.41 ? 0.98 : 1.04; });
+    std::printf("        fall back: %s\n", s.reason.c_str());
+    check(i == 1 && s.phase == DescentPhase::Done && s.certified == 1.04,
+          "the lightest met design that certifies ships");
+    DescentState t = descent_start(1.0, 0.5);
+    t.phase = DescentPhase::Refused;
+    t.reason = "still under the level";
+    t.met = {make(0.40, 1.02)};
+    const int j = descent_fall_back(t, [](const DescentCandidate&) { return 0.9; });
+    check(j == -1 && t.phase == DescentPhase::Refused && t.reason.find("none of") != std::string::npos,
+          "refused only when no met design certifies, and the reason says so");
   }
 
   std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

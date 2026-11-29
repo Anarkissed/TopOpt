@@ -19,13 +19,22 @@
 //           the volume; the driver keeps that one, flagged by `best_now`):
 //             r >= 1, within the band (or after a raise, or at the floor): DONE;
 //             r above the band and no raise yet: descend again;
-//             r < 1: RAISE one step and hold again, at most `max_raises` times,
-//             then REFUSED.
+//             r < 1: RAISE and hold again, at most `max_raises` times, then
+//             REFUSED. The raise is sized from the hold's MEDIAN reading (the
+//             strongest is optimistic by construction; TOReview 2026-11-29).
 //  CERTIFY  descent_after_certify, on the finished design: at or above L stays
 //           DONE; a miss raises one step and holds again, at most
 //           `max_certify_raises` times, then REFUSED.
+//  MET      every iterate that reads at or above the level is offered to the
+//           level's list of met designs (`met`, the lightest `max_met` kept,
+//           one per target, the strongest at it). A level never throws away a
+//           design that met it (TOReview 2026-11-29): on a refusal, or when the
+//           final design fails the file check, descent_fall_back certifies the
+//           met designs lightest first and ships the first that passes; it
+//           refuses only when none does.
 // The next level carries on from where this one ended (descent_next_level).
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -47,6 +56,7 @@ struct DescentOptions {
   int descend_window = 3;
   double min_target = 0.02;      // the floor, as a fraction of the changeable volume
   double max_target = 1.0;
+  int max_met = 3;               // met designs kept per level, the lightest
 };
 
 enum class DescentPhase { Descend, Hold, Done, Refused };
@@ -56,6 +66,16 @@ struct DescentReading {
   double margin = 0.0;       // strength / largest reading, worst load case
   double movement_mm = 0.0;  // largest loaded-face movement; read only with a limit
   double compliance = 0.0;   // the loop's objective, to judge settling
+  double volume = 0.0;       // the iterate's volume fraction: which met design is lightest
+};
+
+// An iterate that read at or above the level. `fill` is the caller's: descent_step
+// names the slot (DescentState::met_slot) and the caller copies the design into it.
+struct DescentCandidate {
+  double volume = 0.0;
+  double headroom = 0.0;
+  double target = 0.0;  // the target it was read under
+  std::vector<double> fill;
 };
 
 struct DescentState {
@@ -72,8 +92,11 @@ struct DescentState {
   int hold_iterations = 0;
   std::vector<double> window;    // the hold's compliance values since the last change
   std::vector<double> recent;    // the descent's last readings
+  std::vector<double> hold_readings;  // the hold's readings, for the raise's median
   double hold_best = -1.0;       // the hold's largest r so far
   bool best_now = false;         // this reading is the hold's strongest so far: keep its design
+  std::vector<DescentCandidate> met;  // the level's met designs, lightest first
+  int met_slot = -1;             // >= 0: copy this iterate's design into met[met_slot].fill
   std::string reason;            // plain line once DONE or REFUSED
 };
 
@@ -93,6 +116,11 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
 // After the certificate on the finished design. Leaves the phase DONE, HOLD (the
 // loop carries on from the current design at the raised target) or REFUSED.
 void descent_after_certify(DescentState& s, const DescentOptions& o, double certified_margin);
+
+// On a refusal: the met designs, lightest first, through `certify`; the first at
+// or above the level ships (DONE, `certified` set, its index returned). -1 when
+// none passes: still REFUSED, the reason says so.
+int descent_fall_back(DescentState& s, const std::function<double(const DescentCandidate&)>& certify);
 
 // The next level starts where `prev` ended: same target, counters reset.
 DescentState descent_next_level(const DescentState& prev, double level);

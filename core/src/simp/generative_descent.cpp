@@ -19,6 +19,7 @@ std::string fmt(const char* f, double a, double b = 0.0, double c = 0.0) {
 
 void reset_window(DescentState& s) {
   s.window.clear();
+  s.hold_readings.clear();
   s.hold_best = -1.0;
   s.hold_iterations = 0;
   s.recent.clear();
@@ -61,6 +62,37 @@ void descend(DescentState& s, const DescentOptions& o) {
   s.phase = DescentPhase::Descend;
 }
 
+double median(std::vector<double> v) {
+  if (v.empty()) return 0.0;
+  const std::size_t h = v.size() / 2;
+  std::nth_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(h), v.end());
+  const double hi = v[h];
+  if (v.size() % 2 == 1) return hi;
+  return 0.5 * (hi + *std::max_element(v.begin(), v.begin() + static_cast<std::ptrdiff_t>(h)));
+}
+
+// Offer an iterate read at or above the level to the met list. Returns its slot,
+// or -1 when it is not kept (a stronger one at the same target, or heavier than
+// the `max_met` lightest).
+int offer_met(DescentState& s, const DescentOptions& o, double volume, double headroom) {
+  for (std::size_t i = 0; i < s.met.size(); ++i)
+    if (s.met[i].target == s.target) {
+      if (headroom <= s.met[i].headroom) return -1;
+      s.met.erase(s.met.begin() + static_cast<std::ptrdiff_t>(i));
+      break;
+    }
+  DescentCandidate c;
+  c.volume = volume;
+  c.headroom = headroom;
+  c.target = s.target;
+  auto at = std::upper_bound(s.met.begin(), s.met.end(), volume,
+                             [](double v, const DescentCandidate& m) { return v < m.volume; });
+  const int slot = static_cast<int>(at - s.met.begin());
+  s.met.insert(at, std::move(c));
+  if (static_cast<int>(s.met.size()) > std::max(1, o.max_met)) s.met.pop_back();
+  return slot < static_cast<int>(s.met.size()) ? slot : -1;
+}
+
 }  // namespace
 
 std::vector<double> generative_level_values(double target_margin,
@@ -97,9 +129,11 @@ DescentState descent_start(double level, double target, double max_movement_mm) 
 
 bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading& r) {
   s.best_now = false;
+  s.met_slot = -1;
   if (s.phase == DescentPhase::Done || s.phase == DescentPhase::Refused) return true;
   ++s.iterations;
   s.headroom = descent_headroom(s, r);
+  if (s.headroom >= 1.0) s.met_slot = offer_met(s, o, r.volume, s.headroom);
 
   if (s.phase == DescentPhase::Descend) {
     s.recent.push_back(s.headroom);
@@ -119,6 +153,7 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   // HOLD: the target is fixed; wait for the compliance to settle.
   ++s.hold_iterations;
   s.window.push_back(r.compliance);
+  s.hold_readings.push_back(s.headroom);
   // The loop's iterates jitter about a settled shape (margins +-15 % at one
   // target on the 16 x 6 x 6 beam, 2026-11-29); all weigh the same, so the hold
   // keeps and is judged on its strongest.
@@ -145,7 +180,8 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   }
   if (s.raises < o.max_raises) {
     ++s.raises;
-    raise_target(s, o, 1.0 / s.headroom - 1.0);
+    const double typical = median(s.hold_readings);
+    raise_target(s, o, 1.0 / std::max(typical, 1e-12) - 1.0);
     return false;
   }
   s.phase = DescentPhase::Refused;
@@ -170,6 +206,26 @@ void descent_after_certify(DescentState& s, const DescentOptions& o, double cert
   s.phase = DescentPhase::Refused;
   s.reason = fmt("the file check found %.2f, under the level %.2f, after %.0f raises",
                  certified_margin, s.level, static_cast<double>(s.certify_raises));
+}
+
+int descent_fall_back(DescentState& s,
+                      const std::function<double(const DescentCandidate&)>& certify) {
+  if (s.phase != DescentPhase::Refused) return -1;
+  for (std::size_t i = 0; i < s.met.size(); ++i) {
+    const double cm = certify(s.met[i]);
+    if (cm >= s.level) {
+      s.phase = DescentPhase::Done;
+      s.certified = cm;
+      s.reason = fmt("kept the lightest design that met the level: %.1f %% of the space, "
+                     "certified %.3g (%.0f designs met it)",
+                     100.0 * s.met[i].volume, cm, static_cast<double>(s.met.size()));
+      return static_cast<int>(i);
+    }
+  }
+  if (!s.met.empty())
+    s.reason += fmt("; none of the %.0f designs that met it in the loop passed the file check",
+                    static_cast<double>(s.met.size()));
+  return -1;
 }
 
 DescentState descent_next_level(const DescentState& prev, double level) {

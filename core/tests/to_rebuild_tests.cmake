@@ -236,9 +236,10 @@ if(Eigen3_FOUND)
   target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
   add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
   add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  # Off until TOReview rules on the finding (2026-11-29): level 1.5 is refused at
-  # 0.97 x. The hold at 24.0 % found 1.036 x, the rules descended again, the shape
-  # then sagged to 0.85-1.0 x and the raises, sized on the hold's strongest reading
-  # (0.36 % each), could not bring it back.
+  # Off (TOReview 2026-11-29: on again only when it passes). With the median raise
+  # and the met-design fall-back its level 1.5 is accepted, but certified 1.579,
+  # 5.3 % over the level where the test allows 5 %: the two raises of 2 % after
+  # the sag overshoot, and the lighter design that met it (24.0 %) is kept only
+  # for a refusal.
   set_tests_properties(to_stage6_more_plate PROPERTIES DISABLED TRUE)
 endif()
