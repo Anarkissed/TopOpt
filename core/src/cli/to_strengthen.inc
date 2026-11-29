@@ -447,7 +447,9 @@ MinimizePlasticResult strengthen_versions(
     std::string why_stop;
     // One run carries the levels while the loop holds each shipped design; the
     // next level starts a new run from the shipped design otherwise (the hand-on).
-    for (std::size_t run = 0; run < 4 && !fb.finished(); ++run) {
+    // Bounded: a level closes in each run, or carries on after a plateau stop at
+    // most 40 times (GenerativeFallback::close_after_run).
+    for (std::size_t run = 0; run < 41 * 4 && !fb.finished(); ++run) {
       MinimizePlasticOptions o = coarse_opts;
       double start_vf = go.start_volume_fraction;
       o.initial_design.clear();
@@ -576,7 +578,8 @@ MinimizePlasticResult strengthen_versions(
         pass_vf = vf = gen.versions[gi].volume_fraction;
         pass_design = gen.versions[gi].fill;
         pass_grid = gen_grid;
-        if (gen.versions[gi].floor_limited) vr.note = gen.versions[gi].reason;  // "thinnest member".
+        if (gen.versions[gi].floor_limited || gen.versions[gi].at_smallest_volume)
+          vr.note = gen.versions[gi].reason;  // "thinnest member" / "held at the smallest volume"
       } else {
         gen_note = gi < gen.versions.size() && !gen.versions[gi].reason.empty()
                        ? gen.versions[gi].reason
