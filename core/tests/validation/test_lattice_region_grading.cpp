@@ -25,6 +25,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -272,27 +273,106 @@ int main() {
     // printable floor reads under the stop), its answer is refused on what the file holds,
     // and the shipped search bisects on whole passes up to a density the run accepts.
     // 35 N -> 40 N: under the full octet's strut law (27554476, Install 3 (1d)) the floor certifies at 35 N (1.628).
-    {
+    //
+    // Known limit (reviewer's ruling, 2026-11-29): lattice right up to a held face, with no
+    // solid skin there, can read weak or come out heavier, because the edge of a rigid clamp is
+    // a stress peak that grows as the grid refines. The model cure is to keep that face solid.
+    // A proper reading is parked as Way B.
+    //
+    // So §7 is pinned to what the check does, in two forms (ruling C):
+    //  - drawn-face loads (the flip's default): the clamp's edge column, latticed with no solid
+    //    there, governs the strut check; even the graded peak is REFUSED and the job is not
+    //    accepted at it. Asserted: that refusal, and that the governing voxel of both the law
+    //    answer's pass and the peak's pass lies within one cell of the held face. The margins
+    //    are printed, not asserted.
+    //  - voxel loads (the switch off, set the way the stage-2 tests name it, then restored):
+    //    the bisection as it always was.
+    auto off_light = [&](const std::string& tag, const std::string& extra, LatticeVariantJobResult* res) {
       const std::string out = dir + "/lattice_grading_off_light";
       std::filesystem::remove_all(out);
-      std::string j = job_with("\"grading\": \"off\", ");
+      std::string j = job_with("\"grading\": \"off\", " + extra);
       const std::string heavy = "\"force\": [0, 300, 0]";
       j.replace(j.find(heavy), heavy.size(), "\"force\": [0, 40, 0]");
       std::ofstream(dir + "/lattice_grading_job.json") << j;
       std::string r;
       try {
-        (void)lattice_variant_job(load_job_file(dir + "/lattice_grading_job.json"), dir, out,
-                                  materials, rules);
+        LatticeVariantJobResult got = lattice_variant_job(
+            load_job_file(dir + "/lattice_grading_job.json"), dir, out, materials, rules);
         for (const auto& e : std::filesystem::directory_iterator(out))
           if (e.path().filename().string().find("_lattice.report.json") != std::string::npos)
             r = read_file(e.path().string());
+        if (res) *res = std::move(got);
       } catch (const std::exception& e) {
-        std::printf("  (off_light refused: %s)\n", e.what());
+        std::printf("  (%s refused: %s)\n", tag.c_str(), e.what());
       }
+      return r;
+    };
+    // The strut check's governing voxel on the bar's 60 x 20 x 20 grid (square section, no
+    // padding: nx x m x m voxels, (nx+1)(m+1)^2 nodes), its distance from the held face x = 0.
+    struct Governs { bool found = false; int i = -1, j = -1, k = -1; double from_face_mm = 1e300; };
+    auto governs = [](const FixedDesignAnalysis& a, std::size_t voxel) {
+      Governs g;
+      const std::size_t n = a.stress_tensor_field.size() / 6, nodes = a.displacement_field.size() / 3;
+      for (std::size_t m = 1; m * m <= n; ++m) {
+        if (n % (m * m) != 0) continue;
+        const std::size_t nx = n / (m * m);
+        if ((nx + 1) * (m + 1) * (m + 1) != nodes) continue;
+        const double h = 60.0 / static_cast<double>(nx);
+        if (std::fabs(h * static_cast<double>(m) - 20.0) > 1e-6 || voxel >= n) break;
+        g.found = true;
+        g.i = static_cast<int>(voxel % nx);
+        g.j = static_cast<int>((voxel / nx) % m);
+        g.k = static_cast<int>(voxel / (nx * m));
+        g.from_face_mm = (g.i + 0.5) * h;
+        break;
+      }
+      return g;
+    };
+    auto say_pass = [&](const char* pass, const LatticeVariantJobResult& res) {
+      const StrutStrengthReport& s = res.lattice.lattice_strut;
+      const Governs gi = governs(res.lattice, s.il_argmax_voxel), gp = governs(res.lattice, s.vm_argmax_voxel);
+      std::printf("[lattice-grading]   drawn-face loads, %s: interlayer governs at voxel (%d,%d,%d), %.2f mm "
+                  "from the held face, rho %.4f, margin %.4f; in-plane at (%d,%d,%d), %.2f mm, rho %.4f, "
+                  "margin %.4f\n", pass, gi.i, gi.j, gi.k, gi.from_face_mm, s.il_argmax_rho,
+                  s.margin_interlayer, gp.i, gp.j, gp.k, gp.from_face_mm, s.vm_argmax_rho, s.margin_in_plane);
+      return s.margin_interlayer <= s.margin_in_plane ? gi : gp;
+    };
+    {
+      // Drawn-face loads: the peak is refused; the governing place is the held face's edge.
+      LatticeVariantJobResult peak_res;
+      const std::string r = off_light("off_light, drawn face", "", &peak_res);
+      const std::size_t o = r.find("\"one_density\": {");
+      const double rr = num_after(r, "rho", o), uu = num_after(r, "upper_bound_graded_peak", o),
+                   law = num_after(r, "law_search_rho", o), sp = num_after(r, "shipped_passes", o);
+      const bool accepted = r.find("\"lattice_accepted\": true") != std::string::npos;
+      std::printf("[lattice-grading] whole part, 40 N, off, drawn-face loads: law answer %.4f, ships %.4f "
+                  "(peak %.4f) after %.0f shipped pass(es), accepted %s\n", law, rr, uu, sp,
+                  accepted ? "true" : "false");
+      CHECK(o != std::string::npos && sp >= 1 && std::fabs(rr - uu) <= 1e-9 && !accepted,
+            "§7 drawn-face loads: the graded peak is refused and the job is not accepted at it");
+      const Governs g_peak = say_pass("the peak's pass", peak_res);
+      // The law answer's own pass: the same job with the region's band closed onto the law's
+      // answer (whole_part carries no stated density), so what ships is the law answer.
+      LatticeVariantJobResult law_res;
+      char at[96];
+      std::snprintf(at, sizeof(at), "\"rho_min\": %.10g, \"rho_max\": %.10g, ", law, law + 0.001);
+      (void)off_light("off_light at the law answer", at, &law_res);
+      const Governs g_law = say_pass("the law answer's pass", law_res);
+      CHECK(g_peak.found && g_peak.from_face_mm <= 4.0 && g_law.found && g_law.from_face_mm <= 4.0,
+            "§7 drawn-face loads: both passes are governed within one cell (4 mm) of the held face");
+    }
+    {
+      // The switch off (voxel loads), restored after: the bisection as it always was.
+      const char* was = std::getenv("TOPOPT_FACE_LOADS");
+      const std::string was_value = was ? was : "";
+      setenv("TOPOPT_FACE_LOADS", "voxel", 1);
+      const std::string r = off_light("off_light, voxel loads", "", nullptr);
+      if (was) setenv("TOPOPT_FACE_LOADS", was_value.c_str(), 1);
+      else unsetenv("TOPOPT_FACE_LOADS");
       const std::size_t o = r.find("\"one_density\": {");
       const double rr = num_after(r, "rho", o), uu = num_after(r, "upper_bound_graded_peak", o),
                    ff = num_after(r, "printable_floor", o), tt = num_after(r, "trials", o);
-      std::printf("[lattice-grading] whole part, 40 N, off: one density %.4f (floor %.4f, peak "
+      std::printf("[lattice-grading] whole part, 40 N, off, voxel loads: one density %.4f (floor %.4f, peak "
                   "%.4f), %.0f trials\n", rr, ff, uu, tt);
       const double law = num_after(r, "law_search_rho", o), sp = num_after(r, "shipped_passes", o);
       std::printf("[lattice-grading]   law answer %.4f, %.0f shipped pass(es), accepted %s\n", law,
