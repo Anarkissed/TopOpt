@@ -50,6 +50,236 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
 
 }  // namespace
 
+// ── GenerativeFallback: the fallback's hook (plan section 2b) ────────────────
+struct GenerativeFallback::State {
+  GenerativeOptions o;
+  Hooks hooks;
+  std::vector<double> levels;
+  std::size_t k = 0;  // the level in progress
+  std::string from;
+  std::chrono::steady_clock::time_point t_level = std::chrono::steady_clock::now();
+  int it_level = 0;
+  DescentState desc;
+  double run_volume_fraction = 0.0;
+  double strength = 0.0;
+  double n_active = 0.0;  // the loop's count, read back from its first target
+  std::vector<char> watched;
+  std::vector<double> last_fill;  // the design the loop evaluated last
+  std::vector<double> kept_fill;  // the current hold's strongest design
+  double last_volume = 0.0, kept_volume = 0.0;  // their volumes, the loop's measure
+  int last_iteration = 0;
+  GenerativeResult result;
+  // The loop's own problem, copied on the first call when a hook is not given.
+  bool own_problem = false;
+  VoxelGrid grid;
+  DesignMask mask;
+  SimpParams params;
+  std::vector<std::vector<DirichletBC>> bcs;
+  std::vector<std::vector<NodalLoad>> loads;
+  std::vector<char> watched_cert;
+
+  double own_reading(const std::vector<double>& fill, std::vector<double>* movement) const {
+    StressConstraintOptions so = o.stress;
+    so.scale = nullptr;
+    double worst = 0.0;
+    if (movement) movement->clear();
+    for (std::size_t c = 0; c < bcs.size(); ++c) {
+      const FeaSolution u = fea_solve_cg(grid, stress_constraint_moduli(grid, params, fill),
+                                         params.poisson, bcs[c], loads[c], 1e-10, 0);
+      worst = std::max(worst, stress_aggregate(grid, params, fill, u, bcs[c], watched_cert, so, false).max_reading);
+      if (movement) movement->push_back(loaded_movement(grid, params, fill, u, loads[c]).value);
+    }
+    return worst;
+  }
+
+  // On the first call: copies of the loop's problem for every hook not given.
+  void take_problem(const PlsmHookInput& in) {
+    if (hooks.certify && hooks.fraction && (hooks.movement || !(o.max_movement_mm > 0.0))) return;
+    if (in.params->lattice_material != nullptr || in.params->lattice_region != nullptr ||
+        in.params->lattice_relative_density != nullptr)
+      throw std::invalid_argument("generative: the multiscale lattice material is not supported");
+    own_problem = true;
+    grid = *in.grid;
+    mask = *in.mask;
+    params = *in.params;
+    for (std::size_t c = 0; c < in.bcs.size(); ++c) {
+      bcs.push_back(*in.bcs[c]);
+      loads.push_back(*in.loads[c]);
+    }
+    watched_cert = watched_set(grid, mask);
+    if (!(strength > 0.0)) {
+      std::vector<double> solid(grid.voxel_count(), 0.0);
+      for (std::size_t e = 0; e < solid.size(); ++e)
+        if (grid.tags[e] != VoxelTag::Empty && mask[e] != MaskValue::FrozenVoid) solid[e] = 1.0;
+      strength = result.ceiling_margin * own_reading(solid, nullptr);
+    }
+    if (!hooks.certify)
+      hooks.certify = [this](const std::vector<double>& f) {
+        const double worst = own_reading(f, nullptr);
+        return worst > 0.0 ? strength / worst : std::numeric_limits<double>::infinity();
+      };
+    if (!hooks.movement)
+      hooks.movement = [this](const std::vector<double>& f, std::vector<double>* m) { own_reading(f, m); };
+    if (!hooks.fraction)
+      hooks.fraction = [this](const std::vector<double>& f) { return active_fraction(grid, mask, f); };
+  }
+
+  // Record the level in progress (DONE or REFUSED) and move to the next.
+  // Returns true when no level is left.
+  bool close_level(int iteration) {
+    // A level ships the lightest design it has seen that certifies at or above it,
+    // however it ended (TOReview 2026-11-29): the met designs lighter than the one
+    // it ended on go through the file check, lightest first.
+    const double ended_volume = !kept_fill.empty() ? kept_volume : last_volume;
+    const std::vector<double>& ended_fill = !kept_fill.empty() ? kept_fill : last_fill;
+    const double ended_margin = desc.certified;  // before a lighter design replaces it
+    const int met = descent_ship_lightest(
+        desc, [&](const DescentCandidate& c) { return hooks.certify(c.fill); }, ended_volume);
+    GenerativeVersion v;
+    v.level = levels[k];
+    v.started_from = from;
+    v.accepted = desc.phase == DescentPhase::Done;
+    v.fill = met >= 0 ? desc.met[static_cast<std::size_t>(met)].fill
+                      : !kept_fill.empty() ? kept_fill : last_fill;
+    v.certified_margin = desc.certified > 0.0 ? desc.certified : hooks.certify(v.fill);
+    v.volume_fraction = hooks.fraction(v.fill);
+    v.ended_margin = met >= 0 ? ended_margin : v.certified_margin;
+    v.ended_volume_fraction = met >= 0 ? hooks.fraction(ended_fill) : v.volume_fraction;
+    v.steps = iteration - it_level;
+    v.tightenings = desc.raises + desc.certify_raises;
+    v.seconds = seconds_since(t_level);
+    v.stop_reason = desc.reason;
+    // The loop's coefficients belong to the iterate it ships (its best
+    // compliance), not to this one; none are kept until it can ship the hook's.
+    v.alpha.clear();
+    if (!v.accepted) v.reason = desc.reason;
+    if (o.max_movement_mm > 0.0) hooks.movement(v.fill, &v.movement_mm);
+    if (v.accepted) {
+      char name[64];
+      std::snprintf(name, sizeof name, "level %.4g", levels[k]);
+      from = name;
+    }
+    result.versions.push_back(std::move(v));
+    if (++k == levels.size()) return true;
+    desc = descent_next_level(desc, levels[k]);
+    kept_fill.clear();
+    it_level = iteration;
+    t_level = std::chrono::steady_clock::now();
+    return false;
+  }
+};
+
+GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceiling_margin,
+                                       double start_fraction, double run_volume_fraction,
+                                       const std::string& started_from, Hooks hooks)
+    : s_(std::make_shared<State>()) {
+  State& s = *s_;
+  s.o = o;
+  s.hooks = std::move(hooks);
+  s.levels = generative_level_values(o.target_margin, o.level_offsets);
+  s.from = started_from;
+  s.run_volume_fraction = run_volume_fraction;
+  s.strength = o.strength;
+  s.result.ceiling_margin = ceiling_margin;
+  // Levels fall, so only the first ones can be out of the ceiling's reach.
+  while (s.k < s.levels.size() && ceiling_margin < o.ceiling_use * s.levels[s.k]) {
+    GenerativeVersion v;
+    v.level = s.levels[s.k++];
+    v.started_from = s.from;
+    char why[200];
+    std::snprintf(why, sizeof why,
+                  "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
+                  ceiling_margin, v.level);
+    v.reason = why;
+    s.result.versions.push_back(std::move(v));
+  }
+  if (s.k < s.levels.size()) s.desc = descent_start(s.levels[s.k], start_fraction, o.max_movement_mm);
+}
+
+bool GenerativeFallback::finished() const { return s_->k >= s_->levels.size(); }
+
+PlsmHookOutput GenerativeFallback::operator()(const PlsmHookInput& in) {
+  State& s = *s_;
+  PlsmHookOutput out;
+  if (s.k >= s.levels.size()) {  // every level closed: hold the loop where it is
+    out.stop = true;
+    out.stop_reason = "generative-done";
+    return out;
+  }
+  if (!(s.n_active > 0.0)) {
+    s.n_active = in.volume_target / s.run_volume_fraction;
+    s.take_problem(in);
+  }
+  if (s.watched.empty()) s.watched = watched_set(*in.grid, *in.mask);
+  // The forward reading the certificate uses, on the loop's own solves.
+  StressConstraintOptions so = s.o.stress;
+  so.scale = nullptr;
+  DescentReading rd;
+  double worst = 0.0;
+  for (std::size_t c = 0; c < in.u.size(); ++c) {
+    if (in.u[c] == nullptr) throw std::invalid_argument("generative_levels: a load case has no field");
+    worst = std::max(worst, stress_aggregate(*in.grid, *in.params, *in.fill, *in.u[c], *in.bcs[c],
+                                             s.watched, so, false).max_reading);
+    if (s.o.max_movement_mm > 0.0)
+      rd.movement_mm = std::max(
+          rd.movement_mm, loaded_movement(*in.grid, *in.params, *in.fill, *in.u[c], *in.loads[c]).value);
+  }
+  rd.margin = worst > 0.0 ? s.strength / worst : std::numeric_limits<double>::infinity();
+  rd.compliance = in.compliance;
+  rd.volume = in.volume / s.n_active;
+  s.last_fill = *in.fill;
+  s.last_volume = rd.volume;
+  s.last_iteration = in.iteration;
+  bool level_over = descent_step(s.desc, s.o.descent, rd);
+  if (s.desc.met_slot >= 0) s.desc.met[static_cast<std::size_t>(s.desc.met_slot)].fill = *in.fill;
+  if (s.desc.phase == DescentPhase::Descend) s.kept_fill.clear();
+  if (s.desc.best_now) {
+    s.kept_fill = *in.fill;
+    s.kept_volume = rd.volume;
+  }
+  if (level_over && s.desc.phase == DescentPhase::Done) {
+    descent_after_certify(s.desc, s.o.descent,
+                          s.hooks.certify(!s.kept_fill.empty() ? s.kept_fill : s.last_fill));
+    level_over = s.desc.phase != DescentPhase::Hold;  // a miss raises and carries on
+  }
+  const double level_now = s.levels[s.k], headroom_now = s.desc.headroom;
+  if (level_over && s.close_level(in.iteration)) {
+    out.stop = true;
+    out.stop_reason = "generative-done";
+  }
+  out.target_volume = s.desc.target * s.n_active;
+  if (std::getenv("TOPOPT_GEN_TRACE") != nullptr)  // diagnostics only; off by default
+    std::fprintf(stderr, "[gen] level %.3g it %d volume %.4f -> target %.4f margin %.4f x %.4f%s\n",
+                 level_now, in.iteration, in.volume / s.n_active, s.desc.target, rd.margin,
+                 headroom_now, level_over ? " level over" : "");
+  return out;
+}
+
+GenerativeResult GenerativeFallback::finish(const std::string& loop_stop_reason) {
+  State& s = *s_;
+  if (s.k < s.levels.size() && !s.last_fill.empty()) {
+    // The loop stopped on its own (its iteration limit) first: the level in
+    // progress is judged by the file check on its kept design; the rest are not
+    // reached.
+    const double cm = s.hooks.certify(!s.kept_fill.empty() ? s.kept_fill : s.last_fill);
+    s.desc.certified = cm;
+    s.desc.phase = cm >= s.levels[s.k] ? DescentPhase::Done : DescentPhase::Refused;
+    char why[220];
+    std::snprintf(why, sizeof why, "The loop stopped (%s) with this level at a margin of %.3g against %.3g.",
+                  loop_stop_reason.c_str(), cm, s.levels[s.k]);
+    s.desc.reason = why;
+    s.close_level(s.last_iteration);
+  }
+  while (s.k < s.levels.size()) {
+    GenerativeVersion v;
+    v.level = s.levels[s.k++];
+    v.started_from = s.from;
+    v.reason = "Not reached: the loop stopped first.";
+    s.result.versions.push_back(std::move(v));
+  }
+  return s.result;
+}
+
 GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& params,
                                    const std::vector<DirichletBC>& bcs,
                                    const std::vector<NodalLoad>& loads,
@@ -105,31 +335,6 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     // descent rules (generative_descent.hpp); when a level is done it certifies the
     // hold's strongest design, records it as that level's version and hands the
     // target on to the next level, so no level restarts from a re-fitted design.
-    const std::vector<double> levels = generative_level_values(o.target_margin, o.level_offsets);
-    std::size_t k = 0;  // the level in progress
-    std::string from = carry_name;
-    auto t_level = std::chrono::steady_clock::now();
-    int it_level = 0;
-    auto why_ceiling = [&](double level) {
-      char why[200];
-      std::snprintf(why, sizeof why,
-                    "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
-                    result.ceiling_margin, level);
-      return std::string(why);
-    };
-    // Levels fall, so only the first ones can be out of the ceiling's reach.
-    while (k < levels.size() && result.ceiling_margin < o.ceiling_use * levels[k]) {
-      GenerativeVersion v;
-      v.level = levels[k++];
-      v.started_from = from;
-      v.reason = why_ceiling(v.level);
-      result.versions.push_back(std::move(v));
-    }
-    if (k == levels.size()) return result;
-
-    DescentState desc = descent_start(
-        levels[k], start.empty() ? o.start_volume_fraction : active_fraction(grid, mask, start),
-        o.max_movement_mm);
     SimpOptions so_run = base;
     so_run.volume_fraction = o.start_volume_fraction;
     PlsmOptions p = plsm;
@@ -142,57 +347,14 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
       so_run.volume_fraction = std::max(1e-3, std::min(1.0, active_fraction(grid, mask, start)));
       p.seed = "inherit";
     }
-    double n_active = 0.0;  // the loop's count, read back from its first target
-    std::vector<char> watched;
-    std::vector<double> last_fill;  // the design the loop evaluated last
-    std::vector<double> kept_fill;  // the current hold's strongest design
-    double last_volume = 0.0, kept_volume = 0.0;  // their volumes, the loop's measure
-    int last_iteration = 0;
-
-    // Record the level in progress (DONE or REFUSED) and move to the next.
-    // Returns true when no level is left.
-    auto close_level = [&](int iteration) {
-      // A level ships the lightest design it has seen that certifies at or above it,
-      // however it ended (TOReview 2026-11-29): the met designs lighter than the one
-      // it ended on go through the file check, lightest first.
-      const double ended_volume = !kept_fill.empty() ? kept_volume : last_volume;
-      const std::vector<double>& ended_fill = !kept_fill.empty() ? kept_fill : last_fill;
-      const double ended_margin = desc.certified;  // before a lighter design replaces it
-      const int met = descent_ship_lightest(
-          desc, [&](const DescentCandidate& c) { return certify(c.fill); }, ended_volume);
-      GenerativeVersion v;
-      v.level = levels[k];
-      v.started_from = from;
-      v.accepted = desc.phase == DescentPhase::Done;
-      v.fill = met >= 0 ? desc.met[static_cast<std::size_t>(met)].fill
-                        : !kept_fill.empty() ? kept_fill : last_fill;
-      v.certified_margin = desc.certified > 0.0 ? desc.certified : certify(v.fill);
-      v.volume_fraction = active_fraction(grid, mask, v.fill);
-      v.ended_margin = met >= 0 ? ended_margin : v.certified_margin;
-      v.ended_volume_fraction = met >= 0 ? active_fraction(grid, mask, ended_fill) : v.volume_fraction;
-      v.steps = iteration - it_level;
-      v.tightenings = desc.raises + desc.certify_raises;
-      v.seconds = seconds_since(t_level);
-      v.stop_reason = desc.reason;
-      // The loop's coefficients belong to the iterate it ships (its best
-      // compliance), not to this one; none are kept until it can ship the hook's.
-      v.alpha.clear();
-      if (!v.accepted) v.reason = desc.reason;
-      if (o.max_movement_mm > 0.0) own_reading(v.fill, &v.movement_mm);
-      if (v.accepted) {
-        char name[64];
-        std::snprintf(name, sizeof name, "level %.4g", levels[k]);
-        from = name;
-      }
-      result.versions.push_back(std::move(v));
-      if (++k == levels.size()) return true;
-      desc = descent_next_level(desc, levels[k]);
-      kept_fill.clear();
-      it_level = iteration;
-      t_level = std::chrono::steady_clock::now();
-      return false;
-    };
-
+    GenerativeFallback::Hooks hooks;
+    hooks.certify = certify;
+    hooks.movement = [&](const std::vector<double>& f, std::vector<double>* m) { own_reading(f, m); };
+    hooks.fraction = [&](const std::vector<double>& f) { return active_fraction(grid, mask, f); };
+    GenerativeFallback fb(o, result.ceiling_margin,
+                          start.empty() ? o.start_volume_fraction : active_fraction(grid, mask, start),
+                          so_run.volume_fraction, carry_name, hooks);
+    if (fb.finished()) return fb.finish("");
     p.constraint_hook = [&](const PlsmHookInput& in) {
       if (!have_loop_params) {
         loop_params = *in.params;
@@ -200,73 +362,10 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
       }
       if (in.u.size() != cases.size())
         throw std::invalid_argument("generative_levels: the hook's load cases differ from the job's");
-      if (!(n_active > 0.0)) n_active = in.volume_target / so_run.volume_fraction;
-      if (watched.empty()) watched = watched_set(grid, *in.mask);
-      // The forward reading the certificate uses, on the loop's own solves.
-      StressConstraintOptions so = o.stress;
-      so.scale = nullptr;
-      DescentReading rd;
-      double worst = 0.0;
-      for (std::size_t s = 0; s < cases.size(); ++s) {
-        if (in.u[s] == nullptr) throw std::invalid_argument("generative_levels: a load case has no field");
-        worst = std::max(worst, stress_aggregate(grid, *in.params, *in.fill, *in.u[s], *in.bcs[s],
-                                                 watched, so, false).max_reading);
-        if (o.max_movement_mm > 0.0)
-          rd.movement_mm = std::max(
-              rd.movement_mm, loaded_movement(grid, *in.params, *in.fill, *in.u[s], *in.loads[s]).value);
-      }
-      rd.margin = worst > 0.0 ? o.strength / worst : std::numeric_limits<double>::infinity();
-      rd.compliance = in.compliance;
-      rd.volume = in.volume / n_active;
-      last_fill = *in.fill;
-      last_volume = rd.volume;
-      last_iteration = in.iteration;
-      bool level_over = descent_step(desc, o.descent, rd);
-      if (desc.met_slot >= 0) desc.met[static_cast<std::size_t>(desc.met_slot)].fill = *in.fill;
-      if (desc.phase == DescentPhase::Descend) kept_fill.clear();
-      if (desc.best_now) {
-        kept_fill = *in.fill;
-        kept_volume = rd.volume;
-      }
-      if (level_over && desc.phase == DescentPhase::Done) {
-        descent_after_certify(desc, o.descent, certify(!kept_fill.empty() ? kept_fill : last_fill));
-        level_over = desc.phase != DescentPhase::Hold;  // a miss raises and carries on
-      }
-      PlsmHookOutput out;
-      const double level_now = levels[k], headroom_now = desc.headroom;
-      if (level_over && close_level(in.iteration)) {
-        out.stop = true;
-        out.stop_reason = "generative-done";
-      }
-      out.target_volume = desc.target * n_active;
-      if (std::getenv("TOPOPT_GEN_TRACE") != nullptr)  // diagnostics only; off by default
-        std::fprintf(stderr, "[gen] level %.3g it %d volume %.4f -> target %.4f margin %.4f x %.4f%s\n",
-                     level_now, in.iteration, in.volume / n_active, desc.target, rd.margin,
-                     headroom_now, level_over ? " level over" : "");
-      return out;
+      return fb(in);
     };
     const PlsmRunResult r = plsm_optimize(grid, params, bcs, loads, so_run, mask, p);
-    if (k < levels.size()) {
-      // The loop stopped on its own (its iteration limit) first: the level in
-      // progress is judged by the file check on its kept design; the rest are not
-      // reached.
-      const double cm = certify(!kept_fill.empty() ? kept_fill : last_fill);
-      desc.certified = cm;
-      desc.phase = cm >= levels[k] ? DescentPhase::Done : DescentPhase::Refused;
-      char why[220];
-      std::snprintf(why, sizeof why, "The loop stopped (%s) with this level at a margin of %.3g against %.3g.",
-                    r.stop_reason.c_str(), cm, levels[k]);
-      desc.reason = why;
-      if (!close_level(last_iteration))
-        while (k < levels.size()) {
-          GenerativeVersion v;
-          v.level = levels[k++];
-          v.started_from = from;
-          v.reason = "Not reached: the loop stopped first.";
-          result.versions.push_back(std::move(v));
-        }
-    }
-    return result;
+    return fb.finish(r.stop_reason);
   }
 
   for (double off : o.level_offsets) {

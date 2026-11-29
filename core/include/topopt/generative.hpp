@@ -27,6 +27,7 @@
 // held fixed between, as Le holds c.
 
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -125,6 +126,41 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
                                    const SimpOptions& base, const DesignMask& mask,
                                    const PlsmOptions& plsm, const GenerativeOptions& o,
                                    const std::vector<double>& start = {});
+
+// The fallback as the constraint hook of ONE run of the loop that someone else
+// sets up: the job path's coarse run through minimize_plastic (which forwards
+// options.plsm.constraint_hook), and generative_levels' own run. Every level is
+// carried in that run, heaviest first, by the rules of generative_descent.hpp.
+// Copies share one state, so the object can be handed to the loop as its hook
+// and read after the run.
+class GenerativeFallback {
+ public:
+  // Empty members are built on the first hook call from copies of the loop's own
+  // problem (its grid, effective mask, params, supports and loads): the
+  // certificate is the run's own reading on a tight solve. With o.strength <= 0
+  // the strength is set there too, so that the filled design reads
+  // `ceiling_margin`.
+  struct Hooks {
+    std::function<double(const std::vector<double>& fill)> certify;
+    std::function<void(const std::vector<double>& fill, std::vector<double>* movement_mm)> movement;
+    std::function<double(const std::vector<double>& fill)> fraction;  // share of the changeable volume
+  };
+  // `ceiling_margin`: the filled design's certified margin; levels it cannot
+  // reach are refused at once. `start_fraction`: the first target. `run_volume_fraction`:
+  // the run's own volume fraction, to read the loop's count of changeable voxels
+  // from its first target. `started_from` names the first level's start.
+  GenerativeFallback(const GenerativeOptions& o, double ceiling_margin, double start_fraction,
+                     double run_volume_fraction, const std::string& started_from, Hooks hooks = {});
+  PlsmHookOutput operator()(const PlsmHookInput& in);
+  bool finished() const;  // every level is closed
+  // After the run: a level still open is judged on its kept design, the rest are
+  // "Not reached". Every level, heaviest first.
+  GenerativeResult finish(const std::string& loop_stop_reason);
+
+ private:
+  struct State;
+  std::shared_ptr<State> s_;
+};
 
 // The report block of plan section 5.1 for one shape. Fields only the caller
 // knows (printed and solid grams, the shown margin, the saved state) are null.
