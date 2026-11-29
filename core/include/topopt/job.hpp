@@ -1275,6 +1275,13 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
+  // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "auto" |
+  // "manual", "strength_pct": 0-20, "bump_mm": > 0}. Absent or "off" = weight 0 (the
+  // same bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the
+  // bump size (absent = the knot spacing). "auto" is refused until step F fixes it.
+  std::string plsm_calm_mode = "off";
+  double plsm_calm_weight = 0.0;
+  double plsm_calm_length_mm = 0.0;
   // ── the volume-fraction ersatz and the margin-plateau stop (2026-08-13) ────
   // "fraction" | "heaviside". The second is PR 324/325/326's centre-sampled
   // smoothed Heaviside, kept reachable so the change is an A/B on this path.

@@ -1388,7 +1388,7 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
                         {"enabled", "basis", "knots", "support", "eta_voxels",
                          "max_iterations", "seed", "refit_every", "move",
                          "cg_tolerance_loose", "warm_start", "ersatz", "sens_weight",
-                         "frac_samples", "frac_eps_mult", "frac_mollified",
+                         "calm", "frac_samples", "frac_eps_mult", "frac_mollified",
                          "frac_sens_exact", "frac_eps_l1",
                          "margin_probe_every", "margin_plateau_probes",
                          "margin_plateau_tol"},
@@ -1456,6 +1456,40 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (v->type != JsonValue::Type::Bool)
         schema_fail("\"plsm.warm_start\" must be a boolean");
       job.plsm_warm_start = (v->num != 0.0);
+    }
+    // CALM SURFACE (the maintainer 11-29: Auto and Manual for engineers;
+    // stages/calm-surface.md).
+    if (const JsonValue* c = find_key(*pl, "calm")) {
+      require_object(*c, "plsm.calm");
+      reject_unknown_keys(*c, {"mode", "strength_pct", "bump_mm"}, "plsm.calm");
+      const std::string mode =
+          require_nonempty_string(require_key(*c, "mode", "plsm.calm"), "plsm.calm.mode");
+      const JsonValue* st = find_key(*c, "strength_pct");
+      const JsonValue* bm = find_key(*c, "bump_mm");
+      if (mode == "manual") {
+        if (st == nullptr) schema_fail("\"plsm.calm\" mode \"manual\" takes \"strength_pct\"");
+        const double x = require_number(*st, "plsm.calm.strength_pct");
+        if (!(x >= 0.0 && x <= 20.0))
+          schema_fail("\"plsm.calm.strength_pct\" goes from 0 to 20");
+        job.plsm_calm_weight = x / 100.0;
+        if (bm != nullptr) {
+          const double b = require_number(*bm, "plsm.calm.bump_mm");
+          if (!(b > 0.0 && b <= 50.0))
+            schema_fail("\"plsm.calm.bump_mm\" goes from above 0 to 50");
+          job.plsm_calm_length_mm = b;
+        }
+      } else if (mode == "off" || mode == "auto") {
+        if (st != nullptr || bm != nullptr)
+          schema_fail("\"plsm.calm\": \"strength_pct\" and \"bump_mm\" go with mode "
+                      "\"manual\" only");
+        if (mode == "auto")
+          schema_fail("\"plsm.calm\" mode \"auto\" arrives with the calm-surface "
+                      "pictures (stages/calm-surface.md, step F); use \"manual\" or \"off\" "
+                      "for now");
+      } else {
+        schema_fail("\"plsm.calm.mode\" is \"off\", \"auto\" or \"manual\"");
+      }
+      job.plsm_calm_mode = mode;
     }
     // ── the volume-fraction ersatz (task 2026-08-13, item 2) ────────────────
     if (const JsonValue* v = find_key(*pl, "ersatz")) {

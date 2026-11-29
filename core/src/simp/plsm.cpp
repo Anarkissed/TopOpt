@@ -266,6 +266,53 @@ double plsm_frozen_floor_occupancy(const PlsmFrozenBoolean& fb, double eta_voxel
   return plsm_heaviside(-worst, eta_voxels * fb.spacing_mm);
 }
 
+double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
+                      const std::vector<unsigned char>& in, double l, double vstar,
+                      double eps, std::vector<double>* dS_dphi) {
+  const std::size_t n = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                        static_cast<std::size_t>(nz);
+  if (phi.size() != n || in.size() != n || !(h > 0.0) || !(eps > 0.0) || !(vstar > 0.0) ||
+      !(l > 0.0))
+    throw std::invalid_argument("plsm_calm_skin: a size or a scale is wrong");
+  if (dS_dphi) dS_dphi->assign(n, 0.0);
+  constexpr double kPi = 3.14159265358979323846;
+  const double k = l / vstar;
+  const std::size_t sx = 1, sy = static_cast<std::size_t>(nx),
+                    sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  const double i2h = 1.0 / (2.0 * h);
+  double sum = 0.0;
+  for (int z = 1; z + 1 < nz; ++z)
+    for (int y = 1; y + 1 < ny; ++y)
+      for (int x = 1; x + 1 < nx; ++x) {
+        const std::size_t v = static_cast<std::size_t>(x) + sy * static_cast<std::size_t>(y) +
+                              sz * static_cast<std::size_t>(z);
+        if (!in[v]) continue;
+        const double gx = (phi[v + sx] - phi[v - sx]) * i2h;
+        const double gy = (phi[v + sy] - phi[v - sy]) * i2h;
+        const double gz = (phi[v + sz] - phi[v - sz]) * i2h;
+        const double g = std::sqrt(gx * gx + gy * gy + gz * gz);
+        if (!(g > 1e-12)) continue;
+        const double d = phi[v] / g;
+        if (!(std::fabs(d) < eps)) continue;
+        sum += (1.0 + std::cos(kPi * d / eps)) / (2.0 * eps);
+        if (dS_dphi) {
+          std::vector<double>& w = *dS_dphi;
+          // k * delta'(d), then d = phi_v / g: d(d)/dphi_v = 1/g directly, and
+          // d(d)/dg = -phi_v / g^2 with dg/dphi_(v +- a) = +- g_a / (2 h g).
+          const double dd = k * (-(kPi / (2.0 * eps * eps)) * std::sin(kPi * d / eps));
+          w[v] += dd / g;
+          const double c = dd * (-phi[v] / (g * g)) / g * i2h;
+          w[v + sx] += c * gx;
+          w[v - sx] -= c * gx;
+          w[v + sy] += c * gy;
+          w[v - sy] -= c * gy;
+          w[v + sz] += c * gz;
+          w[v - sz] -= c * gz;
+        }
+      }
+  return k * sum;
+}
+
 PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                             const std::vector<DirichletBC>& bcs,
                             const std::vector<NodalLoad>& loads,
@@ -683,6 +730,27 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // Stage 6 (maintainer's decision 11-28, TOReview 22:32Z): the volume the loop holds;
   // today's target until a constraint hook sets PlsmHookOutput::target_volume.
   double target_now = target_volume;
+
+  // ── ★ CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ─────────────
+  // J = ln C + w S (ln V + w S under a volume-minimising hook): a 1 % loss of
+  // stiffness trades for 0.01 / w of S at every iteration, so the pull does not drift
+  // as C falls over a run. S is measured on the ACTIVE voxels only (frozen bodies,
+  // Keep regions and drawn faces get no push) against the run's fixed target volume.
+  // w = 0 (the default): nothing below is computed and the run is today's bytes.
+  double calm_w = plsm.calm_weight;
+  if (const char* e = std::getenv("TOPOPT_CALM")) calm_w = std::atof(e);
+  if (!(calm_w > 0.0)) calm_w = 0.0;  // also a NaN
+  const double calm_l =
+      plsm.calm_length_mm > 0.0 ? plsm.calm_length_mm : (L.dx + L.dy + L.dz) / 3.0 * h;
+  std::vector<unsigned char> calm_in;
+  bool calm_first = true;
+  if (calm_w > 0.0) {
+    calm_in.assign(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      calm_in[v] = (grid.tags[v] != VoxelTag::Empty && eff[v] == MaskValue::Active) ? 1 : 0;
+    out.calm_weight = calm_w;
+    out.calm_length_mm = calm_l;
+  }
 
   // `active_volume_at` is non-increasing in `offset` by construction (psi_sum >= 0
   // for both bases, and raising phi can only move material out of a sub-level
@@ -1159,6 +1227,31 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         }
       }
       for (double& c : dc) c = -c;  // material IN lowers compliance
+      // CALM SURFACE: dJ/dbeta = dc / C - w dS/dalpha (beta = -alpha), or dv / V - w
+      // dS/dalpha when the hook's objective is the volume. S reads the cell-centre phi
+      // (= Psi alpha after this iteration's offset), so dS/dalpha = Psi^T dS/dphi
+      // exactly. Both projections are fixed-order (the same bytes at any thread count).
+      std::vector<double> calm_obj;
+      if (calm_w > 0.0) {
+        std::vector<double> wphi, dsa(L.count(), 0.0);
+        const double S = plsm_calm_skin(nx, ny, nz, h, phi, calm_in, calm_l,
+                                        target_volume > 0.0 ? target_volume : 1.0, 1.5 * h,
+                                        &wphi);
+        plsm_spmv(PsiT, wphi, dsa, threads);
+        if (calm_first) out.calm_skin_first = S;
+        calm_first = false;
+        out.calm_skin_last = S;
+        if (hooked && hook_out.minimise_volume) {
+          const double V = active_sum > 0.0 ? active_sum : 1.0;
+          calm_obj.resize(L.count());
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2)
+            calm_obj[i2] = dv[i2] / V - calm_w * dsa[i2];
+        } else {
+          const double C = sc.compliance > 0.0 ? sc.compliance : 1.0;
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2)
+            dc[i2] = dc[i2] / C - calm_w * dsa[i2];
+        }
+      }
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
       const double g0 = active_sum - target_now;
@@ -1189,7 +1282,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           g.push_back(hook_out.g[i]);
           dg.push_back(std::move(dgs[i]));
         }
-        const std::vector<double>& obj_grad = hook_out.minimise_volume ? dv : dc;
+        const std::vector<double>& obj_grad =
+            hook_out.minimise_volume ? (calm_obj.empty() ? dv : calm_obj) : dc;
         PlsmMmaMInfo minfo;
         beta = plsm_mma_update_m(mma_state, ++mma_iter, beta, obj_grad, dg, g,
                                  -alpha_bound, alpha_bound, mv, &minfo);
@@ -1524,6 +1618,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  if (calm_w > 0.0)
+    std::fprintf(stderr,
+                 "[calm] weight %.4g, length %.2f mm (%s): skin %.4f -> %.4f of the target "
+                 "volume\n",
+                 calm_w, calm_l, plsm.calm_length_mm > 0.0 ? "set" : "the knot spacing",
+                 out.calm_skin_first, out.calm_skin_last);
   out.best_iteration = best_iter;
   out.margin_peak_iteration = peak_iter > 0 ? peak_iter : 0;
   out.margin_peak = peak_iter > 0 ? peak_margin : 0.0;

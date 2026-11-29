@@ -563,6 +563,66 @@ void test_refusals() {
   }
 }
 
+// CALM SURFACE (stages/calm-surface.md): the skin measure is (1) unchanged when phi is
+// scaled (distance-normalised), (2) about l x area / target volume on a sphere, and
+// (3) its gradient agrees with central finite differences.
+void test_calm_skin_measure_and_gradient() {
+  const int N = 28;
+  const double h = 0.5, R = 4.0, l = 1.3;
+  const std::size_t n = static_cast<std::size_t>(N) * N * N;
+  std::vector<double> phi(n), phi3(n);
+  std::vector<unsigned char> in(n, 1);
+  for (int z = 0; z < N; ++z)
+    for (int y = 0; y < N; ++y)
+      for (int x = 0; x < N; ++x) {
+        const double px = (x - 13.3) * h, py = (y - 13.9) * h, pz = (z - 14.2) * h;
+        // a slightly lumpy ellipsoid, so no symmetry hides a sign error
+        const double r = std::sqrt(px * px + 1.2 * py * py + 0.9 * pz * pz);
+        const std::size_t v = static_cast<std::size_t>(x) + N * (y + static_cast<std::size_t>(N) * z);
+        phi[v] = r - R + 0.15 * std::sin(1.7 * px) * std::cos(1.3 * pz);
+        phi3[v] = 3.0 * phi[v];
+      }
+  const double vstar = 900.0, eps = 1.5 * h;
+  std::vector<double> g;
+  const double S = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, &g);
+  const double S3 = topopt::plsm_calm_skin(N, N, N, h, phi3, in, l, vstar, eps, nullptr);
+  CHECK(S > 0.0 && std::fabs(S3 - S) <= 1e-12 * S, "calm skin: scaling phi changes S");
+  // a plain sphere: S * vstar * h^3 / l is the area, 4 pi R^2
+  std::vector<double> sph(n);
+  for (int z = 0; z < N; ++z)
+    for (int y = 0; y < N; ++y)
+      for (int x = 0; x < N; ++x) {
+        const double px = (x - 13.3) * h, py = (y - 13.9) * h, pz = (z - 14.2) * h;
+        sph[static_cast<std::size_t>(x) + N * (y + static_cast<std::size_t>(N) * z)] =
+            std::sqrt(px * px + py * py + pz * pz) - R;
+      }
+  const double area =
+      topopt::plsm_calm_skin(N, N, N, h, sph, in, l, vstar, eps, nullptr) * vstar * h * h * h / l;
+  const double want = 4.0 * 3.14159265358979323846 * R * R;
+  std::fprintf(stderr, "[calm] sphere area %.3f against %.3f\n", area, want);
+  CHECK(std::fabs(area - want) < 0.05 * want, "calm skin: a sphere's area is off by 5 % or more");
+  // the gradient against central differences, at every voxel within 2 voxels of the surface
+  int tested = 0, bad = 0;
+  double worst = 0.0;
+  for (std::size_t v = 0; v < n; v += 7) {
+    if (std::fabs(phi[v]) > 2.0 * h) continue;
+    const double e = 1e-6, keep = phi[v];
+    phi[v] = keep + e;
+    const double sp = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, nullptr);
+    phi[v] = keep - e;
+    const double sm = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, nullptr);
+    phi[v] = keep;
+    const double fd = (sp - sm) / (2.0 * e);
+    const double scale = std::max(std::fabs(fd), 1e-3 * l / vstar);
+    const double rel = std::fabs(fd - g[v]) / scale;
+    worst = std::max(worst, rel);
+    ++tested;
+    if (rel > 1e-4) ++bad;
+  }
+  std::fprintf(stderr, "[calm] gradient: %d voxels, worst relative error %.2e\n", tested, worst);
+  CHECK(tested > 50 && bad == 0, "calm skin: the gradient disagrees with finite differences");
+}
+
 }  // namespace
 
 int main() {
@@ -576,6 +636,7 @@ int main() {
   test_void_topology_counts_a_cavity_and_a_drain();
   test_margin_plateau_stop_returns_the_peak();
   test_fraction_refusals();
+  test_calm_skin_measure_and_gradient();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

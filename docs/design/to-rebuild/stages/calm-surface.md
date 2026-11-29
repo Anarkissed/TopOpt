@@ -103,8 +103,9 @@ In plain English: one row in the app, **Calm surface**, with three choices.
 
 Engine (mine):
 - Job keys inside `"plsm"`: `"calm": {"mode": "off" | "auto" | "manual", "strength_pct": x,
-  "bump_mm": y}`. `strength_pct` and `bump_mm` are required with `manual` and refused otherwise, like
-  the other job keys (`reject_unknown_keys`). The block absent = off.
+  "bump_mm": y}`. `strength_pct` is required with `manual`; `bump_mm` is optional there (absent = the
+  knot spacing); both are refused with `off` and `auto`. Unknown keys are refused
+  (`reject_unknown_keys`). The block absent = off.
 - `PlsmOptions::calm_weight` (w = strength_pct / 100) and `calm_length_mm` (l; 0 = the knot spacing).
   Auto resolves to `kCalmAutoWeight` and l = 0. Until step F sets `kCalmAutoWeight`, a job asking for
   `auto` is refused with a plain message, so no provisional number reaches a part.

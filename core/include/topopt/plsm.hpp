@@ -341,6 +341,16 @@ struct PlsmOptions {
   // TO rebuild stage 3: the print profile's line width, for a knot spacing stated
   // in line widths (ledger P-03). 0 = not supplied (0.45 mm is assumed).
   double line_width_mm = 0.0;
+
+  // ── CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ──────────────
+  // The objective becomes ln C + calm_weight * S (ln V + calm_weight * S when the
+  // stage 6 hook minimises the volume): S is the skin within calm_length_mm of the
+  // surface as a share of the target volume (plsm_calm_skin), so a lump that adds
+  // skin and no stiffness is flattened. 0 = not computed at all: the same bytes.
+  // calm_length_mm 0 = the knot spacing in mm. TOPOPT_CALM=<w> in the environment
+  // sets the weight, for the measuring sweep.
+  double calm_weight = 0.0;
+  double calm_length_mm = 0.0;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
@@ -385,6 +395,20 @@ PlsmFrozenBoolean plsm_build_frozen_boolean(const VoxelGrid& grid,
 // asserts it before its first solve and names the offending voxel count if it
 // ever fails.
 double plsm_frozen_floor_occupancy(const PlsmFrozenBoolean& fb, double eta_voxels);
+
+// ── CALM SURFACE: THE SKIN MEASURE (stages/calm-surface.md) ─────────────────
+// S = (l / vstar) * the sum, over voxels with in[v] != 0, of delta_eps(d_v), where
+// d_v = phi_v / |grad phi_v| (central differences in mm: distance-normalised, so a
+// steeper phi with the same zero set gives the same S) and the cosine delta is
+// delta_eps(d) = (1 + cos(pi d / eps)) / (2 eps) for |d| < eps, else 0. l, eps and
+// phi in mm, vstar in voxels (the target volume), so S is dimensionless: about the
+// share of the target volume lying within l of the surface. A voxel on the grid's
+// edge (a missing neighbour) does not count. When dS_dphi is given it receives
+// dS/dphi_v (size n), accumulated in a fixed serial order: the same bytes at any
+// thread count.
+double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
+                      const std::vector<unsigned char>& in, double l, double vstar,
+                      double eps, std::vector<double>* dS_dphi);
 
 // ── the run ────────────────────────────────────────────────────────────────
 
@@ -499,6 +523,13 @@ struct PlsmRunResult {
   double refit_move_max_mm = 0.0;
   double refit_move_rms_mm = 0.0;
   double refit_move_p90_mm = 0.0;
+
+  // The calm-surface term as used (both 0 when it is off) and its skin measure S on
+  // the first and the last iteration it was computed.
+  double calm_weight = 0.0;
+  double calm_length_mm = 0.0;
+  double calm_skin_first = 0.0;
+  double calm_skin_last = 0.0;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over
