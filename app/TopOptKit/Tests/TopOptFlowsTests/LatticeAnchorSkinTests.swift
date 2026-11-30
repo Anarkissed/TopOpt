@@ -321,6 +321,60 @@ final class LatticeAnchorSkinTests: XCTestCase {
         XCTAssertFalse(LatticeLayoutPreview.settings(p).protect.contains { !$0.pieces.isEmpty })
     }
 
+    /// ★ LatticeReview's ruling (#362 11-30): an Anchor's piece that a Protect group ALSO holds gets the plain piece skin at
+    /// D in both engines (no Protect keep holds lattice out of a piece; it was skipped before), and core's own parser accepts
+    /// the job. Protect's region protection never names a piece another Topology group holds (`surfaceEffectiveRegions`'
+    /// one claim, ProjectModel), so the piece is protected once — by the skin, at D — never twice.
+    /// CONTROL: the anchor's skin off — no piece skin in either engine.
+    func testAnAnchoredPieceProtectAlsoHoldsIsSkinnedAndKeepsItsProtection() throws {
+        let c = try cube()
+        let p = c.p
+        p.lattice.cellSizeMode = .fixed; p.lattice.cellMM = 3
+        let mesh = try XCTUnwrap(p.viewerMesh)
+        let n = try XCTUnwrap(mesh.faceGeometry(Int32(c.anchorFace))).planeNormal
+        let mid = SIMD3<Double>((mesh.bounds.min + mesh.bounds.max) / 2)
+        var m = p.faceRegions
+        let whole = m.union(faces: [c.anchorFace], named: "Fixed face")
+        let pieces = m.splitManual(whole, point: mid, normal: abs(n.x) > 0.5 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0))
+        XCTAssertEqual(pieces.count, 2, "premise: the fixed face cut in two")
+        p.faceRegions = m
+        p.selection.setRegions([pieces[0]], for: c.anchor)
+        p.selection.removeFaces([c.anchorFace], from: c.anchor)
+        // a Protect group on the SAME piece (setRegions never takes it from the anchor)
+        let pg = p.selection.addGroup(); p.selection.addFaces([c.faces[5]], to: pg)
+        p.selection.setRegions([pieces[0]], for: pg)
+        p.selection.removeFaces([c.faces[5]], from: pg)
+        p.selection.clearActive()
+        p.force.sync(groups: p.selection.groups)
+        p.force.setProtected(pg, true)
+        p.force.faceProtectDepthMM = 2.5
+        XCTAssertEqual(Set(p.selection.groups.filter { $0.regionIDs.contains(pieces[0]) }.map(\.id)), [c.anchor, pg],
+                       "premise: the piece is in both groups")
+        func protections(_ obj: [String: Any]) -> [Int: [Double]] {
+            var out: [Int: [Double]] = [:]
+            for e in (obj["loads"] as? [String: Any])?["face_protections"] as? [[String: Any]] ?? [] {
+                if let r = e["region_id"] as? Int { out[r, default: []].append(e["depth_mm"] as? Double ?? 0) }
+            }
+            return out
+        }
+        XCTAssertFalse(p.faceProtectionSpecs().regionIDs.contains(pieces[0]),
+                       "premise: Protect's region protection steps aside for a piece the anchor also holds")
+        XCTAssertEqual(p.latticeAnchorSkinPlan().pieces.map(\.region), [pieces[0]], "★ the plan skins the piece")
+        let prisms = p.latticeJobRegions().regions.filter { $0.selectableKey == LatticeAnchorSkin.key(region: pieces[0]) }
+        XCTAssertFalse(prisms.isEmpty, "★ the old job lays the piece's skin")
+        XCTAssertTrue(prisms.allSatisfy { $0.role == .exclude && $0.sectorPiece && abs($0.depthMM - 3) < 1e-9 }, "★ at D")
+        let (doc, obj) = try job(try XCTUnwrap(c.app.makeLatticeRunRequest()))
+        XCTAssertEqual(protections(obj)[Int(pieces[0])], [3], "★ one protection for the piece, at D, never two")
+        XCTAssertNil(TopOptKit.jobSchemaError(doc), "★ core's own parser accepts the job")
+        let skin = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
+        XCTAssertEqual(skin.count, 1, "★ the print file skins the piece")
+        XCTAssertEqual(skin.first?.depthMM ?? 0, 3, accuracy: 1e-9, "★ at the old job's D")
+        // CONTROL: the anchor's skin off — no piece skin in either engine
+        p.setLatticeAnchorSkin(c.anchor, on: false)
+        XCTAssertFalse(p.latticeJobRegions().regions.contains { $0.selectableKey == LatticeAnchorSkin.key(region: pieces[0]) })
+        XCTAssertFalse(LatticeLayoutPreview.settings(p).protect.contains { !$0.pieces.isEmpty })
+    }
+
     /// ★ #362's review 3: an ANCHOR face Protect also holds keeps Protect in the old job, and the print file gets a skin at
     /// that face's Protect depth (Protect itself never reaches the new engine). A non-anchor Protect face gets none here.
     func testAProtectedAnchorFaceIsSolidInThePrintFileAtItsProtectDepth() throws {

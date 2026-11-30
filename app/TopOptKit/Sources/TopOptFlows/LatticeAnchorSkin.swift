@@ -182,14 +182,13 @@ extension ProjectModel {
         return latticeAnchorSkinGroups.filter { latticeAnchorSkinIsOn($0.id) && !left.contains($0.id) }
     }
 
-    /// The whole faces and the regions Protect holds (they keep Protect: no second skin).
-    func anchorSkinHeld() -> (faces: Set<FaceID>, regions: Set<RegionID>) {
-        var faces = Set<FaceID>(), regions = Set<RegionID>()
-        for g in selection.groups where force.isProtected(g.id) {
-            faces.formUnion(anchorSkinWholeFaces(g))
-            regions.formUnion(g.regionIDs)
-        }
-        return (faces, regions)
+    /// The whole faces Protect holds (they keep Protect: its own keep holds the lattice out, so no second skin). A PIECE
+    /// Protect holds is not among them: Protect's keep covers whole faces only (`latticeProtectKeeps`), so the anchor's piece
+    /// skin still lays there (LatticeReview's ruling, #362 11-30).
+    func anchorSkinHeldFaces() -> Set<FaceID> {
+        var faces = Set<FaceID>()
+        for g in selection.groups where force.isProtected(g.id) { faces.formUnion(anchorSkinWholeFaces(g)) }
+        return faces
     }
 
     /// A group's Edit faces pieces: its regions that are cut or a union of pieces (its whole faces are `anchorSkinWholeFaces`).
@@ -209,7 +208,7 @@ extension ProjectModel {
         guard anchorSkinApplies else { return ([], []) }
         let groups = anchorSkinActiveGroups
         guard !groups.isEmpty else { return ([], []) }
-        let held = anchorSkinHeld()
+        let heldFaces = anchorSkinHeldFaces()
         var rule: LatticeAnchorSkinRule?
         func ruled() -> LatticeAnchorSkinRule {
             if let rule { return rule }
@@ -223,7 +222,7 @@ extension ProjectModel {
         var piece: [RegionID: LatticeAnchorSkinPiece] = [:]
         for g in groups {
             let typed = lattice.anchorSkinDepthMM[g.id]
-            for f in anchorSkinWholeFaces(g) where !held.faces.contains(f) {
+            for f in anchorSkinWholeFaces(g) where !heldFaces.contains(f) {
                 let d = typed ?? ruled().depthMM(f)
                 if let e = at[f] {
                     if d > e.depthMM { at[f] = .init(group: g.id, face: f, depthMM: d) }
@@ -232,7 +231,10 @@ extension ProjectModel {
                     at[f] = .init(group: g.id, face: f, depthMM: d)
                 }
             }
-            for rid in anchorSkinCutRegions(g) where !held.regions.contains(rid) {
+            // ★ LatticeReview's ruling (#362 11-30): a piece Protect also holds gets the plain piece skin at D — Protect is
+            // ignored for the skin here, since no Protect keep holds lattice out of a piece; its region protection stays
+            // Protect's (`withAnchorSkin`)
+            for rid in anchorSkinCutRegions(g) {
                 let faces = surfaceResolvedFaces(rid).filter { $0 >= 0 }
                 guard !faces.isEmpty else { continue }
                 let d = typed ?? (faces.map { ruled().depthMM($0) }.max() ?? LatticeAnchorSkin.minDepthMM)
@@ -280,7 +282,10 @@ extension ProjectModel {
         // ★ #362's review 2: a skinned Edit faces piece is protected by {"region_id"} (its leaves, as every role names a
         // piece), at the deepest prism the emission lays under that piece's key — the skin's, or a lattice group's on the same
         // piece. Core ties a protected region to "region"-kind lattice regions only (job.cpp, E4 (k)); the app lays a piece as
-        // clipped face prisms with no id, so the number is held to the same rule as a face's without core comparing it.
+        // clipped face prisms with no id, so the number is held to the same rule as a face's without core comparing it — core
+        // does not tie face-prism pieces. A piece Protect already protects keeps Protect's own entry and depth (`seenRegions`
+        // starts from them), never a second entry for one region. (Protect's region protection steps aside for a piece another
+        // Topology group holds — `surfaceEffectiveRegions`' one claim — so a piece both hold is protected once, by the skin.)
         let skinned = Set(emission.regions.compactMap { $0.selectableKey })
         let piecePrefix = "r:\(LatticeAnchorSkin.groupID.uuidString):"
         guard skinned.contains(where: { $0.hasPrefix(piecePrefix) }) else { return out }
@@ -316,7 +321,7 @@ extension ProjectModel {
             if !(byDepth[d] ?? []).contains(Int32(f)) { byDepth[d, default: []].append(Int32(f)) }
         }
         for s in plan.faces { add(s.face, s.depthMM) }
-        let heldFaces = anchorSkinHeld().faces
+        let heldFaces = anchorSkinHeldFaces()
         let heldAnchor = latticeAnchorSkinGroups.flatMap { anchorSkinWholeFaces($0) }.filter { heldFaces.contains($0) }
         if !heldAnchor.isEmpty {
             let specs = faceProtectionSpecs(emission: latticeJobRegions())
