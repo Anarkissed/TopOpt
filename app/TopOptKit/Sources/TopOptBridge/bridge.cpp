@@ -58,6 +58,7 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 #include "topopt/materials.hpp"
 #include "topopt/mesh.hpp"
 #include "topopt/organic_lattice.hpp"
+#include "topopt/level_surface.hpp"  // ★ stage 3: function_surface_mesh, to_surface_on
 #include "topopt/part.hpp"
 #include "topopt/pipeline.hpp"
 #include "topopt/production.hpp"
@@ -92,6 +93,10 @@ namespace {
 // guard below never writes one for a lookup's refusal: a lookup's "no" is an answer, carried in last_refusal().
 std::atomic<long long> g_log_lines{0};
 std::atomic<bool> g_control_log_every_refusal{false};
+// ★ stage 3, release 27 (tests only): how many displayed meshes came from the function (the print file's
+// surface), and the RED CONTROL that keeps the voxel surface as before release 27.
+std::atomic<long long> g_display_from_function{0};
+std::atomic<bool> g_control_display_voxel_surface{false};
 
 void bridge_log(const std::string& msg) {
   g_log_lines.fetch_add(1, std::memory_order_relaxed);
@@ -385,13 +390,41 @@ constexpr int kSmoothExportFactor = 2;
 // v.mesh() when the variant has no displayed mesh (a cancelled rung, whose per-
 // rung analysis — hence physical_density-as-a-surface — was skipped) or when the
 // field does not match the grid, so cancelled/edge cases stay byte-identical.
+//
+// ★ TO rebuild stage 3, release 27 (stage-3-surfaces.md, "For #362" item 2): what the
+// run hands the smooth surface. With the stage 3 switch on (TOPOPT_SURFACE) and a
+// drawn part, the display IS the print file's surface, the same function_surface_mesh
+// call the CLI's export makes (to_export.inc), before the finish's thin-spot cleanup
+// and the Keep clear cut, which the CLI applies after. Switch off, or no part, or
+// the function declines (a design-box run, no analytic design): the voxel surface
+// below, byte-identical to before.
+struct DisplaySurface {
+  const topopt::TriangleMesh* part = nullptr;                  // the drawn part
+  const std::vector<topopt::FrozenFaceSet>* frozen = nullptr;  // the run's frozen bodies
+  const topopt::StepModel* model = nullptr;                    // the STEP they are faces of
+};
+
 const topopt::TriangleMesh& export_display_mesh(
     const topopt::MinimizePlasticVariant& v, const topopt::VoxelGrid& solved_grid,
-    int factor, topopt::TriangleMesh& scratch) {
+    int factor, topopt::TriangleMesh& scratch, const DisplaySurface& surface = {}) {
   const topopt::TriangleMesh& raw_display = v.mesh();
   if (factor <= 1 || raw_display.vertices.empty() ||
       v.optimization.physical_density.size() != solved_grid.voxel_count())
     return raw_display;
+  if (topopt::to_surface_on() && surface.part != nullptr &&
+      !g_control_display_voxel_surface.load(std::memory_order_relaxed)) {
+    std::string why;
+    topopt::TriangleMesh m = topopt::function_surface_mesh(
+        v, solved_grid, *surface.part, factor, /*printed_iso=*/0.5, &why, nullptr,
+        surface.frozen, surface.model);
+    if (!m.triangles.empty()) {
+      scratch = std::move(m);
+      g_display_from_function.fetch_add(1, std::memory_order_relaxed);
+      return scratch;
+    }
+    bridge_log("surface: vf " + std::to_string(v.requested_volume_fraction) +
+               ": kept the voxel surface: " + why);
+  }
   scratch = topopt::keep_largest_component(topopt::marching_cubes_resampled(
       solved_grid.nx, solved_grid.ny, solved_grid.nz, solved_grid.spacing,
       solved_grid.origin, v.optimization.physical_density, /*iso=*/0.5, factor,
@@ -405,7 +438,8 @@ const topopt::TriangleMesh& export_display_mesh(
 // indexed to (mp.solved_grid) and `smooth_factor` the export/display tessellation.
 OptimizeVariant to_optimize_variant(const topopt::MinimizePlasticVariant& v,
                                     const topopt::VoxelGrid& solved_grid,
-                                    int smooth_factor) {
+                                    int smooth_factor,
+                                    const DisplaySurface& surface = {}) {
   OptimizeVariant ov;
   ov.requested_volume_fraction = v.requested_volume_fraction;
   // Handoff 104: the app's savings basis is the PRINTED/count fraction, so it stays
@@ -422,7 +456,7 @@ OptimizeVariant to_optimize_variant(const topopt::MinimizePlasticVariant& v,
   // The exported/displayed surface: smoothed at smooth_factor > 1, else v.mesh().
   topopt::TriangleMesh smoothed_scratch;
   const topopt::TriangleMesh& vm =
-      export_display_mesh(v, solved_grid, smooth_factor, smoothed_scratch);
+      export_display_mesh(v, solved_grid, smooth_factor, smoothed_scratch, surface);
   ov.mesh_triangle_count = static_cast<int32_t>(vm.triangle_count());
   ov.worst_case_margin = v.report.margin.worst_case;
   ov.accepted = v.accepted;
@@ -524,7 +558,8 @@ void set_grid_metadata(OptimizeResult& result, const topopt::VoxelGrid& grid) {
 
 // MinimizePlasticResult + grid -> the flat OptimizeResult the Swift side reads.
 OptimizeResult to_optimize_result(const topopt::MinimizePlasticResult& mp,
-                                  const topopt::VoxelGrid& grid) {
+                                  const topopt::VoxelGrid& grid,
+                                  const DisplaySurface& surface = {}) {
   OptimizeResult result;
   result.stopped_on_margin = mp.stopped_on_margin;
   // WHICH LADDER RAN (task 2026-08-03-growth-ladder) — the core's own flag, not an
@@ -538,7 +573,7 @@ OptimizeResult to_optimize_result(const topopt::MinimizePlasticResult& mp,
   // physical_density is indexed to. Smooth the export/display mesh against it.
   for (const auto& v : mp.evaluated)
     result.variants.push_back(
-        to_optimize_variant(v, grid, kSmoothExportFactor));
+        to_optimize_variant(v, grid, kSmoothExportFactor, surface));
   // The BUILD-ORIENTATION RECEIPT (handoff 2026-08-01-build-direction-separation)
   // for the rung the run itself recommends — the LIGHTEST ACCEPTED variant, i.e.
   // the design the user is actually going to print. Produced by the CORE's ONE
@@ -557,11 +592,11 @@ OptimizeResult to_optimize_result(const topopt::MinimizePlasticResult& mp,
 // the Swift side needs to build a live results view) and hand it across.
 void set_variant_stream(topopt::MinimizePlasticOptions& opts,
                         const topopt::VoxelGrid& grid, VariantFn variant_fn,
-                        void* variant_ctx) {
+                        void* variant_ctx, const DisplaySurface& surface = {}) {
   if (variant_fn == nullptr) return;
   // The second parameter (every rung so far) is unused here: this callback
   // packages the ONE variant that just completed and hands it across immediately.
-  opts.on_variant = [variant_fn, variant_ctx,
+  opts.on_variant = [variant_fn, variant_ctx, surface,
                      &grid](const topopt::MinimizePlasticVariant& v,
                             const std::vector<topopt::MinimizePlasticVariant>&) {
     OptimizeResult one;
@@ -576,7 +611,7 @@ void set_variant_stream(topopt::MinimizePlasticOptions& opts,
     set_grid_metadata(one, grid);
     // `grid` is the solved grid (minimize_plastic_solved_grid, captured by ref):
     // the same grid the streamed variant's physical_density is indexed to.
-    one.variants.push_back(to_optimize_variant(v, grid, kSmoothExportFactor));
+    one.variants.push_back(to_optimize_variant(v, grid, kSmoothExportFactor, surface));
     variant_fn(variant_ctx, &one);
   };
 }
@@ -1233,7 +1268,8 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
       if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
     };
 
-    set_variant_stream(opts, grid, variant_fn, variant_ctx);  // progressive results
+    const DisplaySurface surface{&mesh, nullptr, nullptr};  // ★ stage 3: the STL itself
+    set_variant_stream(opts, grid, variant_fn, variant_ctx, surface);  // progressive results
     // Gate diagnosis material lever (READ ONLY); `lib` outlives the call below.
     opts.material_catalog = &lib;
 
@@ -1241,7 +1277,7 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
                grid_summary(grid) + " dirichlet_bcs=" + std::to_string(bcs.size()));
     topopt::MinimizePlasticResult mp =
         topopt::minimize_plastic(grid, it->second, material_name, bcs, rules, opts);
-    result = to_optimize_result(mp, grid);
+    result = to_optimize_result(mp, grid, surface);
     bridge_log("selfweight: minimize_plastic returned variants=" +
                std::to_string(result.variants.size()) +
                " accepted=" + std::to_string(result.accepted_count));
@@ -2178,7 +2214,9 @@ OptimizeResult run_minimize_plastic_loadcase(
         progress(ctx, static_cast<uint64_t>(r), static_cast<uint64_t>(rc), iter);
       if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
     };
-    set_variant_stream(setup.options, setup.solved_grid, variant_fn, variant_ctx);
+    // ★ stage 3: the drawn part (the 0.01 mm copy with the switch on), the frozen bodies.
+    const DisplaySurface surface{&model.drawn_mesh(), &setup.options.frozen_sets, &model};
+    set_variant_stream(setup.options, setup.solved_grid, variant_fn, variant_ctx, surface);
 
     topopt::MaterialLibrary lib = topopt::load_materials_file(materials_path);
     auto it = lib.find(material_name);
@@ -2239,7 +2277,7 @@ OptimizeResult run_minimize_plastic_loadcase(
     topopt::MinimizePlasticResult mp = topopt::minimize_plastic(
         setup.grid, it->second, material_name, setup.bcs, rules, setup.options);
     // Report the grid the driver ACTUALLY solved on (mp.solved_grid).
-    result = to_optimize_result(mp, mp.solved_grid);
+    result = to_optimize_result(mp, mp.solved_grid, surface);
     // Handoff 100 — surface what each clearance forbade so the results screen can
     // state it honestly (which faces, how many voxels, whether it reached the grid).
     for (const auto& cr : setup.clearance_reports) {
@@ -2305,6 +2343,16 @@ long long bridge_log_line_count() {
 void bridge_set_control_log_every_refusal(bool on) {
   guarded("bridge_set_control_log_every_refusal",
           [&]() { g_control_log_every_refusal.store(on, std::memory_order_relaxed); },
+          [](const std::string&) {});
+}
+long long bridge_display_from_function_count() {
+  return guarded_empty("bridge_display_from_function_count", [&]() -> long long {
+    return g_display_from_function.load(std::memory_order_relaxed);
+  });
+}
+void bridge_set_control_display_voxel_surface(bool on) {
+  guarded("bridge_set_control_display_voxel_surface",
+          [&]() { g_control_display_voxel_surface.store(on, std::memory_order_relaxed); },
           [](const std::string&) {});
 }
 

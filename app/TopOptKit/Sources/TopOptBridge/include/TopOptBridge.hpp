@@ -1135,6 +1135,10 @@ std::string bridge_guard_self_test(int kind);
 long long bridge_log_line_count();
 // RED CONTROL (tests): every refusal written to the log, as before notes30.
 void bridge_set_control_log_every_refusal(bool on);
+// ★ stage 3, release 27 (tests only): how many displayed meshes this process came from the function, the print
+// file's surface (TOPOPT_SURFACE on); and the RED CONTROL that keeps the voxel surface, as before release 27.
+long long bridge_display_from_function_count();
+void bridge_set_control_display_voxel_surface(bool on);
 
 // ---------------------------------------------------------------------------
 // Lattice certification limits (lattice mode UI, handoff 2026-07-29-lattice-mode-

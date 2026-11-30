@@ -478,6 +478,46 @@ final class TopOptKitTests: XCTestCase {
         }
     }
 
+    // ★ TO rebuild stage 3, release 27 (stage-3-surfaces.md, "For #362" item 2): with the stage 3 switch on, the
+    // mesh the iPad shows is the print file's surface (function_surface_mesh, the call the CLI's export makes), not
+    // the voxel surface. Every version shown is counted. RED CONTROL: the voxel surface, as before release 27, leaves
+    // the count where it was, so the count is what proves it.
+    func testSwitchOnTheShownMeshIsThePrintFilesSurface() throws {
+        let res = 12
+        let mesh = try TopOptKit.importMesh(path: Self.lbracketSTEP)
+        var taggable: [Int] = []
+        for f in 0..<mesh.faceCount {
+            let n = (try? TopOptKit.tagStepFace(stepPath: Self.lbracketSTEP, faceID: f,
+                                                asFixture: true, resolution: res)) ?? 0
+            if n > 0 { taggable.append(f) }
+            if taggable.count == 2 { break }
+        }
+        try XCTSkipIf(taggable.count < 2, "need two taggable faces on the fixture")
+        setenv("TOPOPT_SURFACE", "on", 1)
+        defer { unsetenv("TOPOPT_SURFACE"); TopOptKit.setControlDisplayVoxelSurface(false) }
+        // A reduction ladder: no design box, so the function surface applies (a design-box run keeps the voxels).
+        func run() throws -> Int {
+            let outcome = try TopOptKit.minimizePlasticLoadCase(
+                stepPath: Self.lbracketSTEP, material: "PLA",
+                materialsPath: Self.materialsPath, rulesPath: Self.rulesPath,
+                resolution: res, anchorFaceIDs: [taggable[0]],
+                loadGroups: [.init(faceIDs: [taggable[1]], force: SIMD3(0, 0, -5))],
+                minimizePlastic: true)
+            return outcome.variants.filter { !$0.meshVertices.isEmpty }.count
+        }
+        let before = TopOptKit.displayFromFunctionCount
+        let shown = try run()
+        XCTAssertGreaterThan(shown, 0, "the run shows at least one version")
+        XCTAssertGreaterThanOrEqual(TopOptKit.displayFromFunctionCount - before, shown,
+                                    "every version shown is the print file's surface")
+
+        TopOptKit.setControlDisplayVoxelSurface(true)   // RED CONTROL: before release 27
+        let beforeControl = TopOptKit.displayFromFunctionCount
+        XCTAssertGreaterThan(try run(), 0)
+        XCTAssertEqual(TopOptKit.displayFromFunctionCount, beforeControl,
+                       "the control shows the voxel surface: the count stays")
+    }
+
     // M7.dom-app: a design box LARGER than the part must reach the core through the
     // bridge and expand the optimize grid (dom-core expand_design_domain), while the
     // no-box run stays on the imported grid (byte-identical default). This is the

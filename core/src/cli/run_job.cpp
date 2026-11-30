@@ -479,8 +479,9 @@ std::string export_variant_alpha(const MinimizePlasticVariant& variant,
               "#   FROZEN cells are STAMPED 1 / 0 by the mask, not sampled.\n"
               "#   eta_voxels below does NOT enter this density.\n"
             : "# the ersatz is plsm_heaviside(-phi, eta_voxels * spacing).\n")
-    << "basis " << (variant.plsm_basis_kind == PlsmBasisKind::Gaussian
-                        ? "gaussian" : "wendland") << "\n"
+    // ★ TO rebuild stage 3, release 27: the basis by its own name (wendland_c4 and bspline
+    // were written "wendland"); wendland and gaussian read as before.
+    << "basis " << plsm_basis_name(variant.plsm_basis_kind) << "\n"
     // ★ THREE NUMBERS, PER AXIS. A reader that collapses these to one has
     // reintroduced the slab trap R4 exists to forbid.
     << "knots_vox " << L.dx << " " << L.dy << " " << L.dz << "\n"

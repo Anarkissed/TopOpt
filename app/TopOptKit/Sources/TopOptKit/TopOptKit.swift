@@ -1189,6 +1189,12 @@ public enum TopOptKit {
     /// RED CONTROL (tests, notes30): every refusal written to the log, as before notes30.
     public static func setControlLogEveryRefusal(_ on: Bool) { topoptbridge.bridge_set_control_log_every_refusal(on) }
 
+    /// ★ stage 3, release 27 (tests only): how many displayed meshes came from the function, the print file's surface.
+    public static var displayFromFunctionCount: Int { Int(topoptbridge.bridge_display_from_function_count()) }
+
+    /// RED CONTROL (tests, release 27): the display keeps the voxel surface, as before release 27.
+    public static func setControlDisplayVoxelSurface(_ on: Bool) { topoptbridge.bridge_set_control_display_voxel_surface(on) }
+
     /// ★ TEST SEAM (maintainer, 2026-10-03: "the stale-type path never asks core for
     /// numbers it can't have"). Every per-type wrapper reports (function, topology) here
     /// first. nil in production; a test installs a recorder to prove a path asks core
