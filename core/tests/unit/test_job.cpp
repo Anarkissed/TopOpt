@@ -1120,6 +1120,49 @@ static void test_warm_start_block() {
   check_rejects(ws("true"), "warm_start: rejects non-object block");
 }
 
+// --- Calm surface (stages/calm-surface.md; release 27, TOReview 11-30 12:37Z) ---
+// The job key takes "off" or "manual" only; strength_pct 0-200; bump_mm above 0 to 50.
+static void test_calm_block() {
+  {
+    const JobDescription j = parse_job(valid_job());
+    CHECK(j.plsm_calm_mode == "off" && j.plsm_calm_weight == 0.0,
+          "calm: absent block => off, weight 0");
+  }
+  auto calm = [](const std::string& body) {
+    return mutate("\"mesh_prefix\": \"variant\" }",
+                  "\"mesh_prefix\": \"variant\" },\n  \"plsm\": { \"enabled\": true, "
+                  "\"calm\": " + body + " }");
+  };
+  {
+    const JobDescription j = parse_job(calm("{ \"mode\": \"manual\", \"strength_pct\": 150 }"));
+    CHECK(j.plsm_calm_mode == "manual" && j.plsm_calm_weight == 1.5 &&
+              j.plsm_calm_length_mm == 0.0,
+          "calm: manual 150 % => weight 1.5, bump size the knot spacing");
+  }
+  {
+    const JobDescription j = parse_job(
+        calm("{ \"mode\": \"manual\", \"strength_pct\": 200, \"bump_mm\": 4 }"));
+    CHECK(j.plsm_calm_weight == 2.0 && j.plsm_calm_length_mm == 4.0,
+          "calm: manual 200 % with a 4 mm bump size");
+  }
+  {
+    const JobDescription j = parse_job(calm("{ \"mode\": \"off\" }"));
+    CHECK(j.plsm_calm_mode == "off" && j.plsm_calm_weight == 0.0, "calm: off => weight 0");
+  }
+  check_rejects(calm("{ \"mode\": \"auto\" }"), "calm: the job key refuses auto");
+  check_rejects(calm("{ \"mode\": \"manual\", \"strength_pct\": 200.5 }"),
+                "calm: refuses strength above 200");
+  check_rejects(calm("{ \"mode\": \"manual\", \"strength_pct\": -1 }"),
+                "calm: refuses a negative strength");
+  check_rejects(calm("{ \"mode\": \"manual\" }"), "calm: manual needs a strength");
+  check_rejects(calm("{ \"mode\": \"off\", \"strength_pct\": 50 }"),
+                "calm: off takes no strength");
+  check_rejects(calm("{ \"mode\": \"manual\", \"strength_pct\": 50, \"bump_mm\": 0 }"),
+                "calm: refuses a zero bump size");
+  check_rejects(calm("{ \"mode\": \"manual\", \"strength_pct\": 50, \"x\": 1 }"),
+                "calm: refuses an unknown key");
+}
+
 // --- Mode "analyze" (task lattice-page-core-hookup stage 3, H3a) ------------
 static void test_mode_analyze() {
   // "analyze" is a valid mode...
@@ -1624,6 +1667,7 @@ int main() {
   test_growth_requires_a_stated_layer_height();
   test_organic_scale_and_gates();
   test_warm_start_block();
+  test_calm_block();
   test_mode_analyze();
   test_lattice_regions();
   test_a_stated_frame_must_lie_in_the_face_plane();

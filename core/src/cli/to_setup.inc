@@ -265,6 +265,18 @@ JobSetup build_job_setup(const JobDescription& job, const StepModel& model,
     options.plsm.move = job.plsm_move;
     options.plsm.cg_tolerance_loose = job.plsm_cg_tolerance_loose;
     options.plsm.warm_start = job.plsm_warm_start;
+    options.plsm.calm_weight = job.plsm_calm_weight;
+    options.plsm.calm_length_mm = job.plsm_calm_length_mm;
+    options.plsm.calm_auto = job.plsm_calm_mode == "auto";
+    if (job.plsm_calm_mode == "auto")
+      std::fprintf(stderr, "[calm] mode auto (EXPERIMENTAL): the run chooses the strength "
+                           "and the bump size\n");
+    else if (job.plsm_calm_mode != "off")
+      std::fprintf(stderr, "[calm] mode %s: strength %.3g %%, bump size %s\n",
+                   job.plsm_calm_mode.c_str(), 100.0 * job.plsm_calm_weight,
+                   job.plsm_calm_length_mm > 0.0
+                       ? (std::to_string(job.plsm_calm_length_mm) + " mm").c_str()
+                       : "the knot spacing");
     options.plsm.ersatz = job.plsm_ersatz == "heaviside"
                               ? PlsmErsatz::Heaviside
                               : PlsmErsatz::VolumeFraction;
