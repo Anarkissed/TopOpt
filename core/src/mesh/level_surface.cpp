@@ -47,9 +47,10 @@ bool plsm_parse_basis(const std::string& s, PlsmBasisKind& out) {
 
 SurfaceSwitch to_surface_switch() {
   SurfaceSwitch s;
+  // Release 27 flip: unset is "on", exactly as if TOPOPT_SURFACE=on were set;
+  // only an explicit "off" (or any value not starting "on") keeps the old path.
   const char* v = std::getenv("TOPOPT_SURFACE");
-  if (v == nullptr) return s;
-  s.raw = v;
+  s.raw = v != nullptr ? v : "on";
   if (s.raw.rfind("on", 0) != 0) return s;
   s.on = true;
   std::vector<std::string> parts;

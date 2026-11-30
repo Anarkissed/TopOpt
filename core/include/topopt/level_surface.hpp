@@ -19,9 +19,10 @@
 namespace topopt {
 
 // TOPOPT_SURFACE:
-//   unset / "off"  today's export (voxel fill -> resample -> CAD snap -> flow).
-//   "on"           the surface from the function, drawn faces exact, with the
+//   "off"          the old export (voxel fill -> resample -> CAD snap -> flow).
+//   unset / "on"   the surface from the function, drawn faces exact, with the
 //                  basis, reach and knot spacing stage 3 chose by measurement.
+//                  Release 27 flip: unset is exactly "on" (it was "off" before).
 //   "on:<basis>:<reach>:<knot>"  a measurement arm: basis gaussian | wendland |
 //                  wendland_c4 | bspline; reach in knot spacings (ignored for
 //                  bspline, whose reach is 2); knot spacing in print LINE WIDTHS
