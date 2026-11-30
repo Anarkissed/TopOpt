@@ -6776,12 +6776,7 @@ public struct WorkspacePlaceholder: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-        case .minimizePlastic:
-            // ★ release 26 (his 11-29): "Generative" is hidden until Strengthen is chosen, then sits under it
-            VStack(alignment: .trailing, spacing: DS.Space.s) {
-                minimizePlasticChip.background(chipWidthReader(id))
-                if !project.minimizePlastic { generativeChip }
-            }
+        case .minimizePlastic: minimizePlasticChip.background(chipWidthReader(id))
         case .quality: qualityChip.background(chipWidthReader(id))
         case .cadFaces: cadFacesChip.background(chipWidthReader(id))
         case .bandChips: bandChipsToggleChip.background(chipWidthReader(id))
@@ -7130,27 +7125,6 @@ public struct WorkspacePlaceholder: View {
             .foregroundStyle(DS.Color.textPrimary.color)
         }
         .buttonStyle(.plain)
-    }
-
-    /// ★ RELEASE 26 (his 11-29: "hidden until Strengthen is selected, and then you can select Generative"): stage 6's
-    /// search for the lightest part that meets the margin, on a Redesign to strengthen run. Off by default; a tap turns
-    /// it on or off; saved with the project; sent as `loads.generative` (AppModel.makeRunRequest, RemoteRunner).
-    private var generativeChip: some View {
-        Button { project.generative.toggle() } label: {
-            HStack(spacing: DS.Space.s) {
-                Image(systemName: project.generative ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle((project.generative ? DS.Color.accent : DS.Color.textTertiary).color)
-                Text("Generative").dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
-            }
-            .padding(.vertical, 9).padding(.horizontal, DS.Space.l)
-            .background(Capsule().fill(DS.Surface.bar.color)
-                .overlay(Capsule().strokeBorder(DS.Color.textPrimary.opacity(0.12).color, lineWidth: 1)))
-            .foregroundStyle(DS.Color.textPrimary.color)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Generative")
-        .accessibilityValue(project.generative ? "On" : "Off")
     }
 
     /// ★ HIDE / SHOW THE BAND CHIPS (his 2026-09-28: "add a button at the bottom right corner
@@ -15345,7 +15319,8 @@ extension WorkspacePlaceholder {
     /// The Setup panel: today's chips and bar controls, one row each (TopologySetupRow).
     private var topologySetupRows: some View {
         let rows = TopologySetupRow.visible(protectCount: force.explicitProtectCount(in: selection.groups),
-                                            isStep: isStepPart, designBoxDrawn: visible.designBox)
+                                            isStep: isStepPart, designBoxDrawn: visible.designBox,
+                                            strengthen: !project.minimizePlastic)   // ★ release 26: Generative with Strengthen
         // ★ LOOK PER SCREEN (T3): the rows of §4.3's panel (DSPanel draws the header: the chevron and "Settings")
         return VStack(alignment: .leading, spacing: DS.Space.s) {
             ForEach(rows, id: \.self) { row in
@@ -15414,6 +15389,10 @@ extension WorkspacePlaceholder {
                                if project.minimizePlastic, !want, macOnly != nil { model.toast = StrengthenRoute.onDeviceToast; return }
                                project.minimizePlastic = want
                            }), small: true)   // ★ T3: the mockup's small segments (.seg.sm)
+        case .generative:
+            // ★ release 26 (his 11-29): the switch under Plastic, shown only while Strengthen is chosen; off by default,
+            // saved with the project, sent as loads.generative beside loads.redesign (AppModel.makeRunRequest)
+            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
         case .compute:
             // ★ T3: the device's glyph and name in a value box; its tap opens today's picker
             ComputeLocationControl(compute: compute, asValueBox: true)
@@ -15461,6 +15440,8 @@ extension WorkspacePlaceholder {
         case .compute: ComputeLocationControl(compute: compute)
         case .units: unitToggle
         case .minimizePlastic: minimizePlasticChip
+        case .generative:   // ★ release 26: the same switch as the Settings panel's row
+            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact
             HStack(spacing: 0) {
                 faceProtectDepthChip

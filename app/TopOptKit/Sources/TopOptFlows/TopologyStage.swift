@@ -171,7 +171,7 @@ extension WorkspaceStage {
 /// iPad | Mac, Units, Minimize plastic, Protect skin, Design box, Print parameters). CAD surfaces (an EXPORT setting, STEP only)
 /// is a row too — it decides the run's output, so it is not a view icon.
 public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
-    case quality, plate, gravity, compute, units, minimizePlastic, protectSkin, cadFaces, designBox, printParameters, material
+    case quality, plate, gravity, compute, units, minimizePlastic, generative, protectSkin, cadFaces, designBox, printParameters, material
 
     public var title: String {
         switch self {
@@ -181,6 +181,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .compute: return "Runs on"
         case .units: return "Units"
         case .minimizePlastic: return "Plastic"
+        case .generative: return "Generative"   // ★ release 26 (his 11-29): under Plastic, only with Strengthen
         case .protectSkin: return "Protect skin"
         case .cadFaces: return "CAD surfaces"
         case .designBox: return "Allow growth here"   // B6: the list of up to 6 (★ B2, U4: never "primitives")
@@ -190,10 +191,13 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     }
 
     /// The rows shown. The chip column's own rules carry over: Protect skin only once a face is protected (handoff 124), CAD
-    /// surfaces only on a STEP part, the Design box only where the stage draws it.
-    public static func visible(protectCount: Int, isStep: Bool, designBoxDrawn: Bool) -> [TopologySetupRow] {
+    /// surfaces only on a STEP part, the Design box only where the stage draws it. ★ Release 26 (his 11-29: "It is hidden
+    /// until "Strengthen" is selected, and then you can select "Generative""): Generative only with Strengthen.
+    public static func visible(protectCount: Int, isStep: Bool, designBoxDrawn: Bool,
+                               strengthen: Bool = false) -> [TopologySetupRow] {
         allCases.filter {
             switch $0 {
+            case .generative: return strengthen
             case .protectSkin: return protectCount > 0
             // ★ HIDDEN (his ruling 2026-10-26 23:44): Protect exports holes and flat faces exact now; the run always
             // sends project_cad_faces = true (AppModel), so there is nothing left to switch.
@@ -422,6 +426,7 @@ enum TopologySettingsInfo {
         case .plate: return "Which way is up on the printer bed."
         case .compute: return "The app remembers your Mac and finds it when you press Optimize."
         case .minimizePlastic: return "Minimize plastic, or Redesign to strengthen."
+        case .generative: return "Searches for the lightest part that meets your safety margin. Takes longer; runs on your Mac."
         case .protectSkin: return ProtectKeepRegions.info   // ★ exact Protect (ruling 2026-10-26 23:44): which faces come out exact
         case .designBox: return "Boxes and cylinders where the part may grow (Grow here) or must stay empty (Keep empty). Up to 6."
         default: return nil
