@@ -369,6 +369,16 @@ final class LatticeAnchorSkinTests: XCTestCase {
         let skin = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
         XCTAssertEqual(skin.count, 1, "★ the print file skins the piece")
         XCTAssertEqual(skin.first?.depthMM ?? 0, 3, accuracy: 1e-9, "★ at the old job's D")
+        // ★ LatticeReview 11-30 14:41Z: his Protect depth DEEPER than D wins (his setting is never shrunk by a default)
+        p.force.faceProtectDepthMM = 4.5
+        let deep = p.latticeJobRegions().regions.filter { $0.selectableKey == LatticeAnchorSkin.key(region: pieces[0]) }
+        XCTAssertTrue(!deep.isEmpty && deep.allSatisfy { abs($0.depthMM - 4.5) < 1e-9 }, "★ the old job's piece skin at 4.5")
+        let (deepDoc, deepObj) = try job(try XCTUnwrap(c.app.makeLatticeRunRequest()))
+        XCTAssertEqual(protections(deepObj)[Int(pieces[0])], [4.5], "★ its protection at 4.5")
+        XCTAssertNil(TopOptKit.jobSchemaError(deepDoc), "★ core's own parser accepts it")
+        XCTAssertEqual(LatticeLayoutPreview.settings(p).protect.first { !$0.pieces.isEmpty }?.depthMM ?? 0, 4.5,
+                       accuracy: 1e-9, "★ the print file's piece skin at 4.5")
+        p.force.faceProtectDepthMM = 2.5
         // CONTROL: the anchor's skin off — no piece skin in either engine
         p.setLatticeAnchorSkin(c.anchor, on: false)
         XCTAssertFalse(p.latticeJobRegions().regions.contains { $0.selectableKey == LatticeAnchorSkin.key(region: pieces[0]) })

@@ -231,13 +231,16 @@ extension ProjectModel {
                     at[f] = .init(group: g.id, face: f, depthMM: d)
                 }
             }
-            // ★ LatticeReview's ruling (#362 11-30): a piece Protect also holds gets the plain piece skin at D — Protect is
-            // ignored for the skin here, since no Protect keep holds lattice out of a piece; its region protection stays
-            // Protect's (`withAnchorSkin`)
+            // ★ LatticeReview's ruling (#362 11-30): a piece Protect also holds gets the piece skin, since no Protect keep holds
+            // lattice out of a piece; its region protection stays Protect's (`withAnchorSkin`). Its depth is the DEEPER of the
+            // skin's and his Protect depth: his own setting is never shrunk by a default (LatticeReview, 11-30 14:41Z).
             for rid in anchorSkinCutRegions(g) {
                 let faces = surfaceResolvedFaces(rid).filter { $0 >= 0 }
                 guard !faces.isEmpty else { continue }
-                let d = typed ?? (faces.map { ruled().depthMM($0) }.max() ?? LatticeAnchorSkin.minDepthMM)
+                var d = typed ?? (faces.map { ruled().depthMM($0) }.max() ?? LatticeAnchorSkin.minDepthMM)
+                if selection.groups.contains(where: { force.isProtected($0.id) && $0.regionIDs.contains(rid) }) {
+                    d = Swift.max(d, force.faceProtectDepthMM)
+                }
                 if let e = piece[rid] {
                     if d > e.depthMM { piece[rid] = .init(group: g.id, region: rid, depthMM: d) }
                 } else {
