@@ -372,6 +372,62 @@ int main() {
             "§7 drawn-face loads: both passes are governed within one cell (4 mm) of the held face");
     }
     {
+      // The same job with a solid skin one cell deep (4 mm) on the held face: the fixed-face
+      // skin default (owner, 2026-11-29), placed with today's keys, an "exclude" region on the
+      // held face plus the face protection at the same depth (core's depth tie). With a skin the
+      // part is accepted on the solid's margin. The strut reading is printed and is NOT a gate
+      // here: gating struts on mixed parts is parked by the owner (2026-11-29) until printed
+      // lattice test pieces can be broken.
+      const char* was = std::getenv("TOPOPT_FACE_LOADS");
+      const std::string was_value = was ? was : "";
+      setenv("TOPOPT_FACE_LOADS", "face", 1);
+      const std::string skin =
+          "{\"role\": \"exclude\", \"kind\": \"face\", \"face_id\": " + std::to_string(left) +
+          ", \"label\": \"Held skin\", \"geometry\": {\"origin\": [0, 10, 10], \"normal\": [1, 0, 0], "
+          "\"half_u_mm\": 10, \"half_w_mm\": 10, \"depth_mm\": 4}}";
+      const std::string protect =
+          ", \"face_protections\": [{\"face_id\": " + std::to_string(left) + ", \"depth_mm\": 4}]";
+      std::string j = job_json(left, right, top,
+                               ", \"whole_part\": true, \"regions\": [" +
+                                   top_region(top, "\"grading\": \"off\", ") + ", " + skin + "]",
+                               "", protect);
+      const std::string heavy = "\"force\": [0, 300, 0]";
+      j.replace(j.find(heavy), heavy.size(), "\"force\": [0, 40, 0]");
+      const std::string out = dir + "/lattice_grading_off_light_skin";
+      std::filesystem::remove_all(out);
+      std::ofstream(dir + "/lattice_grading_job.json") << j;
+      std::string r;
+      LatticeVariantJobResult res;
+      try {
+        res = lattice_variant_job(load_job_file(dir + "/lattice_grading_job.json"), dir, out,
+                                  materials, rules);
+        for (const auto& e : std::filesystem::directory_iterator(out))
+          if (e.path().filename().string().find("_lattice.report.json") != std::string::npos)
+            r = read_file(e.path().string());
+      } catch (const std::exception& e) {
+        std::printf("  (off_light, held-face skin refused: %s)\n", e.what());
+      }
+      if (was) setenv("TOPOPT_FACE_LOADS", was_value.c_str(), 1);
+      else unsetenv("TOPOPT_FACE_LOADS");
+      const std::size_t o = r.find("\"one_density\": {");
+      const bool accepted = r.find("\"lattice_accepted\": true") != std::string::npos;
+      const double kept = num_after(r, "frozen_kept_solid"), in_skin = num_after(r, "frozen_in_exclude_region"),
+                   in_skin_latticed = num_after(r, "frozen_in_exclude_region_latticed");
+      const StrutStrengthReport& s = res.lattice.lattice_strut;
+      std::printf("[lattice-grading] whole part, 40 N, off, drawn-face loads, 4 mm skin on the held face: "
+                  "ships %.4f, gate margin %.4f, accepted %s; skin: %.0f voxels kept solid, %.0f in the "
+                  "skin region (%.0f latticed)\n",
+                  num_after(r, "rho", o), res.lattice.margin_effective, accepted ? "true" : "false", kept,
+                  in_skin, in_skin_latticed);
+      const Governs g = say_pass("the skinned part (strut reading, not gated)", res);
+      std::printf("[lattice-grading]   strut reading %.4f, %.2f mm from the held face\n",
+                  s.margin_worst_case, g.from_face_mm);
+      CHECK(o != std::string::npos && accepted && res.lattice.accepted,
+            "§7 held-face skin: the job is accepted");
+      CHECK(in_skin >= 1 && kept >= 1 && in_skin_latticed == 0,
+            "§7 held-face skin: solid voxels lie within the skin's depth of the held face, none latticed");
+    }
+    {
       // The switch off (voxel loads), restored after: the bisection as it always was.
       const char* was = std::getenv("TOPOPT_FACE_LOADS");
       const std::string was_value = was ? was : "";
