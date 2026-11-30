@@ -896,6 +896,7 @@ std::vector<MgCoo> alg_coarse_prolongators(int n1, const int* a1_outer,
   std::vector<double> B = bcoarse;
   std::size_t bytes = 0;
 
+  bool stalled_bottom = false;
   for (int level = 0; level < kAlgMaxLevels; ++level) {
     if (A.nrow <= kAlgCoarseDofCapMirror) break;  // small enough to be the bottom
     const double parent_npr =
@@ -915,14 +916,24 @@ std::vector<MgCoo> alg_coarse_prolongators(int n1, const int* a1_outer,
     Csr Ac = assembled_galerkin(A, P);
     std::string why;
     if (!admit_level(A.nrow, ncn, Ac.nnz(), parent_npr, &why)) {
-      st.refuse_reason = "level " + std::to_string(level + 2) +
-                         " rejected by coarsening control: " + why;
-      break;  // parent becomes the bottom; the chain so far still stands
+      // TO stage 5, section 4 (the switch, round 3, 2026-11-28): the chain has stalled. A candidate
+      // that fits kAlgBottomCap ends the chain as its bottom (the ratio rule
+      // guards against a slow collapse over MANY levels, each filling in; a last
+      // level factored directly is not that), instead of the whole hierarchy
+      // being refused because its parent is just above the plain cap.
+      if (!(ncn <= kAlgBottomCap && ncn < A.nrow)) {
+        st.refuse_reason = "level " + std::to_string(level + 2) +
+                           " rejected by coarsening control: " + why;
+        break;  // parent becomes the bottom; the chain so far still stands
+      }
+      st.refuse_reason.clear();
+      stalled_bottom = true;
     }
     bytes += P.bytes() + Ac.bytes();
     if (bytes > kAlgMaxCoarseBytes) {
       st.refuse_reason = "coarse levels " + std::to_string(bytes / (1024 * 1024)) +
                          " MB exceed cap";
+      stalled_bottom = false;  // the parent, not the stalled candidate, is the bottom
       break;
     }
     out.push_back(rows_to_coo(rows, A.nrow, ncn));
@@ -931,13 +942,14 @@ std::vector<MgCoo> alg_coarse_prolongators(int n1, const int* a1_outer,
     d2b = std::move(cblk);
     nblk = na;
     B = std::move(Bc);
+    if (stalled_bottom) break;  // the stalled candidate is the bottom
   }
 
   st.t_coarse_ms = mf_steady_ms() - t0;
 
   // The chain must reach a level the SOLVER will factor directly, or there is no
   // usable algebraic hierarchy: level 1 alone is far above kMgCoarseDofCap.
-  if (out.empty() || A.nrow > kAlgCoarseDofCapMirror) {
+  if (out.empty() || !alg_bottom_fits(A.nrow, stalled_bottom)) {  // stage 5: only a stalled bottom may be up to 2x the cap
     if (st.refuse_reason.empty())
       st.refuse_reason = "no coarse chain reached the " +
                          std::to_string(kAlgCoarseDofCapMirror) +
