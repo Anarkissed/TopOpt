@@ -1457,8 +1457,9 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
         schema_fail("\"plsm.warm_start\" must be a boolean");
       job.plsm_warm_start = (v->num != 0.0);
     }
-    // CALM SURFACE (the maintainer 11-29: Auto and Manual for engineers;
-    // stages/calm-surface.md).
+    // CALM SURFACE (stages/calm-surface.md). Release 27 (TOReview 11-30 12:37Z): the
+    // job key takes "off" or "manual" only; "auto" waits for the pool of test parts
+    // (the maintainer 11-29: never run Auto to make a model).
     if (const JsonValue* c = find_key(*pl, "calm")) {
       require_object(*c, "plsm.calm");
       reject_unknown_keys(*c, {"mode", "strength_pct", "bump_mm"}, "plsm.calm");
@@ -1469,10 +1470,11 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (mode == "manual") {
         if (st == nullptr) schema_fail("\"plsm.calm\" mode \"manual\" takes \"strength_pct\"");
         const double x = require_number(*st, "plsm.calm.strength_pct");
-        // 0-100: the research (calm-auto-research.md 1.4) puts knot-scale calming at
-        // about 10-50 %; the measured table in the (i) says what each value removes.
-        if (!(x >= 0.0 && x <= 100.0))
-          schema_fail("\"plsm.calm.strength_pct\" goes from 0 to 100");
+        // 0-200 (TOReview 11-30 12:37Z): the range the maintainer has run (the v4
+        // stand at 96: 100, 150 and 200 %); the measured table in the (i) says what
+        // each value removes.
+        if (!(x >= 0.0 && x <= 200.0))
+          schema_fail("\"plsm.calm.strength_pct\" goes from 0 to 200");
         job.plsm_calm_weight = x / 100.0;
         if (bm != nullptr) {
           const double b = require_number(*bm, "plsm.calm.bump_mm");
@@ -1480,14 +1482,12 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
             schema_fail("\"plsm.calm.bump_mm\" goes from above 0 to 50");
           job.plsm_calm_length_mm = b;
         }
-      } else if (mode == "off" || mode == "auto") {
+      } else if (mode == "off") {
         if (st != nullptr || bm != nullptr)
           schema_fail("\"plsm.calm\": \"strength_pct\" and \"bump_mm\" go with mode "
                       "\"manual\" only");
-        // "auto" is EXPERIMENTAL (the maintainer 11-29): the program chooses the
-        // strength and the bump size from the run itself (calm-auto-research.md).
       } else {
-        schema_fail("\"plsm.calm.mode\" is \"off\", \"auto\" or \"manual\"");
+        schema_fail("\"plsm.calm.mode\" is \"off\" or \"manual\"");
       }
       job.plsm_calm_mode = mode;
     }

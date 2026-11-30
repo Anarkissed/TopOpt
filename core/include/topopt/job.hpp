@@ -1280,11 +1280,11 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
-  // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "auto" |
-  // "manual", "strength_pct": 0-100, "bump_mm": > 0}. Absent or "off" = weight 0 (the
-  // same bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the
-  // bump size (absent = the knot spacing). "auto" (EXPERIMENTAL) lets the run choose
-  // both (calm-auto-research.md).
+  // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "manual",
+  // "strength_pct": 0-200, "bump_mm": > 0}. Absent or "off" = weight 0 (the same
+  // bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the bump
+  // size (absent = the knot spacing). The job key refuses "auto" (release 27); the
+  // experimental Auto stays behind TOPOPT_CALM=auto only (calm-auto-research.md).
   std::string plsm_calm_mode = "off";
   double plsm_calm_weight = 0.0;
   double plsm_calm_length_mm = 0.0;

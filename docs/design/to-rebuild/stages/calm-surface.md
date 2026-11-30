@@ -102,9 +102,11 @@ In plain English: one row in the app, **Calm surface**, with three choices.
   - **Bump size, mm**: the smallest bump it should smooth out. It starts at Auto's value for the part.
 
 Engine (mine):
-- Job keys inside `"plsm"`: `"calm": {"mode": "off" | "auto" | "manual", "strength_pct": x,
-  "bump_mm": y}`. `strength_pct` is required with `manual`; `bump_mm` is optional there (absent = the
-  knot spacing); both are refused with `off` and `auto`. Unknown keys are refused
+- Job keys inside `"plsm"`: `"calm": {"mode": "off" | "manual", "strength_pct": x,
+  "bump_mm": y}`. `strength_pct` (0-200) is required with `manual`; `bump_mm` is optional there
+  (absent = the knot spacing, which follows the grid: 3.41 mm on the v4 stand at 96); both are
+  refused with `off`. Release 27 (TOReview 11-30 12:37Z): the key refuses `auto`; the experimental
+  Auto stays behind `TOPOPT_CALM=auto` only. Unknown keys are refused
   (`reject_unknown_keys`). The block absent = off.
 - `PlsmOptions::calm_weight` (w = strength_pct / 100) and `calm_length_mm` (l; 0 = the knot spacing).
   Auto resolves to `kCalmAutoWeight` and l = 0. Until step F sets `kCalmAutoWeight`, a job asking for
@@ -123,8 +125,8 @@ that 'on a part this big, this percentage removed this size bumps'. At least unt
 confirmed things from a larger pool of test models."
 
 - **Manual stays "Strength, %".** The research (`calm-auto-research.md`) shows 1-3 % calms bumps of
-  about 0.1 mm only; the useful range is about 10-100 %. The range in the job schema (now 0-20) is
-  set from the step D sweep.
+  about 0.1 mm only; the useful range is about 10-100 %. The range in the job schema is 0-200 from 11-30
+  (TOReview 12:37Z): the range he has run (the v4 stand at 96: 100, 150 and 200 %).
 - **The (i) holds a measured table:** part, its size, strength %, the bump size it removed (mm),
   and the grams and certified margin against Off. Measured on a POOL of test parts (TOReview's
   baseline: the v4 stand, stand128, Top Motor Mount, base, carriage, the two pillows, pressing,
