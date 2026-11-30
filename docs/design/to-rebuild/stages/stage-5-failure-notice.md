@@ -228,3 +228,15 @@ Limit: an assembled (Eigen) solve neither sets nor clears it. Its failures carry
 - face_too_small, anchor_too_small and path_severed are wired by reading the code; no end-to-end job covers them yet.
 - Throws in the assembled path (assembly.cpp) carry no place.
 - The function is named `fea_take_failure_place()`, not `fea_last_failure_place()` as approved, because reading it also clears it.
+
+### Gap 2: one end-to-end run each (TOReview 11-30; one lock hold, 03:13)
+- **face_too_small: PASS.** Top Motor Mount at res 8, the load on face 17 (finer than a voxel at that level). report.json: `face_too_small`, "Pick a larger load face", `place.faces` [17].
+- **path_severed: PASS.** A two-cube model made in scratch from cube.step (never committed), a design box joining the cubes, and a drawn keep-clear slab in the gap. report.json: `path_severed`, "Shrink this keep-clear zone", "Make it smaller, or move it aside.", `load_and_anchors`.
+  - A keep-clear zone never voids the part's own material (clearance.cpp, "never void PART material"). So this refusal needs a design box that gives a route outside the part.
+  - A DRAWN zone has no face (face_id -1). It used to go into `place.faces` as [-1]; fixed in loadcase.cpp.
+- **anchor_too_small: NOT REACHED.** Same part and level, anchors on face 17 only.
+  - The voxel tag matched the face, so the "fixture faces tagged no voxels" refusal did not fire.
+  - The face path then held 0 nodes ("anchors: the drawn faces' own nodes, 0 held").
+  - With `any_fixture` false, loadcase.cpp falls back to clamping the min-x wall (a fallback written for jobs that declare NO anchors).
+  - Every version was then refused as "linear solve did not converge", so the notice reads "Thicken this area": the wrong advice.
+  - Proposed to TOReview: declared anchors that hold no node refuse up front with `anchor_too_small`. Waiting on the ruling.

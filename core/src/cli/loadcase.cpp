@@ -1859,7 +1859,7 @@ std::string preflight_refusal_report(
       const ProductionLoadCase::Clearance& c =
           lc.clearances[static_cast<std::size_t>(cf.index)];
       keep_clear = true;
-      if (c.region_id < 0) place.faces.push_back(c.face_id);
+      if (c.region_id < 0 && c.face_id >= 0) place.faces.push_back(c.face_id);  // a drawn zone has no face
       if (c.params.kind == ClearanceKind::Bolt && cf.max_axial_clearance_mm >= 0.0)
         mm = cf.max_axial_clearance_mm;
       break;  // the first zone that alone severs it
