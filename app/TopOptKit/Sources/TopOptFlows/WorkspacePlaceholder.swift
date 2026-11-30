@@ -5678,6 +5678,9 @@ public struct WorkspacePlaceholder: View {
             h.combine(g.id)
             for f in g.faces { h.combine(f) }
             for r in g.regionIDs { h.combine(r) }      // ★ a group has TWO memberships
+            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin, a Protect's take it off them
+            h.combine(force.kind(for: g.id).isAnchor)
+            h.combine(force.isProtected(g.id))
         }
         for r in project.faceRegions.regions { h.combine(r.id) }
         let l = project.lattice
@@ -12870,7 +12873,29 @@ public struct WorkspacePlaceholder: View {
             // about the part, not loads — so a group with neither load nor hold shows no switch
             if project.latticeGroupSwitches(g.id) { latticeIncludeSwitch(g.id, name: g.name) }
         }
+        // ★ release 27 item 3: an Anchor's fixed-face skin, one line under it
+        if project.usesLatticeList, force.kind(for: g.id).isAnchor { latticeAnchorSkinRow(g) }
         if picked { topologyGroupRows(g).background(DSParts.publish("latticeTopoRows-\(g.id.uuidString)")) }
+    }
+
+    /// ★ release 27 item 3 (LatticeAnchorSkin): an Anchor group's Solid skin — its (i), its depth while on (the default, one
+    /// lattice cell, until he types one; tap to type, drag to change) and its switch (off: the lattice reaches the face).
+    private func latticeAnchorSkinRow(_ g: SelectionGroup) -> some View {
+        let on = project.latticeAnchorSkinIsOn(g.id)
+        let key = "latticeAnchorSkin-\(g.id.uuidString)"
+        return DSRow(.face, key: key, name: LatticeAnchorSkinCopy.title) {
+            InfoPopoverButton(text: LatticeAnchorSkinCopy.info, id: key + "-info", label: LatticeAnchorSkinCopy.infoLabel)
+                .background(DSParts.publish(key + "-info"))
+            if on {
+                NumberField(key: key + "-depth", title: LatticeAnchorSkinCopy.depth,
+                            spec: FlexNumberSpec(value: project.latticeAnchorSkinDepthMM(group: g.id), unit: "mm", step: 0.5,
+                                                 range: LatticeAnchorSkin.typedRange, decimals: 1)) { v in
+                    project.setLatticeAnchorSkinDepthMM(g.id, mm: v)
+                }
+            }
+            DSSwitch(isOn: on, key: key + "-switch", small: true) { project.setLatticeAnchorSkin(g.id, on: !on) }
+                .accessibilityLabel("\(g.name): \(LatticeAnchorSkinCopy.title)")
+        }
     }
 
     /// ★ 11-22: a row's tap in Lattice Setup's Topology view — Topology's pick (again: let go), one shape at a time.

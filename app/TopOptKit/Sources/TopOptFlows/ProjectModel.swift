@@ -3182,6 +3182,20 @@ public final class ProjectModel: ObservableObject {
     }
 
     public func latticeJobRegions() -> LatticeRegionEmission.Result {
+        let main = latticeJobMainRegions()
+        guard lattice.enabled else { return main }
+        // ★★ his iPad notes 11-09 (2.3): what Topology protects stays solid under the lattice
+        let keep = latticeProtectKeeps()
+        // ★ release 27 item 3: every fixed face solid one cell deep (LatticeAnchorSkin.swift), after the regions it is sized by
+        let skin = latticeAnchorSkinRegions(main: main)
+        guard !keep.isEmpty || !skin.isEmpty else { return main }
+        return .init(regions: main.regions + keep + skin, skippedFaces: main.skippedFaces,
+                     skippedRegionNames: main.skippedRegionNames)
+    }
+
+    /// The job's lattice regions from the lattice groups alone — no Protect keep, no fixed-face skin. The skin's default depth
+    /// is read from these (the cell the run may lay, the includes that name a fixed face).
+    func latticeJobMainRegions() -> LatticeRegionEmission.Result {
         guard lattice.enabled else { return .init(regions: [], skippedFaces: 0) }
         let resolvedPrims: (UUID) -> [(prim: ManualPrimitive, depthMM: Double)] = { gid in
             self.force.manualPrimitives(for: gid).map { mp in
@@ -3225,11 +3239,7 @@ public final class ProjectModel: ObservableObject {
             },
             solidAt: latticeSeamSolidAt(),
             resolve: resolvedLatticeFace)
-        // ★★ his iPad notes 11-09 (2.3): what Topology protects stays solid under the lattice
-        let keep = latticeProtectKeeps()
-        guard !keep.isEmpty else { return main }
-        return .init(regions: main.regions + keep, skippedFaces: main.skippedFaces,
-                     skippedRegionNames: main.skippedRegionNames)
+        return main
     }
 
     /// TEST CONTROL (his iPad notes 11-09, 2.3): the rule before — Topology's Protect never reached a lattice job.
@@ -3284,6 +3294,52 @@ public final class ProjectModel: ObservableObject {
     }
     /// The last Protect keeps built, by their inputs' hash (`latticeProtectKeeps`).
     private var protectKeepMemo: (key: Int, regions: [LatticeRegionSpec])?
+
+    /// ★ release 27 item 3 (LatticeReview's spec 11-30, answer 5a): THE FIXED-FACE SKIN ON THE OLD JOB — each fixed face's
+    /// skin (`latticeAnchorSkinFaces`) is a No-lattice region at its depth, built from the face's own outline through the
+    /// emission exactly as a Protect keep is (core: exclude beats include, so an include naming the face is cut to the skin).
+    /// Its protection (`withAnchorSkin`) reads the deepest face region naming the face from the job's emission, so core's
+    /// depth tie holds. Structural / Aesthetic only: Organic's skin is the new engine's (`latticeAnchorSkinProtects`); Flexible
+    /// keeps its bytes. One synthetic group: each face's depth is its own selectable depth, so its key names the face.
+    /// ★ #362's review 2: an anchor's Edit faces piece rides the same group as a region, so the emission's own piece path
+    /// clips it to the piece exactly as a lattice group's piece is (`regionMembers` / `regionCuts`), at the piece's depth.
+    private func latticeAnchorSkinRegions(main: LatticeRegionEmission.Result) -> [LatticeRegionSpec] {
+        guard usesLatticeList, !lattice.isOrganic, let mesh = viewerMesh else { return [] }
+        let plan = latticeAnchorSkinPlan(main: main)
+        let skin = plan.faces, pieces = plan.pieces
+        guard !skin.isEmpty || !pieces.isEmpty else { return [] }
+        let id = LatticeAnchorSkin.groupID
+        var depths: [String: Double] = [:]
+        for s in skin { depths[LatticeAnchorSkin.key(s.face)] = s.depthMM }
+        for s in pieces { depths[LatticeAnchorSkin.key(region: s.region)] = s.depthMM }
+        var h = Hasher()
+        for s in skin { h.combine(s.face); h.combine(s.depthMM) }
+        for s in pieces {
+            h.combine(s.region); h.combine(s.depthMM)
+            for leaf in faceRegions.resolvedLeaves(s.region) { h.combine(String(describing: faceRegions.region(leaf))) }
+        }
+        h.combine(mesh.triangleCount); h.combine(mesh.faceIDs.count)
+        let key = h.finalize()
+        if let m = anchorSkinMemo, m.key == key { return m.regions }
+        let built = LatticeRegionEmission.regions(
+            groups: [SelectionGroup(id: id, name: "Solid skin", colorIndex: 0, faces: skin.map(\.face),
+                                    regionIDs: pieces.map(\.region))],
+            roles: [id: .exclude],
+            primitives: { _ in [] },
+            includePrimitives: [],
+            faceDepthMM: lattice.paintDepthMM,
+            groupDepthMM: { _ in .nan },
+            runFaceID: { [weak self] f in Int(self?.resolvedRunFaceID(f) ?? f) },
+            selectableDepthMM: depths,
+            regionMembers: { [weak self] _, rid in self?.latticeRegionMembers(rid) },
+            regionCuts: { [weak self] rid, f in self?.latticeRegionCutSets(rid, face: f) ?? [[]] },
+            facets: { f in LatticeFaceFacets.facets(face: f, in: mesh) },
+            resolve: resolvedLatticeFace).regions
+        anchorSkinMemo = (key, built)
+        return built
+    }
+    /// The last fixed-face skins built, by their inputs' hash (`latticeAnchorSkinRegions`).
+    private var anchorSkinMemo: (key: Int, regions: [LatticeRegionSpec])?
 
     /// ★ A face region the lattice CAN consume: a union of WHOLE faces (no cuts, no
     /// parts) — its member faces, each emitted as its own prism under the region's key.
