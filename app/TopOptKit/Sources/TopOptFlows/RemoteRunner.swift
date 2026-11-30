@@ -873,6 +873,9 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
                           request.buildDirection.z],
         ]
         if request.redesign == StrengthenRoute.redesignValue { loads["redesign"] = request.redesign }   // Flexible (PR #362) H56b: redesign to strengthen (overnight plan 2026-10-25) — only a worker request carries it (RunRequest.forWorker)
+        // Release 26 (the reviewer's ruling 2026-11-29 23:44Z): stage 6's Generative search, asked per job; the core
+        // takes it only with redesign "strengthen", so it rides only beside that key. Off: no key (today's job).
+        if request.redesign == StrengthenRoute.redesignValue && request.generative { loads["generative"] = true }
         if !request.anchorFaceIDs.isEmpty {
             loads["anchor_face_ids"] = request.anchorFaceIDs
         }

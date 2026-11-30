@@ -14,11 +14,11 @@ add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
 target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
 add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
-# Stage 1, face loads: a loaded node with no material in a re-checked file
-# (load_void_nodes.hpp). Pure C++/std, under a second.
-add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
-target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
-add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
+# Release 26: `loads.generative`, stage 6's Generative search asked per job (job.cpp).
+# Parse only, pure C++/std, under a second.
+add_executable(test_generative_job_key tests/unit/test_generative_job_key.cpp)
+target_link_libraries(test_generative_job_key PRIVATE topopt)
+add_test(NAME generative_job_key COMMAND test_generative_job_key)
 
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
