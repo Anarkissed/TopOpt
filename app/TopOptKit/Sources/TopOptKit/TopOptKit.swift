@@ -458,6 +458,10 @@ public struct OptimizeVariant {
     public let supportVolumeVoxels: Int
     public let meshTriangleCount: Int
     public let worstCaseMargin: Double
+    /// Release 26 (his 11-29, "one number"): core's `margin_effective` for this version, the margin after the infill
+    /// knockdown, the number the gate compared. nil when the run did not carry it (results saved before release 26,
+    /// device runs); `ShownMargin` then knocks the raw `worstCaseMargin` down at the version's own infill.
+    public var marginEffective: Double? = nil
     public let accepted: Bool
     public let v3Passes: Bool
     /// M5.2b min-feature violation count (solid regions thinner than 2 voxels).
@@ -674,7 +678,7 @@ public struct RunTiming: Equatable, Sendable {
 
 /// The outcome of a minimize_plastic run (ROADMAP M5.3 / M7.7).
 public struct OptimizeOutcome {
-    public let variants: [OptimizeVariant]
+    public var variants: [OptimizeVariant]   // var (release 26): a reopened outcome sets each marginEffective
     public let stoppedOnMargin: Bool
     public let cancelled: Bool
     public let acceptedCount: Int

@@ -2036,7 +2036,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             ?? (rv?["printed_fraction"] as? Double)
             ?? (rv?["volume_fraction"] as? Double ?? 0)
         let worst = (margin?["worst_case"] as? Double) ?? (s?.margin) ?? 0
-        return OptimizeVariant(
+        var out = OptimizeVariant(
             requestedVolumeFraction: s?.requestedVF ?? printedVF,
             achievedVolumeFraction: printedVF,
             printedFraction: printedVF,
@@ -2082,6 +2082,10 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             // that has not been transferred. nil on every non-lattice run, so a
             // run that asked for no lattice is byte-identical to before.
             latticeAlternative: lattice)
+        // ★ release 26 (his 11-29, "one number"): core's margin_effective (after the infill knockdown), the number its
+        // gate compared; ShownMargin shows it on every screen. worstCaseMargin above stays the raw worst case.
+        out.marginEffective = rv?["margin_effective"] as? Double
+        return out
     }
 
     /// Decode one variant's `added_material` object from report.json. nil when the

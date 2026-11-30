@@ -26,6 +26,9 @@ enum OutcomeCodec {
         let printedFraction: Double?
         let supportVolumeVoxels, meshTriangleCount: Int
         let worstCaseMargin: Double
+        // Release 26 (his 11-29, "one number"): core's margin_effective. Optional with a default, so blobs written
+        // before it decode (→ nil → ShownMargin knocks the raw margin down at the version's infill, as Results did).
+        var marginEffective: Double? = nil
         let accepted, v3Passes: Bool
         let minFeatureViolations: Int
         let minFeatureWarning: String
@@ -178,7 +181,7 @@ enum OutcomeCodec {
     }
 
     struct OutcomeDTO: Codable, Sendable {
-        let variants: [VariantDTO]
+        var variants: [VariantDTO]
         // WHICH LADDER RAN (task 2026-08-03-growth-ladder). Same discipline as
         // `computedRemotely`: a reopened run that forgot its mode would present a
         // growth run's tabs under the reduction ladder's meaning ("lightest that
@@ -236,7 +239,7 @@ enum OutcomeCodec {
     // MARK: OptimizeOutcome → DTO (cheap: array→Data is a memcpy)
 
     static func dto(from o: OptimizeOutcome) -> OutcomeDTO {
-        OutcomeDTO(
+        var d = OutcomeDTO(
             variants: o.variants.map { v in
                 VariantDTO(
                     requestedVolumeFraction: v.requestedVolumeFraction,
@@ -328,12 +331,14 @@ enum OutcomeCodec {
                     finishLines: r.finishLines.isEmpty ? nil : r.finishLines) },
             solvedBy: o.solvedBy,
             reportJSON: o.reportJSON)
+        for i in d.variants.indices where i < o.variants.count { d.variants[i].marginEffective = o.variants[i].marginEffective }
+        return d
     }
 
     // MARK: DTO → OptimizeOutcome
 
     static func outcome(from d: OutcomeDTO) -> OptimizeOutcome {
-        OptimizeOutcome(
+        var out = OptimizeOutcome(
             variants: d.variants.map { v in
                 OptimizeVariant(
                     requestedVolumeFraction: v.requestedVolumeFraction,
@@ -435,6 +440,8 @@ enum OutcomeCodec {
             // nil on a pre-growth blob → false → reduction, which is what it is.
             growthLadder: d.growthLadder ?? false,
             reportJSON: d.reportJSON)   // ★ B5 (Q1): the run's report, so a reopen keeps its words
+        for i in out.variants.indices where i < d.variants.count { out.variants[i].marginEffective = d.variants[i].marginEffective }
+        return out
     }
 
     // MARK: Encode / decode (binary plist)

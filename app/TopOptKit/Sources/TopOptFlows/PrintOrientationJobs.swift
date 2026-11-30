@@ -237,7 +237,11 @@ public enum PrintCheckJobs {
         }
         let v = outcome.variants.indices.contains(variant) ? outcome.variants[variant] : outcome.variants.first
         let ran = outcome.timing.map { $0.queuedSeconds + $0.solveSeconds }
-        var before = PrintBenefitRow.measured(standing: rc.baseline, strength: v?.worstCaseMargin,
+        // ★ release 26 (his 11-29, "one number"): "before" is the shown margin (after the infill knockdown), the same kind
+        // as "after" (the re-check's margin is core's margin_effective); it was the raw worst case, 5.28 against 1.87
+        let runInfill = ((try? JSONSerialization.jsonObject(with: runJob)) as? [String: Any])
+            .flatMap { (($0["loads"] as? [String: Any])?["infill_percent"] as? NSNumber)?.intValue } ?? 100
+        var before = PrintBenefitRow.measured(standing: rc.baseline, strength: v.map { ShownMargin.of($0, infillPercent: runInfill) },
                                               layers: v.map(\.interlayerMargin), tookS: ran)
         if let w = OrganicBareVines.marginWords(reportJSON: outcome.reportJSON) {   // ★ notes30: no valid margin to compare
             before.strengthWords = w; before.strength = nil; before.layerStrength = nil
