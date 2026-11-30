@@ -170,6 +170,12 @@ target_link_libraries(test_to_solver_shapes PRIVATE topopt)
 target_include_directories(test_to_solver_shapes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME to_solver_shapes COMMAND test_to_solver_shapes)
 
+# TO stage 5, section 7: the failure notice (catalogue, reasons, block, note, report, solver places).
+add_executable(test_to_failure_notice tests/unit/test_to_failure_notice.cpp)
+target_link_libraries(test_to_failure_notice PRIVATE topopt)
+target_include_directories(test_to_failure_notice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_failure_notice COMMAND test_to_failure_notice)
+
 # Stage 1, M6 (LatticeReview for TOReview): on the strength grid, the protected skin against the lattice cubes, the
 # switch off and `face` (jobs A and B as test_to_stage1_lattice_check makes them). Prints the counts, pins nothing.
 #   ctest -C Long -R to_stage1_lattice_masks

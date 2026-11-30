@@ -23,6 +23,7 @@
 #include "topopt/voxel.hpp"
 
 #include "fea/fea_matfree.hpp"
+#include "fea/algebraic_coarsen.hpp"
 
 #include <cmath>
 #include <cstdio>
@@ -215,6 +216,18 @@ int main() {
     CHECK(!fea_current_solver_settings().mg_coarse_switch, "the settings snapshot carries the switch off");
     fea_set_mg_coarse_switch(prev);
     CHECK(fea_current_solver_settings().mg_coarse_switch, "and on again");
+  }
+  {
+    // The reviewer's condition after release 25: the 2x bottom is for a STALLED chain only.
+    using fea_detail::alg_bottom_fits;
+    const int cap = fea_detail::kAlgCoarseDofCapMirror;
+    CHECK(fea_detail::kAlgBottomCap == 2 * cap, "the stalled bottom cap is 2x the plain cap");
+    CHECK(alg_bottom_fits(cap, false), "a chain that is not stalled may end on the plain cap");
+    CHECK(!alg_bottom_fits(cap + 1, false), "a chain that is not stalled may NOT end one DOF above the plain cap");
+    CHECK(!alg_bottom_fits(2 * cap, false), "a chain that is not stalled may NOT end on 2x the cap");
+    CHECK(alg_bottom_fits(6239, true), "a stalled chain may end on Stand v4 solve 2's 6,239-DOF bottom");
+    CHECK(alg_bottom_fits(2 * cap, true), "a stalled chain may end on 2x the cap");
+    CHECK(!alg_bottom_fits(2 * cap + 1, true), "a stalled chain may NOT end above 2x the cap");
   }
   {
     const Case c = plain_block();

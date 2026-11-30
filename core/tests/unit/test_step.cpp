@@ -20,6 +20,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 
 using topopt::bounding_box;
@@ -75,6 +76,10 @@ static StepModel load_cylinder(double deflection) {
 }
 
 int main() {
+  // Release 27 flip: this test covers the switch-off path. With TOPOPT_SURFACE on
+  // (now the default) step.cpp re-meshes every part at 0.01 mm, so the requested
+  // deflection is not the mesh's and the convergence checks below cannot hold.
+  setenv("TOPOPT_SURFACE", "off", 1);
   // === cube.step: 10x10x10 planar solid, exact volume 1000 mm^3 =============
   // expected_values.json "10_mm_cube.step": solids 1, brep_faces 6,
   // analytic_volume_mm3 1000.0 (brep_volume_rel_tolerance 1e-6), and a planar

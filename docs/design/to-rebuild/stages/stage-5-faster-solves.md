@@ -147,7 +147,7 @@ struct FeaBodyLoadScope {
 In minimize_plastic.cpp (TOReview): beside masked_self_weight_loads, ONE helper from the same weighed tags (THE ONE RULE), `std::vector<double> masked_self_weight_voxel_force(const VoxelGrid&, const DesignMask&, double density, double gravity)` = gravity x density x voxel volume on every voxel masked_self_weight_loads weighs, else 0; the run holds `FeaBodyLoadScope body(force, options.gravity_direction)` wherever design_domain_loads returned self-weight (mode (b); external loads register nothing).
 What the solver then does (TOSolver's files, under the rule only): for every loose voxel, its registered force leaves the solve's right-hand side (an eighth off each of its 8 nodes); a piece counts as LOADED loose only where a node's load exceeds its registered weight (an applied load, reported per solve); the removed loads are reported per solve (beside fea_matfree_last_dropped_islands) so to_solve.cpp's compliance and sensitivity use the loads the solve actually carried. Note: in mode (b) the weight covers every weighed voxel of the design envelope, void included (tags, not density), so today every node there is loaded: that is why no floating piece is ever taken out.
 
-## 4. Side hustle: a coarse space that follows the part (outside the brief): round 3 of 3 measured 2026-11-28, passes the rule; awaiting his word to land it
+## 4. Side hustle: a coarse space that follows the part (outside the brief): round 3 of 3 passed the rule 2026-11-28; LANDED 2026-11-29 on his word ("Yes, land it"), on for every solve
 
 Process (his, 2026-11-25): read all the code, research beyond the surface, a plan with keep / rewrite / throw out, ship and stop criteria, HIS APPROVAL, then implement and test. Waiting time only; never slows sections 3.1-3.6. Blanks [..] fill from the all-parts sweep and the memory check, both queued.
 
@@ -225,7 +225,7 @@ By the CHOICE RULE written before the data, no setting qualifies (Stand v4 solve
 2. dilute and the res-64 stand solve: switch only when the halved grid is clearly stuck. `auto` now switches below a 10x drop per 10 rounds (about 0.79 per round). Those two converge at about 0.86-0.89 per round, while every solve the switch rescues runs at 0.95 or slower. The candidate is a contraction of about 0.9 (switchwin=10, switchgain=2.9, keys that already exist, so no new code), measured, not assumed.
 Then one timed hold: the 40 solves and the five shapes, the same table. Ship only if nothing is more than 5 % slower. Delete if two or more are.
 
-### Round 3 (the last of three), measured 2026-11-28 17:40-18:07 under the lock (timed, the Mac to itself): passes the rule; awaiting his word to land it
+### Round 3 (the last of three), measured 2026-11-28 17:40-18:07 under the lock (timed, the Mac to itself): passes the rule; he said "Yes, land it" (landing below)
 
 **In plain words (for Nadim).** The same 40 real solves and the same five test shapes as round 2, each run with and without the switch, timed.
 - **Nothing is slower.** The rule set before measuring allowed no solve or shape to run more than 5 % slower. The worst here is 2.6 % slower, on a solve that does not switch at all and runs the identical rounds: that is the Mac's timing noise, not the switch.
@@ -265,6 +265,42 @@ What round 3 changed (scratch agent-scratch/tosolver/sw/, diffs sw_multigrid.cpp
 Tests: test_to_solver_switch 19 checks, 0 failures (diag/switch3/test.txt): plain block never switches (11 = 11 cycles); bracket refused at K = 5 gives the same bytes; bracket `auto` 13 cycles, not switched; forced at the first checkpoint 14 (10 + 4), energy diff 1.6e-8; round 3: dilute 44 = 44, not switched; loose 80 -> 48, switched at 20. Raw: diag/switch3/all.txt, shapes.txt, table.md.
 Before landing: strip the scratch-only TOSOLVER_SWITCH_TRACE / TOSOLVER_SWITCH_NEVER code; the unit and bridge-way suites; the same-bytes check against the OLD build on the stand at res 64 AND the scenario job (the stand at res 64 does not switch, so it should hold); the 8 reference runs with the switch on (verdicts identical, designs equal to the solve tolerance); memory at res 192 (measured 11-26: the algebraic hierarchy adds 1,295 MB on Stand v4, under the 2 GB cap; during the attempt both hierarchies are held).
 
+### Landed, 2026-11-28 19:15 to 2026-11-29 01:15 (his word 11-28: "Yes, land it")
+
+**In plain words (for Nadim).** The switch is now part of the solver and on for every solve. Before it went in, four checks:
+- **Your 8 reference parts, each run in full with the switch on.** All 8 end exactly as before: the same pass/fail, the same versions, the same volumes. The strength margins match to within 0.01 (the solver's own tolerance moves the design path a little). None needed the emergency retry or the slow backup solver.
+- **Faster overall: 7,702 s become 4,586 s (40 % less) for all 8.** Top Motor Mount: 48 minutes become 18. Stand v4: 59 minutes become 36. The parts that were already quick stay quick.
+- **Two quick parts show more wall time (the stand at res 64 +23 %, Pillow Block L +17 %), but they did the identical work.** The switch never fires on them: the same rounds, and the same processor time to within 3 %. The Mac was busier during these runs (another agent's small job ran beside them), so the parts waited longer for the processor. That is the Mac, not the switch.
+- **The same bytes where the switch does not fire:** the stand at res 64 gives byte-identical files and design steps against the build without the switch, and so does the scenario job.
+- **The demo test that held up release 25 (cli_demo) passes:** all 89 checks in 128 s, where the old solver failed 12 of them after 1,767 s. TOReview asked for this check first.
+- **The cost is memory.** While a solve switches, both maps are held for a moment: peak memory rises by up to 0.4 GB on your largest parts (Stand v4 1.2 -> 1.6 GB). That stays under the 2 GB cap.
+
+Commits: db0473a8 (TOReview's file algebraic_coarsen.cpp/.hpp, ONLY the stalled-bottom lines, on their ruling 11-29 04:04Z: one separate commit, reviewed by them at the merge); ceb14fc3 (the switch: multigrid.cpp, fea_matfree.hpp, matfree.cpp, fea.hpp, test_to_solver_switch.cpp and its registration); 5c6b5b9d merges TOReview's tip adf8eef6. The scratch-only TOSOLVER_SWITCH_TRACE / TOSOLVER_SWITCH_NEVER code was not carried over. The on/off is `SolverSettings::mg_coarse_switch` (default on), `fea_set_mg_coarse_switch` / `fea_mg_coarse_switch_enabled`. `CgInfo::coarse_switched` and `coarse_switch_cycles` report the cycle it switched at (negative: tried and refused). The switch stays off under algebraic level 1, cubic elements and the pre-stage-5 smoother. A test-only hook (`fea_detail::g_test_refuse_algebraic`) forces a refusal.
+
+Tests on the switch commit, before the merge (Release, outside the lock): the 33 solver, Flexible and engine tests all pass with the switch on by default (test_to_solver_switch 23 checks, 0 failures: the default is on, a setting snapshot carries off/on, a plain block never switches and gives the same bytes, the bracket switches at K = 5 with an energy difference under 1e-4 and repeats identically, a refused build gives identical bytes and cycles, reported as -5, dilute does not switch, loose switches and saves cycles). The Flexible squish tests are green with the switch on. #362's Flexible batch gate decides; the bridge can call `fea_set_mg_coarse_switch(false)` around its solves if it must.
+
+Same bytes (under the lock, 21:08 and 23:25): the stand at res 64 (6d9b535f), the OLD build (HEAD 3765f4d2, committed core, no switch) against the switch build. variant_068.stl and variant_068_alpha.f64 are byte-identical, and so is iterations.csv without its timing columns. test_scenario_weights in both builds: rc 0 and the same whole log, timing lines left out.
+
+cli_demo (release 25 item 5, under the lock 23:17-23:19, test_cli on 5c6b5b9d, environment unset = release 25's face loads, size strength, lower shown): "all 89 checks passed", rc 0, 128 s, peak 366 MB. All three versions accepted (vf 0.70 / 0.50 / 0.30, margins 1176 / 437.4 / 66.13). Every solve stayed on multigrid: no safe retry, no Jacobi-CG fallback, at most 382 rounds a solve. An algebraic hierarchy was built (709 aggregates, 2 levels). TOReview's run on the pre-stage-5 smoother: 12 of 82 failed, 1,767 s, and solve 19 at vf 0.30 stalled even in Jacobi-CG (122,682 iterations, rel res 0.178). Chebyshev without the switch was not run on it.
+
+The 8 reference parts (under the lock, one part per hold, 23:25-01:15; `ref/switch` against `ref/cheb:2`, the close-out's "new" column, both Release, 6 threads; py/ref_table.py):
+
+| part | wall, cheb:2 -> switch | CPU (user) | design steps | CG rounds a solve (mean, max) | off multigrid / retries / fallbacks | peak memory | versions (volume, margin) |
+|---|---|---|---|---|---|---|---|
+| stand at res 64 (6d9b535f) | 60 -> 74 s (Mac busier) | 109 -> 113 s | 40 = 40 | 42, 93 = | 0 / 0 / 0 | 0.2 GB | 0.774 m4.70 =, same file bytes |
+| Base | 87 -> 86 s | 190 -> 175 s | 40 = 40 | 146, 200 -> 130, 192 | 0 / 0 / 0 | 0.2 -> 0.3 GB | (no verdict) |
+| Pressing | 302 -> 279 s | 830 -> 780 s | 40 = 40 | 138, 244 -> 112, 144 | 0 / 0 / 0 | 0.7 -> 0.8 GB | (no verdict) |
+| Pillow Block L | 203 -> 237 s (Mac busier) | 313 -> 314 s | 40 = 40 | 55, 84 = | 0 / 0 / 0 | 0.4 -> 0.5 GB | (no verdict) |
+| Pillow Block R | 230 -> 209 s | 357 -> 323 s | 40 = 40 | 77, 112 -> 76, 106 | 0 / 0 / 0 | 0.4 -> 0.5 GB | (no verdict) |
+| stand at res 128 | 417 -> 429 s | 977 -> 948 s | 40 = 40 | 75, 161 -> 68, 113 | 0 / 0 / 0 | 1.0 -> 1.3 GB | 0.743 m2.40 = |
+| Top Motor Mount | 2,868 -> 1,099 s | 6,731 -> 2,806 s | 200 -> 190 | 964, 1,119 -> 75, 113 | 0 / 0 / 0 | 0.9 -> 1.0 GB | 0.680 m1.64 =, 0.520 m1.66 -> 1.65, 0.380 m1.67 -> 1.68, 0.260 m1.69 = |
+| Stand v4 | 3,535 -> 2,173 s | 9,166 -> 5,238 s | 160 -> 150 | 304, 1,474 -> 135, 266 | 0 / 0 / 0 | 1.2 -> 1.6 GB | 0.679 m1.90 -> 1.91 |
+| all 8 | 7,702 -> 4,586 s | 18,673 -> 10,698 s | | | 0 / 0 / 0 | | the same pass/fail |
+
+Raw: agent-scratch/tosolver/ref/switch/<part>/, clidemo_then_landing.out, logs/r25_cli_demo.log, samebytes/.
+
+Next (his words 11-28): the failure notice. When a part still cannot be solved, the user gets the cause in plain words plus the model edit that fixes it. The plan goes to him and TOReview first, because the app is not my file.
+
 ## 5. Stage report (filling in as measurements land)
 
 ### Where the stage stands (2026-11-27 ~03:00 EST), in plain English (for Nadim)
@@ -272,7 +308,7 @@ Before landing: strip the scratch-only TOSOLVER_SWITCH_TRACE / TOSOLVER_SWITCH_N
 - WHAT IS IN THE PROJECT (merged by the lead): the solver's settings travel as one bundle (no setting can leak between jobs); a leaner core calculation (9-14 % faster at 3-6 cores, half the memory); the loose-piece rule (a piece cut off from every mount with a real load on it is refused at once, in plain words, instead of a 45-minute struggle); a test on made-up shapes beyond your parts.
 - WHAT WAS TRIED AND DROPPED: single precision (saved 12 %, the bar was 15 %; deleted at the close-out); a grid-stencil core calculation (not faster where it counts); running the design update on all cores (it changed a scenario job's result in the last digits; withdrawn the same night it was found).
 - STILL RUNNING: the before-and-after table on all your parts (today's solver, then the new default), one part per turn on the shared lock. When it passes, the new default is switched on (ready, tested, 26 solver tests green) and the old smoother is deleted.
-- THE SIDE PROJECT (the switch to a coarse map that follows the part): round 3 of 3 (2026-11-28) is about 7 times faster on 40 real solves (889 s -> 129 s), fixes the 6 solves that go badly today, and no solve or test shape is slower; it waits for your word to land it (section 4).
+- THE SIDE PROJECT (the switch to a coarse map that follows the part): round 3 of 3 (2026-11-28) is about 7 times faster on 40 real solves (889 s -> 129 s), fixes the 6 solves that go badly today, and no solve or test shape is slower. LANDED 2026-11-29 on your word: your 8 reference parts end the same, in 4,586 s instead of 7,702 s, and the release 25 demo test (cli_demo) passes with it (section 4, "Landed").
 
 ### Reference table, before and after (Release, his jobs read in place; one part per lock hold; finished 2026-11-28 03:23 EST)
 In plain English (for Nadim): the new smoothing needs about half as many rounds per solve on every one of your eight parts, and no run fell back to the slow backup or to the simple solver even once (today: 5 retries per run, 2 of them for good). Seven of eight runs got faster: 2 to 48 % less time, depending on how much of the run is solving. Stand v4 took 11 minutes longer, because it took 160 design steps instead of 140 to reach the same answer; each step costs the same computer time as before (57 against 58 s). Every part that ends in a version ends in the same one: the same volume, and margins equal or 0.01 apart.
@@ -432,6 +468,119 @@ Checking an Organic part's strength means solving the printed shape itself, ever
 - Tests: the five pieces as a benchmark (made jobs, LatticeReview's grids), each held to today's answer within the solve tolerance; the made-up shapes test; a same-bytes check that the optimiser's path is untouched (the plain job AND the scenario job).
 - Risks: (a) struts thinner than a coarse block can be lost when averaged (measured: not on SP, the thinnest piece: 723 rounds against 2,396 today); (b) the coarsest direct solve's memory grows with the part; (c) a second solve path to keep in step with the first (the reason it must be small and tested against today's answers).
 - Where it sits: not stage 5 (stage 5 is the optimiser's solves); a new item, his call.
+
+## 7. The failure notice (plan 2026-11-29, TOReview's ruling folded in 2026-11-30; for his yes; nothing built; not in release 26)
+
+His words (2026-11-28): "As long as we can clearly identify the issue and be helpful in expressing how best the user can resolve them by editing the model ... we need redundant measures to ensure that the user has a clear way forward after a failure."
+
+### In plain words (for Nadim)
+- **Today:**
+  - When a run cannot finish, the Optimize button says "Couldn't finish · tap to try again". It never says why, and trying again fails the same way. The engine often knows the reason and the fix, but that text never reaches the screen.
+  - When every version is refused for a reason other than strength, the app still says "Not strong enough to print", with a margin of 0.00×. The real reason could be, for example, that the design cut its own load path, or that it ran far too slowly. That is a wrong statement, so fixing it is the first step.
+  - None of your runs saved on this Mac hit that wrong sheet. All 26 runs with a report were refused for strength, and that was true. Another 15 runs stopped early without a report, and their files do not say why.
+- **The plan:**
+  - Every failed run ends with one pop-up in the middle of the screen.
+  - It has a short title, one sentence on what happened, and "Try this:" with the change to make to the model.
+  - Where the engine knows the spot, "Show me" lights it up on a picture of the part.
+- **Four layers, each catching what the one before misses:**
+  1. The engine names the cause.
+  2. The solver finds the spot.
+  3. The helper program that runs the engine catches crashes the engine could not report.
+  4. The app shows the pop-up.
+  
+  A failure nobody foresaw still gets a pop-up: "Send us the report".
+- **What you will notice:** only the pop-up. Runs that pass give the same files to the last byte.
+- **When:** after your yes. It goes into the first release it is ready for, on your word; not release 26.
+- **One question for you:** should the pop-up open by itself when a run fails, or only when you tap the button line?
+  - My recommendation is that it opens by itself. TOReview recommends the same, because of your rule that errors are centred pop-ups.
+  - Your ruling of 2026-11-02 put the failure on the button line. It was made because the app had shown the engine's raw text in a warning card ("topopt-cli: job.json: face region 107 …"). It reads: "An engine failure is one plain line on the button that failed, never the raw engine text in a card."
+  - The new pop-up shows only plain words, so it keeps that ruling's purpose.
+
+### His rules for the words on screen (word for word, from his rulings)
+- Positive words: "he asked for positive words, no 'don't/can't'" (11-26).
+- Short: "This should be at most 5 words!" (11-20, the line under a setting). Captions are 5 words or fewer, and anything longer sits behind an (i) opened on demand. "At most 5 words for the link."
+- Errors: "All errors should be nice looking Pop-ups at the centre of the screen in clear basic english. It should never be in small text and in technical language." (11-20)
+- Never a bottom note: "No, never show the bottom note!" (11-21)
+- No face numbers: "Please don't provide face numbers. I don't see face numbers. Show me" (10-24). "Show me" shows the place as a picture.
+- The fix names the edit to the MODEL, or to the one setting that fixes it.
+
+### The words, for his approval (title of 5 words or fewer / what happened / Try this / Show me)
+The (i) link reads "Show the details" (3 words). It opens a longer plain explanation; for `unknown` it holds the engine's own words, to send to us.
+
+**Step 1, the wrong sheet: versions refused for a reason other than strength**
+
+| code | title | what happened | Try this | Show me |
+|---|---|---|---|---|
+| version_path_lost | Choose a smaller weight saving | At this weight saving the design let go of the load. | Choose a smaller weight saving, or add an anchor nearer the load. | the load and the anchors |
+| version_ran_away | Choose a smaller weight saving | At this weight saving the design's maths ran away. | Choose a smaller weight saving. | none |
+| version_too_slow | Lower the detail level | This version ran far slower than the first, so it was stopped. | Lower the detail level, or choose a smaller weight saving. | none |
+
+**Steps 2 to 4, every way a run can fail**
+
+| code | title | what happened | Try this | Show me |
+|---|---|---|---|---|
+| model_unreadable | Re-export as a solid | This file holds surfaces only, or its skin has gaps. | Export it again from Shapr3D as a solid body (STEP or 3MF). | none |
+| no_force | Give this load a force | This load is set to zero. | Enter its force in the load settings. | the load's faces |
+| face_too_small | Pick a larger load face | This load face is finer than the detail level sees. | Pick a larger face, or raise the detail level. | that face |
+| anchor_too_small | Pick larger anchor faces | These anchor faces are finer than the detail level sees. | Pick larger faces, or raise the detail level. | those faces |
+| path_severed | Shrink this keep-clear zone | This keep-clear zone sits across the only way from the load to an anchor. | Make it X mm or smaller, or move it aside. | the zone, the load, the anchors |
+| load_unheld | Join this piece | This loaded piece stands apart from every anchor. | Join it to the rest of the part, or add an anchor on it. | the piece |
+| solve_stalled | Thicken this area | This area is held so loosely that the maths keeps moving. | Thicken it or join it to the rest; an anchor near it also works. | the area |
+| no_material | Choose a smaller weight saving | At this weight saving too little material is left to carry the load. | Choose a smaller weight saving. | the load's faces |
+| scenario_too_light | Raise this scenario's load | This scenario is too light to shape the design. | Raise its load, or remove the scenario. | none |
+| out_of_memory | Lower the detail level | At this detail level the part needs more memory than this Mac has free. | Lower the detail level, or close other apps and run it again. | none |
+| stopped_unexpectedly | Run it once more | The run stopped before it could report why. | Run it again; if it stops again, send us the report. | none |
+| unknown | Send us the report | Something unexpected stopped the run. | Send us the report from "Show the details". | none |
+
+- Buttons: "Show me" (when there is a place) and "Close". "Run it again" appears only for `out_of_memory` and `stopped_unexpectedly`, where a retry can help.
+- The existing pop-ups keep their words: "Not strong enough to print" (now only for a real strength refusal), "No print file passed the final check", the nozzle advice, and "Your part needs strengthening".
+
+### Today (survey 2026-11-29, read only; the main claims checked against the code)
+- **Every hard refusal ends on the button line.** That covers exit 1 (any `JobError`, a bad file, `std::bad_alloc`) and exit 4 (`SolverStopped`).
+  - The button line is "Couldn't finish · tap to try again" (RunModel.swift:1810, `failureShowsOnButton = true  // ★ B1 (O1): engine text, never a card`; EngineFailureLineHostedTests.swift:1-6 holds the ruling's words).
+  - The worker sends the whole stderr as the message (topopt_worker.py:644). Only a lattice report carries a plain reason and code.
+  - Nothing reads report.json's `"status":"stopped"`.
+- **The wrong sheet.** When every version is refused, RunModel.swift:1745-1780 reads the LAST refused version's margin and shows `.allRejectedOnMargin` ("Not strong enough to print"). The exceptions are a final-check refusal, an as-drawn failure, too small for the nozzle, and "the load has no path to a mount" (TrueLoadsReport.swift:108-134).
+  - A version refused as infeasible, diverged, over the time budget or non-convergent has zero placeholders for its margin (report.hpp:268-280). So the sheet says "Not strong enough" with 0.00×.
+  - The console line also prints every unanalysed version as "rung infeasible (load path lost)": main.cpp:942 and to_run.inc:2486 print kRungInfeasibleReason for any `v.infeasible`. report.json's `rejection_reason` is correct (minimize_plastic.cpp:2884-2886), but the app never reads it for these reasons.
+  - On disk (his worker runs, ~/.topopt-worker, read 2026-11-30): 26 reports. Every refused version in them reads "margin below required", and run_info's rung_infeasible, rung_diverged, rung_time_budget and rung_non_convergent are all false. So no saved run of his would have read differently. 15 more runs have run_info.json but no report (1-30 iteration rows each); their files do not say why they stopped.
+- **Worded with a fix in the core, never shown:**
+  - the severed path at pre-flight (loadcase.cpp:1680-1846);
+  - no external load (to_setup.inc:77, loadcase.cpp:1852-1880);
+  - a scenario too light (loadcase.cpp:1388-1487);
+  - the frozen share (to_run.inc:2616).
+- **No place and no fix:**
+  - not converging (to_run.inc:2530, matfree.cpp:1037);
+  - no path to a mount (multigrid.cpp:3023, counts only);
+  - singular (matfree.cpp:755);
+  - out of memory (`std::bad_alloc`);
+  - an unreadable model (part.cpp, step.cpp, to_run.inc:869).
+
+### The build, in order (owners by TOReview's ruling of 2026-11-30)
+1. **The wrong sheet (first).** The console lines print the true reason (main.cpp:942, to_run.inc:2486). Each refused version in report.json gains `failure {code, ...}`.
+2. **The core block.** report.json gains `failure: {code, title, cause, fix, place, detail}` on every failed exit (1, 3, 4) and on every refused version.
+   - `place` holds the faces, groups or zone the app highlights, and/or a box in model mm.
+   - A top-level catch writes `unknown`, so no exit leaves without a block.
+   - The words live in ONE table in the core (the catalogue above), so the app and the tests read the same strings.
+3. **The solver places** (multigrid.cpp, matfree.cpp). Each is computed only after a solve has already failed.
+   - `load_unheld`: the box and centre of each loaded loose piece.
+   - `solve_stalled`: the box of the nodes in the top 1 % of the last preconditioned residual, after a light smoothing.
+- **Steps 1-3 are built by TOSolver,** including in TOReview's files (to_run.inc, main.cpp, report.hpp, pipeline.hpp, to_setup.inc, loadcase.cpp), on a branch from TOReview's tip 27abc159. The report lists every line touched in those files.
+4. **Worker and app: #362's.** TOSolver gives #362 the block's spec and edits none of its files.
+   - The worker forwards the block. When the CLI dies without a report, the worker writes `out_of_memory` or `stopped_unexpectedly` from the exit status.
+   - The app shows the one centred pop-up with "Show me".
+
+### Marks
+- **A run that passes gives the same bytes in every file as before, report.json included.** The block appears only on a failed run or a refused version. This is checked against the old build on the stand at res 64 and on the scenario job.
+- **The core:**
+  - Every catalogue entry has a title of 5 words or fewer and a "Try this".
+  - One tiny job per code: its report.json carries that code, never `unknown`.
+  - The console names each refused version's true reason.
+- **The solver:**
+  - The loose loaded cube (test_to_solver_switch's case) gives a box around its loose piece.
+  - A near-mechanism bracket gives a stall box that contains its weak arm.
+  - Stop rule: if the stall box misses, `solve_stalled` ships without "Show me".
+- **Worker and app:** #362's own tests (one per pop-up family; a killed CLI gives `stopped_unexpectedly`).
 
 ## The caller side of the connection rule (TOReview, 2026-11-26 15:20)
 

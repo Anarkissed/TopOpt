@@ -933,6 +933,7 @@ std::vector<MgCoo> alg_coarse_prolongators(int n1, const int* a1_outer,
     if (bytes > kAlgMaxCoarseBytes) {
       st.refuse_reason = "coarse levels " + std::to_string(bytes / (1024 * 1024)) +
                          " MB exceed cap";
+      stalled_bottom = false;  // the parent, not the stalled candidate, is the bottom
       break;
     }
     out.push_back(rows_to_coo(rows, A.nrow, ncn));
@@ -948,7 +949,7 @@ std::vector<MgCoo> alg_coarse_prolongators(int n1, const int* a1_outer,
 
   // The chain must reach a level the SOLVER will factor directly, or there is no
   // usable algebraic hierarchy: level 1 alone is far above kMgCoarseDofCap.
-  if (out.empty() || A.nrow > kAlgBottomCap) {  // stage 5: a stalled bottom may be up to 2x the cap
+  if (out.empty() || !alg_bottom_fits(A.nrow, stalled_bottom)) {  // stage 5: only a stalled bottom may be up to 2x the cap
     if (st.refuse_reason.empty())
       st.refuse_reason = "no coarse chain reached the " +
                          std::to_string(kAlgCoarseDofCapMirror) +

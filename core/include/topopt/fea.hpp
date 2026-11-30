@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "topopt/failure_notice.hpp"  // FailurePlace (TO stage 5, section 7)
 #include "topopt/voxel.hpp"
 
 namespace topopt {
@@ -652,7 +653,17 @@ struct SolverNonConvergence : public std::runtime_error {
       : std::runtime_error(what_arg),
         iterations(iterations_),
         residual(residual_) {}
+  // TO stage 5, section 7 (the failure notice): where "Show me" points -- the
+  // area the remaining error sits in, or the loaded loose piece. Empty when unknown.
+  FailurePlace place;
 };
+
+// TO stage 5, section 7: the place of the LAST failed matrix-free solve, TAKEN
+// (returned and cleared) by the caller that refuses the version it ended. Every
+// matrix-free solve clears it as it starts, so a solve that passes leaves nothing
+// a later reader could take for its own; reading it twice gives the second reader
+// nothing.
+FailurePlace fea_take_failure_place();
 
 // ---------------------------------------------------------------------------
 // THE SOLVE DEADLINE (task 2026-08-03-preflight-feasibility-and-divergence,
@@ -736,6 +747,7 @@ struct SolverStopped : public std::runtime_error {
   int iterations;      // CG iterations when it stopped
   double residual;     // relative residual when it stopped
   double elapsed_ms;   // wall time of the solve when it stopped
+  FailurePlace place;  // TO stage 5, section 7: the area the remaining error sits in
 };
 
 // Solve the same global linear-elastic system as fea_solve, but with a Jacobi

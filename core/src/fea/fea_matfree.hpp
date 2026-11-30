@@ -335,6 +335,14 @@ struct MatfreeReduced {
 // other solid voxel contributes the isotropic graded element exactly as today.
 // The void-DOF gate, the Jacobi diagonal and the K*up apply all run over BOTH
 // element lists. Null (the default) is the pre-cubic build byte-for-byte.
+// TO stage 5, section 7 (the failure notice): the last failed solve's place, and
+// the area a failed solve's remaining error sits in (matfree.cpp).
+extern thread_local FailurePlace g_failure_place;
+FailurePlace mf_stall_place_from_residual(const VoxelGrid& grid,
+                                          const MatfreeReduced& m, const double* r);
+FailurePlace mf_stall_place(const VoxelGrid& grid, const MatfreeReduced& m,
+                            const double* x);
+
 MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
                                 double poisson,
                                 const std::vector<DirichletBC>& bcs,

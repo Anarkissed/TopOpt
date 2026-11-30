@@ -185,61 +185,14 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
   // Stage 3 (switch on): the surface from the function, with the keep regions
   // joined before its one cut by the drawn part (no second union, no nudge).
   if (to_surface_on() && cad != nullptr && !cad->mesh.empty()) {
-    TriangleMesh keep_solid, box_cut;
-#ifdef TOPOPT_HAVE_MANIFOLD
-    if (box != nullptr && (!keeps.empty() || (keep_outs != nullptr && !keep_outs->empty()) ||
-                           (keep_clears != nullptr && !keep_clears->empty()))) {
-      // What the box may not hold outside the part: the keep regions grown 0.02 mm
-      // (past keep_solid's 0.01, so no face of one lies on the other), the keep-outs
-      // grown 0.01 mm (past the box's faces they share), and the declared Keep clears
-      // (a bolt's swept cylinder, a face's slab) grown 0.01 mm, the solids the finish
-      // cuts with: the surface is then exact there, not a smoothed voxel stamp the
-      // finish cuts afterwards. (A Keep clear given as voxels or an outline has no
-      // solid here; its stamp and the finish's cut still hold it.)
-      manifold::Manifold C;
-      for (const KeepRegion& k : keeps) C = C + keep_region_solid(k, 0.02);
-      if (keep_clears != nullptr)
-        for (const ClearanceGeometry& kc : *keep_clears) C = C + clearance_solid(kc, 0.01);
-      if (keep_outs != nullptr)
-        for (const DesignBox& b : *keep_outs)
-          C = C + manifold::Manifold::Cube(manifold::vec3(b.max.x - b.min.x + 0.02,
-                                                          b.max.y - b.min.y + 0.02,
-                                                          b.max.z - b.min.z + 0.02))
-                      .Translate(manifold::vec3(b.min.x - 0.01, b.min.y - 0.01, b.min.z - 0.01));
-      const manifold::MeshGL64 g = C.GetMeshGL64();
-      for (std::size_t v = 0; v < g.NumVert(); ++v)
-        box_cut.vertices.push_back({g.vertProperties[v * g.numProp],
-                                    g.vertProperties[v * g.numProp + 1],
-                                    g.vertProperties[v * g.numProp + 2]});
-      for (std::size_t t = 0; t < g.NumTri(); ++t)
-        box_cut.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
-                                     static_cast<int>(g.triVerts[3 * t + 1]),
-                                     static_cast<int>(g.triVerts[3 * t + 2])});
-    }
-    if (!keeps.empty()) {
-      manifold::Manifold K;
-      // Grown 0.01 mm, as keep_regions_exact's kCut: two regions that meet only along
-      // an edge then overlap instead of leaving four triangles on that edge.
-      for (const KeepRegion& k : keeps) K = K + keep_region_solid(k, 0.01);
-      const manifold::MeshGL64 g = K.GetMeshGL64();
-      for (std::size_t v = 0; v < g.NumVert(); ++v)
-        keep_solid.vertices.push_back({g.vertProperties[v * g.numProp],
-                                       g.vertProperties[v * g.numProp + 1],
-                                       g.vertProperties[v * g.numProp + 2]});
-      for (std::size_t t = 0; t < g.NumTri(); ++t)
-        keep_solid.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
-                                        static_cast<int>(g.triVerts[3 * t + 1]),
-                                        static_cast<int>(g.triVerts[3 * t + 2])});
-    }
-#endif
-    if (keeps.empty() || !keep_solid.triangles.empty()) {
+    {
+      // The keep regions, keep-outs and Keep clears made into solids, then the surface:
+      // one core function the device bridge calls too (TOReview 11-30 12:46Z).
       std::string why;
       FunctionSurfaceReport fr;
-      TriangleMesh m = function_surface_mesh(
+      TriangleMesh m = function_surface_mesh_regions(
           variant, sg, cad->drawn_mesh(), std::max(1, out.smooth_factor), printed_iso, &why,
-          &fr, frozen, cad, keeps.empty() ? nullptr : &keeps,
-          keep_solid.triangles.empty() ? nullptr : &keep_solid, box,
-          box_cut.triangles.empty() ? nullptr : &box_cut);
+          &fr, frozen, cad, keeps, keep_outs, keep_clears, box, out.neck_floor_mm);
       if (!m.triangles.empty()) {
         std::fprintf(stderr,
                      "[surface] vf %.2f: from the function: %lld triangles, mesh %.2f s, "
@@ -249,6 +202,11 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                      variant.requested_volume_fraction, fr.triangles, fr.mesh_s, fr.cut_s,
                      fr.frozen_sets, keeps.size(), fr.stamped_solid, fr.stamped_void,
                      fr.slope_min, fr.slope_median, fr.slope_max);
+        std::fprintf(stderr,
+                     "[surface] vf %.2f: neck floor %.2f mm: %lld neck place(s), %lld voxel(s) "
+                     "stamped, %.2f s\n",
+                     variant.requested_volume_fraction, fr.neck_floor_mm, fr.neck_places,
+                     fr.neck_voxels, fr.neck_s);
         return m;
       }
       std::fprintf(stderr, "[surface] vf %.2f: kept the voxel export: %s\n",

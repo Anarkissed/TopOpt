@@ -18,6 +18,7 @@
 #include "topopt/settings.hpp"
 #include "topopt/stl.hpp"
 
+#include <cstdlib>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -114,9 +115,17 @@ int main() {
   try {
     const RunJobResult with = run_job(plate_job(true), dir, std::string(TMP_DIR) + "/keep_on",
                                       materials, rules, false, RunObservability{});
+    // Release 27 flip: check (a)'s second half is about the voxel surface, the
+    // switch-off export, so the run without KEEP is made with the switch off and the
+    // caller's setting is put back after (reviewer 11-30 21:15Z).
+    const char* surface_was = std::getenv("TOPOPT_SURFACE");
+    const std::string surface_saved = surface_was ? surface_was : "";
+    setenv("TOPOPT_SURFACE", "off", 1);
     const RunJobResult without = run_job(plate_job(false), dir,
                                          std::string(TMP_DIR) + "/keep_off", materials, rules,
                                          false, RunObservability{});
+    if (surface_was) setenv("TOPOPT_SURFACE", surface_saved.c_str(), 1);
+    else unsetenv("TOPOPT_SURFACE");
     CHECK(with.mesh_paths.size() == 1 && without.mesh_paths.size() == 1,
           "precondition: one accepted variant each");
     if (with.mesh_paths.size() == 1 && without.mesh_paths.size() == 1) {
