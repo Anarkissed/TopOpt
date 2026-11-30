@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "topopt/generative.hpp"
 #include "topopt/generative_descent.hpp"
 
 using namespace topopt;
@@ -254,6 +255,22 @@ int main() {
                 s.phase == DescentPhase::Done ? "done" : "REFUSED", kept_v, s.floor_misses, s.reason.c_str());
     check(s.phase == DescentPhase::Done && kept_v >= 0.6 && met_above && s.floor_misses > 0,
           "the floor: nothing under it is met or ships; the level ships at or above it");
+  }
+
+  // 11. THE CEILING (TOReview 2026-11-29, the Base): a level above 0.95 x the box
+  //     filled solid is refused before any run. Base: ceiling 1.971, levels 2 (over
+  //     1.873: refused), 1.75 and 1.5 (open).
+  {
+    GenerativeOptions go;
+    go.target_margin = 1.5;
+    go.strength = 1.0;
+    GenerativeFallback fb(go, 1.971, 0.5, 0.5, "seed");
+    const GenerativeResult r = fb.finish();
+    std::printf("        ceiling: %s\n", r.versions.empty() ? "no versions" : r.versions[0].reason.c_str());
+    check(r.versions.size() == 3 && r.versions[0].level == 2.0 && !r.versions[0].accepted &&
+              r.versions[0].reason.find("above 0.95 x") != std::string::npos &&
+              r.versions[1].reason.find("Not reached") != std::string::npos,
+          "a level above 0.95 x the ceiling is refused before any run; the next is open");
   }
 
   std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);

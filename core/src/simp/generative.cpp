@@ -115,10 +115,13 @@ struct GenerativeFallback::State {
   GenerativeOptions o;
   Hooks hooks;
   std::vector<double> levels;
+  std::vector<double> aims;  // what each level's loop holds its certificate at (GenerativeOptions::aim)
   std::size_t k = 0;  // the level in progress
   std::string from;
   std::chrono::steady_clock::time_point t_level = std::chrono::steady_clock::now();
   int it_level = 0;
+  int level_iterations = 0;  // hook calls of the level in progress, across runs
+  bool last_below_floor = false;  // the last reading was under the floor
   DescentState desc;
   double run_volume_fraction = 0.0;
   double strength = 0.0;
@@ -137,6 +140,8 @@ struct GenerativeFallback::State {
   std::vector<double> restart_fill;
   double restart_fraction = 0.0;
   bool run_closed_level = false;  // this run closed at least one level
+  int plateau_restarts = 0;       // of the level in progress
+  bool continue_level = false;    // the next run carries the open level on
   // The loop's own problem, copied on the first call when a hook is not given.
   bool own_problem = false;
   VoxelGrid grid;
@@ -152,8 +157,10 @@ struct GenerativeFallback::State {
     double worst = 0.0;
     if (movement) movement->clear();
     for (std::size_t c = 0; c < bcs.size(); ++c) {
-      const FeaSolution u = fea_solve_cg(grid, stress_constraint_moduli(grid, params, fill),
-                                         params.poisson, bcs[c], loads[c], 1e-10, 0);
+      // Matrix-free (TOReview 2026-11-29, the Base's 3.4 GB peak): the assembled
+      // solve built the coarse grid's whole stiffness (about 2 GB at 95k voxels).
+      const FeaSolution u = fea_solve_cg_matfree(grid, stress_constraint_moduli(grid, params, fill),
+                                                 params.poisson, bcs[c], loads[c], 1e-10, 0);
       worst = std::max(worst, stress_aggregate(grid, params, fill, u, bcs[c], watched_cert, so, false).max_reading);
       if (movement) movement->push_back(loaded_movement(grid, params, fill, u, loads[c]).value);
     }
@@ -215,10 +222,17 @@ struct GenerativeFallback::State {
     v.volume_fraction = hooks.fraction(v.fill);
     v.ended_margin = met >= 0 ? ended_margin : v.certified_margin;
     v.ended_volume_fraction = met >= 0 ? hooks.fraction(ended_fill) : v.volume_fraction;
-    v.steps = iteration - it_level;
+    v.steps = level_iterations;
+    (void)iteration;
     v.tightenings = desc.raises + desc.certify_raises;
     v.seconds = seconds_since(t_level);
     v.stop_reason = desc.reason;
+    if (aims[k] > levels[k] * (1.0 + 1e-12)) {  // the descent's "x the level" reads against the aim
+      char aimed[80];
+      std::snprintf(aimed, sizeof aimed, " (the loop aimed at %.4g, %.2f x the level)", aims[k],
+                    aims[k] / levels[k]);
+      v.stop_reason += aimed;
+    }
     // The loop's coefficients belong to the iterate it ships (its best
     // compliance), not to this one; none are kept until it can ship the hook's.
     v.alpha.clear();
@@ -247,9 +261,20 @@ struct GenerativeFallback::State {
       shipped_fraction = met >= 0 ? desc.met[static_cast<std::size_t>(met)].volume
                                   : !kept_fill.empty() ? kept_volume : last_volume;
     }
-    const bool limited = v.floor_limited;
+    if (v.accepted && !v.floor_limited && desc.target <= o.descent.min_target + 1e-12) {
+      v.at_smallest_volume = true;
+      char why[200];
+      std::snprintf(why, sizeof why,
+                    "held at the smallest volume: %.1f %% of the space, certified %.3g, %.2f x the level",
+                    100.0 * v.volume_fraction, v.certified_margin, v.certified_margin / levels[k]);
+      v.stop_reason = why;
+      v.reason = why;
+    }
+    const bool limited = v.floor_limited || v.at_smallest_volume;
     result.versions.push_back(std::move(v));
     run_closed_level = true;
+    level_iterations = 0;
+    plateau_restarts = 0;
     if (++k == levels.size()) return true;
     if (limited) {  // every lighter level ships the same design, with no further run
       const GenerativeVersion top = result.versions.back();  // a copy: the vector grows below
@@ -259,13 +284,23 @@ struct GenerativeFallback::State {
         c.steps = 0;
         c.tightenings = 0;
         c.seconds = 0.0;
+        if (c.at_smallest_volume) {
+          char why[200];
+          std::snprintf(why, sizeof why,
+                        "held at the smallest volume: the same design as level %.4g, certified %.3g, "
+                        "%.2f x this level",
+                        top.level, top.certified_margin, top.certified_margin / c.level);
+          c.reason = why;
+          c.stop_reason = why;
+        }
         result.versions.push_back(std::move(c));
       }
       return true;
     }
     t_level = std::chrono::steady_clock::now();
     if (loop_holds_it) {
-      desc = descent_next_level(desc, levels[k]);
+      desc = descent_next_level(desc, aims[k]);
+      if (aims[k] > levels[k]) desc.pass_level = levels[k];
       kept_fill.clear();
       it_level = iteration;
       return false;
@@ -273,7 +308,8 @@ struct GenerativeFallback::State {
     restart = true;
     restart_fill = shipped_fill;
     restart_fraction = shipped_fill.empty() ? seed_fraction : shipped_fraction;
-    desc = descent_start(levels[k], restart_fraction, o.max_movement_mm);
+    desc = descent_start(aims[k], restart_fraction, o.max_movement_mm);
+    if (aims[k] > levels[k]) desc.pass_level = levels[k];
     kept_fill.clear();
     return false;
   }
@@ -287,24 +323,35 @@ GenerativeFallback::GenerativeFallback(const GenerativeOptions& o, double ceilin
   s.o = o;
   s.hooks = std::move(hooks);
   s.levels = generative_level_values(o.target_margin, o.level_offsets);
+  // Each level's loop aims above it (TOReview 2026-11-29): level x (1 + aim), capped at
+  // today's ceiling rule and never under the level.
+  for (const double level : s.levels)
+    s.aims.push_back(std::max(level, std::min(level * (1.0 + std::max(o.aim, 0.0)),
+                                              o.ceiling_use * ceiling_margin)));
   s.from = started_from;
   s.run_volume_fraction = run_volume_fraction;
   s.seed_fraction = start_fraction;
   s.strength = o.strength;
   s.result.ceiling_margin = ceiling_margin;
-  // Levels fall, so only the first ones can be out of the ceiling's reach.
-  while (s.k < s.levels.size() && ceiling_margin < o.ceiling_use * s.levels[s.k]) {
+  // Levels fall, so only the first ones can be out of the ceiling's reach. Today's
+  // rule (TOReview 2026-11-29): a level above 0.95 x the ceiling is refused before
+  // any run (on the Base, level 2.0 spent a whole coarse run to learn it).
+  while (s.k < s.levels.size() && s.levels[s.k] > o.ceiling_use * ceiling_margin) {
     GenerativeVersion v;
     v.level = s.levels[s.k++];
     v.started_from = s.from;
     char why[200];
     std::snprintf(why, sizeof why,
-                  "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
-                  ceiling_margin, v.level);
+                  "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g, "
+                  "above %.2f x that.",
+                  ceiling_margin, v.level, o.ceiling_use);
     v.reason = why;
     s.result.versions.push_back(std::move(v));
   }
-  if (s.k < s.levels.size()) s.desc = descent_start(s.levels[s.k], start_fraction, o.max_movement_mm);
+  if (s.k < s.levels.size()) {
+    s.desc = descent_start(s.aims[s.k], start_fraction, o.max_movement_mm);
+    if (s.aims[s.k] > s.levels[s.k]) s.desc.pass_level = s.levels[s.k];
+  }
 }
 
 bool GenerativeFallback::finished() const { return s_->k >= s_->levels.size(); }
@@ -342,6 +389,8 @@ PlsmHookOutput GenerativeFallback::operator()(const PlsmHookInput& in) {
   s.last_fill = *in.fill;
   s.last_volume = rd.volume;
   s.last_iteration = in.iteration;
+  s.last_below_floor = rd.below_floor;
+  ++s.level_iterations;
   bool level_over = descent_step(s.desc, s.o.descent, rd);
   if (s.desc.met_slot >= 0) s.desc.met[static_cast<std::size_t>(s.desc.met_slot)].fill = *in.fill;
   if (s.desc.phase == DescentPhase::Descend) s.kept_fill.clear();
@@ -378,7 +427,8 @@ void GenerativeFallback::begin_run(double run_volume_fraction) {
   s.restart = false;
   s.run_closed_level = false;
   s.last_fill.clear();
-  s.kept_fill.clear();
+  if (!s.continue_level) s.kept_fill.clear();
+  s.continue_level = false;
   s.it_level = 0;
 }
 
@@ -387,8 +437,26 @@ bool GenerativeFallback::close_after_run(const std::string& loop_stop_reason) {
   if (s.k >= s.levels.size()) return false;
   if (s.restart) return true;  // the hook stopped the run for the next level
   if (s.last_fill.empty()) return false;  // the hook never ran
-  // The loop stopped on its own (its iteration limit) first: the level in
-  // progress is judged by the file check on its kept design.
+  // A PLATEAU STOP MAY NOT END A LEVEL that is still over its band, above the
+  // floor and above the smallest volume (TOReview 2026-11-29: on the stand the
+  // loop's compliance went flat after 12 iterations, the frozen part carrying
+  // the stiffness, and level 2.0 shipped at 76 %). The level carries on in a new
+  // run from the design the loop stopped on, at its volume; its descent state
+  // goes on unchanged. At most kPlateauRestarts such restarts per level.
+  constexpr int kPlateauRestarts = 40;
+  if (loop_stop_reason.find("plateau") != std::string::npos &&
+      s.desc.headroom > s.o.descent.band && !s.last_below_floor &&
+      s.desc.target > s.o.descent.min_target + 1e-12 && s.plateau_restarts < kPlateauRestarts) {
+    ++s.plateau_restarts;
+    s.restart = true;
+    s.restart_fill = s.last_fill;
+    s.restart_fraction = s.last_volume;
+    s.continue_level = true;
+    return true;
+  }
+  // The loop stopped on its own first (its iteration limit, or a plateau with the
+  // level within its band, under the floor or at the smallest volume): the level
+  // in progress is judged by the file check on its kept design.
   const double cm = s.hooks.certify(!s.kept_fill.empty() ? s.kept_fill : s.last_fill);
   s.desc.certified = cm;
   s.desc.phase = cm >= s.levels[s.k] ? DescentPhase::Done : DescentPhase::Refused;
@@ -443,8 +511,8 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     double worst = 0.0;
     if (movement) movement->clear();
     for (const LoadCase& c : cases) {
-      const FeaSolution u = fea_solve_cg(grid, stress_constraint_moduli(grid, P, fill), P.poisson,
-                                         *c.bcs, *c.loads, 1e-10, 0);
+      const FeaSolution u = fea_solve_cg_matfree(grid, stress_constraint_moduli(grid, P, fill),
+                                                 P.poisson, *c.bcs, *c.loads, 1e-10, 0);
       worst = std::max(worst, stress_aggregate(grid, P, fill, u, *c.bcs, watched_in, so, false).max_reading);
       if (movement) movement->push_back(loaded_movement(grid, P, fill, u, *c.loads).value);
     }
@@ -501,7 +569,9 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     };
     // One run carries the levels while the loop holds each shipped design; a new
     // run starts the next level from the shipped design otherwise (the hand-on).
-    for (std::size_t run = 0; run <= o.level_offsets.size(); ++run) {
+    // Bounded: a level closes in each run, or carries on after a plateau stop at
+    // most 40 times (close_after_run).
+    for (std::size_t run = 0; run < 41 * (o.level_offsets.size() + 1); ++run) {
       SimpOptions so_r = so_run;
       PlsmOptions p_r = p;
       if (run > 0 && !fb.restart_fill().empty()) {
@@ -522,11 +592,12 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
     v.level = level;
     v.started_from = carry_name;
     const auto t0 = std::chrono::steady_clock::now();
-    if (result.ceiling_margin < o.ceiling_use * level) {
+    if (level > o.ceiling_use * result.ceiling_margin) {
       char why[200];
       std::snprintf(why, sizeof why,
-                    "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g.",
-                    result.ceiling_margin, level);
+                    "The whole design space, filled solid, reaches a margin of %.3g; this level needs %.3g, "
+                    "above %.2f x that.",
+                    result.ceiling_margin, level, o.ceiling_use);
       v.reason = why;
       result.versions.push_back(v);
       continue;
@@ -699,46 +770,170 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
   return result;
 }
 
-std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
-                                   int shape_id, const std::string& recipe_json) {
-  auto num = [](double x) {
-    if (!std::isfinite(x)) return std::string("null");
-    char b[40];
-    std::snprintf(b, sizeof b, "%.6g", x);
-    return std::string(b);
-  };
-  auto quote = [](const std::string& s) {
-    std::string q = "\"";
-    for (char c : s) {
-      if (c == '"' || c == '\\') q += '\\';
-      q += c;
-    }
-    return q + "\"";
-  };
-  std::string j = "{\"schema\":1,\"target_margin\":" + num(o.target_margin) + ",\"levels\":[";
+namespace {
+
+std::string gj_num(double x) {
+  if (!std::isfinite(x)) return std::string("null");
+  char b[40];
+  std::snprintf(b, sizeof b, "%.6g", x);
+  return std::string(b);
+}
+
+std::string gj_quote(const std::string& s) {
+  std::string q = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') q += '\\';
+    q += c;
+  }
+  return q + "\"";
+}
+
+std::string gj_head(const GenerativeOptions& o, double ceiling_margin) {
+  std::string j = "{\"schema\":1,\"target_margin\":" + gj_num(o.target_margin) + ",\"levels\":[";
   for (std::size_t i = 0; i < o.level_offsets.size(); ++i)
-    j += (i ? "," : "") + num(o.target_margin + o.level_offsets[i]);
-  j += "],\"max_movement_mm\":" + (o.max_movement_mm > 0.0 ? num(o.max_movement_mm) : std::string("null"));
-  j += ",\"ceiling_margin\":" + num(r.ceiling_margin);
-  j += ",\"shapes\":[{\"shape\":" + std::to_string(shape_id) + ",\"recipe\":" +
-       (recipe_json.empty() ? std::string("null") : recipe_json) +
-       ",\"same_as\":null,\"overlap_max\":null,\"versions\":[";
+    j += (i ? "," : "") + gj_num(o.target_margin + o.level_offsets[i]);
+  j += "],\"max_movement_mm\":" + (o.max_movement_mm > 0.0 ? gj_num(o.max_movement_mm) : std::string("null"));
+  j += ",\"ceiling_margin\":" + gj_num(ceiling_margin);
+  return j;
+}
+
+// The versions array of one shape; `states` (one per version, "" = none) or null.
+std::string gj_versions(const GenerativeResult& r, const std::vector<std::string>* states) {
+  std::string j = "[";
   for (std::size_t i = 0; i < r.versions.size(); ++i) {
     const GenerativeVersion& v = r.versions[i];
+    const std::string state = states && i < states->size() ? (*states)[i] : std::string();
     j += i ? "," : "";
-    j += "{\"level\":" + num(v.level) + ",\"status\":" + quote(v.accepted ? "accepted" : "refused") +
-         ",\"certified_margin\":" + num(v.certified_margin) +
+    j += "{\"level\":" + gj_num(v.level) + ",\"status\":" + gj_quote(v.accepted ? "accepted" : "refused") +
+         ",\"certified_margin\":" + gj_num(v.certified_margin) +
          ",\"shown_margin\":null,\"printed_grams\":null,\"solid_grams\":null" +
-         ",\"volume_fraction\":" + num(v.volume_fraction) + ",\"movement_mm\":[";
-    for (std::size_t m = 0; m < v.movement_mm.size(); ++m) j += (m ? "," : "") + num(v.movement_mm[m]);
+         ",\"volume_fraction\":" + gj_num(v.volume_fraction) + ",\"movement_mm\":[";
+    for (std::size_t m = 0; m < v.movement_mm.size(); ++m) j += (m ? "," : "") + gj_num(v.movement_mm[m]);
     j += "],\"steps\":" + std::to_string(v.steps) + ",\"tightenings\":" + std::to_string(v.tightenings) +
-         ",\"seconds\":" + num(v.seconds) + ",\"started_from\":" + quote(v.started_from) +
-         ",\"state\":null,\"stop_reason\":" + quote(v.stop_reason) +
-         ",\"reason\":" + (v.reason.empty() ? std::string("null") : quote(v.reason)) +
+         ",\"seconds\":" + gj_num(v.seconds) + ",\"started_from\":" + gj_quote(v.started_from) +
+         ",\"state\":" + (state.empty() ? std::string("null") : gj_quote(state)) +
+         ",\"stop_reason\":" + gj_quote(v.stop_reason) +
+         ",\"reason\":" + (v.reason.empty() ? std::string("null") : gj_quote(v.reason)) +
          ",\"worst_site_mm\":null}";
   }
-  j += "]}]}";
+  return j + "]";
+}
+
+}  // namespace
+
+std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
+                                   int shape_id, const std::string& recipe_json) {
+  std::string j = gj_head(o, r.ceiling_margin);
+  j += ",\"shapes\":[{\"shape\":" + std::to_string(shape_id) + ",\"recipe\":" +
+       (recipe_json.empty() ? std::string("null") : recipe_json) +
+       ",\"same_as\":null,\"overlap_max\":null,\"versions\":";
+  j += gj_versions(r, nullptr);
+  j += "}]}";
   return j;
+}
+
+std::string generative_shapes_json(const GenerativeShapesResult& r, const GenerativeOptions& o) {
+  std::string j = gj_head(o, r.ceiling_margin);
+  j += ",\"sturdiest_level\":" + (r.top_level >= 0 ? gj_num(r.top_margin) : std::string("null"));
+  j += ",\"shapes\":[";
+  for (std::size_t i = 0; i < r.shapes.size(); ++i) {
+    const GenerativeShape& sh = r.shapes[i];
+    j += i ? "," : "";
+    j += "{\"shape\":" + std::to_string(sh.shape) + ",\"recipe\":" +
+         (sh.recipe_json.empty() ? std::string("null") : sh.recipe_json) +
+         ",\"same_as\":" + (sh.same_as > 0 ? std::to_string(sh.same_as) : std::string("null")) +
+         ",\"overlap_max\":" + (sh.overlaps.empty() ? std::string("null") : gj_num(sh.overlap_max)) +
+         ",\"shown\":" + (sh.shown ? "true" : "false") + ",\"versions\":" + gj_versions(sh.result, &sh.states) +
+         "}";
+  }
+  return j + "]}";
+}
+
+// ── SHAPES FIRST (plan section 2; TOReview 2026-11-29) ─────────────────────────
+
+int generative_top_level(const GenerativeOptions& o, double ceiling_margin) {
+  const std::vector<double> levels = generative_level_values(o.target_margin, o.level_offsets);
+  for (std::size_t i = 0; i < levels.size(); ++i)
+    if (!(levels[i] > o.ceiling_use * ceiling_margin)) return static_cast<int>(i);
+  return -1;
+}
+
+double generative_active_fraction(const VoxelGrid& grid, const DesignMask& mask,
+                                  const std::vector<double>& fill) {
+  return active_fraction(grid, mask, fill);
+}
+
+const std::vector<double>* generative_top_fill(const GenerativeShape& shape, double top_margin) {
+  for (const GenerativeVersion& v : shape.result.versions)
+    if (std::abs(v.level - top_margin) <= 1e-9 * std::max(1.0, top_margin))
+      return v.accepted && !v.fill.empty() ? &v.fill : nullptr;
+  return nullptr;
+}
+
+void generative_judge_shape(std::vector<GenerativeShape>& shapes, double top_margin,
+                            const DesignMask& mask) {
+  if (shapes.empty()) return;
+  GenerativeShape& c = shapes.back();
+  c.overlaps.clear();
+  c.overlap_max = 0.0;
+  c.same_as = 0;
+  c.shown = true;
+  const std::vector<double>* cf = generative_top_fill(c, top_margin);
+  if (cf == nullptr) return;  // nothing to compare: shown with its refusal
+  std::vector<std::vector<double>> earlier;
+  std::vector<int> ids;
+  for (std::size_t i = 0; i + 1 < shapes.size(); ++i) {
+    if (shapes[i].same_as != 0) continue;  // a repeat is compared through the shape it repeats
+    const std::vector<double>* f = generative_top_fill(shapes[i], top_margin);
+    if (f == nullptr || f->size() != cf->size()) continue;
+    earlier.push_back(*f);
+    ids.push_back(shapes[i].shape);
+  }
+  if (earlier.empty()) return;
+  const SameShape ss = same_shape_as(earlier, *cf, mask);
+  c.overlaps = ss.overlaps;
+  c.overlap_max = ss.overlap_max;
+  if (ss.same_as >= 0) {
+    c.same_as = ids[static_cast<std::size_t>(ss.same_as)];
+    c.shown = false;
+  }
+}
+
+GenerativeShapesResult generative_shapes(const VoxelGrid& grid, const SimpParams& params,
+                                         const std::vector<DirichletBC>& bcs,
+                                         const std::vector<NodalLoad>& loads,
+                                         const SimpOptions& base, const DesignMask& mask,
+                                         const PlsmOptions& plsm, const GenerativeOptions& o,
+                                         int shapes, const Vec3& box_min, const Vec3& box_max) {
+  if (shapes < 1) throw std::invalid_argument("generative_shapes: at least one shape");
+  GenerativeShapesResult out;
+  // Shape 1: today's run, every level, from the loop's own seed.
+  GenerativeShape first;
+  first.shape = 1;
+  first.recipe = shape_recipe(1, ShapeRecipeKind::HolePattern, box_min, box_max, grid.spacing);
+  first.recipe_json = shape_recipe_json(first.recipe);
+  first.result = generative_levels(grid, params, bcs, loads, base, mask, plsm, o);
+  out.ceiling_margin = first.result.ceiling_margin;
+  out.top_level = generative_top_level(o, out.ceiling_margin);
+  out.shapes.push_back(std::move(first));
+  if (out.top_level < 0) return out;  // the ceiling refuses every level: one shape says so
+  out.top_margin = generative_level_values(o.target_margin, o.level_offsets)[static_cast<std::size_t>(out.top_level)];
+  // Shapes 2 and on: the sturdiest level only, from their recipe's start.
+  GenerativeOptions top = o;
+  top.level_offsets = {o.level_offsets[static_cast<std::size_t>(out.top_level)]};
+  for (int k = 2; k <= shapes; ++k) {
+    GenerativeShape sk;
+    sk.shape = k;
+    sk.recipe = shape_recipe(k, ShapeRecipeKind::HolePattern, box_min, box_max, grid.spacing);
+    sk.recipe_json = shape_recipe_json(sk.recipe);
+    const std::vector<double> start = shape_recipe_start(grid, mask, sk.recipe);
+    sk.result = generative_levels(grid, params, bcs, loads, base, mask, plsm, top, start);
+    for (GenerativeVersion& v : sk.result.versions)
+      if (v.started_from == "start design") v.started_from = "recipe " + std::to_string(k);
+    out.shapes.push_back(std::move(sk));
+    generative_judge_shape(out.shapes, out.top_margin, mask);
+  }
+  return out;
 }
 
 }  // namespace topopt

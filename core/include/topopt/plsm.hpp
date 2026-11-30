@@ -134,6 +134,7 @@ struct PlsmHookInput {
   const VoxelGrid* grid = nullptr;            // the solve grid
   const SimpParams* params = nullptr;         // as solved
   const std::vector<double>* fill = nullptr;  // `rho`: the very field the state solve used
+  const std::vector<double>* alpha = nullptr;  // the RBF coefficients that made fill
   const DesignMask* mask = nullptr;           // the EFFECTIVE mask the volume sum reads
   // one entry per load case: each scenario when there are scenarios, else one
   std::vector<const FeaSolution*> u;          // the scenario's warm field, or the solve's
@@ -282,7 +283,11 @@ struct PlsmOptions {
   // threshold, none of which an optimiser should learn about. Null (the default
   // when nothing attaches one) leaves the historical compliance-plateau rule in
   // place, so this whole block is inert unless a caller opts in.
-  std::function<PlsmMarginProbe(const std::vector<double>& density)> margin_probe;
+  // `warm` (may be null): the iteration's own solution for this density, a starting
+  // iterate for the probe's solve. Passed only with TOPOPT_SURFACE on and no load
+  // scenarios (TOReview's ruling 11-28, test P); null keeps the cold probe.
+  std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
+      margin_probe;
 
   // ★ THE CADENCE, AND ITS COST. A probe is ONE tight cold certification solve.
   // On his part that is about the cost of an iteration, so probing every
@@ -332,6 +337,10 @@ struct PlsmOptions {
 
   // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
   PlsmConstraintHook constraint_hook;
+
+  // TO rebuild stage 3: the print profile's line width, for a knot spacing stated
+  // in line widths (ledger P-03). 0 = not supplied (0.45 mm is assumed).
+  double line_width_mm = 0.0;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
@@ -482,6 +491,14 @@ struct PlsmRunResult {
     bool converged = true;           // PlsmMmaMInfo::converged (false: a stage hit its cap)
   };
   std::vector<HookDiag> hook_diag;
+
+  // ── ★ THE RE-FIT, RECORDED (ledger P-11) ──────────────────────────────────
+  // How many re-fits ran and how far the worst one moved the surface (max and RMS
+  // over the ACTIVE cells the surface passes near, |dphi| / |grad phi|).
+  int refits = 0;
+  double refit_move_max_mm = 0.0;
+  double refit_move_rms_mm = 0.0;
+  double refit_move_p90_mm = 0.0;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over

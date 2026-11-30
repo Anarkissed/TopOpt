@@ -6,7 +6,13 @@
 # test); stage 3 adds --gate.
 add_executable(test_to_surface_known_shapes tests/unit/test_to_surface_known_shapes.cpp)
 target_link_libraries(test_to_surface_known_shapes PRIVATE topopt)
-add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes)
+add_test(NAME to_surface_known_shapes COMMAND test_to_surface_known_shapes --gate)
+
+# Stage 1, face loads: a loaded node with no material in a re-checked file
+# (load_void_nodes.hpp). Pure C++/std, under a second.
+add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
+target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
+add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
@@ -172,6 +178,15 @@ if(TARGET test_lattice_strength)
   set_tests_properties(to_stage1_lattice_masks PROPERTIES TIMEOUT 7200)
 endif()
 
+# Tests B, F and J (stage 3): drawn faces exact after export, ripple at 1 to 10 mm,
+# and one clean solid, on the export meshed from the optimiser's function. The
+# drawn parts are built with Manifold and the export cuts with it.
+if(manifold_FOUND)
+  add_executable(test_to_surface_export tests/unit/test_to_surface_export.cpp)
+  target_link_libraries(test_to_surface_export PRIVATE topopt manifold::manifold)
+  add_test(NAME to_surface_export COMMAND test_to_surface_export --gate)
+endif()
+
 # A tool, not a test: writes the made sample part (an L-bracket with a filled
 # corner) and its job, for the measurements his own parts cannot give.
 add_executable(to_sample_part tests/tools/to_sample_part.cpp)
@@ -264,4 +279,5 @@ if(Eigen3_FOUND)
   target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
   add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
   add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
+  add_test(NAME to_stage6_U4_shapes COMMAND test_to_stage6_more_shapes shapes L)
 endif()

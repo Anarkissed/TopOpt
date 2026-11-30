@@ -26,6 +26,7 @@
 // in through `wall_factor`, recomputed every `wall_factor_every` iterations and
 // held fixed between, as Le holds c.
 
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -33,6 +34,7 @@
 
 #include "topopt/generative_descent.hpp"
 #include "topopt/plsm.hpp"
+#include "topopt/shape_recipe.hpp"
 #include "topopt/stress_constraint.hpp"
 
 namespace topopt {
@@ -82,6 +84,14 @@ struct GenerativeOptions {
   double settle_tol = 1e-3;      // relative volume change over the window
   int settle_window = 5;
   double ceiling_use = 0.95;     // today's ceiling rule
+  // AIM ABOVE THE LEVEL (TOReview 2026-11-29, step 2 of stage-6-real-generative.md):
+  // each level's loop holds its certificate at level x (1 + aim), capped at
+  // ceiling_use x the ceiling and never under the level, so that the full-detail
+  // file check passes on its first try. The version is still met at the level.
+  // 0 here, so generative_levels (the tiny shapes, its own reading) has none: at 0.10 the
+  // U2 and plate bars failed and every small part came out heavier. The job path, judged
+  // by the bracket's own reading, sets today's kStrengthenDelta (TOReview 2026-11-29 14:08Z).
+  double aim = 0.0;
   // The certified margin of a finished fill. Empty: the run's own reading on a
   // tight solve (strength / the largest reading, the worst load case).
   std::function<double(const std::vector<double>& fill)> certify;
@@ -115,6 +125,10 @@ struct GenerativeVersion {
   // it with them; `reason` says "thinnest member". Every lighter level after it
   // ships the same design, also floor-limited, with no further run.
   bool floor_limited = false;
+  // HELD AT THE SMALLEST VOLUME (TOReview 2026-11-29): the level reached the
+  // smallest volume the search may hold with strength to spare; every lighter
+  // level after it ships the same design, with no further run.
+  bool at_smallest_volume = false;
 };
 
 struct GenerativeResult {
@@ -179,9 +193,92 @@ class GenerativeFallback {
   std::shared_ptr<State> s_;
 };
 
+// SHAPES FIRST (plan section 2, his decision of 2026-11-28; TOReview 2026-11-29):
+// N shapes at the sturdiest level the ceiling lets run (M + 0.5 unless the box
+// filled solid cannot reach it, then the next), each from a numbered, saved
+// recipe (shape_recipe.hpp). Shape 1 is today's run, unchanged: the loop's own
+// seed, every level heaviest first (it carries on until the pick screen exists).
+// Shapes 2 and on start from the HolePattern recipe of their number and run the
+// sturdiest level only, for the pick. A shape whose design there overlaps an
+// earlier NEW shape's at or above kSameShapeOverlap (0.9) is "the same as shape
+// k": it keeps its numbers for the report, but `shown` is false. The fallback
+// has no constraint in the loop, so the KeepAway family is not offered here.
+struct GenerativeShape {
+  int shape = 1;                 // 1-based
+  ShapeRecipe recipe;
+  std::string recipe_json;
+  int same_as = 0;               // the earlier shape it repeats (1-based), 0 = a new shape
+  double overlap_max = 0.0;      // with the earlier new shapes (0 for shape 1)
+  std::vector<double> overlaps;  // with each earlier new shape, in shape order
+  bool shown = true;
+  GenerativeResult result;       // shape 1: every level; later shapes: the sturdiest one
+  std::vector<std::string> states;  // per version of `result`: its saved design (relative path), or ""
+};
+
+struct GenerativeShapesResult {
+  double ceiling_margin = 0.0;
+  int top_level = -1;      // index into the levels of the sturdiest level the ceiling lets run
+  double top_margin = 0.0;  // that level's margin (0 when none)
+  std::vector<GenerativeShape> shapes;
+};
+
+inline constexpr int kGenerativeShapes = 3;  // the plan's N, until the job's `shapes` key
+
+// How many shapes this run makes: kGenerativeShapes, or TOPOPT_GEN_SHAPES=1..3
+// (TOReview 2026-11-29: one shape saves the heavy slot on a strength-only run).
+// Anything else, or unset, is kGenerativeShapes.
+inline int generative_shape_count() {
+  const char* v = std::getenv("TOPOPT_GEN_SHAPES");
+  if (v == nullptr || v[1] != '\0' || v[0] < '1' || v[0] > '3') return kGenerativeShapes;
+  return v[0] - '0';
+}
+
+// The job path's aim above each level (GenerativeOptions::aim): `unset` (the job
+// path passes today's kStrengthenDelta, TOReview 2026-11-29 14:08Z, ONE JUDGE);
+// TOPOPT_GEN_AIM=<number from 0 to 0.5> sets it for a measuring run (0: no aim).
+// Anything else is `unset`.
+inline double generative_job_aim(double unset) {
+  const char* v = std::getenv("TOPOPT_GEN_AIM");
+  if (v == nullptr || *v == '\0') return unset;
+  char* end = nullptr;
+  const double a = std::strtod(v, &end);
+  return *end == '\0' && a >= 0.0 && a <= 0.5 ? a : unset;
+}
+
+// The index (into generative_level_values(o.target_margin, o.level_offsets)) of
+// the sturdiest level at or under o.ceiling_use x ceiling_margin; -1 when none.
+int generative_top_level(const GenerativeOptions& o, double ceiling_margin);
+
+// The share of the Active voxels a fill holds (the loop's volume measure).
+double generative_active_fraction(const VoxelGrid& grid, const DesignMask& mask,
+                                  const std::vector<double>& fill);
+
+// The accepted design of `shape` at the level `top_margin`, or nullptr when it
+// has none (refused, or not run).
+const std::vector<double>* generative_top_fill(const GenerativeShape& shape, double top_margin);
+
+// Judge the last shape of `shapes` against the earlier NEW shapes at the level
+// `top_margin`: fills in overlaps, overlap_max, same_as and shown.
+void generative_judge_shape(std::vector<GenerativeShape>& shapes, double top_margin,
+                            const DesignMask& mask);
+
+// Every shape of one part (generative_levels per shape). `box_min` / `box_max`:
+// the design box in mm the recipes are laid on. Throws std::invalid_argument on
+// shapes < 1.
+GenerativeShapesResult generative_shapes(const VoxelGrid& grid, const SimpParams& params,
+                                         const std::vector<DirichletBC>& bcs,
+                                         const std::vector<NodalLoad>& loads,
+                                         const SimpOptions& base, const DesignMask& mask,
+                                         const PlsmOptions& plsm, const GenerativeOptions& o,
+                                         int shapes, const Vec3& box_min, const Vec3& box_max);
+
 // The report block of plan section 5.1 for one shape. Fields only the caller
 // knows (printed and solid grams, the shown margin, the saved state) are null.
 std::string generative_report_json(const GenerativeResult& r, const GenerativeOptions& o,
                                    int shape_id, const std::string& recipe_json);
+
+// The report block of plan section 5.1 for every shape (`same_as`, `overlap_max`,
+// `shown` and each version's `state` filled in).
+std::string generative_shapes_json(const GenerativeShapesResult& r, const GenerativeOptions& o);
 
 }  // namespace topopt
