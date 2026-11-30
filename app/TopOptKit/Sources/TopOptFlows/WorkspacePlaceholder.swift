@@ -15289,6 +15289,8 @@ extension WorkspacePlaceholder {
             selectionsCollapsed = false
             model.toast = "Tap a face, then choose Anchor or Load"
         case .noDirection(let g, _), .emptyPiece(let g), .lostFaces(let g, _):   // ★ decision 12: taps now add to that group
+            // ★ Loads and lists §2: open the group's scenario first, so the group it picks is on screen
+            if let s = force.scenarioToShow(g) { force.openScenario(s) }
             selectionsCollapsed = false; selection.setActive(g)
         case let .scenarioGap(s, _, gap):
             // ★ T5: switch its anchors back on, or open the scenario that lacks one (its folder says how to add it)
