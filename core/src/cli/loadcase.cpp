@@ -1,5 +1,6 @@
 #include "topopt/loadcase.hpp"
 #include "topopt/failure_notice.hpp"  // TO stage 5, section 7
+#include "topopt/job.hpp"             // JobError (TO stage 5, section 7)
 
 #include <algorithm>
 #include <cmath>
@@ -348,6 +349,26 @@ std::size_t count_tagged(const VoxelGrid& grid, VoxelTag tag) {
       for (int i = 0; i < grid.nx; ++i)
         if (grid.tag(i, j, k) == tag) ++n;
   return n;
+}
+
+// TO stage 5, section 7 (TOReview's yes, 11-30): anchors the job DECLARED that
+// hold no node at this resolution refuse up front, naming their faces. The min-x
+// clamp further down is for jobs that declare NO anchors; it must never stand in
+// for the user's own anchors (the run went on for minutes and every version read
+// as "did not converge", i.e. "Thicken this area"). A drawn region has no face id.
+[[noreturn]] void refuse_anchors_hold_nothing(
+    const std::vector<MinimizePlasticOptions::AnchorVoxels>& anchors, double spacing) {
+  FailurePlace place;
+  for (const MinimizePlasticOptions::AnchorVoxels& a : anchors)
+    if (a.face_id >= 0) place.faces.push_back(a.face_id);
+  char buf[320];
+  std::snprintf(buf, sizeof buf,
+                "the anchor faces hold no node at this resolution (voxel %.3g mm): "
+                "they are finer than the detail level sees. Pick larger anchor "
+                "faces, or raise the resolution.",
+                spacing);
+  failure_note("anchor_too_small", buf, place);
+  throw JobError(buf);
 }
 
 }  // namespace
@@ -913,6 +934,8 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     any_fixture = n_springs > 0;
     std::printf("[loadcase] anchors: held by area springs, %zu nodes on %zu anchors\n",
                 n_springs, anchor_voxels.size());
+    if (!anchor_voxels.empty() && n_springs == 0)  // TO stage 5, section 7
+      refuse_anchors_hold_nothing(anchor_voxels, grid.spacing);
   } else if (face_load_mode() == FaceLoadMode::Face && !scenarios) {
     // TO rebuild stage 1, "face": a glued anchor holds the nodes of the DRAWN face
     // (every node that stands for at least a fifth of a cell-face of it), not all
@@ -935,6 +958,8 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     any_fixture = n_held > 0;
     std::printf("[loadcase] anchors: the drawn faces' own nodes, %zu held on %zu anchors\n",
                 n_held, anchor_voxels.size());
+    if (!anchor_voxels.empty() && n_held == 0)  // TO stage 5, section 7
+      refuse_anchors_hold_nothing(anchor_voxels, grid.spacing);
   } else {
     for (int k = 0; k < grid.nz; ++k)
       for (int j = 0; j < grid.ny; ++j)

@@ -225,7 +225,7 @@ Limit: an assembled (Eigen) solve neither sets nor clears it. Its failures carry
 
 ### Not covered, or left for later
 - A pre-flight refusal whose cause is NOT a keep-clear zone or bolt clearance gets `unknown`.
-- face_too_small, anchor_too_small and path_severed are wired by reading the code; no end-to-end job covers them yet.
+- face_too_small, anchor_too_small and path_severed: each covered by one end-to-end job (Gap 2 below).
 - Throws in the assembled path (assembly.cpp) carry no place.
 - The function is named `fea_take_failure_place()`, not `fea_last_failure_place()` as approved, because reading it also clears it.
 
@@ -239,4 +239,10 @@ Limit: an assembled (Eigen) solve neither sets nor clears it. Its failures carry
   - The face path then held 0 nodes ("anchors: the drawn faces' own nodes, 0 held").
   - With `any_fixture` false, loadcase.cpp falls back to clamping the min-x wall (a fallback written for jobs that declare NO anchors).
   - Every version was then refused as "linear solve did not converge", so the notice reads "Thicken this area": the wrong advice.
-  - Proposed to TOReview: declared anchors that hold no node refuse up front with `anchor_too_small`. Waiting on the ruling.
+  - Proposed to TOReview: declared anchors that hold no node refuse up front with `anchor_too_small`. TOReview's yes 11-30 08:14Z.
+- **anchor_too_small: PASS after the fix** (loadcase.cpp, `refuse_anchors_hold_nothing`; one lock hold, 07:29).
+  - On both the face path and the spring path: anchors declared but holding 0 nodes (or 0 springs) now stop the job before the min-x fallback, naming the declared anchor faces (a drawn region, face_id < 0, is left out).
+  - The min-x fallback stays for jobs that declare no anchors.
+  - The same job now stops in 1 s (it used to run for minutes): report.json `anchor_too_small`, "Pick larger anchor faces", `place.faces` [17].
+  - Same bytes against the old build (27abc159): the stand at 64 and Top Motor Mount at 32. report.json is byte-identical; iterations.csv, alpha.meta and build_orientation.json match once clock fields are removed.
+  - 11 tests pass (test_to_failure_notice, loadcase_resolution, loadcase_small_face, loadcase_analyze, bearing, keep_clear_region, scenario_anchor_regions, scenario_fields, face_protection_parity, to_stage1_lattice_masks, production_parity).
