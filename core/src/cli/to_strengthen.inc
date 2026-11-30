@@ -41,6 +41,89 @@ constexpr double kStrengthenCeilingUse = 0.95;
 constexpr double kStrengthenStepOver = 1.05;  // each version >= 1.05 x the previous
 constexpr int kStrengthenCoarseRuns = 6;
 constexpr int kStrengthenRepairs = 2;
+// THE BRACKETED REPAIR (the reviewer's order 2026-11-29 23:44Z, TOReview's ruling 23:55Z;
+// his new v4 job: the first file read 0.33 to 0.6 of the coarse figure and the one-jump
+// repair then overshot the target 1.6 to 2.4 times, on both paths). Once a version's file
+// check has FAILED, the repair steps up by the path's usual rule until a file passes, then
+// brackets between the heaviest failing and the lightest passing fraction until a passing
+// file lands 0 to 10 % over its target. It never ships under the target and takes at most
+// 3 file checks after the first, counted in the note. A version whose first file passes is
+// untouched. One switch per path, read from the environment until TOReview adds them to
+// to_stage_switch.hpp: TOPOPT_STRENGTHEN_BRACKET=on (today's path), TOPOPT_GEN_BRACKET=on
+// (Generative). Unset, every path repairs exactly as before.
+constexpr int kBracketChecks = 3;      // file checks after the first
+constexpr double kBracketBand = 0.10;  // a passing file at most 10 % over its target
+constexpr double kBracketAim = 0.05;   // each bracket step aims at the band's middle
+inline bool strengthen_bracket_on(bool generative) {
+  const char* e = std::getenv(generative ? "TOPOPT_GEN_BRACKET" : "TOPOPT_STRENGTHEN_BRACKET");
+  const std::string v = e != nullptr ? e : "";
+  return v == "on" || v == "1";
+}
+
+// THE REPAIR, both paths: after each file check of a version, whether the version is
+// settled (`stop`) and, if not, the next fraction (returned) and whether its run starts
+// from the lightest passing design (`from_passing`) instead of the design just checked.
+struct StrengthenRepair {
+  bool bracket = false;              // this path's bracket switch
+  int last_attempt = kStrengthenRepairs;
+  double lo_vf = -1.0, lo_m = -1.0;  // the heaviest failing check
+  double hi_vf = -1.0, hi_m = -1.0;  // the lightest passing check
+  std::vector<double> hi_design;     // its design (empty when it let an anchor go)
+  bool stop = false;
+  bool from_passing = false;
+};
+inline double strengthen_repair(StrengthenRepair& s, int attempt, bool accepted,
+                                double verified, double target, double vf, bool generative,
+                                const std::vector<double>& design) {
+  s.stop = false;
+  s.from_passing = false;
+  if (accepted && (!s.bracket || attempt == 0 || verified <= target * (1.0 + kBracketBand))) {
+    s.stop = true;
+    return vf;
+  }
+  if (s.bracket) {
+    if (accepted) {
+      if (s.hi_vf < 0.0 || vf < s.hi_vf) {
+        s.hi_vf = vf;
+        s.hi_m = verified;
+        s.hi_design = design;
+      }
+    } else if (vf >= s.lo_vf) {
+      s.lo_vf = vf;
+      s.lo_m = verified;
+    }
+    if (attempt >= s.last_attempt || (s.hi_vf > 0.0 && s.lo_vf >= s.hi_vf)) {
+      s.stop = true;
+      return vf;
+    }
+    if (s.hi_vf > 0.0) {
+      // The secant of log margin against log fraction through the two checks, aimed at
+      // the band's middle and kept inside the bracket (its geometric middle when the two
+      // cannot set a slope).
+      const double aim = target * (1.0 + kBracketAim);
+      double f = std::sqrt(s.lo_vf * s.hi_vf);
+      if (s.lo_m > 0.0 && s.hi_m > s.lo_m) {
+        const double g = std::log(s.hi_m / s.lo_m) / std::log(s.hi_vf / s.lo_vf);
+        f = s.lo_vf * std::pow(aim / s.lo_m, 1.0 / g);
+      }
+      const double w = s.hi_vf - s.lo_vf;
+      s.from_passing = true;
+      return std::clamp(f, s.lo_vf + 0.15 * w, s.hi_vf - 0.15 * w);
+    }
+  }
+  // Repair: raise the fraction by the shortfall (at least x1.25, so two repairs can cover
+  // a coarse-to-fine gap).
+  const double ratio = verified > 0.0 ? target / verified : 2.0;
+  if (generative && verified > 0.0 && verified < target) {
+    // GENERATIVE (TOReview 2026-11-29): a margin miss adds the least the miss calls
+    // for, aimed like the first try at target x (1 + kStrengthenDelta) with today's
+    // exponent, and no x1.25 floor (on the v4 stand the floor took a 1.40 against
+    // 1.5 to 1.79). Any other refusal keeps today's rule.
+    return std::min(1.0, vf * std::pow(target * (1.0 + kStrengthenDelta) / verified,
+                                       1.0 / kStrengthenGamma));
+  }
+  return std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
+}
 
 // Move a one-rung result's rung onto `into`, keeping every per-rung vector aligned
 // with `evaluated` (run_info reads them by rung index).
@@ -730,6 +813,24 @@ MinimizePlasticResult strengthen_versions(
         pass_vf = vf = gen.versions[gi].volume_fraction;
         pass_design = gen.versions[gi].fill;
         pass_grid = gen_grid;
+        // Diagnostics only, off by default (TOPOPT_GEN_SETTLE=<a .togds>, TOReview's
+        // settling run 2026-11-29 23:55Z): version 1's coarse design is the saved one.
+        if (const char* sp = std::getenv("TOPOPT_GEN_SETTLE"); sp != nullptr && k == 0) {
+          DesignState st;
+          std::string err;
+          if (design_state_load(sp, &st, &err) && st.fill.size() == gen_grid.voxel_count()) {
+            pass_design = st.fill;
+            pass_vf = vf = std::clamp(generative_active_fraction(gen_grid, coarse_mask, st.fill),
+                                      1e-3, 1.0);
+            const FixedDesignAnalysis c = certify_design_on_domain(
+                coarse.grid, material, coarse.bcs, coarse_opts, st.fill);
+            std::fprintf(stderr, "[settle] %s: coarse certified %.4g (%s) at fraction %.4g\n", sp,
+                         c.margin_effective, c.accepted ? "accepted" : "not accepted", vf);
+          } else {
+            std::fprintf(stderr, "[settle] %s not used: %s\n", sp,
+                         err.empty() ? "its grid is not this run's coarse grid" : err.c_str());
+          }
+        }
         if (gen.versions[gi].floor_limited || gen.versions[gi].at_smallest_volume)
           vr.note = gen.versions[gi].reason;  // "thinnest member" / "held at the smallest volume"
       } else {
@@ -803,7 +904,10 @@ MinimizePlasticResult strengthen_versions(
     StrengthenAttemptReport best_attempt;
     int shown_bridges = 0;  // 42-B's straight bridges on the shown attempt
     bool ok = false;
-    for (int attempt = 0; attempt <= kStrengthenRepairs; ++attempt) {
+    StrengthenRepair rep;
+    rep.bracket = strengthen_bracket_on(generative_on());
+    rep.last_attempt = rep.bracket ? kBracketChecks : kStrengthenRepairs;
+    for (int attempt = 0; attempt <= rep.last_attempt; ++attempt) {
       MinimizePlasticResult r = run_one(nullptr, vf, seed);
       const MinimizePlasticVariant& v = r.evaluated.front();
       p_step = "verify";
@@ -825,6 +929,28 @@ MinimizePlasticResult strengthen_versions(
           v, job.output, r.solved_grid, iso, &model, job.keep_regions, &fin, &fb, &raw_mesh);
       AnalyzeJobResult a = verify_file(slim_mesh);
       double verified = a.analysis.margin_effective;
+      // Diagnostics only (TOPOPT_GEN_SETTLE, above): version 1's start on the job's grid
+      // with NO re-optimisation, certified on the job's domain and exported and read as a
+      // file, beside the re-optimised file just read.
+      if (generative_on() && k == 0 && attempt == 0 && std::getenv("TOPOPT_GEN_SETTLE") != nullptr &&
+          coarse_start.size() == r.solved_grid.voxel_count()) {
+        const FixedDesignAnalysis c64 =
+            certify_design_on_domain(grid, material, bcs, fine_opts, coarse_start);
+        MinimizePlasticVariant sv = v;
+        sv.optimization.physical_density = coarse_start;
+        FinishBlock sfb;
+        const TriangleMesh sm = variant_export_model_mesh(sv, job.output, r.solved_grid, iso,
+                                                          &model, job.keep_regions, &fin, &sfb);
+        const std::string sstl = join_path(work, "settle.stl");
+        write_stl_file(sstl, sm);
+        const AnalyzeJobResult sa =
+            analyze_job(job, job_dir, join_path(work, "verify"), materials, rules, sstl, {});
+        std::fprintf(stderr,
+                     "[settle] version 1 on the job's grid, no re-optimisation: certified %.4g "
+                     "(%s), file %.4g; the re-optimised file %.4g (certified in the run %.4g)\n",
+                     c64.margin_effective, c64.accepted ? "accepted" : "not accepted",
+                     sa.analysis.margin_effective, verified, v.report.margin_effective);
+      }
       // The finished file's own checks (E1): margin against the version's target.
       const DesignMask* clearance_p =
           !options.clearance_void.empty() && options.clearance_void.size() == r.solved_grid.voxel_count()
@@ -918,8 +1044,10 @@ MinimizePlasticResult strengthen_versions(
               ? v.optimization.physical_density
               : std::vector<double>();
       // The version shows the ACCEPTED attempt when there is one, else the best
-      // verified one.
-      if (accepted_here || verified > best_verified) {
+      // verified one; bracketed, the LIGHTEST accepted one.
+      if (!rep.bracket ? (accepted_here || verified > best_verified)
+          : accepted_here ? (!ok || vf < vr.volume_fraction)
+                          : (!ok && verified > best_verified)) {
         best_verified = verified;
         vr.volume_fraction = vf;
         vr.in_loop_margin = v.report.margin_effective;
@@ -949,30 +1077,27 @@ MinimizePlasticResult strengthen_versions(
         best_attempt = att;
         best = std::move(r);
       }
-      if (accepted_here) {
-        ok = true;
-        break;
-      }
-      // Repair: raise the fraction by the shortfall (at least x1.25, so two repairs
-      // can cover a coarse-to-fine gap), from this design — its loose pieces
-      // taken out first — or, if it let an anchor go, from the clean coarse
-      // start again (never from a speckled hole array).
-      seed = next_seed.empty()
-                 ? coarse_start
-                 : clean_strengthen_start(G, std::move(next_seed), mask, domain, iso,
-                                          "repaired design")
-                       .design;
-      const double ratio = verified > 0.0 ? target / verified : 2.0;
-      if (generative_on() && verified > 0.0 && verified < target) {
-        // GENERATIVE (TOReview 2026-11-29): a margin miss adds the least the miss calls
-        // for, aimed like the first try at target x (1 + kStrengthenDelta) with today's
-        // exponent, and no x1.25 floor (on the v4 stand the floor took a 1.40 against
-        // 1.5 to 1.79). Any other refusal keeps today's rule.
-        vf = std::min(1.0, vf * std::pow(target * (1.0 + kStrengthenDelta) / verified,
-                                         1.0 / kStrengthenGamma));
-      } else {
-        vf = std::min(1.0, vf * std::max(1.25, std::pow(ratio, 1.0 / kStrengthenGamma)));
-      }
+      if (accepted_here) ok = true;
+      const double next_vf = strengthen_repair(rep, attempt, accepted_here, verified, target,
+                                               vf, generative_on(), next_seed);
+      if (rep.stop) break;
+      // The repair runs from this design — its loose pieces taken out first — or, if it
+      // let an anchor go, from the clean coarse start again (never from a speckled hole
+      // array); bracketed, from the lightest passing design.
+      std::vector<double>& from = rep.from_passing ? rep.hi_design : next_seed;
+      seed = from.empty() ? coarse_start
+                          : clean_strengthen_start(G,
+                                                   rep.from_passing ? std::vector<double>(from)
+                                                                    : std::move(from),
+                                                   mask, domain, iso, "repaired design")
+                                .design;
+      if (rep.bracket)
+        std::fprintf(stderr,
+                     "[repair] version %d: file check %d read %.3g at fraction %.4g (target "
+                     "%.3g); next %.4g%s\n",
+                     k + 1, attempt + 1, verified, vf, target, next_vf,
+                     rep.from_passing ? ", inside the bracket" : ", stepping up");
+      vf = next_vf;
     }
     vr.seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -981,7 +1106,7 @@ MinimizePlasticResult strengthen_versions(
       vr.status = "unreachable";
       vr.note = strengthen_refusal_note(best_attempt, target, kMarginBelowRequiredReason,
                                         static_cast<int>(vr.attempts.size()) - 1,
-                                        kStrengthenRepairs);
+                                        rep.last_attempt);
       sr.versions.push_back(vr);
       continue;
     }
@@ -1006,6 +1131,21 @@ MinimizePlasticResult strengthen_versions(
     {
       const std::string specks = strengthen_speck_note(best_attempt);
       if (!specks.empty()) vr.note = vr.note.empty() ? specks : vr.note + "; " + specks;
+    }
+    if (rep.bracket && vr.attempts.size() > 1) {
+      // THE BRACKETED REPAIR, counted and said: how many file checks, how far over the
+      // target the shipped file landed and, past the band, why it stopped there.
+      const int checks = static_cast<int>(vr.attempts.size());
+      const double over = 100.0 * (vr.verified_margin / target - 1.0);
+      const char* why = over <= 100.0 * kBracketBand + 1e-9 ? ""
+                        : checks - 1 >= kBracketChecks     ? " (all 3 extra checks spent)"
+                        : rep.hi_vf >= 1.0                 ? " (the whole space is used)"
+                                                           : " (the bracket closed)";
+      char buf[200];
+      std::snprintf(buf, sizeof buf,
+                    "the repair took %d file checks and landed %.0f %% over the target%s",
+                    checks, over, why);
+      vr.note = vr.note.empty() ? std::string(buf) : vr.note + "; " + buf;
     }
     prev_vf = vr.volume_fraction;
     prev_verified = vr.verified_margin;
