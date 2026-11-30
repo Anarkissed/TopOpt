@@ -71,17 +71,26 @@ struct StrengthenRepair {
   std::vector<double> hi_design;     // its design (empty when it let an anchor go)
   bool stop = false;
   bool from_passing = false;
+  bool today = false;                // a refusal that is not a strength miss was seen
 };
 inline double strengthen_repair(StrengthenRepair& s, int attempt, bool accepted,
                                 double verified, double target, double vf, bool generative,
                                 const std::vector<double>& design) {
   s.stop = false;
   s.from_passing = false;
-  if (accepted && (!s.bracket || attempt == 0 || verified <= target * (1.0 + kBracketBand))) {
+  if (s.bracket && !s.today && !accepted && verified >= target) {
+    // A refusal that is not a strength miss (Keep clear, a loose anchor): more plastic
+    // is not the cure the bracket aims at, so the version keeps today's rule and today's
+    // check count from here on (TOReview 2026-11-30).
+    s.today = true;
+    s.last_attempt = kStrengthenRepairs;
+  }
+  const bool br = s.bracket && !s.today;
+  if (accepted && (!br || attempt == 0 || verified <= target * (1.0 + kBracketBand))) {
     s.stop = true;
     return vf;
   }
-  if (s.bracket) {
+  if (br) {
     if (accepted) {
       if (s.hi_vf < 0.0 || vf < s.hi_vf) {
         s.hi_vf = vf;
@@ -1096,7 +1105,9 @@ MinimizePlasticResult strengthen_versions(
                      "[repair] version %d: file check %d read %.3g at fraction %.4g (target "
                      "%.3g); next %.4g%s\n",
                      k + 1, attempt + 1, verified, vf, target, next_vf,
-                     rep.from_passing ? ", inside the bracket" : ", stepping up");
+                     rep.from_passing ? ", inside the bracket"
+                     : rep.today      ? ", not a strength miss: today's rule"
+                                      : ", stepping up");
       vf = next_vf;
     }
     vr.seconds =
@@ -1137,7 +1148,8 @@ MinimizePlasticResult strengthen_versions(
       // target the shipped file landed and, past the band, why it stopped there.
       const int checks = static_cast<int>(vr.attempts.size());
       const double over = 100.0 * (vr.verified_margin / target - 1.0);
-      const char* why = over <= 100.0 * kBracketBand + 1e-9 ? ""
+      const char* why = rep.today ? " (a refusal that is not a strength miss: today's rule)"
+                        : over <= 100.0 * kBracketBand + 1e-9 ? ""
                         : checks - 1 >= kBracketChecks     ? " (all 3 extra checks spent)"
                         : rep.hi_vf >= 1.0                 ? " (the whole space is used)"
                                                            : " (the bracket closed)";
