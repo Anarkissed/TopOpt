@@ -4001,19 +4001,66 @@ public final class ProjectModel: ObservableObject {
               case let .load(direction, _) = force.kind(for: id) else { return nil }
         var n = SIMD3<Float>(0, 0, 1)        // read only by a Push or Pull
         if direction != .gravity {
-            guard let (mean, agreement) = groupNormalAgreement(g) else {
+            switch loadFaceNormal(g) {
+            case .noFace:
                 return .refused("“\(g.name)” has no face for \(direction.title) to act on.")
-            }
-            guard agreement >= Self.loadNormalAgreementFloor else {
+            case .opposite:
                 return .refused("“\(g.name)”: its faces face opposite ways, so \(direction.title) has no "
                                 + "single direction. Put them in separate groups, or load it by weight.")
+            case .normal(let v): n = v
             }
-            n = mean
         }
         guard let f = force.loadForceVectorModel(id, groupNormal: n) else {
             return .refused("“\(g.name)” has no direction to load.")
         }
         return .vector(f)
+    }
+
+    /// ★ Track "Loads and lists" §1 (his go 2026-11-30): the normal a Push or Pull presses against. Faces that agree: their
+    /// mean (as before). Faces that disagree: an aim of an axis or a vector needs no normal (an axis then pushes −axis);
+    /// a bore (or bore + chamfer) presses along its axis (`LoadBoreAxis`); two plain opposite faces are still refused.
+    enum LoadFaceNormal: Equatable { case normal(SIMD3<Float>), opposite, noFace }
+
+    func loadFaceNormal(_ g: SelectionGroup) -> LoadFaceNormal {
+        guard let (mean, agreement) = groupNormalAgreement(g) else { return .noFace }
+        if agreement >= Self.loadNormalAgreementFloor { return .normal(mean) }
+        switch force.aim(for: g.id) {
+        case .axis?, .vector?: return .normal(.zero)   // the vector ignores it; an axis keeps −axis (`LoadAimMath`)
+        case .face?, nil: break
+        }
+        if let b = groupBore(g) { return .normal(b.outward) }
+        return .opposite
+    }
+
+    /// The group's bore (its outward axis and centroid), or nil when its faces do not make one.
+    public func groupBore(_ g: SelectionGroup) -> LoadBoreAxis.Bore? {
+        guard let mesh = viewerMesh else { return nil }
+        var faces = Set(g.faces)
+        for r in g.regionIDs {
+            guard let region = faceRegions.region(r) else { continue }
+            faces.formUnion(FaceRegionGeometry.members(of: region, in: mesh))
+        }
+        return LoadBoreAxis.bore(faces: faces, in: mesh)
+    }
+
+    /// The model-frame normal a load's arrow reads (the same one the job uses), or nil when refused, not a Push or Pull,
+    /// or aimed on faces that disagree (the aim alone decides then).
+    public func loadFaceNormalModel(for id: UUID) -> SIMD3<Float>? {
+        guard let g = selection.groups.first(where: { $0.id == id }),
+              case .normal(let n) = loadFaceNormal(g), simd_length(n) > 1e-6 else { return nil }
+        return n
+    }
+
+    /// ★ §1: "When the arrow is first shown for such a group, store the result as its aim so it never flips." An un-aimed
+    /// Push or Pull on a bore gets its bore direction stored as a custom aim (Push sense). Returns true when it stored one.
+    @discardableResult
+    public func pinBoreAim(_ id: UUID) -> Bool {
+        guard let g = selection.groups.first(where: { $0.id == id }),
+              let k = force.kind(for: id).loadDirection, k != .gravity, force.aim(for: id) == nil,
+              let (_, agreement) = groupNormalAgreement(g), agreement < Self.loadNormalAgreementFloor,
+              let b = groupBore(g) else { return false }
+        force.setAim(id, .vector(-b.outward))
+        return true
     }
 
     /// ★ The Optimize pre-flight's diagnoses (099 D3), from the SAME verdict the job is built

@@ -1472,6 +1472,9 @@ public struct WorkspacePlaceholder: View {
                 // the struts he was trying to read.
                 if visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown {   // ★ 11-22: Forces in Lattice's Topology view too
                     arrowsOverlay.ignoresSafeArea()             // D6: force arrow shafts
+                        .onAppear { pinBoreAims() }             // ★ Loads and lists §1: a bore's arrow never flips
+                        .onChange(of: project.force) { _ in pinBoreAims() }
+                        .onChange(of: project.selection.groups) { _ in pinBoreAims() }
                 }
                 // Gravity direction (round 2, item 4): the arrow is shown ONLY while gravity is
                 // being edited (the setup phase, below) — the persistent dim arrow + "down" tag are
@@ -3317,6 +3320,22 @@ public struct WorkspacePlaceholder: View {
         guard found else { return nil }
         let len = simd_length(acc)
         return len > 1e-6 ? acc / len : nil
+    }
+
+    /// ★ Loads and lists §1: the normal a load's arrow reads — the job's own (a bore's outward axis included); for an aimed
+    /// group whose faces disagree, the aim's Push direction reversed, so a Push still presses in.
+    private func loadArrowNormalModel(_ g: SelectionGroup) -> SIMD3<Float>? {
+        if let n = project.loadFaceNormalModel(for: g.id) { return n }
+        if let b = project.groupBore(g) { return b.outward }
+        if let d = LoadAimMath.direction(.push, faceNormal: .zero, aim: force.aim(for: g.id), flipped: false),
+           simd_length(d) > 0.5 { return -d }
+        return groupNormalModel(g)
+    }
+
+    /// ★ Loads and lists §1: "When the arrow is first shown for such a group, store the result as its aim so it never flips."
+    private func pinBoreAims() {
+        guard force.phase == .edit else { return }
+        for g in loadGroups { project.pinBoreAim(g.id) }
     }
 
     /// A group's centroid projected to the screen, or nil (no projection / behind).
@@ -14052,7 +14071,7 @@ public struct WorkspacePlaceholder: View {
     /// force presses into the face, else tail at it (D6). Nil if it can't project.
     private func loadArrowGeometry(_ g: SelectionGroup, mesh: ViewerMesh,
                                    proj: CameraProjection) -> (tail: CGPoint, tip: CGPoint)? {
-        guard let cm = groupCentroidModel(g), let nm = groupNormalModel(g) else { return nil }
+        guard let cm = groupCentroidModel(g), let nm = loadArrowNormalModel(g) else { return nil }
         let worldN = simd_normalize(settleQuat.act(nm))
         // ★ B3 (note 5): Push / Pull point where he aimed them (no aim: today's −n / +n); Gravity as before
         let dir = force.aimedDirection(g.id, faceNormal: nm).map { simd_normalize(settleQuat.act($0)) }
@@ -15912,7 +15931,7 @@ extension WorkspacePlaceholder {
     }
 
     /// The load's Push direction with no aim (−n, its faces' mean normal), in the model frame.
-    private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { groupNormalModel(g).map { -$0 } }
+    private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { loadArrowNormalModel(g).map { -$0 } }
 
     /// ★ B3 (note 5): the load whose arrow carries the aim handle — the selected group, a Push or a Pull.
     private var aimHandleGroup: SelectionGroup? {
@@ -15923,7 +15942,7 @@ extension WorkspacePlaceholder {
     static let aimHandleTouch = CGSize(width: 44, height: 44)
     /// The arrow's free end: its tail when the tip presses into the face, else its tip.
     private func aimHandleIsTail(_ g: SelectionGroup) -> Bool {
-        guard let nm = groupNormalModel(g), let d = force.aimedDirection(g.id, faceNormal: nm) else { return true }
+        guard let nm = loadArrowNormalModel(g), let d = force.aimedDirection(g.id, faceNormal: nm) else { return true }
         return ForceModel.arrowTipAtApplicationPoint(direction: d, faceNormal: nm)
     }
     private func aimHandlePoint(_ g: SelectionGroup, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
@@ -15955,7 +15974,7 @@ extension WorkspacePlaceholder {
 
     /// ★ B3 (note 5): the handle under the finger → the load's aim (the force's world direction, back into the stored Push sense).
     func aimLoad(_ g: SelectionGroup, finger: CGPoint, proj: CameraProjection) {
-        guard let cm = groupCentroidModel(g), let nm = groupNormalModel(g), let k = force.kind(for: g.id).loadDirection,
+        guard let cm = groupCentroidModel(g), let nm = loadArrowNormalModel(g), let k = force.kind(for: g.id).loadDirection,
               k != .gravity,
               let world = LoadAimMath.dragged(finger: finger, base: settledWorld(cm), into: aimDragFromTail, projection: proj)
         else { return }
