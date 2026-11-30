@@ -2767,6 +2767,9 @@ struct IslandScan {
   bool support_only = false;    // held = reaches a support (support-only rule)
   int loaded_loose = 0;         // loose pieces touching an APPLIED load (support-only)
   long long loaded_loose_voxels = 0;
+  // TO stage 5, section 7 (the failure notice): the voxel box of the loaded loose
+  // pieces, for "Show me" (lo/hi voxel indices, inclusive; valid when loaded_loose > 0).
+  int loaded_lo[3] = {0, 0, 0}, loaded_hi[3] = {-1, -1, -1};
 };
 
 // Deterministic FACE-connected (6-connected) census of the solid voxels
@@ -2914,7 +2917,18 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
     R.unanchored_voxels += sz;
     R.largest_unanchored = std::max(R.largest_unanchored, sz);
     if (frozen) ++R.frozen_loose;
-    if (touches_load) { ++R.loaded_loose; R.loaded_loose_voxels += sz; }
+    if (touches_load) {
+      ++R.loaded_loose;
+      R.loaded_loose_voxels += sz;
+      for (int e : queue) {  // TO stage 5, section 7: the piece's box
+        const int ci[3] = {e % nx, (e / nx) % ny, e / (nx * ny)};
+        for (int d = 0; d < 3; ++d) {
+          if (R.loaded_hi[d] < R.loaded_lo[d]) { R.loaded_lo[d] = ci[d]; R.loaded_hi[d] = ci[d]; }
+          R.loaded_lo[d] = std::min(R.loaded_lo[d], ci[d]);
+          R.loaded_hi[d] = std::max(R.loaded_hi[d], ci[d]);
+        }
+      }
+    }
     for (int e : queue) R.drop.push_back(e);
   }
   std::sort(R.drop.begin(), R.drop.end());
@@ -3088,7 +3102,17 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       ++g_load_unheld_count;
       g_last_unheld_pieces = loose.loaded_loose;
       g_last_unheld_voxels = loose.loaded_loose_voxels;
-      throw FeaLoadUnheld(msg, loose.loaded_loose, loose.loaded_loose_voxels);
+      FeaLoadUnheld unheld(msg, loose.loaded_loose, loose.loaded_loose_voxels);
+      {  // TO stage 5, section 7: "Show me" the loaded loose piece(s)
+        const double o[3] = {grid.origin.x, grid.origin.y, grid.origin.z};
+        for (int d = 0; d < 3; ++d) {
+          unheld.place.lo[d] = o[d] + loose.loaded_lo[d] * grid.spacing;
+          unheld.place.hi[d] = o[d] + (loose.loaded_hi[d] + 1) * grid.spacing;
+        }
+        unheld.place.has_box = loose.loaded_hi[0] >= loose.loaded_lo[0];
+        fea_detail::g_failure_place = unheld.place;
+      }
+      throw unheld;
     }
     // ...and a loose piece's own registered weight leaves the solve with it.
     if (loose.support_only && !loose.drop.empty() && g_body_force != nullptr &&
@@ -3630,11 +3654,15 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       // Reaching the cap is a SolverNonConvergence (the rung is rejected and
       // the search goes on); only the safety net's wall clock, inside
       // mf_cg_solve, throws SolverStopped.
-      if (!diag.converged)
-        throw SolverNonConvergence(
+      if (!diag.converged) {
+        SolverNonConvergence nc(
             "fea_solve_mgcg_matfree: CG did not reach the requested tolerance "
             "within max_iterations",
             diag.iterations, diag.residual);
+        nc.place = fea_detail::mf_stall_place(grid, m, xkept.data());  // TO stage 5, section 7
+        fea_detail::g_failure_place = nc.place;
+        throw nc;
+      }
     }
 
     diag.recycle_dim = rec.dim;

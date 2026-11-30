@@ -188,6 +188,12 @@ void emit_variant(std::string& out, const VariantReport& v,
   // rung never reached the gate (see report.hpp: the analysis fields on such a line
   // are "not measured" placeholders).
   out += in2 + "\"rejection_reason\": " + str_json(v.rejection_reason);
+  // TO stage 5, section 7 (the failure notice): a refused version's reason as the
+  // one block the app shows (failure_notice.hpp). Never on an accepted version, so
+  // a run with no refused version writes the same bytes as before.
+  if (!v.accepted && !v.rejection_reason.empty())
+    out += ",\n" + in2 + "\"failure\": " +
+           failure_json_for_rejection(v.rejection_reason, v.failure_place);
   // Edge / corner-only joints (report.hpp fragile_joints), only when there are
   // any (absent = none): {"count": N, "message": "...", "positions_mm":
   // [[x, y, z], ...]} — at most kFragileJointPositionsMax positions.

@@ -73,12 +73,25 @@ JobSetup build_job_setup(const JobDescription& job, const StepModel& model,
     // reports can say WHICH group resolved to nothing and WHY (N4), instead of
     // the optimizer's generic "external_loads is empty".
     if (setup.options.require_external_loads &&
-        setup.options.external_loads.empty())
-      throw JobError(
+        setup.options.external_loads.empty()) {
+      const std::string msg =
           "run: the declared load case produced NO external load — " +
           no_external_load_message(setup, job.resolution) +
           ". Refusing to silently optimize under SELF-WEIGHT instead of the "
-          "declared load.");
+          "declared load.";
+      // TO stage 5, section 7 (the failure notice): the first group that gave
+      // nothing names the cause, and its faces are what "Show me" lights up.
+      for (const LoadGroupReport& r : setup.load_group_reports) {
+        if (r.status == LoadGroupReport::Status::Ok) continue;
+        FailurePlace place;
+        place.faces = r.face_ids;
+        failure_note(r.status == LoadGroupReport::Status::ZeroForce ? "no_force"
+                                                                   : "face_too_small",
+                     msg, place);
+        break;
+      }
+      throw JobError(msg);
+    }
     grid = std::move(setup.grid);
     bcs = std::move(setup.bcs);
     options = std::move(setup.options);
@@ -141,9 +154,15 @@ JobSetup build_job_setup(const JobDescription& job, const StepModel& model,
                     : model_is_mesh
                         ? tag_mesh_face(grid, model, f, VoxelTag::Fixture)
                         : tag_step_face(grid, model, f, VoxelTag::Fixture);
-    if (tagged == 0)
-      throw JobError("fixture faces tagged no voxels (resolution too coarse "
-                     "for the selected faces?)");
+    if (tagged == 0) {
+      const std::string msg =
+          "fixture faces tagged no voxels (resolution too coarse for the selected "
+          "faces?)";
+      FailurePlace place;  // TO stage 5, section 7: "Show me" the anchor faces
+      place.faces = S.fixture_face_ids;
+      failure_note("anchor_too_small", msg, place);
+      throw JobError(msg);
+    }
 
     // Mounting BCs: every node of every Fixture voxel is fully clamped.
     const std::vector<int> fixture_nodes =

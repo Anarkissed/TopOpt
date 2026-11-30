@@ -1,4 +1,5 @@
 #include "topopt/loadcase.hpp"
+#include "topopt/failure_notice.hpp"  // TO stage 5, section 7
 
 #include <algorithm>
 #include <cmath>
@@ -1810,6 +1811,7 @@ std::string preflight_refusal_report(
       m += buf;
     }
   }
+  bool jointly = false;  // TO stage 5, section 7: the clearances sever it together
   if (!any_single && !lc.clearances.empty()) {
     // No single removal reconnects. Ask the only other question that separates
     // "the clearances did it, jointly" from "the clearances are innocent":
@@ -1818,6 +1820,7 @@ std::string preflight_refusal_report(
         preflight_with_clearances(model, part_grid, domain, options, {}, -1,
                                   lc.keep_regions)
             .walk.connected;
+    jointly = none_at_all;
     m += none_at_all
              ? "  VERIFIED CAUSE: no SINGLE clearance is responsible — removing "
                "any one of them leaves the path severed, but removing ALL of "
@@ -1844,6 +1847,27 @@ std::string preflight_refusal_report(
                   "10 hours the solve would have spent proving the same thing.)",
                   pf.wall_ms, probe_ms_out);
     m += buf;
+  }
+  {  // TO stage 5, section 7 (the failure notice): a keep-clear zone that cuts the
+     // only path names itself; its face is what "Show me" lights up, with the job's
+     // loads and anchors, and a bolt's measured largest clearance is the "X mm".
+    FailurePlace place;
+    double mm = -1.0;
+    bool keep_clear = jointly;
+    for (const ClearanceCounterfactual& cf : cfs_out) {
+      if (!cf.removal_reconnects) continue;
+      const ProductionLoadCase::Clearance& c =
+          lc.clearances[static_cast<std::size_t>(cf.index)];
+      keep_clear = true;
+      if (c.region_id < 0) place.faces.push_back(c.face_id);
+      if (c.params.kind == ClearanceKind::Bolt && cf.max_axial_clearance_mm >= 0.0)
+        mm = cf.max_axial_clearance_mm;
+      break;  // the first zone that alone severs it
+    }
+    if (keep_clear) {
+      place.load_and_anchors = true;
+      failure_note("path_severed", m, place, mm);
+    }
   }
   return m;
 }

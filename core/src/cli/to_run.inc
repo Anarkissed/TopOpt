@@ -22,11 +22,16 @@ PreflightJobResult preflight_job(const JobDescription& job,
   try {
     out.model = import_part_file_resolved(model_path);
   } catch (const PartError& e) {
-    throw JobError(std::string("cannot import model \"") + job.model +
-                   "\": " + e.what());
+    const std::string msg =
+        std::string("cannot import model \"") + job.model + "\": " + e.what();
+    failure_note("model_unreadable", msg);  // TO stage 5, section 7
+    throw JobError(msg);
   }
-  if (!check_watertight(out.model.mesh).watertight)
-    throw JobError("model tessellation is not watertight: " + job.model);
+  if (!check_watertight(out.model.mesh).watertight) {
+    const std::string msg = "model tessellation is not watertight: " + job.model;
+    failure_note("model_unreadable", msg);  // TO stage 5, section 7
+    throw JobError(msg);
+  }
   // THE ONE setup — the identical call run_job makes.
   JobSetup setup = build_job_setup(job, out.model, model_is_mesh, materials);
   out.fixture_face_ids = setup.fixture_face_ids;
@@ -857,8 +862,10 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
   try {
     result.model = import_part_file_resolved(model_path);
   } catch (const PartError& e) {
-    throw JobError(std::string("cannot import model \"") + job.model +
-                   "\": " + e.what());
+    const std::string msg =
+        std::string("cannot import model \"") + job.model + "\": " + e.what();
+    failure_note("model_unreadable", msg);  // TO stage 5, section 7
+    throw JobError(msg);
   }
 
   // ──▶ watertight check (both modes AND both sources). For a STEP part this is
@@ -866,8 +873,11 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
   // already REFUSED an open surface (OpenBoundary), so a mesh that reaches here
   // is watertight; the check is kept as a belt-and-suspenders guard that also
   // covers the (rare) tessellation that welds to a hole no defect scan caught.
-  if (!check_watertight(result.model.mesh).watertight)
-    throw JobError("model tessellation is not watertight: " + job.model);
+  if (!check_watertight(result.model.mesh).watertight) {
+    const std::string msg = "model tessellation is not watertight: " + job.model;
+    failure_note("model_unreadable", msg);  // TO stage 5, section 7
+    throw JobError(msg);
+  }
 
   // Two modes, both driving the SAME production optimizer configuration as the
   // iPad app (handoff 093). THE ONE setup: build_job_setup above — the same call
@@ -2471,6 +2481,18 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
   for (std::size_t i = 0; i < result.pipeline.evaluated.size(); ++i) {
     const MinimizePlasticVariant& v = result.pipeline.evaluated[i];
     if (!v.infeasible) continue;
+    // TO stage 5, section 7: a diverged or over-budget rung is flagged infeasible
+    // too; it says its own reason, not "severed the load path".
+    if (!v.optimization.infeasible) {
+      std::fprintf(stderr,
+                   "WARNING: rung %zu (vf %.2f) was REJECTED — %s. No mesh, stress "
+                   "analysis or margin is reported for it, and no later rung inherits "
+                   "its design. See report.json rejected_variants and run_info.json "
+                   "rung_diverged / rung_time_budget.\n",
+                   i, v.requested_volume_fraction, v.report.rejection_reason.c_str());
+      std::fflush(stderr);
+      continue;
+    }
     std::fprintf(stderr,
                  "WARNING: rung %zu (vf %.2f) is INFEASIBLE — %s. The optimizer "
                  "severed the load path: compliance stayed >= %.4gx this rung's "
