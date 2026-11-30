@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "topopt/failure_notice.hpp"  // FailurePlace (TO stage 5, section 7)
 #include "topopt/voxel.hpp"
 
 namespace topopt {
@@ -601,6 +602,13 @@ struct CgInfo {
   // counter standing still. 0 on the assembled (non-matrix-free) paths, which do
   // not route through the counted apply.
   long long matvecs = 0;
+  // TO stage 5, section 4 (the per-solve coarse-grid switch). Switched: the
+  // cycles on the halved hierarchy before the switch; tried but the algebraic
+  // hierarchy was refused: MINUS the cycle of the attempt (the solve then carried
+  // on unchanged); never tried: the cycles run. And whether this solve switched
+  // to the algebraic hierarchy.
+  int coarse_switch_cycles = 0;
+  bool coarse_switched = false;
 };
 
 // ── Process-global operator-apply counter (task 2026-08-02-iteration-phase-
@@ -645,7 +653,17 @@ struct SolverNonConvergence : public std::runtime_error {
       : std::runtime_error(what_arg),
         iterations(iterations_),
         residual(residual_) {}
+  // TO stage 5, section 7 (the failure notice): where "Show me" points -- the
+  // area the remaining error sits in, or the loaded loose piece. Empty when unknown.
+  FailurePlace place;
 };
+
+// TO stage 5, section 7: the place of the LAST failed matrix-free solve, TAKEN
+// (returned and cleared) by the caller that refuses the version it ended. Every
+// matrix-free solve clears it as it starts, so a solve that passes leaves nothing
+// a later reader could take for its own; reading it twice gives the second reader
+// nothing.
+FailurePlace fea_take_failure_place();
 
 // ---------------------------------------------------------------------------
 // THE SOLVE DEADLINE (task 2026-08-03-preflight-feasibility-and-divergence,
@@ -729,6 +747,7 @@ struct SolverStopped : public std::runtime_error {
   int iterations;      // CG iterations when it stopped
   double residual;     // relative residual when it stopped
   double elapsed_ms;   // wall time of the solve when it stopped
+  FailurePlace place;  // TO stage 5, section 7: the area the remaining error sits in
 };
 
 // Solve the same global linear-elastic system as fea_solve, but with a Jacobi
@@ -1137,7 +1156,7 @@ int fea_set_matfree_threads(int n);
 // E-01 (TO rebuild stage 5): ONE SOLVER SETTINGS VALUE, passed in.
 //
 // Every process- or thread-wide solver switch below (fea_set_matfree_threads,
-// the Galerkin block cache, mixed precision, the cubic lattice path, GenEO, the
+// the Galerkin block cache, the cubic lattice path, GenEO, the
 // Krylov recycling dials, the multigrid safe retry, re-arm period, parity pad and
 // algebraic level 1) is also a field here. The entry points that take a
 // SolverSettings run that ONE solve with exactly these values and leave every
@@ -1150,7 +1169,6 @@ int fea_set_matfree_threads(int n);
 struct SolverSettings {
   int matfree_threads = 0;                     // 0 = all hardware threads
   bool galerkin_block_cache = false;
-  bool mixed_precision = false;
   bool cubic_lattice = false;
   bool geneo_twolevel = false;
   bool krylov_recycling = false;
@@ -1161,6 +1179,7 @@ struct SolverSettings {
   int mg_rearm_period = 0;
   int mg_parity_pad_mode = 1;                  // 0 off, 1 auto, 2 force
   bool mg_algebraic_level1 = false;
+  bool mg_coarse_switch = true;                // TO stage 5, section 4
 };
 // The values the setters have made this thread's defaults (what an entry point
 // without a SolverSettings would use now): the starting point for a caller that
@@ -1230,40 +1249,6 @@ class SolverRunState {
 // because no region is ever deactivated.
 bool fea_set_matfree_galerkin_block_cache(bool enable);
 
-// Enable the MIXED-PRECISION V-cycle in the matrix-free multigrid (handoff 092).
-// OPT-IN, DEFAULT OFF; returns the previous setting. Thread-global, safe to change
-// between solves; it never affects correctness, only iteration count.
-//
-// WHY (Kronbichler, Ljungkvist et al. 2019, "Fast matrix-free multigrid": a
-// single-precision geometric-multigrid V-cycle preconditioning a double-precision
-// Krylov solver, reported 47%-83% faster with comparable discretization error).
-// TopOpt's matrix-free matvec is BANDWIDTH-bound (the 24-DOF gather/scatter over
-// the ~2.29M-DOF field dominates; the 24x24 reference Ke stays in L1), so halving
-// the bytes moved by the V-cycle's fine apply, Jacobi smoother, restriction and
-// prolongation is close to halving their time. Of the four fine applies per CG
-// iteration, three are inside the V-cycle (both Jacobi sweeps + the residual) and
-// so become FP32; only the one CG operator apply stays FP64.
-//
-// WHY IT IS SAFE. The V-cycle is only the PRECONDITIONER. The outer CG — residual,
-// dot products, alpha/beta, x/r/p AND the convergence test ||b - A x||/||b|| <= tol
-// — is FP64 throughout, and the CG operator apply A*p is FP64. A sloppier
-// preconditioner can only cost ITERATIONS, never accuracy: "larger round-off
-// errors in the multigrid cycle can be tolerated since multigrid is only a
-// preconditioner applied to the residual of the outer Krylov solver." The coarse
-// direct solve (SimplicialLDLT, <= a few thousand DOFs) stays FP64 for robustness;
-// its time/memory saving would be negligible. The format is converted on entering
-// and exiting the V-cycle.
-//
-// NOT BIT-IDENTICAL, BY DESIGN. FP32 is genuinely different arithmetic, so the
-// preconditioner really differs and the CG iteration count moves — expected, and
-// unlike every other matrix-free lever this one is NOT held to bit-parity. The
-// guard is instead: the FP32 path converges to the SAME field as the FP64 path
-// DOF-for-DOF within max|du|/max|u| <= 1e-6 (solid AND the rho_min^p=1e-9 soft-void
-// graded grid), in a bounded number of extra iterations, and falls back to the
-// exact path if it ever fails to converge in budget. The FP64 matrix-free path and
-// the assembled path are untouched and stay byte-identical (078's parity intact).
-bool fea_set_matfree_mixed_precision(bool enable);
-
 // Handoff 114 — READ-ONLY accessors for the matrix-free thread-global state, so a
 // run's VERSION RECORD (topopt-cli run_info.json) can echo the ACTUAL solver
 // configuration it ran under instead of inferring it. Pure reads: they never
@@ -1273,7 +1258,6 @@ bool fea_set_matfree_mixed_precision(bool enable);
 // actually use), matching mf_thread_count()'s resolution.
 int fea_matfree_thread_count();
 bool fea_matfree_galerkin_block_cache_enabled();
-bool fea_matfree_mixed_precision_enabled();
 
 // ---------------------------------------------------------------------------
 // EXTERNAL ADDITIVE PRECONDITIONER — DEFAULT-OFF TRIPWIRE (matrix-free GenEO
@@ -1695,6 +1679,19 @@ static_assert(!kMgAlgebraicLevel1LibraryDefaultOn,
 // stagnation latch.
 bool fea_set_mg_algebraic_level1(bool enable);
 bool fea_mg_algebraic_level1_enabled();
+
+// THE PER-SOLVE COARSE-GRID SWITCH (TO stage 5, section 4; ON by default, the
+// maintainer's word 2026-11-28). Each multigrid solve starts on the halved
+// (geometric) hierarchy; when, from its second 10-cycle window on, it is
+// predicted to need 100 or more cycles still, the algebraic hierarchy (the
+// part's own material, as above) is built beside it and the SAME solve restarts
+// from its iterate on that one. A refused build leaves the solve exactly as it
+// was. Decided from this solve's own residuals only (test K). Measured on 40
+// reference solves: 889 s -> 129 s, no solve more than 5 % slower. Off: every
+// solve takes the halved hierarchy alone, byte for byte as before the switch.
+// Returns the previous value. Thread-local, like the parity-pad mode.
+bool fea_set_mg_coarse_switch(bool enable);
+bool fea_mg_coarse_switch_enabled();
 
 // Observability for the LAST algebraic hierarchy build on this thread. All zero
 // when the path never ran. `refused` with a non-empty reason means the build

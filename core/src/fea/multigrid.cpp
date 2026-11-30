@@ -37,6 +37,7 @@
 #include "topopt/fea.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -389,8 +390,9 @@ static_assert(!fea_detail::MgTuning{}.deepest,
               "MgTuning default must stop at the shipped DOF cap");
 static_assert(fea_detail::MgTuning{}.coarse_dof_cap == kMgCoarseDofCap,
               "MgTuning default coarse_dof_cap must be the shipped kMgCoarseDofCap");
-static_assert(fea_detail::MgTuning{}.smoother == fea_detail::MgSmoother::ScalarJacobi,
-              "MgTuning default smoother must be the shipped scalar damped Jacobi");
+static_assert(fea_detail::MgTuning{}.smoother == fea_detail::MgSmoother::Chebyshev4 &&
+                  fea_detail::MgTuning{}.cheb_degree == 2,
+              "MgTuning default smoother must be the stage-5 Chebyshev of degree 2 (B-05)");
 
 // --- Coarse-space seam (task: hybrid-amg-coarsening-probe) -------------------
 // The harness-only override for how levels 2.. are built (see the long note in
@@ -414,6 +416,10 @@ static_assert(!kMgAlgebraicLevel1LibraryDefaultOn,
               "library: the reference world is byte-identical only while every "
               "solve that did not explicitly ask for it takes the geometric "
               "hierarchy");
+// TO stage 5, section 4: the per-solve coarse-grid switch, ON by default (the
+// maintainer's word, 2026-11-28). Off = every solve takes the halved hierarchy
+// alone, byte for byte as before the switch. Thread-local like the flag above.
+thread_local bool g_mg_coarse_switch = true;
 
 // The LAST algebraic build's report, for observability only. No solver decision
 // reads it; run_info.json echoes it so an armed run can be audited and a
@@ -948,10 +954,10 @@ std::vector<Level> build_hierarchy(const SpMat& A0, int nx0, int ny0, int nz0,
 // REFUSED on this path rather than approximated.
 std::vector<Level> build_hierarchy_from_prolongators(
     const SpMat& A1, int cnx, int cny, int cnz, std::vector<int> cactive,
-    const std::vector<fea_detail::MgCoo>& Ps) {
+    const std::vector<fea_detail::MgCoo>& Ps, int bottom_cap = 0) {
   const fea_detail::MgTuning& t = g_mg_tuning;
   if (Ps.empty()) return {};
-  if (t.smoother != fea_detail::MgSmoother::ScalarJacobi) return {};
+  if (t.smoother == fea_detail::MgSmoother::PointBlockJacobi) return {};
 
   std::vector<Level> levels;
   Level one;
@@ -995,7 +1001,10 @@ std::vector<Level> build_hierarchy_from_prolongators(
 
   // The same two acceptance rules the geometric builder applies.
   if (static_cast<int>(levels.size()) < kMinLevels) return {};
-  if (levels.back().n > t.coarse_dof_cap) return {};
+  // The algebraic chain may end on a stalled bottom up to
+  // fea_detail::kAlgBottomCap (its caller passes it); every other caller keeps
+  // the plain cap.
+  if (levels.back().n > (bottom_cap > 0 ? bottom_cap : t.coarse_dof_cap)) return {};
 
   Level& bottom = levels.back();
   bottom.coarsest = true;
@@ -1069,6 +1078,8 @@ Vec v_cycle(const std::vector<Level>& levels, int l, const Vec& b,
 // ||b - A x|| / ||b|| <= tol (matching Eigen's CG criterion). Returns false and
 // leaves diagnostics in *iters/*resid if it does not converge within max_it or
 // the iterate goes non-finite (the caller then falls back).
+void set_level_lambdas(std::vector<Level>& levels, const MgOpts& o, int iters, double safety);
+
 bool mgpcg(const std::vector<Level>& levels, const Vec& b, double tol,
            int max_it, Vec& x, int& iters, double& resid) {
   const SpMat& A = levels[0].A;
@@ -1230,6 +1241,8 @@ FeaSolution solve_reduced_mgcg(const ReducedSystem& s, const VoxelGrid& grid,
                         /*frugal=*/false, g_mg_tuning.max_levels,
                         /*global_level0=*/0);
     diag.hier_built = !levels.empty();  // fallback-mode diagnostics (handoff 128)
+    set_level_lambdas(levels, mg_opts_now(), g_mg_tuning.lambda_iters,
+                      g_mg_tuning.lambda_safety);  // B-05: the same smoother as the matrix-free path
 
     bool solved = false;
     Vec xg;
@@ -1303,10 +1316,6 @@ using fea_detail::MfCubElem;
 using fea_detail::MfElem;
 using fea_detail::MfLatticeArrays;
 
-// Single-precision Eigen types for the mixed-precision V-cycle (handoff 092).
-using SpMatF = Eigen::SparseMatrix<float>;
-using VecF = Eigen::Matrix<float, Eigen::Dynamic, 1>;
-
 // A matrix-free multigrid hierarchy: level 0 is the matrix-free fine operator
 // `m`; levels 1.. are the assembled `coarse` Levels (coarse[0] == level 1).
 struct MfHierarchy {
@@ -1314,12 +1323,6 @@ struct MfHierarchy {
   Vec fine_dinv;                      // 1/diag(A0) at the fine level
   SpMat P0;                           // prolongation level1 -> fine (ng x nc1)
   std::vector<Level> coarse;          // assembled levels 1..L (coarse[0]==lvl 1)
-  // FP32 copies for the mixed-precision V-cycle (handoff 092): built only when
-  // mixed precision is enabled at build time, empty otherwise. The coarse hierarchy
-  // (coarse[]) stays FP64 — only the FINE apply / smoother / restrict / prolong go
-  // single precision, so these mirror just the fine-level operators.
-  SpMatF P0f;                         // FP32 prolongation for restrict/prolong
-  VecF fine_dinv_f;                   // FP32 fine Jacobi inverse diagonal
   // Point-block smoother data for the FINE (matrix-free) level: EMPTY on the
   // shipped scalar path. Coarse levels carry their own on Level::pbd.
   BlockDiag fine_pbd;
@@ -1346,14 +1349,9 @@ struct MfScratch {
   Vec Ap;    // MG-CG: A0 * p
   Vec zc;    // MG-CG: preconditioned residual (z / znew are ping-ponged here)
   // Coarse (nc) work vectors.
-  Vec bc;    // restricted residual P0^T r (also the FP64 coarse RHS in mixed mode)
+  Vec bc;    // restricted residual P0^T r
   Vec ec;    // coarse-grid correction (FP64, from the exact coarse solve)
 
-  // Mixed-precision (FP32) V-cycle scratch (handoff 092), sized only when the
-  // mixed path is used so the FP64 path allocates none of it. `bc`/`ec` above are
-  // reused as the FP64 hand-off buffers for the (still FP64) coarse direct solve.
-  VecF bf, xf, Axf, vrf, prolf;  // fine-level (ng) FP32 work
-  VecF bcf, ecf;                 // coarse-level (nc) FP32 work
   // Stage 5 Chebyshev fine-level work (residual, direction); sized on first
   // use, so the shipped path allocates none of it. `Ax` above is the A*d image.
   Vec chr, chd;
@@ -1361,10 +1359,6 @@ struct MfScratch {
   void resize(int ng, int nc) {
     Ax.resize(ng); vr.resize(ng); prol.resize(ng); Ap.resize(ng); zc.resize(ng);
     bc.resize(nc); ec.resize(nc);
-  }
-  void resize_f(int ng, int nc) {
-    bf.resize(ng); xf.resize(ng); Axf.resize(ng); vrf.resize(ng); prolf.resize(ng);
-    bcf.resize(nc); ecf.resize(nc);
   }
 };
 
@@ -1434,75 +1428,40 @@ void mf_v_cycle(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
   for (int s = 0; s < o.post; ++s) mf_smooth(H, S, b, x, o, /*x_zero=*/false);
 }
 
-// MIXED-PRECISION V-cycle (handoff 092). Same symmetric structure as mf_v_cycle
-// (equal pre/post damped-Jacobi, R = P0^T, exact coarse solve) but the FINE level
-// — apply, Jacobi smoother, restriction and prolongation — runs in FP32; only the
-// coarse direct solve stays FP64. "The format is converted when entering and
-// exiting the V-cycle" (Kronbichler et al. 2019): the double residual `b` is cast
-// to float on entry and the float correction is cast back to double on exit, so to
-// the OUTER FP64 CG this is just a (slightly sloppier) SPD preconditioner. Larger
-// FP32 round-off costs CG iterations, never accuracy — the outer loop's true FP64
-// residual test is the correctness guarantee. Determinism is preserved: the FP32
-// apply keeps the 8-colour fixed-order accumulation (bit-identical across threads),
-// and the SpMV/coarse solve are single-threaded, so the whole cycle is
-// reproducible run-to-run.
-//
-// The component tuning reaches this path too (same sweep counts, same gamma,
-// same weight) so the two V-cycles cannot drift apart, but its FINE smoother
-// stays SCALAR: no FP32 point-block data is built, and mixed precision is
-// production-blocked anyway (handoff 132 D) and unused by the component sweep.
-void mf_v_cycle_mixed(const MfHierarchy& H, MfScratch& S, const Vec& b, Vec& x,
-                      const MgOpts& o) {
-  const int ng = H.m->ng;
-  // The fine weight: the shipped fixed omega, or stage 5's per-level weight
-  // (level_weight returns o.omega unchanged on the shipped path). The FP32
-  // cycle has no Chebyshev: the caller never selects it when o.cheb is set.
-  const float omega = static_cast<float>(level_weight(o, H.fine_lambda));
-  S.bf = b.cast<float>();                       // convert on entry
-  S.xf.setZero(ng);
-  for (int s = 0; s < o.pre; ++s) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.xf += omega * (H.fine_dinv_f.array() * (S.bf - S.Axf).array()).matrix();
-  }
-  for (int g = 0; g < o.gamma; ++g) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.vrf = S.bf - S.Axf;                          // fine residual (FP32)
-    S.bcf.noalias() = H.P0f.transpose() * S.vrf;   // restrict (R = P0^T), FP32 SpMV
-    S.bc = S.bcf.cast<double>();                   // hand off to the FP64 coarse solve
-    S.ec = v_cycle(H.coarse, 0, S.bc, o, 1);       // coarse-grid correction (FP64)
-    S.ecf = S.ec.cast<float>();
-    S.prolf.noalias() = H.P0f * S.ecf;             // prolongate (FP32 SpMV) + correct
-    S.xf += S.prolf;
-  }
-  for (int s = 0; s < o.post; ++s) {
-    H.m->apply_kgg_raw_f32(S.xf.data(), S.Axf.data());
-    S.xf += omega * (H.fine_dinv_f.array() * (S.bf - S.Axf).array()).matrix();
-  }
-  x = S.xf.cast<double>();                        // convert on exit
-}
-
 // MG-preconditioned CG with the matrix-free finest level. Identical algorithm
 // and stopping criterion to mgpcg (||b - A x|| / ||b|| <= tol), only the fine
 // matvec and preconditioner are matrix-free. Returns false (with diagnostics) on
 // non-convergence within max_it or a non-finite iterate -> caller falls back.
 // All work vectors come from `S` (sized once), so the loop heap-allocates nothing.
+//
+// THE SWITCH'S PROBE (TO stage 5, section 4). At its checkpoints the
+// halved-grid PCG may ask try_switch() to build the algebraic hierarchy BESIDE
+// the one in use. Built: the PCG ends (returns false with `switched` set) and
+// the caller restarts on the new hierarchy. Refused: nothing changes and the
+// SAME PCG carries on, so a refusal costs no cycles. One attempt per solve.
+struct SwitchProbe {
+  int window = 0;              // cycles per checkpoint (fixed K: the attempt's cycle)
+  bool auto_mode = false;      // false: attempt at the first checkpoint (fixed K)
+  double min_remaining = 0.0;  // auto: attempt when at least this many cycles are predicted
+  std::function<bool()> try_switch;
+  bool tried = false, switched = false;
+  int at = 0;  // the cycle of the attempt
+  static constexpr int kRecent = 3;
+  double recent[kRecent] = {1.0, 1.0, 1.0};  // the last windows' per-cycle contraction
+  int nrecent = 0;
+};
+
 bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
-              int max_it, Vec& x, int& iters, double& resid, bool mixed,
+              int max_it, Vec& x, int& iters, double& resid,
               fea_detail::RecycleReport* rec = nullptr,
               const Vec* x0 = nullptr, const MgOpts* opts_in = nullptr,
               int progress_window = 0, double progress_gain = 0.0,
-              int first_window = 0) {
-  // The ONLY thing `mixed` changes is which V-cycle preconditions the residual:
-  // FP32 (mf_v_cycle_mixed) vs FP64 (mf_v_cycle). Every quantity that defines
-  // convergence — r, x, p, rz, alpha, beta, the residual norm and the stopping
-  // test below — is FP64 regardless. A sloppier preconditioner costs iterations,
-  // not accuracy; this outer FP64 loop is the correctness guarantee.
+              int first_window = 0, SwitchProbe* probe = nullptr) {
   // `opts_in` is the safe retry's l1 recipe; null (every shipped call) reads the
   // tuning exactly as before.
   const MgOpts opts = opts_in != nullptr ? *opts_in : mg_opts_now();
   auto precondition = [&](const Vec& rr, Vec& zz) {
-    if (mixed) mf_v_cycle_mixed(H, S, rr, zz, opts);
-    else mf_v_cycle(H, S, rr, zz, opts);
+    mf_v_cycle(H, S, rr, zz, opts);
   };
   const int n = H.m->ng;
   const double bnorm = b.norm();
@@ -1573,6 +1532,9 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
   double prog_prev = resid;
   double prog_min = std::numeric_limits<double>::infinity();
   int prog_next = first_window > 0 ? first_window : progress_window;
+  double sw_prev = resid;
+  double sw_min = std::numeric_limits<double>::infinity();
+  int sw_next = probe != nullptr ? probe->window : 0;
 
   const auto deadline = mg_attempt_deadline(kMgAttemptWallGuardSec);
   for (int k = 1; k <= max_it; ++k) {
@@ -1614,6 +1576,50 @@ bool mf_mgpcg(const MfHierarchy& H, MfScratch& S, const Vec& b, double tol,
         prog_prev = prog_min;
         prog_min = std::numeric_limits<double>::infinity();
         prog_next += progress_window;
+      }
+    }
+    if (probe != nullptr && !probe->tried && probe->window > 0) {
+      sw_min = std::min(sw_min, resid);
+      if (k == sw_next) {
+        // ROUND 3 (2026-11-28; chosen from the per-window traces of 40 reference
+        // solves and the five test shapes). Fixed K attempts at cycle K. `auto`
+        // never judges the FIRST window: on nearly every solve the residual's
+        // 2-norm RISES there (1.1x to 14x the start), healthy or stuck alike, so it
+        // predicts nothing. From the second checkpoint on, rho = the FASTEST
+        // per-cycle contraction among the last kRecent windows (a PCG residual is
+        // noisy window to window and speeds up late, so the optimistic pace; an
+        // early lucky window ages out), and the cycles still needed at that pace
+        // are log(tol / best) / log(rho) (unbounded when rho >= 1). Attempt when
+        // they are at least `min_remaining` (100: on the traces any value from 75
+        // to 150 gives the same decisions). Deterministic: this solve's cycle
+        // counts and residuals only.
+        bool attempt = false;
+        if (!probe->auto_mode) {
+          attempt = true;
+        } else if (k > probe->window) {
+          const double w_rho = (sw_prev > 0.0 && sw_min > 0.0)
+                                   ? std::pow(sw_min / sw_prev, 1.0 / probe->window)
+                                   : 1.0;
+          for (int i = SwitchProbe::kRecent - 1; i > 0; --i)
+            probe->recent[i] = probe->recent[i - 1];
+          probe->recent[0] = w_rho;
+          probe->nrecent = std::min(probe->nrecent + 1, SwitchProbe::kRecent);
+          double rho = 1.0;
+          for (int i = 0; i < probe->nrecent; ++i) rho = std::min(rho, probe->recent[i]);
+          const double left = sw_min <= tol ? 0.0
+                              : rho < 1.0   ? std::log(tol / sw_min) / std::log(rho)
+                                            : std::numeric_limits<double>::infinity();
+          attempt = left >= probe->min_remaining;
+        }
+        if (attempt) {
+          probe->tried = true;
+          probe->at = k;
+          if (probe->try_switch()) { probe->switched = true; return false; }
+        } else {
+          sw_prev = sw_min;
+          sw_min = std::numeric_limits<double>::infinity();
+          sw_next += probe->window;
+        }
       }
     }
     precondition(r, S.zc);               // znew = M^{-1} r (reused buffer)
@@ -2237,13 +2243,14 @@ SpMat galerkin_a1_from_prolong(
 // and the caller builds the geometric hierarchy exactly as it always has.
 bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
                                   int nnz, MfHierarchy& out) {
+  if (fea_detail::g_test_refuse_algebraic) return false;  // TEST ONLY
   const fea_detail::MgTuning& tune = g_mg_tuning;
   fea_detail::AlgCoarsenStats st;
 
   // The POINT-BLOCK smoother needs a nodal structure a general aggregation does
   // not have below level 1, so it is REFUSED here rather than approximated —
   // the same rule build_hierarchy_from_prolongators applies.
-  if (tune.smoother != fea_detail::MgSmoother::ScalarJacobi) {
+  if (tune.smoother == fea_detail::MgSmoother::PointBlockJacobi) {
     st.refused = true;
     st.refuse_reason = "point-block smoother is not available on algebraic levels";
     g_mg_alg_stats = st;
@@ -2314,7 +2321,8 @@ bool build_mf_hierarchy_algebraic(const MatfreeReduced& m, int nnx, int nny,
   std::vector<Level> coarse;
   if (!Ps.empty())
     coarse = build_hierarchy_from_prolongators(
-        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps);
+        A1, /*cnx=*/0, /*cny=*/0, /*cnz=*/0, std::vector<int>(), Ps,
+        fea_detail::kAlgBottomCap);
 
   if (coarse.empty()) {
     // No chain below level 1. If A1 is small enough to be factored directly,
@@ -2424,15 +2432,6 @@ void mf_build_point_block_fine(const MatfreeReduced& m,
     }
   }
 
-  // FP32 copies for the mixed-precision V-cycle, built only when enabled (handoff
-  // 092). This composes cleanly with the Galerkin block cache (090): that cache
-  // lives entirely in the FP64 coarse-operator build above (A1..LDLT), which the
-  // mixed path leaves untouched — it only rounds the already-built fine P0 and
-  // fine Jacobi diagonal to float. Cache and FP32 are orthogonal; both may be on.
-  if (fea_detail::mf_mixed_precision_enabled()) {
-    out.P0f = out.P0.cast<float>();
-    out.fine_dinv_f = out.fine_dinv.cast<float>();
-  }
 }
 
 // ===========================================================================
@@ -2597,74 +2596,19 @@ void set_smoother_lambdas(MfHierarchy& H, const MgOpts& o, int iters, double saf
   }
 }
 
-// TO STAGE 5 SWITCH (docs/design/to-rebuild/stages/stage-5-faster-solves.md,
-// 02-plan.md section 3: one temporary switch per stage, deleted with the old
-// path at the stage's close-out). TOPOPT_SOLVER selects the smoother under
-// test; unset, empty or "today" = today's solver, byte-identical:
-//   "jacobi:F"  damped Jacobi, weight F / lambda_level on every level (F < 2)
-//   "cheb:K"    4th-kind Chebyshev of degree K on every level
-// optionally followed by ",safety=S" (lambda bound factor, default 1.1) and
-// ",iters=N" (power iterations, default 12). Read once per solve; an unknown
-// value is reported once and runs today's solver.
-bool parse_stage5_solver(const char* v, fea_detail::MgTuning& t) {
-  const std::string s(v);
-  std::size_t pos = s.find(',');
-  const std::string head = s.substr(0, pos);
-  if (head.rfind("jacobi:", 0) == 0) {
-    const double f = std::atof(head.c_str() + 7);
-    if (!(f > 0.0 && f < 2.0)) return false;
-    t.smoother = fea_detail::MgSmoother::ScalarJacobi;
-    t.omega_over_lambda = f;
-  } else if (head.rfind("cheb:", 0) == 0) {
-    const int k = std::atoi(head.c_str() + 5);
-    if (k < 1 || k > 16) return false;
-    t.smoother = fea_detail::MgSmoother::Chebyshev4;
-    t.cheb_degree = k;
-    t.omega_over_lambda = 0.0;
-  } else {
-    return false;
+// The same per-level bounds for an ASSEMBLED hierarchy (fea_solve_mgcg), so the
+// assembled reference smooths exactly as the matrix-free path does (B-05).
+void set_level_lambdas(std::vector<Level>& levels, const MgOpts& o, int iters, double safety) {
+  if (!o.lambda_smoother()) return;
+  if (iters < 1) iters = 1;
+  if (!(safety >= 1.0)) safety = 1.0;
+  for (Level& L : levels) {
+    if (L.coarsest) continue;
+    const double l = power_lambda_dinv_a(
+        L.n, L.Dinv, [&L](const Vec& x, Vec& y) { y = L.A * x; }, iters);
+    L.lambda = (l > 0.0 && std::isfinite(l)) ? safety * l : 0.0;
   }
-  while (pos != std::string::npos) {
-    const std::size_t next = s.find(',', pos + 1);
-    const std::string kv = s.substr(pos + 1, next == std::string::npos ? std::string::npos
-                                                                         : next - pos - 1);
-    if (kv.rfind("safety=", 0) == 0) t.lambda_safety = std::atof(kv.c_str() + 7);
-    else if (kv.rfind("iters=", 0) == 0) t.lambda_iters = std::atoi(kv.c_str() + 6);
-    else return false;
-    pos = next;
-  }
-  return t.lambda_safety >= 1.0 && t.lambda_iters >= 1;
 }
-
-// Installs the TOPOPT_SOLVER tuning for ONE solve and restores the previous
-// tuning on exit, so a harness's mg_set_tuning and every other caller see
-// exactly what they set. Inert (no copy, no install) when the variable is unset.
-struct Stage5SolverScope {
-  bool active = false;
-  fea_detail::MgTuning saved;
-  Stage5SolverScope() {
-    const char* v = std::getenv("TOPOPT_SOLVER");
-    if (v == nullptr || *v == '\0' || std::strcmp(v, "today") == 0) return;
-    fea_detail::MgTuning t = g_mg_tuning;
-    static thread_local std::string reported;
-    const bool ok = parse_stage5_solver(v, t);
-    if (reported != v) {
-      reported = v;
-      std::fprintf(stderr, "[mg] TOPOPT_SOLVER=%s: %s\n", v,
-                   ok ? "stage-5 smoother in use (per-level lambda bound, per solve)"
-                      : "NOT understood; today's solver runs");
-    }
-    if (!ok) return;
-    saved = g_mg_tuning;
-    g_mg_tuning = t;
-    active = true;
-  }
-  ~Stage5SolverScope() {
-    if (active) g_mg_tuning = saved;
-  }
-  Stage5SolverScope(const Stage5SolverScope&) = delete;
-  Stage5SolverScope& operator=(const Stage5SolverScope&) = delete;
-};
 
 // D4 on the V-cycle B as a stationary iteration: e <- (I - B A) e, normalised
 // in the A-norm. Returns rho_A(I - BA) (growth factor of the last step) and the
@@ -2767,6 +2711,9 @@ struct IslandScan {
   bool support_only = false;    // held = reaches a support (support-only rule)
   int loaded_loose = 0;         // loose pieces touching an APPLIED load (support-only)
   long long loaded_loose_voxels = 0;
+  // TO stage 5, section 7 (the failure notice): the voxel box of the loaded loose
+  // pieces, for "Show me" (lo/hi voxel indices, inclusive; valid when loaded_loose > 0).
+  int loaded_lo[3] = {0, 0, 0}, loaded_hi[3] = {-1, -1, -1};
 };
 
 // Deterministic FACE-connected (6-connected) census of the solid voxels
@@ -2914,7 +2861,18 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
     R.unanchored_voxels += sz;
     R.largest_unanchored = std::max(R.largest_unanchored, sz);
     if (frozen) ++R.frozen_loose;
-    if (touches_load) { ++R.loaded_loose; R.loaded_loose_voxels += sz; }
+    if (touches_load) {
+      ++R.loaded_loose;
+      R.loaded_loose_voxels += sz;
+      for (int e : queue) {  // TO stage 5, section 7: the piece's box
+        const int ci[3] = {e % nx, (e / nx) % ny, e / (nx * ny)};
+        for (int d = 0; d < 3; ++d) {
+          if (R.loaded_hi[d] < R.loaded_lo[d]) { R.loaded_lo[d] = ci[d]; R.loaded_hi[d] = ci[d]; }
+          R.loaded_lo[d] = std::min(R.loaded_lo[d], ci[d]);
+          R.loaded_hi[d] = std::max(R.loaded_hi[d], ci[d]);
+        }
+      }
+    }
     for (int e : queue) R.drop.push_back(e);
   }
   std::sort(R.drop.begin(), R.drop.end());
@@ -3030,15 +2988,11 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
   // surviving system unchanged and exactly. Null = the pre-feature path.
   // `lattice` (multiscale production wiring) selects the composite
   // isotropic-or-cubic operator; every stage below is operator-agnostic and
-  // needs no per-stage lattice handling beyond the mixed-precision guard.
+  // needs no per-stage lattice handling.
   // Per-solve phase timing (task 2026-08-02-iteration-phase-timing): the reduced
   // build, the HIERARCHY build (the expensive part the 127 latch exists to skip),
   // the V-cycle loop and the Jacobi fallback are timed separately, because a
   // solve's `iterations` count describes only the last of those.
-  // TO stage 5's switch (TOPOPT_SOLVER): inert when unset; otherwise the
-  // smoother under test for exactly this solve, the caller's tuning restored on
-  // exit. First, so the hierarchy build and every cycle below see one recipe.
-  const Stage5SolverScope stage5_solver;
   const double t_entry = fea_detail::mf_steady_ms();
   const long long mv_entry = fea_matvec_count();
   {  // observation only: did THIS solve run with the island drop permitted?
@@ -3088,7 +3042,17 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       ++g_load_unheld_count;
       g_last_unheld_pieces = loose.loaded_loose;
       g_last_unheld_voxels = loose.loaded_loose_voxels;
-      throw FeaLoadUnheld(msg, loose.loaded_loose, loose.loaded_loose_voxels);
+      FeaLoadUnheld unheld(msg, loose.loaded_loose, loose.loaded_loose_voxels);
+      {  // TO stage 5, section 7: "Show me" the loaded loose piece(s)
+        const double o[3] = {grid.origin.x, grid.origin.y, grid.origin.z};
+        for (int d = 0; d < 3; ++d) {
+          unheld.place.lo[d] = o[d] + loose.loaded_lo[d] * grid.spacing;
+          unheld.place.hi[d] = o[d] + (loose.loaded_hi[d] + 1) * grid.spacing;
+        }
+        unheld.place.has_box = loose.loaded_hi[0] >= loose.loaded_lo[0];
+        fea_detail::g_failure_place = unheld.place;
+      }
+      throw unheld;
     }
     // ...and a loose piece's own registered weight leaves the solve with it.
     if (loose.support_only && !loose.drop.empty() && g_body_force != nullptr &&
@@ -3262,21 +3226,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       double res = 0.0;
       MfScratch scratch;
       scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
-      // Mixed-precision V-cycle (handoff 092) when enabled: try the FP32-V-cycle
-      // MG-CG first; if the sloppier preconditioner fails to reach tol within the
-      // budget, RETRY the exact FP64 MG-CG on the same hierarchy before the Jacobi
-      // fallback below — never ship an unconverged result (fallback discipline of
-      // 078/079). When mixed precision is OFF this is exactly the prior FP64 call.
-      // The FP32 V-cycle carries no cubic pass (apply_kgg_raw_f32's tripwire),
-      // so a cubic system always preconditions in FP64 — mixed precision is
-      // production-blocked anyway (handoff 132 D).
-      const bool mixed = fea_detail::mf_mixed_precision_enabled() &&
-                         H.fine_dinv_f.size() == m.ng && !m.has_cubic &&
-                         !stage_opts.cheb;  // the FP32 cycle has no Chebyshev
-      if (mixed) scratch.resize_f(m.ng, static_cast<int>(H.P0.cols()));
       // The warm guess, as an Eigen vector the MG-CG loop can start from.
-      // Held here (not inside mf_mgpcg) so the FP64 RETRY after a failed mixed
-      // attempt starts from the SAME guess rather than from the failed iterate.
       Vec x0;
       if (warm) x0 = Eigen::Map<const Vec>(xkept.data(),
                                            static_cast<Eigen::Index>(m.ng));
@@ -3284,13 +3234,58 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       const int win = stage5 ? kStage5Window : 0;
       const double gain = stage5 ? kStage5Gain : 0.0;
       const int first = stage5 ? kStage5FirstWindow : 0;
-      bool ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res, mixed,
-                         &rec, x0p, nullptr, win, gain, first);
-      if (!ok && mixed)
+      // TO stage 5, section 4: THE PER-SOLVE COARSE-GRID SWITCH (on by default;
+      // fea_set_mg_coarse_switch). The halved (geometric) hierarchy runs with a
+      // PROBE (SwitchProbe above): at its checkpoint the algebraic hierarchy is
+      // built BESIDE it. Built: the halved hierarchy is freed and PCG RESTARTS
+      // from the current iterate on the algebraic one (one switch, so a restart,
+      // not flexible CG: Notay 2001; Knyazev & Lashuk 2007). Refused: the same
+      // PCG carries on untouched, so the solve is exactly the one without the
+      // switch. Peak memory during the attempt = both hierarchies. Every decision
+      // uses this solve only: no run state (test K). Not when the hierarchy is
+      // already algebraic (the opt-in level 1) or the system carries cubic
+      // lattice terms the algebraic builder does not take.
+      const bool switch_on = stage5 && !m.has_cubic &&
+                             (so != nullptr ? so->mg_coarse_switch : g_mg_coarse_switch) &&
+                             !(so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1);
+      const int switch_k = g_mg_tuning.coarse_switch_cycles;  // tests only
+      const bool switch_auto = switch_k <= 0 && g_mg_tuning.coarse_switch_window > 0;
+      bool ok = false;
+      if (switch_on && (switch_auto || switch_k < mg_cap)) {
+        MfHierarchy Halg;
+        SwitchProbe probe;
+        probe.window = switch_auto ? g_mg_tuning.coarse_switch_window : switch_k;
+        probe.auto_mode = switch_auto;
+        probe.min_remaining = switch_auto ? g_mg_tuning.coarse_switch_min_remaining : 0.0;
+        probe.try_switch = [&]() {
+          if (!build_mf_hierarchy_algebraic(m, nnx, nny, nnz, Halg) || Halg.m == nullptr) {
+            Halg = MfHierarchy{};
+            return false;
+          }
+          set_smoother_lambdas(Halg, stage_opts, g_mg_tuning.lambda_iters,
+                               g_mg_tuning.lambda_safety);
+          return true;
+        };
         ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
-                      /*mixed=*/false, &rec, x0p, nullptr, win, gain, first);
-      // Cycles this solve burned on MG-CG (the last attempt's count when a mixed
-      // attempt was retried in FP64): honest whether it converged or stagnated.
+                      &rec, x0p, nullptr, win, gain, first, &probe);
+        diag.coarse_switch_cycles = probe.tried ? (probe.switched ? probe.at : -probe.at) : it;
+        if (probe.switched) {
+          const Vec xk = xg;
+          const int used = it;
+          H = std::move(Halg);  // the halved hierarchy is freed here
+          diag.coarse_switched = true;
+          scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
+          int it2 = 0;
+          ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap - used, xg, it2, res,
+                        &rec, &xk, nullptr, win, gain, first);
+          it = used + it2;
+        }
+      } else {
+        ok = mf_mgpcg(H, scratch, rgv, tolerance, mg_cap, xg, it, res,
+                      &rec, x0p, nullptr, win, gain, first);
+        diag.coarse_switch_cycles = it;
+      }
+      // Cycles this solve burned on MG-CG: honest whether it converged or stagnated.
       diag.mg_cycles_attempted = it;
       shipped_it = it;
       shipped_res = res;
@@ -3432,7 +3427,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
         const int safe_max =
             g_mg_safe_test_max_cycles > 0 ? g_mg_safe_test_max_cycles : kSafeMaxCycles;
         ok = mf_mgpcg(HS, scratch, rgv, tolerance, std::min(cap, safe_max),
-                      xg, it, res, /*mixed=*/false, &rec,
+                      xg, it, res, &rec,
                       warm && !cold_start ? &x0 : nullptr, &o, kSafeWindow,
                       kSafeMinGain, (cold_start || !warm) ? kSafeColdFirstWindow : 0);
         diag.mg_cycles_attempted = shipped_it + it;
@@ -3630,11 +3625,15 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       // Reaching the cap is a SolverNonConvergence (the rung is rejected and
       // the search goes on); only the safety net's wall clock, inside
       // mf_cg_solve, throws SolverStopped.
-      if (!diag.converged)
-        throw SolverNonConvergence(
+      if (!diag.converged) {
+        SolverNonConvergence nc(
             "fea_solve_mgcg_matfree: CG did not reach the requested tolerance "
             "within max_iterations",
             diag.iterations, diag.residual);
+        nc.place = fea_detail::mf_stall_place(grid, m, xkept.data());  // TO stage 5, section 7
+        fea_detail::g_failure_place = nc.place;
+        throw nc;
+      }
     }
 
     diag.recycle_dim = rec.dim;
@@ -3992,6 +3991,17 @@ bool fea_set_mg_algebraic_level1(bool enable) {
 bool fea_mg_algebraic_level1_enabled() {
   if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_algebraic_level1;
   return g_mg_alg_level1;
+}
+
+// The per-solve coarse-grid switch's dial (TO stage 5, section 4): ON by default.
+bool fea_set_mg_coarse_switch(bool enable) {
+  const bool prev = g_mg_coarse_switch;
+  g_mg_coarse_switch = enable;
+  return prev;
+}
+bool fea_mg_coarse_switch_enabled() {
+  if (const SolverSettings* o = fea_detail::mf_settings_override()) return o->mg_coarse_switch;
+  return g_mg_coarse_switch;
 }
 
 MgAlgebraicLevel1Info fea_mg_algebraic_level1_info() {

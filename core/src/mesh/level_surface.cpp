@@ -9,12 +9,15 @@
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 
 #include <memory>
 #include <set>
 
 #include "topopt/finish.hpp"
+#include "topopt/clearance.hpp"
 #include "topopt/frozen_sets.hpp"
+#include "topopt/keep_solids.hpp"
 #include "topopt/mesh_distance.hpp"
 #include "topopt/pipeline.hpp"
 #include "topopt/plsm_kernel.hpp"
@@ -44,9 +47,10 @@ bool plsm_parse_basis(const std::string& s, PlsmBasisKind& out) {
 
 SurfaceSwitch to_surface_switch() {
   SurfaceSwitch s;
+  // Release 27 flip: unset is "on", exactly as if TOPOPT_SURFACE=on were set;
+  // only an explicit "off" (or any value not starting "on") keeps the old path.
   const char* v = std::getenv("TOPOPT_SURFACE");
-  if (v == nullptr) return s;
-  s.raw = v;
+  s.raw = v != nullptr ? v : "on";
   if (s.raw.rfind("on", 0) != 0) return s;
   s.on = true;
   std::vector<std::string> parts;
@@ -394,7 +398,8 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
                                    const std::vector<KeepRegion>* keeps,
                                    const TriangleMesh* keep_solid,
                                    const DesignBox* box,
-                                   const TriangleMesh* box_cut) {
+                                   const TriangleMesh* box_cut,
+                                   double neck_line_mm) {
   FunctionSurfaceReport local;
   FunctionSurfaceReport& R = rep ? *rep : local;
   R = FunctionSurfaceReport{};
@@ -584,8 +589,10 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     w[2] = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
     w[3] = 0.5 * t3 - 0.5 * t2;
   };
-  auto smooth_set = [&](const std::vector<char>& m, double x, double y, double z) {
+  auto smooth_set = [&](const std::vector<char>& m, double x, double y, double z,
+                        bool* any = nullptr) {
     // x, y, z in voxel coordinates (centres at integers); outside the grid is 0.
+    // `any` (may be null): set when a voxel of the set is in the 4x4x4 support.
     const int i0 = static_cast<int>(std::floor(x)), j0 = static_cast<int>(std::floor(y)),
               k0 = static_cast<int>(std::floor(z));
     double wx[4], wy[4], wz[4];
@@ -602,8 +609,10 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
         for (int a = 0; a < 4; ++a) {
           const int ii = i0 - 1 + a;
           if (ii < 0 || ii >= nx) continue;
-          if (m[(static_cast<std::size_t>(kk) * ny + jj) * nx + ii])
+          if (m[(static_cast<std::size_t>(kk) * ny + jj) * nx + ii]) {
             f += wx[a] * wy[b] * wz[c];
+            if (any) *any = true;
+          }
         }
       }
     }
@@ -613,10 +622,228 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     // fuller, they fuse, as their hexes share nodes in the solve.
     return (0.5 - f) * h - 0.01;
   };
+
+  // ★ THE NECK FLOOR (stage 3 limit 4: TOReview 11-26 09:27, the maintainer's word
+  // 13:01, the release 27 ruling 11-29 20:58). Where the optimiser's own solid (phi
+  // and its stamped voxels) necks thinner than w = max(one wall line, one voxel), the
+  // voxel nearest the middle of the neck is stamped solid: the file holds about one
+  // voxel there (a stamped voxel's 0.5 level is about 1.1 h across) and that voxel's
+  // centre is inside it by h/2. Why a voxel: the finished file is re-checked on voxel
+  // centres (file_loose_pieces), and a neck thinner than a voxel that no centre falls
+  // in read as a loose piece although the mesh is one body (TOReview's bracket at
+  // res 64, vf 0.26: "After finishing, a piece is loose"). So print and check agree.
+  // Stamps that meet only on an edge or a corner are joined face to face (a corner
+  // pair's smooth sets do not fuse: 0.36 at the shared corner against the 0.5 level),
+  // and where a wall line is wider than a voxel they are grown face by face to about
+  // one line.
+  // A neck is read on a lattice of kq = max(4, 2 x smooth_factor) samples per voxel
+  // side: a solid sample is in a neck when, along one of the 13 lattice directions,
+  // the solid chord through it is shorter than w AND the surface faces the chord at
+  // both ends (outward normals within 32 deg of it, opposite ways). A convex corner's
+  // cut-off chord meets its faces at 45 deg or more, so corners and edges are not
+  // thickened; a wedge sharper than about 64 deg with a tip under w is.
+  // Frozen bodies are the drawn part's and are not read; Keep clears and other voids
+  // are applied after, so a stamp never puts material in them.
+  // Nothing found: the field is today's, byte for byte.
+  std::vector<char> st_neck;
+  std::vector<std::size_t> neck_place_list;  // the places found (before joins), index order
+  {
+    const auto tn = std::chrono::steady_clock::now();
+    const double w = std::max(neck_line_mm, h);
+    R.neck_floor_mm = w;
+    const int kq = std::max(4, 2 * std::max(1, smooth_factor));
+    const double c = h / kq;
+    const int Nx = nx * kq, Ny = ny * kq, Nz = nz * kq;
+    const std::size_t N = static_cast<std::size_t>(Nx) * Ny * Nz;
+    auto vc = [&](int a) { return (a + 0.5) / kq - 0.5; };  // sample -> voxel coordinate
+    const unsigned hc = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<float> s(N);
+    {
+      std::vector<std::thread> pool;
+      for (unsigned t = 0; t < hc; ++t)
+        pool.emplace_back([&, t] {
+          for (int d = static_cast<int>(t); d < Nz; d += static_cast<int>(hc))
+            for (int b = 0; b < Ny; ++b)
+              for (int a = 0; a < Nx; ++a) {
+                const double x = vc(a), y = vc(b), z = vc(d);
+                double f = phi_vox(x, y, z);
+                if (R.stamped_solid > 0) f = std::min(f, smooth_set(st_solid, x, y, z));
+                s[(static_cast<std::size_t>(d) * Ny + b) * Nx + a] = static_cast<float>(f);
+              }
+        });
+      for (std::thread& th : pool) th.join();
+    }
+    // Off the lattice reads as void, a little outside (the grid's own border).
+    const float off = static_cast<float>(0.5 * h);
+    auto at = [&](int a, int b, int d) -> float {
+      if (a < 0 || b < 0 || d < 0 || a >= Nx || b >= Ny || d >= Nz) return off;
+      return s[(static_cast<std::size_t>(d) * Ny + b) * Nx + a];
+    };
+    auto unit_grad = [&](int a, int b, int d, double g[3]) {
+      g[0] = at(a + 1, b, d) - at(a - 1, b, d);
+      g[1] = at(a, b + 1, d) - at(a, b - 1, d);
+      g[2] = at(a, b, d + 1) - at(a, b, d - 1);
+      const double l = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+      if (l > 0.0)
+        for (int q = 0; q < 3; ++q) g[q] /= l;
+      return l > 0.0;
+    };
+    static const int kDirs[13][3] = {{1, 0, 0},  {0, 1, 0},  {0, 0, 1},  {1, 1, 0},  {1, -1, 0},
+                                     {1, 0, 1},  {1, 0, -1}, {0, 1, 1},  {0, 1, -1}, {1, 1, 1},
+                                     {1, 1, -1}, {1, -1, 1}, {1, -1, -1}};
+    constexpr double kFace = 0.85;  // cos 32 deg
+    std::vector<std::vector<std::size_t>> found(hc);
+    {
+      std::vector<std::thread> pool;
+      for (unsigned t = 0; t < hc; ++t)
+        pool.emplace_back([&, t] {
+          std::vector<std::size_t>& mk = found[t];
+          for (int d = static_cast<int>(t); d < Nz; d += static_cast<int>(hc))
+            for (int b = 0; b < Ny; ++b)
+              for (int a = 0; a < Nx; ++a) {
+                if (!(at(a, b, d) < 0.0f)) continue;
+                for (const auto& e : kDirs) {
+                  const double len = std::sqrt(static_cast<double>(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]));
+                  const double el = c * len;
+                  const int lim = static_cast<int>(std::ceil(w / el)) + 1;
+                  int nf = 0;
+                  while (nf < lim && at(a + (nf + 1) * e[0], b + (nf + 1) * e[1], d + (nf + 1) * e[2]) < 0.0f) ++nf;
+                  if (nf >= lim) continue;
+                  int nb = 0;
+                  while (nb < lim && at(a - (nb + 1) * e[0], b - (nb + 1) * e[1], d - (nb + 1) * e[2]) < 0.0f) ++nb;
+                  if (nb >= lim) continue;
+                  // Where the chord leaves the solid, between samples (linear).
+                  const double fi = at(a + nf * e[0], b + nf * e[1], d + nf * e[2]),
+                               fo = at(a + (nf + 1) * e[0], b + (nf + 1) * e[1], d + (nf + 1) * e[2]);
+                  const double bi = at(a - nb * e[0], b - nb * e[1], d - nb * e[2]),
+                               bo = at(a - (nb + 1) * e[0], b - (nb + 1) * e[1], d - (nb + 1) * e[2]);
+                  const double tf = fi / (fi - fo), tb = bi / (bi - bo);
+                  if ((nf + nb + tf + tb) * el >= w) continue;
+                  // One mark per chord: only the sample nearest its middle.
+                  const double mid = 0.5 * ((nf + tf) - (nb + tb));  // in steps along e
+                  if (std::fabs(mid) > 0.5) continue;
+                  double gf[3], gb[3];
+                  if (!unit_grad(a + nf * e[0], b + nf * e[1], d + nf * e[2], gf) ||
+                      !unit_grad(a - nb * e[0], b - nb * e[1], d - nb * e[2], gb))
+                    continue;
+                  const double df = (gf[0] * e[0] + gf[1] * e[1] + gf[2] * e[2]) / len,
+                               db = (gb[0] * e[0] + gb[1] * e[1] + gb[2] * e[2]) / len;
+                  if (df < kFace || db > -kFace) continue;
+                  const long i = std::lround(vc(a) + mid * e[0] / kq),
+                             j = std::lround(vc(b) + mid * e[1] / kq),
+                             k2 = std::lround(vc(d) + mid * e[2] / kq);
+                  if (i < 0 || j < 0 || k2 < 0 || i >= nx || j >= ny || k2 >= nz) break;
+                  mk.push_back((static_cast<std::size_t>(k2) * ny + j) * nx + i);
+                  break;  // one direction is enough for this sample
+                }
+              }
+        });
+      for (std::thread& th : pool) th.join();
+    }
+    std::vector<float>().swap(s);
+    st_neck.assign(n, 0);
+    long long places = 0;
+    for (const auto& mk : found)
+      for (std::size_t q : mk)
+        if (sg.tags[q] != VoxelTag::Empty && !st_neck[q]) {
+          st_neck[q] = 1;
+          neck_place_list.push_back(q);
+          ++places;
+        }
+    if (places > 0) {
+      // Join stamps that meet only on an edge or a corner, face to face, through the
+      // voxels where phi is most solid (index order: the same bytes on any thread count).
+      auto idx = [&](int i, int j, int k2) {
+        return (static_cast<std::size_t>(k2) * ny + j) * nx + i;
+      };
+      auto in = [&](int i, int j, int k2) {
+        return i >= 0 && j >= 0 && k2 >= 0 && i < nx && j < ny && k2 < nz;
+      };
+      auto marked = [&](int i, int j, int k2) { return in(i, j, k2) && st_neck[idx(i, j, k2)] != 0; };
+      std::vector<std::size_t> add;
+      for (int k2 = 0; k2 < nz; ++k2)
+        for (int j = 0; j < ny; ++j)
+          for (int i = 0; i < nx; ++i) {
+            if (!st_neck[idx(i, j, k2)]) continue;
+            for (int dz = -1; dz <= 1; ++dz)
+              for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                  const int l1 = std::abs(dx) + std::abs(dy) + std::abs(dz);
+                  if (l1 < 2 || !marked(i + dx, j + dy, k2 + dz)) continue;
+                  if (idx(i + dx, j + dy, k2 + dz) < idx(i, j, k2)) continue;  // each pair once
+                  // The unit steps of the offset, and every order of taking them.
+                  int st[3][3], ns = 0;
+                  if (dx) { st[ns][0] = dx; st[ns][1] = 0; st[ns][2] = 0; ++ns; }
+                  if (dy) { st[ns][0] = 0; st[ns][1] = dy; st[ns][2] = 0; ++ns; }
+                  if (dz) { st[ns][0] = 0; st[ns][1] = 0; st[ns][2] = dz; ++ns; }
+                  static const int kOrd2[2][3] = {{0, 1, 2}, {1, 0, 2}};
+                  static const int kOrd3[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                                                  {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+                  const int nord = ns == 3 ? 6 : 2;
+                  bool joined = false;
+                  double best = std::numeric_limits<double>::infinity();
+                  std::array<std::array<int, 3>, 2> best_path{};
+                  for (int oi = 0; oi < nord && !joined; ++oi) {
+                    const int* perm = ns == 3 ? kOrd3[oi] : kOrd2[oi];
+                    int p[3] = {i, j, k2};
+                    std::array<std::array<int, 3>, 2> path{};
+                    bool all = true, ok = true;
+                    double cost = 0.0;
+                    for (int q = 0; q + 1 < ns; ++q) {  // the voxels between the pair
+                      for (int r = 0; r < 3; ++r) p[r] += st[perm[q]][r];
+                      path[q] = {p[0], p[1], p[2]};
+                      if (!in(p[0], p[1], p[2]) || sg.tags[idx(p[0], p[1], p[2])] == VoxelTag::Empty) {
+                        ok = false;
+                        break;
+                      }
+                      all = all && marked(p[0], p[1], p[2]);
+                      cost += phi_vox(p[0], p[1], p[2]);
+                    }
+                    if (ok && all) joined = true;
+                    if (ok && cost < best) {
+                      best = cost;
+                      best_path = path;
+                    }
+                  }
+                  if (joined || !std::isfinite(best)) continue;
+                  for (int q = 0; q + 1 < ns; ++q)
+                    add.push_back(idx(best_path[q][0], best_path[q][1], best_path[q][2]));
+                }
+          }
+      for (std::size_t q : add) st_neck[q] = 1;
+      // A wall line wider than a voxel: grown face by face to about one line.
+      const int grow = w > 1.1 * h ? static_cast<int>(std::ceil((w / h - 1.1) / 2.0)) : 0;
+      for (int pass = 0; pass < grow; ++pass) {
+        std::vector<char> g2 = st_neck;
+        for (int k2 = 0; k2 < nz; ++k2)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              if (!st_neck[idx(i, j, k2)]) continue;
+              const int d6[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+              for (const auto& e : d6)
+                if (in(i + e[0], j + e[1], k2 + e[2]) &&
+                    sg.tags[idx(i + e[0], j + e[1], k2 + e[2])] != VoxelTag::Empty)
+                  g2[idx(i + e[0], j + e[1], k2 + e[2])] = 1;
+            }
+        st_neck.swap(g2);
+      }
+    }
+    R.neck_places = places;
+    std::sort(neck_place_list.begin(), neck_place_list.end());
+    if (places == 0) std::vector<char>().swap(st_neck);
+    for (char x : st_neck) R.neck_voxels += x;
+    R.neck_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tn).count();
+  }
+
   auto field = [&](const Vec3& p) {
     const double x = (p.x - o.x) / h - 0.5, y = (p.y - o.y) / h - 0.5, z = (p.z - o.z) / h - 0.5;
     double f = phi_vox(x, y, z);
     if (R.stamped_solid > 0) f = std::min(f, smooth_set(st_solid, x, y, z));
+    if (R.neck_voxels > 0) {  // only near a stamp: elsewhere the field is today's
+      bool near_neck = false;
+      const double fn = smooth_set(st_neck, x, y, z, &near_neck);
+      if (near_neck) f = std::min(f, fn);
+    }
     // Far from zero the exact value never decides the surface: skip the distance
     // queries there.
     if (any_solid_body && f > -cap) f = std::min(f, frozen_solid(p));
@@ -624,6 +851,45 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     if (any_void_body && f < cap) f = std::max(f, -frozen_void(p));
     return f;
   };
+
+  // TOPOPT_NECK_DIAG (TOReview 11-30 08:34Z: where each neck place is and why it changed
+  // nothing): one stderr line per place found. The stamp's own set is sampled on a 7^3
+  // lattice over +-0.6 h about the place's centre; each sample inside it (fn < 0) is read
+  // in the field's own order: already solid by phi (or a stamped solid), already solid
+  // by a frozen band, outside the drawn part (the cut takes it), voided (a stamped void
+  // or Keep clear wins), else ADDED (the stamp puts material in the file there).
+  // Logging only: the field and the file are unchanged.
+  if (!neck_place_list.empty() && std::getenv("TOPOPT_NECK_DIAG") != nullptr) {
+    MeshDistance psd(part);
+    int pi = 0;
+    for (std::size_t q : neck_place_list) {
+      const int i = static_cast<int>(q % nx), j = static_cast<int>((q / nx) % ny),
+                k2 = static_cast<int>(q / (static_cast<std::size_t>(nx) * ny));
+      const Vec3 c = sg.voxel_center(i, j, k2);
+      long long nin = 0, by_phi = 0, by_frozen = 0, outside = 0, voided = 0, added = 0;
+      for (int dz = -3; dz <= 3; ++dz)
+        for (int dy = -3; dy <= 3; ++dy)
+          for (int dx = -3; dx <= 3; ++dx) {
+            const Vec3 p{c.x + 0.2 * h * dx, c.y + 0.2 * h * dy, c.z + 0.2 * h * dz};
+            const double x = (p.x - o.x) / h - 0.5, y = (p.y - o.y) / h - 0.5, z = (p.z - o.z) / h - 0.5;
+            if (!(smooth_set(st_neck, x, y, z) < 0.0)) continue;
+            ++nin;
+            double fb = phi_vox(x, y, z);
+            if (R.stamped_solid > 0) fb = std::min(fb, smooth_set(st_solid, x, y, z));
+            if (fb < 0.0) ++by_phi;
+            else if (any_solid_body && frozen_solid(p) <= 0.0) ++by_frozen;
+            else if (psd.signed_distance(p) <= 0.0) ++outside;
+            else if (field(p) >= 0.0) ++voided;
+            else ++added;
+          }
+      std::fprintf(stderr,
+                   "[neck diag] place %d: voxel (%d,%d,%d) at (%.2f, %.2f, %.2f) mm, tag %d: of %lld "
+                   "samples in its stamp, solid by phi %lld, by a frozen band %lld, outside the part "
+                   "%lld, voided %lld, ADDED %lld\n",
+                   ++pi, i, j, k2, c.x, c.y, c.z, static_cast<int>(sg.tags[q]), nin, by_phi, by_frozen,
+                   outside, voided, added);
+    }
+  }
 
   if (const char* pr = std::getenv("TOPOPT_SURFACE_PROBE")) {  // "x,y,z;x,y,z;..."
     std::stringstream ss(pr);
@@ -758,6 +1024,167 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   }
   R.triangles = static_cast<long long>(out.triangles.size());
   return out;
+}
+
+
+#ifdef TOPOPT_HAVE_MANIFOLD
+// A keep region as a solid, grown by `grow` mm. Its round side is a 128-gon; `cover`
+// CIRCUMSCRIBES it (the polygon's edges touch the circle from outside, so the solid
+// holds all of the true region), as a cutter must.
+manifold::Manifold keep_region_solid(const KeepRegion& k, double grow, bool cover) {
+  constexpr int kSeg = 128;
+  const double rs = cover ? 1.0 / std::cos(3.14159265358979323846 / kSeg) : 1.0;
+  if (k.oriented) {  // centred primitive, then the region's own (right-handed) frame
+    const manifold::Manifold prim =
+        k.cylinder ? manifold::Manifold::Cylinder(2.0 * (k.half.z + grow), rs * (k.half.x + grow),
+                                                  -1.0, kSeg, true)
+                   : manifold::Manifold::Cube({2.0 * (k.half.x + grow),
+                                               2.0 * (k.half.y + grow),
+                                               2.0 * (k.half.z + grow)},
+                                              true);
+    auto col = [](const Vec3& v) { return manifold::vec3{v.x, v.y, v.z}; };
+    return prim.Transform(manifold::mat3x4(col(k.axes[0]), col(k.axes[1]), col(k.axes[2]),
+                                           col(k.center)));
+  }
+  const manifold::vec3 lo{k.min.x - grow, k.min.y - grow, k.min.z - grow};
+  const manifold::vec3 ext{k.max.x - k.min.x + 2 * grow, k.max.y - k.min.y + 2 * grow,
+                           k.max.z - k.min.z + 2 * grow};
+  manifold::Manifold prim;
+  if (!k.cylinder) {
+    prim = manifold::Manifold::Cube(ext).Translate(lo);
+  } else {
+    const double len = k.axis == 0 ? ext.x : k.axis == 1 ? ext.y : ext.z;
+    const double r = rs * 0.5 * (k.axis == 0 ? ext.y : ext.x);
+    prim = manifold::Manifold::Cylinder(len, r, r, kSeg);  // along +Z from 0
+    if (k.axis == 0) prim = prim.Rotate(0.0, 90.0, 0.0);   // +Z -> +X
+    if (k.axis == 1) prim = prim.Rotate(-90.0, 0.0, 0.0);  // +Z -> +Y
+    const manifold::vec3 c{lo.x + 0.5 * ext.x, lo.y + 0.5 * ext.y, lo.z + 0.5 * ext.z};
+    prim = prim.Translate({k.axis == 0 ? lo.x : c.x, k.axis == 1 ? lo.y : c.y,
+                           k.axis == 2 ? lo.z : c.z});
+  }
+  return prim;
+}
+
+// A Keep clear primitive as a solid (clearance.hpp's region, grown by `grow` mm), in its
+// own right-handed frame: the bolt's swept cylinder about its axis (circumscribed, as
+// above), the face's slab on its plane. A voxel-set or outlined region (an include's,
+// never a Keep clear's) has no primitive: empty.
+manifold::Manifold clearance_solid(const ClearanceGeometry& g, double grow) {
+  if (!g.valid || g.mask != nullptr || !g.outline_uv.empty()) return manifold::Manifold();
+  auto col = [](const Vec3& v) { return manifold::vec3{v.x, v.y, v.z}; };
+  auto add = [](const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; };
+  auto mul = [](const Vec3& a, double k) { return Vec3{a.x * k, a.y * k, a.z * k}; };
+  auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+  auto cross = [](const Vec3& a, const Vec3& b) {
+    return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+  };
+  auto normalize = [&](const Vec3& a) { return mul(a, 1.0 / std::sqrt(dot(a, a))); };
+  // ★ E4 (j): a cut piece's Keep clear is trimmed to its clips' half-spaces, each
+  // pushed out by `grow` as the primitive is. No clips: the primitive, as before E4.
+  auto clip = [&](manifold::Manifold m) {
+    for (const ClearanceClip& c : g.clips) {
+      const Vec3 n = normalize(c.normal);
+      m = m.TrimByPlane(col(n), dot(c.point, n) - grow);
+    }
+    return m;
+  };
+  if (g.kind == ClearanceKind::Bolt) {
+    constexpr int kSeg = 128;
+    const Vec3 a = normalize(g.axis_dir);
+    const Vec3 e1 = normalize(cross(a, std::fabs(a.x) < 0.9 ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 1.0, 0.0}));
+    const Vec3 e2 = cross(a, e1);  // e1 x e2 = a
+    const manifold::Manifold prim = manifold::Manifold::Cylinder(
+        g.t_hi - g.t_lo + 2.0 * grow,
+        (g.radius + grow) / std::cos(3.14159265358979323846 / kSeg), -1.0, kSeg);
+    return clip(prim.Transform(manifold::mat3x4(col(e1), col(e2), col(a),
+                                                col(add(g.axis_point, mul(a, g.t_lo - grow))))));
+  }
+  Vec3 u = g.u, w = g.w;
+  double u_lo = g.u_lo, u_hi = g.u_hi, w_lo = g.w_lo, w_hi = g.w_hi;
+  if (dot(cross(u, w), g.normal) < 0.0) {  // the frame (u, w, normal) right-handed
+    std::swap(u, w);
+    std::swap(u_lo, w_lo);
+    std::swap(u_hi, w_hi);
+  }
+  const manifold::Manifold prim = manifold::Manifold::Cube(
+      {u_hi - u_lo + 2.0 * grow, w_hi - w_lo + 2.0 * grow, g.depth + 2.0 * grow});
+  const Vec3 o = add(add(add(g.origin, mul(u, u_lo - grow)), mul(w, w_lo - grow)),
+                     mul(g.normal, -grow));
+  return clip(prim.Transform(manifold::mat3x4(col(u), col(w), col(g.normal), col(o))));
+}
+#endif
+
+// The export's surface with the switch on, keep regions, keep-outs and Keep clears
+// included (moved from to_export.inc, TOReview 11-30 12:46Z): the CLI export and the
+// device bridge call this one function, so a design-box run is smooth on both.
+TriangleMesh function_surface_mesh_regions(const MinimizePlasticVariant& v, const VoxelGrid& sg,
+                                           const TriangleMesh& part, int smooth_factor,
+                                           double printed_iso, std::string* why,
+                                           FunctionSurfaceReport* rep,
+                                           const std::vector<FrozenFaceSet>* frozen,
+                                           const StepModel* model,
+                                           const std::vector<KeepRegion>& keeps,
+                                           const std::vector<DesignBox>* keep_outs,
+                                           const std::vector<ClearanceGeometry>* keep_clears,
+                                           const DesignBox* box, double neck_line_mm) {
+  TriangleMesh keep_solid, box_cut;
+#ifdef TOPOPT_HAVE_MANIFOLD
+  if (box != nullptr && (!keeps.empty() || (keep_outs != nullptr && !keep_outs->empty()) ||
+                         (keep_clears != nullptr && !keep_clears->empty()))) {
+    // What the box may not hold outside the part: the keep regions grown 0.02 mm
+    // (past keep_solid's 0.01, so no face of one lies on the other), the keep-outs
+    // grown 0.01 mm (past the box's faces they share), and the declared Keep clears
+    // (a bolt's swept cylinder, a face's slab) grown 0.01 mm, the solids the finish
+    // cuts with: the surface is then exact there, not a smoothed voxel stamp the
+    // finish cuts afterwards. (A Keep clear given as voxels or an outline has no
+    // solid here; its stamp and the finish's cut still hold it.)
+    manifold::Manifold C;
+    for (const KeepRegion& k : keeps) C = C + keep_region_solid(k, 0.02);
+    if (keep_clears != nullptr)
+      for (const ClearanceGeometry& kc : *keep_clears) C = C + clearance_solid(kc, 0.01);
+    if (keep_outs != nullptr)
+      for (const DesignBox& b : *keep_outs)
+        C = C + manifold::Manifold::Cube(manifold::vec3(b.max.x - b.min.x + 0.02,
+                                                        b.max.y - b.min.y + 0.02,
+                                                        b.max.z - b.min.z + 0.02))
+                    .Translate(manifold::vec3(b.min.x - 0.01, b.min.y - 0.01, b.min.z - 0.01));
+    const manifold::MeshGL64 g = C.GetMeshGL64();
+    for (std::size_t q = 0; q < g.NumVert(); ++q)
+      box_cut.vertices.push_back({g.vertProperties[q * g.numProp],
+                                  g.vertProperties[q * g.numProp + 1],
+                                  g.vertProperties[q * g.numProp + 2]});
+    for (std::size_t t = 0; t < g.NumTri(); ++t)
+      box_cut.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
+                                   static_cast<int>(g.triVerts[3 * t + 1]),
+                                   static_cast<int>(g.triVerts[3 * t + 2])});
+  }
+  if (!keeps.empty()) {
+    manifold::Manifold K;
+    // Grown 0.01 mm, as keep_regions_exact's kCut: two regions that meet only along
+    // an edge then overlap instead of leaving four triangles on that edge.
+    for (const KeepRegion& k : keeps) K = K + keep_region_solid(k, 0.01);
+    const manifold::MeshGL64 g = K.GetMeshGL64();
+    for (std::size_t q = 0; q < g.NumVert(); ++q)
+      keep_solid.vertices.push_back({g.vertProperties[q * g.numProp],
+                                     g.vertProperties[q * g.numProp + 1],
+                                     g.vertProperties[q * g.numProp + 2]});
+    for (std::size_t t = 0; t < g.NumTri(); ++t)
+      keep_solid.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
+                                      static_cast<int>(g.triVerts[3 * t + 1]),
+                                      static_cast<int>(g.triVerts[3 * t + 2])});
+  }
+#else
+  (void)keep_outs;
+  (void)keep_clears;
+#endif
+  if (!keeps.empty() && keep_solid.triangles.empty()) {
+    if (why != nullptr) *why = "the keep regions have no solid (no Manifold)";
+    return {};
+  }
+  return function_surface_mesh(v, sg, part, smooth_factor, printed_iso, why, rep, frozen, model,
+                               keeps.empty() ? nullptr : &keeps,
+                               keep_solid.triangles.empty() ? nullptr : &keep_solid, box,
+                               box_cut.triangles.empty() ? nullptr : &box_cut, neck_line_mm);
 }
 
 }  // namespace topopt

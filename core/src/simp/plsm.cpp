@@ -266,6 +266,111 @@ double plsm_frozen_floor_occupancy(const PlsmFrozenBoolean& fb, double eta_voxel
   return plsm_heaviside(-worst, eta_voxels * fb.spacing_mm);
 }
 
+namespace {
+
+// CALM SURFACE AUTO helpers. A box dilation of a 0/1 voxel field by r_a voxels per
+// axis, and a box maximum of a field by r voxels per axis; one serial pass per axis.
+std::vector<unsigned char> calm_box_dilate(int nx, int ny, int nz, std::vector<unsigned char> f,
+                                           const int r[3]) {
+  const int dims[3] = {nx, ny, nz};
+  const std::size_t st[3] = {1, static_cast<std::size_t>(nx),
+                             static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)};
+  for (int ax = 0; ax < 3; ++ax) {
+    if (r[ax] <= 0) continue;
+    const int len = dims[ax];
+    const std::size_t s = st[ax];
+    std::vector<unsigned char> g(f.size(), 0);
+    std::vector<int> pre(static_cast<std::size_t>(len) + 1, 0);
+    for (std::size_t v0 = 0; v0 < f.size(); ++v0) {
+      if ((v0 / s) % static_cast<std::size_t>(len) != 0) continue;  // a line's start
+      for (int i = 0; i < len; ++i)
+        pre[static_cast<std::size_t>(i) + 1] = pre[static_cast<std::size_t>(i)] + (f[v0 + i * s] ? 1 : 0);
+      for (int i = 0; i < len; ++i) {
+        const int lo = std::max(0, i - r[ax]), hi = std::min(len - 1, i + r[ax]);
+        g[v0 + i * s] = pre[static_cast<std::size_t>(hi) + 1] - pre[static_cast<std::size_t>(lo)] > 0;
+      }
+    }
+    f.swap(g);
+  }
+  return f;
+}
+
+std::vector<double> calm_box_max(int nx, int ny, int nz, std::vector<double> f, int r) {
+  const int dims[3] = {nx, ny, nz};
+  const std::size_t st[3] = {1, static_cast<std::size_t>(nx),
+                             static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)};
+  for (int ax = 0; ax < 3; ++ax) {
+    const int len = dims[ax];
+    const std::size_t s = st[ax];
+    std::vector<double> g(f.size(), 0.0);
+    for (std::size_t v0 = 0; v0 < f.size(); ++v0) {
+      if ((v0 / s) % static_cast<std::size_t>(len) != 0) continue;
+      for (int i = 0; i < len; ++i) {
+        double m = f[v0 + i * s];
+        for (int j = std::max(0, i - r); j <= std::min(len - 1, i + r); ++j)
+          m = std::max(m, f[v0 + j * s]);
+        g[v0 + i * s] = m;
+      }
+    }
+    f.swap(g);
+  }
+  return f;
+}
+
+}  // namespace
+
+double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
+                      const std::vector<unsigned char>& in, double l, double vstar,
+                      double eps, std::vector<double>* dS_dphi,
+                      const std::vector<double>* weight) {
+  const std::size_t n = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                        static_cast<std::size_t>(nz);
+  if (phi.size() != n || in.size() != n || !(h > 0.0) || !(eps > 0.0) || !(vstar > 0.0) ||
+      !(l > 0.0))
+    throw std::invalid_argument("plsm_calm_skin: a size or a scale is wrong");
+  if (weight != nullptr && weight->size() != n)
+    throw std::invalid_argument("plsm_calm_skin: the weight's size is wrong");
+  if (dS_dphi) dS_dphi->assign(n, 0.0);
+  constexpr double kPi = 3.14159265358979323846;
+  const double k = l / vstar;
+  const std::size_t sx = 1, sy = static_cast<std::size_t>(nx),
+                    sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  const double i2h = 1.0 / (2.0 * h);
+  double sum = 0.0;
+  for (int z = 1; z + 1 < nz; ++z)
+    for (int y = 1; y + 1 < ny; ++y)
+      for (int x = 1; x + 1 < nx; ++x) {
+        const std::size_t v = static_cast<std::size_t>(x) + sy * static_cast<std::size_t>(y) +
+                              sz * static_cast<std::size_t>(z);
+        if (!in[v]) continue;
+        const double wv = weight != nullptr ? (*weight)[v] : 1.0;
+        if (!(wv > 0.0)) continue;
+        const double gx = (phi[v + sx] - phi[v - sx]) * i2h;
+        const double gy = (phi[v + sy] - phi[v - sy]) * i2h;
+        const double gz = (phi[v + sz] - phi[v - sz]) * i2h;
+        const double g = std::sqrt(gx * gx + gy * gy + gz * gz);
+        if (!(g > 1e-12)) continue;
+        const double d = phi[v] / g;
+        if (!(std::fabs(d) < eps)) continue;
+        sum += wv * (1.0 + std::cos(kPi * d / eps)) / (2.0 * eps);
+        if (dS_dphi) {
+          std::vector<double>& w = *dS_dphi;
+          // k * delta'(d), then d = phi_v / g: d(d)/dphi_v = 1/g directly, and
+          // d(d)/dg = -phi_v / g^2 with dg/dphi_(v +- a) = +- g_a / (2 h g).
+          const double dd = wv * k * (-(kPi / (2.0 * eps * eps)) * std::sin(kPi * d / eps));
+          w[v] += dd / g;
+          const double c = dd * (-phi[v] / (g * g)) / g * i2h;
+          w[v + sx] += c * gx;
+          w[v - sx] -= c * gx;
+          w[v + sy] += c * gy;
+          w[v - sy] -= c * gy;
+          w[v + sz] += c * gz;
+          w[v - sz] -= c * gz;
+        }
+      }
+  return k * sum;
+}
+
 PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                             const std::vector<DirichletBC>& bcs,
                             const std::vector<NodalLoad>& loads,
@@ -312,8 +417,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // stage's (level_surface.hpp), and the function is carried across the drawn
   // faces (extend_into_empty).
   const SurfaceSwitch surf = to_surface_switch();
+  // The job's basis is checked whether or not the switch is on (TOReview 11-30
+  // 15:40Z): an unknown name is refused, never silently replaced by the stage's.
+  const PlsmBasisKind asked_basis = parse_basis(plsm.basis);
   const PlsmBasisKind basis =
-      surf.on ? (surf.basis_set ? surf.basis : PlsmBasisKind::BSpline3) : parse_basis(plsm.basis);
+      surf.on ? (surf.basis_set ? surf.basis : PlsmBasisKind::BSpline3) : asked_basis;
   const double support =
       plsm_effective_support(basis, surf.on && surf.basis_set ? surf.reach : plsm.support);
   const int fk = plsm.frac_samples;
@@ -684,6 +792,74 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // today's target until a constraint hook sets PlsmHookOutput::target_volume.
   double target_now = target_volume;
 
+  // ── ★ CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ─────────────
+  // J = ln C + w S (ln V + w S under a volume-minimising hook): a 1 % loss of
+  // stiffness trades for 0.01 / w of S at every iteration, so the pull does not drift
+  // as C falls over a run. S is measured on the ACTIVE voxels only (frozen bodies,
+  // Keep regions and drawn faces get no push) against the run's fixed target volume.
+  // Manual: w is calm_weight. AUTO (EXPERIMENTAL; the maintainer 11-29: "implement auto
+  // based on the research"; calm-auto-research.md section 6): w and a per-voxel bump
+  // size are chosen from the run itself (the AUTO block at the update). Neither = 0:
+  // nothing below is computed and the run is today's bytes.
+  const char* calm_env = std::getenv("TOPOPT_CALM");
+  const bool calm_auto =
+      plsm.calm_auto || (calm_env != nullptr && std::string(calm_env) == "auto");
+  double calm_w = calm_auto ? 0.0 : plsm.calm_weight;
+  if (!calm_auto && calm_env != nullptr) calm_w = std::atof(calm_env);
+  if (!(calm_w > 0.0)) calm_w = 0.0;  // also a NaN
+  const double calm_k_mm = (L.dx + L.dy + L.dz) / 3.0 * h;
+  const double calm_l = plsm.calm_length_mm > 0.0 ? plsm.calm_length_mm : calm_k_mm;
+  const bool calm_on = calm_w > 0.0 || calm_auto;
+  std::vector<unsigned char> calm_in;
+  bool calm_first = true;
+  // The Auto readings (beta, eta), logged every 5th iteration: with the term on, or with
+  // TOPOPT_CALM_LOG set. Logging alone changes nothing in the run.
+  const bool calm_log = calm_on || std::getenv("TOPOPT_CALM_LOG") != nullptr;
+  // AUTO's state. a_tol = half the printer's line width (0.45 mm when not supplied):
+  // a ripple under it does not print. gamma = 0.1: a member of thickness T is calmed at
+  // most at 0.1 T, so it runs at most about sqrt(1.2) = 10 % hotter.
+  constexpr double kCalmGamma = 0.1;
+  constexpr double kCalmPi = 3.14159265358979323846;
+  const double calm_atol = 0.5 * (plsm.line_width_mm > 0.0 ? plsm.line_width_mm : 0.45);
+  std::vector<unsigned char> calm_knot_near;  // knots left out of eta (see below)
+  std::vector<double> calm_rho;               // Auto: r*(v) / r*, per voxel; empty = 1
+  double calm_auto_w = 0.0, calm_auto_target = 0.0, calm_beta_ema = 0.0, calm_eta_ema = 0.0;
+  double calm_rstar = 0.0, calm_rmin = 0.0;
+  int calm_auto_start = 0;
+  bool calm_res_limited = false;
+  if (calm_on) {
+    calm_in.assign(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      calm_in[v] = (grid.tags[v] != VoxelTag::Empty && eff[v] == MaskValue::Active) ? 1 : 0;
+    out.calm_weight = calm_w;
+    out.calm_length_mm = calm_l;
+    out.calm_auto = calm_auto;
+  }
+  if (calm_auto) {
+    // Knots whose support touches a load, a support, or a frozen voxel (Keep, drawn
+    // faces, keep-outs) are left out of eta: real stress gradients sit there, not noise.
+    std::vector<unsigned char> prot(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      prot[v] = (grid.tags[v] == VoxelTag::Load || grid.tags[v] == VoxelTag::Fixture ||
+                 (grid.tags[v] != VoxelTag::Empty && eff[v] != MaskValue::Active))
+                    ? 1
+                    : 0;
+    const int rr3[3] = {static_cast<int>(std::ceil(L.rx)), static_cast<int>(std::ceil(L.ry)),
+                        static_cast<int>(std::ceil(L.rz))};
+    const std::vector<unsigned char> near = calm_box_dilate(nx, ny, nz, std::move(prot), rr3);
+    calm_knot_near.assign(L.count(), 0);
+    for (int c3 = 0; c3 < L.mz; ++c3)
+      for (int b3 = 0; b3 < L.my; ++b3)
+        for (int a3 = 0; a3 < L.mx; ++a3) {
+          const int x = std::min(nx - 1, std::max(0, static_cast<int>(std::lround(L.ux(a3)))));
+          const int y = std::min(ny - 1, std::max(0, static_cast<int>(std::lround(L.uy(b3)))));
+          const int z = std::min(nz - 1, std::max(0, static_cast<int>(std::lround(L.uz(c3)))));
+          calm_knot_near[L.at(a3, b3, c3)] =
+              near[static_cast<std::size_t>(x) + static_cast<std::size_t>(nx) *
+                       (static_cast<std::size_t>(y) + static_cast<std::size_t>(ny) * z)];
+        }
+  }
+
   // `active_volume_at` is non-increasing in `offset` by construction (psi_sum >= 0
   // for both bases, and raising phi can only move material out of a sub-level
   // set), so a bisection is unconditionally convergent and needs no tuning. The
@@ -738,6 +914,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   int stale_probes = 0;
   double peak_watched = 0.0;  // the watched margin at the peak (see the probe)
   bool margin_stop_now = false;
+  // CALM SURFACE, WHICH ITERATES MAY SHIP (11-29, the first Auto run on stand v4: its
+  // vf 0.68 version shipped byte for byte the no-calm one). Every rule above and below
+  // keeps the stiffest, highest-margin or lightest iterate, and the calm term costs
+  // stiffness, so left alone they ship the least-calmed iterate: under Auto one from
+  // before the term began, and the margin plateau can stop the run before it acts.
+  // With the term on, an iterate qualifies once the full weight has acted for 5 updates;
+  // at the first that does, the candidates restart (earlier ones stay as the fallback
+  // until replaced) and only qualifying probes count toward the plateau. Off: every
+  // iterate qualifies and nothing restarts. The phi copies feed the end-of-run check.
+  int calm_full_it = 0;
+  bool calm_ship_reset = false, peak_restart = false;
+  std::vector<double> best_phi, peak_phi, light_phi, last_phi;
   // Stage 6 (stage-6-generative.md 4.7): the constraint hook's answer this iteration.
   const bool hooked = static_cast<bool>(plsm.constraint_hook);
   PlsmHookOutput hook_out;
@@ -958,8 +1146,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       if (hook_out.target_volume > 0.0) target_now = hook_out.target_volume;
     }
 
+    const bool calm_ship_ok = !calm_on || (calm_full_it > 0 && it >= calm_full_it + 5);
+    if (calm_on && calm_ship_ok && !calm_ship_reset) {
+      calm_ship_reset = true;
+      out.calm_ship_from = it;
+      best_compliance = std::numeric_limits<double>::infinity();
+      light_volume = std::numeric_limits<double>::infinity();
+      peak_restart = true;
+      stale_probes = 0;
+    }
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
+      if (calm_log) best_phi = phi;
       best_rho = rho;
       best_occ = occ;
       best_alpha = alpha;
@@ -967,12 +1165,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     }
     if (hooked && hook_out.minimise_volume) {  // stage 6: see light_rho
       last_rho = rho;
+      if (calm_log) last_phi = phi;
       last_occ = occ;
       last_alpha = alpha;
       last_iter = it;
       if (hook_out.feasible && active_sum < light_volume) {
         light_volume = active_sum;
         light_rho = rho;
+        if (calm_log) light_phi = phi;
         light_occ = occ;
         light_alpha = alpha;
         light_iter = it;
@@ -1006,13 +1206,15 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         // it (stage 1, ledger P-15), else the certified one.
         const double watched = mp.design_margin > 0.0 ? mp.design_margin : mp.margin;
         const bool improved =
-            peak_iter < 0 ||
+            peak_iter < 0 || peak_restart ||
             watched > peak_watched * (1.0 + plsm.margin_plateau_tol);
         if (improved) {
           peak_watched = watched;
           peak_margin = mp.margin;
           peak_iter = it;
           peak_rho = rho;
+          if (calm_log) peak_phi = phi;
+          peak_restart = false;
           peak_occ = occ;
           peak_alpha = alpha;
           stale_probes = 0;
@@ -1021,8 +1223,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           // inside the tolerance: the design that ships is the one whose margin
           // was measured, and re-selecting on noise would make the shipped
           // design depend on the reproduction floor.
-          ++stale_probes;
-          if (stale_probes >= plsm.margin_plateau_probes) margin_stop_now = true;
+          if (calm_ship_ok) {
+            ++stale_probes;
+            if (stale_probes >= plsm.margin_plateau_probes) margin_stop_now = true;
+          }
         }
       }
     }
@@ -1159,6 +1363,154 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         }
       }
       for (double& c : dc) c = -c;  // material IN lowers compliance
+      // ── CALM SURFACE, THE READINGS (calm-auto-research.md 1.2 and 2) ──────────
+      // For each band knot i (dv_i above 1e-3 of the largest; under Auto, not near a
+      // load, support or frozen voxel), g_i = |dC/dbeta_i| / dV/dbeta_i, the stiffness
+      // bought per voxel of plastic there. beta = V* median(g) / C is the volume price in
+      // ln C units (V* / V under a volume-minimising hook); eta = 1.4826 median |g_i -
+      // the mean of its band neighbours (26)| / median(g), the knot-scale noise of that
+      // price. Medians on copies, serial loops: the same bytes at any thread count.
+      double rd_beta = -1.0, rd_eta = -1.0;
+      std::size_t rd_knots = 0;
+      if (calm_auto || (calm_log && (it == 1 || it % 5 == 0))) {
+        double dvmax = 0.0;
+        for (double x : dv) dvmax = std::max(dvmax, x);
+        std::vector<double> gk(L.count(), -1.0), gs;
+        for (std::size_t i2 = 0; i2 < L.count(); ++i2)
+          if (dv[i2] > 1e-3 * dvmax && (calm_knot_near.empty() || !calm_knot_near[i2])) {
+            gk[i2] = std::fabs(dc[i2]) / dv[i2];
+            gs.push_back(gk[i2]);
+          }
+        auto median_of = [](std::vector<double> a) {
+          std::nth_element(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(a.size() / 2),
+                           a.end());
+          return a[a.size() / 2];
+        };
+        if (gs.size() > 10) {
+          const double gm = median_of(gs);
+          const bool vol_obj = hooked && hook_out.minimise_volume;
+          rd_beta = vol_obj ? (active_sum > 0.0 ? target_volume / active_sum : 1.0)
+                            : (sc.compliance > 0.0 ? target_volume * gm / sc.compliance : 0.0);
+          std::vector<double> rr;
+          for (int c3 = 0; c3 < L.mz; ++c3)
+            for (int b3 = 0; b3 < L.my; ++b3)
+              for (int a3 = 0; a3 < L.mx; ++a3) {
+                const std::size_t i2 = L.at(a3, b3, c3);
+                if (gk[i2] < 0.0) continue;
+                double sum = 0.0;
+                int cnt = 0;
+                for (int dz = -1; dz <= 1; ++dz)
+                  for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                      if (dx == 0 && dy == 0 && dz == 0) continue;
+                      const int a4 = a3 + dx, b4 = b3 + dy, c4 = c3 + dz;
+                      if (a4 < 0 || b4 < 0 || c4 < 0 || a4 >= L.mx || b4 >= L.my || c4 >= L.mz)
+                        continue;
+                      const double gn = gk[L.at(a4, b4, c4)];
+                      if (gn < 0.0) continue;
+                      sum += gn;
+                      ++cnt;
+                    }
+                if (cnt > 0) rr.push_back(std::fabs(gk[i2] - sum / cnt));
+              }
+          rd_eta = (rr.size() > 10 && gm > 0.0) ? 1.4826 * median_of(rr) / gm : 0.0;
+          rd_knots = gs.size();
+        }
+      }
+      // ── CALM SURFACE AUTO (EXPERIMENTAL; calm-auto-research.md section 6) ──────
+      // At a stationary design e/C = (beta/V*)(1 + (w l / beta) H): the term calms
+      // bumps (and rounds inside corners) below r* = w l / beta. Auto chooses r* and sets
+      // w = beta r* / l:
+      //  - r* = min(eta k^2 / (pi^2 a_tol), k): calm until the knot-scale noise leaves a
+      //    ripple under half a line width; above one knot spacing k the lattice draws
+      //    real shape, so the cap binds and the run says "resolution-limited";
+      //  - per voxel, r*(v) = min(r*, 0.1 T(v)), T = the local member thickness (thin
+      //    members are protected); the term's weight at v is r*(v) / r*;
+      //  - it starts at iteration 10 once the volume is within 5 % of its target, ramps
+      //    in over 5 iterations, re-chooses every 5 (beta and eta smoothed, each step
+      //    within x0.8-1.25), and is frozen for the last quarter of max_iterations.
+      if (calm_auto && rd_beta > 0.0) {
+        calm_beta_ema = calm_beta_ema > 0.0 ? 0.7 * calm_beta_ema + 0.3 * rd_beta : rd_beta;
+        calm_eta_ema = calm_eta_ema > 0.0 ? 0.7 * calm_eta_ema + 0.3 * rd_eta : rd_eta;
+        const bool vol_ok = (hooked && hook_out.minimise_volume) ||
+                            std::fabs(active_sum - target_now) <= 0.05 * target_now;
+        if (calm_auto_start == 0 && it >= 10 && vol_ok) calm_auto_start = it;
+        const bool frozen_now = calm_auto_w > 0.0 && 4 * it > 3 * plsm.max_iterations;
+        if (calm_auto_start > 0 && !frozen_now) {
+          if ((it - calm_auto_start) % 5 == 0) {
+            const double r_raw =
+                calm_eta_ema * calm_k_mm * calm_k_mm / (kCalmPi * kCalmPi * calm_atol);
+            calm_res_limited = r_raw > calm_k_mm;
+            calm_rstar = std::min(r_raw, calm_k_mm);
+            if (calm_rstar > 0.0) {
+              // T up to r* / gamma is all that can bind: the radius sweep stops there.
+              const int cap = static_cast<int>(std::ceil(calm_rstar / kCalmGamma / (2.0 * h))) + 1;
+              std::vector<double> T = local_member_thickness_mm(grid, occ, 0.5, cap);
+              // the void side of the surface reads the member beside it (2 voxels)
+              T = calm_box_max(nx, ny, nz, std::move(T), 2);
+              calm_rho.assign(n, 0.0);
+              calm_rmin = calm_rstar;
+              for (std::size_t v = 0; v < n; ++v) {
+                if (!calm_in[v]) continue;
+                const double r = std::min(calm_rstar, kCalmGamma * T[v]);
+                calm_rho[v] = r / calm_rstar;
+                if (occ[v] >= 0.5) calm_rmin = std::min(calm_rmin, r);
+              }
+              calm_auto_target = calm_beta_ema * calm_rstar / calm_l;
+            } else {
+              calm_auto_target = 0.0;
+            }
+          }
+          const int j = it - calm_auto_start + 1;
+          double wn = j <= 5 ? calm_auto_target * j / 5.0 : calm_auto_target;
+          if (j > 5 && calm_auto_w > 0.0)
+            wn = std::min(std::max(wn, 0.8 * calm_auto_w), 1.25 * calm_auto_w);
+          calm_auto_w = wn;
+        }
+      }
+      const double calm_w_now = calm_auto ? calm_auto_w : calm_w;
+      if (calm_on && calm_full_it == 0 && calm_w_now > 0.0 &&
+          (!calm_auto || (calm_auto_start > 0 && it - calm_auto_start + 1 >= 5)))
+        calm_full_it = it;
+      if (calm_log && rd_beta >= 0.0 && (it == 1 || it % 5 == 0)) {
+        if (calm_on)
+          std::fprintf(stderr,
+                       "[calm] it %d: beta %.3f, eta %.3f, %zu band knots, knot %.2f mm; "
+                       "w %.4g gives r* %.3f mm%s\n",
+                       it, rd_beta, rd_eta, rd_knots, calm_k_mm, calm_w_now,
+                       rd_beta > 0.0 ? calm_w_now * calm_l / rd_beta : 0.0,
+                       calm_auto ? " (Auto)" : "");
+        else
+          std::fprintf(stderr,
+                       "[calm] it %d: beta %.3f, eta %.3f, %zu band knots, knot %.2f mm\n", it,
+                       rd_beta, rd_eta, rd_knots, calm_k_mm);
+      }
+      // CALM SURFACE, THE TERM: dJ/dbeta = dc / C - w dS/dalpha (beta = -alpha), or
+      // dv / V - w dS/dalpha when the hook's objective is the volume. S reads the
+      // cell-centre phi (= Psi alpha after this iteration's offset), so dS/dalpha =
+      // Psi^T dS/dphi exactly. Fixed-order projections: the same bytes at any thread count.
+      std::vector<double> calm_obj;
+      if (calm_w_now > 0.0) {
+        std::vector<double> wphi, dsa(L.count(), 0.0);
+        const double S = plsm_calm_skin(nx, ny, nz, h, phi, calm_in, calm_l,
+                                        target_volume > 0.0 ? target_volume : 1.0, 1.5 * h,
+                                        &wphi, calm_rho.empty() ? nullptr : &calm_rho);
+        plsm_spmv(PsiT, wphi, dsa, threads);
+        if (calm_first) out.calm_skin_first = S;
+        calm_first = false;
+        out.calm_skin_last = S;
+        out.calm_weight = calm_w_now;
+        if (hooked && hook_out.minimise_volume) {
+          const double V = active_sum > 0.0 ? active_sum : 1.0;
+          calm_obj.resize(L.count());
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2)
+            calm_obj[i2] = dv[i2] / V - calm_w_now * dsa[i2];
+        } else {
+          const double C = sc.compliance > 0.0 ? sc.compliance : 1.0;
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2)
+            dc[i2] = dc[i2] / C - calm_w_now * dsa[i2];
+        }
+      }
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
       const double g0 = active_sum - target_now;
@@ -1189,7 +1541,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           g.push_back(hook_out.g[i]);
           dg.push_back(std::move(dgs[i]));
         }
-        const std::vector<double>& obj_grad = hook_out.minimise_volume ? dv : dc;
+        const std::vector<double>& obj_grad =
+            hook_out.minimise_volume ? (calm_obj.empty() ? dv : calm_obj) : dc;
         PlsmMmaMInfo minfo;
         beta = plsm_mma_update_m(mma_state, ++mma_iter, beta, obj_grad, dg, g,
                                  -alpha_bound, alpha_bound, mv, &minfo);
@@ -1524,8 +1877,144 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  // ── CALM SURFACE, THE END-OF-RUN CHECK (calm-auto-research.md 6), logged only ──
+  // On the SHIPPED iterate's phi (the same choice as WHICH ITERATE SHIPS below), over the optimised surface (Active voxels with |phi/|grad phi||
+  // under half a voxel, more than 2 voxels from a load, support or frozen voxel):
+  //  - the mean curvature H = div(grad phi / |grad phi|) (central differences; H < 0 on
+  //    an inside corner or dip, whose rounding radius is -1/H for a cylindrical fillet);
+  //  - the tightest inside rounding: the 1st and 5th percentiles of -1/H where H < 0;
+  //  - the knot-scale ripple: RMS(H - its mean over a box of 1.5 knots) x k^2 / pi^2, in
+  //    mm, the height of a ripple one knot wavelength long that bends that much.
+  if (calm_log) {
+    const bool ck_peak = peak_iter > 0 && !peak_rho.empty();
+    const bool ck_light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
+    const std::vector<double>& ck_pick =
+        ck_light_rule ? (light_iter > 0 ? light_phi : last_phi) : ck_peak ? peak_phi : best_phi;
+    const std::vector<double>& phi_c = ck_pick.size() == n ? ck_pick : phi;
+    const std::size_t sx = 1, sy = static_cast<std::size_t>(nx),
+                      sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+    std::vector<unsigned char> prot(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      prot[v] = (grid.tags[v] == VoxelTag::Load || grid.tags[v] == VoxelTag::Fixture ||
+                 (grid.tags[v] != VoxelTag::Empty && eff[v] != MaskValue::Active))
+                    ? 1
+                    : 0;
+    const int r2[3] = {2, 2, 2};
+    const std::vector<unsigned char> near2 = calm_box_dilate(nx, ny, nz, std::move(prot), r2);
+    std::vector<double> ux(n, 0.0), uy(n, 0.0), uz(n, 0.0), dist(n, 1e30);
+    for (int z = 1; z + 1 < nz; ++z)
+      for (int y = 1; y + 1 < ny; ++y)
+        for (int x = 1; x + 1 < nx; ++x) {
+          const std::size_t v = static_cast<std::size_t>(x) + sy * static_cast<std::size_t>(y) +
+                                sz * static_cast<std::size_t>(z);
+          const double gx = (phi_c[v + sx] - phi_c[v - sx]) / (2.0 * h);
+          const double gy = (phi_c[v + sy] - phi_c[v - sy]) / (2.0 * h);
+          const double gz = (phi_c[v + sz] - phi_c[v - sz]) / (2.0 * h);
+          const double g = std::sqrt(gx * gx + gy * gy + gz * gz);
+          if (!(g > 1e-12)) continue;
+          ux[v] = gx / g;
+          uy[v] = gy / g;
+          uz[v] = gz / g;
+          dist[v] = phi_c[v] / g;
+        }
+    std::vector<double> H(n, 0.0), band(n, 0.0);
+    std::vector<double> inside;
+    std::size_t nb = 0;
+    for (int z = 2; z + 2 < nz; ++z)
+      for (int y = 2; y + 2 < ny; ++y)
+        for (int x = 2; x + 2 < nx; ++x) {
+          const std::size_t v = static_cast<std::size_t>(x) + sy * static_cast<std::size_t>(y) +
+                                sz * static_cast<std::size_t>(z);
+          if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active || near2[v]) continue;
+          if (!(std::fabs(dist[v]) < 0.5 * h)) continue;
+          H[v] = ((ux[v + sx] - ux[v - sx]) + (uy[v + sy] - uy[v - sy]) +
+                  (uz[v + sz] - uz[v - sz])) / (2.0 * h);
+          band[v] = 1.0;
+          ++nb;
+          if (H[v] < 0.0) inside.push_back(-1.0 / H[v]);
+        }
+    if (nb > 20) {
+      // the box mean of H over band voxels (separable sums of H and of the band)
+      const int rb = std::max(1, static_cast<int>(std::lround(1.5 * calm_k_mm / h)));
+      auto box_sum = [&](std::vector<double> f) {
+        const int dims[3] = {nx, ny, nz};
+        const std::size_t st[3] = {sx, sy, sz};
+        for (int ax = 0; ax < 3; ++ax) {
+          const int len = dims[ax];
+          const std::size_t s3 = st[ax];
+          std::vector<double> g2(f.size(), 0.0), pre(static_cast<std::size_t>(len) + 1, 0.0);
+          for (std::size_t v0 = 0; v0 < f.size(); ++v0) {
+            if ((v0 / s3) % static_cast<std::size_t>(len) != 0) continue;
+            for (int i = 0; i < len; ++i)
+              pre[static_cast<std::size_t>(i) + 1] = pre[static_cast<std::size_t>(i)] + f[v0 + i * s3];
+            for (int i = 0; i < len; ++i) {
+              const int lo = std::max(0, i - rb), hi = std::min(len - 1, i + rb);
+              g2[v0 + i * s3] = pre[static_cast<std::size_t>(hi) + 1] - pre[static_cast<std::size_t>(lo)];
+            }
+          }
+          f.swap(g2);
+        }
+        return f;
+      };
+      const std::vector<double> sH = box_sum(H), sB = box_sum(band);
+      double ss = 0.0;
+      for (std::size_t v = 0; v < n; ++v)
+        if (band[v] > 0.0) {
+          const double dH = H[v] - (sB[v] > 0.0 ? sH[v] / sB[v] : 0.0);
+          ss += dH * dH;
+        }
+      const double ripple = std::sqrt(ss / static_cast<double>(nb)) * calm_k_mm * calm_k_mm /
+                            (kCalmPi * kCalmPi);
+      double p1 = 0.0, p5 = 0.0;
+      if (inside.size() > 20) {
+        std::sort(inside.begin(), inside.end());
+        p1 = inside[inside.size() / 100];
+        p5 = inside[inside.size() / 20];
+      }
+      out.calm_check_inside_p1_mm = p1;
+      out.calm_check_inside_p5_mm = p5;
+      out.calm_check_ripple_mm = ripple;
+      std::fprintf(stderr,
+                   "[calm] the surface at the end: tightest inside rounding %.2f mm (1st "
+                   "percentile), %.2f mm (5th); knot-scale ripple %.3f mm; %zu surface voxels, "
+                   "knot %.2f mm\n",
+                   p1, p5, ripple, nb, calm_k_mm);
+    }
+  }
+  if (calm_auto) {
+    out.calm_auto_rstar_mm = calm_rstar;
+    out.calm_auto_rmin_mm = calm_rmin;
+    out.calm_auto_beta = calm_beta_ema;
+    out.calm_auto_eta = calm_eta_ema;
+    out.calm_auto_resolution_limited = calm_res_limited;
+    std::fprintf(stderr,
+                 "[calm] Auto (experimental): strength %.1f %% (w %.4g), bump size r* %.2f mm "
+                 "(thinnest members %.2f mm), from beta %.3f, eta %.3f, knot %.2f mm, line "
+                 "width %.2f mm%s; started at iteration %d; skin %.4f -> %.4f of the target "
+                 "volume\n",
+                 100.0 * calm_auto_w, calm_auto_w, calm_rstar, calm_rmin, calm_beta_ema,
+                 calm_eta_ema, calm_k_mm, 2.0 * calm_atol,
+                 calm_res_limited ? "; RESOLUTION-LIMITED (smaller bumps need a finer grid)" : "",
+                 calm_auto_start, out.calm_skin_first, out.calm_skin_last);
+  } else if (calm_w > 0.0) {
+    std::fprintf(stderr,
+                 "[calm] weight %.4g, length %.2f mm (%s): skin %.4f -> %.4f of the target "
+                 "volume\n",
+                 calm_w, calm_l, plsm.calm_length_mm > 0.0 ? "set" : "the knot spacing",
+                 out.calm_skin_first, out.calm_skin_last);
+  }
   out.best_iteration = best_iter;
   out.margin_peak_iteration = peak_iter > 0 ? peak_iter : 0;
+  if (calm_on) {
+    // the shipped iterate (the same choice as WHICH ITERATE SHIPS below)
+    const bool ck_light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
+    const int ship_it = ck_light_rule ? (light_iter > 0 ? light_iter : last_iter)
+                        : (peak_iter > 0 && !peak_rho.empty()) ? peak_iter : best_iter;
+    const bool reached = out.calm_ship_from > 0 && ship_it >= out.calm_ship_from;
+    std::fprintf(stderr, "[calm] shipped iteration %d; iterates qualify from %d%s\n", ship_it,
+                 out.calm_ship_from,
+                 reached ? "" : " (NOT REACHED: the shipped shape is from before the full calm term)");
+  }
   out.margin_peak = peak_iter > 0 ? peak_margin : 0.0;
   if (cancelled) out.stop_reason = "cancelled";
   else if (non_convergent) out.stop_reason = "non-convergent";
@@ -1582,6 +2071,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                          : ship_peak ? peak_alpha : best_alpha;
   out.best_iteration = light_rule ? (ship_light ? light_iter : last_iter)
                                   : ship_peak ? peak_iter : best_iter;
+  if (calm_on && !(out.calm_ship_from > 0 && out.best_iteration >= out.calm_ship_from))
+    out.stop_reason += "+calm-not-reached";
 
   double active_sum = 0.0;
   for (std::size_t v = 0; v < n; ++v)

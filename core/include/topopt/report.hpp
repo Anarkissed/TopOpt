@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "topopt/failure_notice.hpp"  // FailurePlace (TO stage 5, section 7)
 #include "topopt/gate_diagnosis.hpp"  // GateDiagnosis (value types only)
 #include "topopt/mesh.hpp"      // Vec3
 #include "topopt/settings.hpp"  // SlicerSettings
@@ -279,6 +280,10 @@ struct VariantReport {
   // motivating run's severed rung measured margin 680.9 and was ACCEPTED and
   // shipped on that basis — handoff 131 §evidence.)
   std::string rejection_reason;
+  // TO stage 5, section 7 (the failure notice): where "Show me" points for a refused
+  // version (the loaded loose piece, or the area a failed solve left its error in).
+  // Empty on accepted versions; never written to report.json on its own.
+  FailurePlace failure_place;
   // WHY the verdict above is what it is, and what would change it (handoff
   // 2026-08-02-gate-diagnosis-recommendations). Structured, not prose: which term
   // BINDS, its value against the value it had to reach, and recommendations that

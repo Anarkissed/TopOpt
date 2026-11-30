@@ -2951,6 +2951,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.margin_required = options.margin_stop;
       vr.rejection_reason =
           rung_load_unheld() ? kLoadUnheldReason : kRungNonConvergentReason;
+      vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7
       measure_added_material(variant.optimization.physical_density, vr,
                              growth_target_saturated);
       // Every other field stays default-constructed — NOT measurements. The
@@ -3361,6 +3362,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
           fea_matfree_load_unheld_count() > load_unheld_before_cert
               ? kLoadUnheldReason
               : kRungNonConvergentReason;
+      vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7
       measure_added_material(rho, vr, growth_target_saturated);
       // No margin, stress, orientation or settings — the certification never
       // completed. The rejection_reason is the flag that says so.
