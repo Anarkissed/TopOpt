@@ -424,8 +424,17 @@ int main() {
                   s.margin_worst_case, g.from_face_mm);
       CHECK(o != std::string::npos && accepted && res.lattice.accepted,
             "§7 held-face skin: the job is accepted");
-      CHECK(in_skin >= 1 && kept >= 1 && in_skin_latticed == 0,
-            "§7 held-face skin: solid voxels lie within the skin's depth of the held face, none latticed");
+      // The skin's voxels from the grid: the bar is 60 x 20 x 20 at resolution 24 (job_json), so
+      // the voxel is 60 / 24 = 2.5 mm, the held face is 8 x 8 voxels, and the voxel centres
+      // within 4 mm of it are the first two layers (1.25 and 3.75 mm): 2 x 64 = 128.
+      const double h = 60.0 / 24.0;
+      const long long face_voxels = std::llround(20.0 / h) * std::llround(20.0 / h);
+      long long layers = 0;
+      while ((static_cast<double>(layers) + 0.5) * h <= 4.0) ++layers;
+      const double want = static_cast<double>(layers * face_voxels);
+      CHECK(in_skin == want && kept >= in_skin && in_skin_latticed == 0,
+            "§7 held-face skin: the skin region is the two voxel layers that 4 mm gives, all kept "
+            "solid, none latticed");
     }
     {
       // The switch off (voxel loads), restored after: the bisection as it always was.
