@@ -153,4 +153,20 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
                                    const TriangleMesh* box_cut = nullptr,
                                    double neck_line_mm = 0.0);
 
+// function_surface_mesh with the keep regions, keep-outs and Keep clears made into the
+// solids it joins and cuts with (`keep_solid`, `box_cut` above): ONE function the CLI
+// export and the device bridge both call (TOReview 11-30 12:46Z). Empty with `why` set
+// as above, or when there are keep regions and no Manifold to make their solid.
+struct ClearanceGeometry;
+TriangleMesh function_surface_mesh_regions(const MinimizePlasticVariant& v, const VoxelGrid& sg,
+                                           const TriangleMesh& part, int smooth_factor,
+                                           double printed_iso, std::string* why,
+                                           FunctionSurfaceReport* rep,
+                                           const std::vector<FrozenFaceSet>* frozen,
+                                           const StepModel* model,
+                                           const std::vector<KeepRegion>& keeps,
+                                           const std::vector<DesignBox>* keep_outs,
+                                           const std::vector<ClearanceGeometry>* keep_clears,
+                                           const DesignBox* box, double neck_line_mm);
+
 }  // namespace topopt

@@ -68,6 +68,7 @@
 #include "topopt/mesh_distance.hpp"
 #include "topopt/observability.hpp"
 #include "topopt/face_overrides.hpp"
+#include "topopt/keep_solids.hpp"
 #include "topopt/part.hpp"
 #include "topopt/production.hpp"
 #include "topopt/report.hpp"
@@ -630,90 +631,8 @@ TriangleMesh manifold_mesh(const manifold::MeshGL& g) {
   return out;
 }
 
-// A keep region as a solid, grown by `grow` mm. Its round side is a 128-gon; `cover`
-// CIRCUMSCRIBES it (the polygon's edges touch the circle from outside, so the solid
-// holds all of the true region), as a cutter must.
-manifold::Manifold keep_region_solid(const KeepRegion& k, double grow, bool cover = false) {
-  constexpr int kSeg = 128;
-  const double rs = cover ? 1.0 / std::cos(3.14159265358979323846 / kSeg) : 1.0;
-  if (k.oriented) {  // centred primitive, then the region's own (right-handed) frame
-    const manifold::Manifold prim =
-        k.cylinder ? manifold::Manifold::Cylinder(2.0 * (k.half.z + grow), rs * (k.half.x + grow),
-                                                  -1.0, kSeg, true)
-                   : manifold::Manifold::Cube({2.0 * (k.half.x + grow),
-                                               2.0 * (k.half.y + grow),
-                                               2.0 * (k.half.z + grow)},
-                                              true);
-    auto col = [](const Vec3& v) { return manifold::vec3{v.x, v.y, v.z}; };
-    return prim.Transform(manifold::mat3x4(col(k.axes[0]), col(k.axes[1]), col(k.axes[2]),
-                                           col(k.center)));
-  }
-  const manifold::vec3 lo{k.min.x - grow, k.min.y - grow, k.min.z - grow};
-  const manifold::vec3 ext{k.max.x - k.min.x + 2 * grow, k.max.y - k.min.y + 2 * grow,
-                           k.max.z - k.min.z + 2 * grow};
-  manifold::Manifold prim;
-  if (!k.cylinder) {
-    prim = manifold::Manifold::Cube(ext).Translate(lo);
-  } else {
-    const double len = k.axis == 0 ? ext.x : k.axis == 1 ? ext.y : ext.z;
-    const double r = rs * 0.5 * (k.axis == 0 ? ext.y : ext.x);
-    prim = manifold::Manifold::Cylinder(len, r, r, kSeg);  // along +Z from 0
-    if (k.axis == 0) prim = prim.Rotate(0.0, 90.0, 0.0);   // +Z -> +X
-    if (k.axis == 1) prim = prim.Rotate(-90.0, 0.0, 0.0);  // +Z -> +Y
-    const manifold::vec3 c{lo.x + 0.5 * ext.x, lo.y + 0.5 * ext.y, lo.z + 0.5 * ext.z};
-    prim = prim.Translate({k.axis == 0 ? lo.x : c.x, k.axis == 1 ? lo.y : c.y,
-                           k.axis == 2 ? lo.z : c.z});
-  }
-  return prim;
-}
-
-// A Keep clear primitive as a solid (clearance.hpp's region, grown by `grow` mm), in its
-// own right-handed frame: the bolt's swept cylinder about its axis (circumscribed, as
-// above), the face's slab on its plane. A voxel-set or outlined region (an include's,
-// never a Keep clear's) has no primitive: empty.
-manifold::Manifold clearance_solid(const ClearanceGeometry& g, double grow) {
-  if (!g.valid || g.mask != nullptr || !g.outline_uv.empty()) return manifold::Manifold();
-  auto col = [](const Vec3& v) { return manifold::vec3{v.x, v.y, v.z}; };
-  auto add = [](const Vec3& a, const Vec3& b) { return Vec3{a.x + b.x, a.y + b.y, a.z + b.z}; };
-  auto mul = [](const Vec3& a, double k) { return Vec3{a.x * k, a.y * k, a.z * k}; };
-  auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
-  auto cross = [](const Vec3& a, const Vec3& b) {
-    return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
-  };
-  auto normalize = [&](const Vec3& a) { return mul(a, 1.0 / std::sqrt(dot(a, a))); };
-  // ★ E4 (j): a cut piece's Keep clear is trimmed to its clips' half-spaces, each
-  // pushed out by `grow` as the primitive is. No clips: the primitive, as before E4.
-  auto clip = [&](manifold::Manifold m) {
-    for (const ClearanceClip& c : g.clips) {
-      const Vec3 n = normalize(c.normal);
-      m = m.TrimByPlane(col(n), dot(c.point, n) - grow);
-    }
-    return m;
-  };
-  if (g.kind == ClearanceKind::Bolt) {
-    constexpr int kSeg = 128;
-    const Vec3 a = normalize(g.axis_dir);
-    const Vec3 e1 = normalize(cross(a, std::fabs(a.x) < 0.9 ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 1.0, 0.0}));
-    const Vec3 e2 = cross(a, e1);  // e1 x e2 = a
-    const manifold::Manifold prim = manifold::Manifold::Cylinder(
-        g.t_hi - g.t_lo + 2.0 * grow,
-        (g.radius + grow) / std::cos(3.14159265358979323846 / kSeg), -1.0, kSeg);
-    return clip(prim.Transform(manifold::mat3x4(col(e1), col(e2), col(a),
-                                                col(add(g.axis_point, mul(a, g.t_lo - grow))))));
-  }
-  Vec3 u = g.u, w = g.w;
-  double u_lo = g.u_lo, u_hi = g.u_hi, w_lo = g.w_lo, w_hi = g.w_hi;
-  if (dot(cross(u, w), g.normal) < 0.0) {  // the frame (u, w, normal) right-handed
-    std::swap(u, w);
-    std::swap(u_lo, w_lo);
-    std::swap(u_hi, w_hi);
-  }
-  const manifold::Manifold prim = manifold::Manifold::Cube(
-      {u_hi - u_lo + 2.0 * grow, w_hi - w_lo + 2.0 * grow, g.depth + 2.0 * grow});
-  const Vec3 o = add(add(add(g.origin, mul(u, u_lo - grow)), mul(w, w_lo - grow)),
-                     mul(g.normal, -grow));
-  return clip(prim.Transform(manifold::mat3x4(col(u), col(w), col(g.normal), col(o))));
-}
+// keep_region_solid and clearance_solid moved to level_surface.cpp (keep_solids.hpp),
+// so the CLI export and the device bridge share them (TOReview 11-30 12:46Z).
 #endif
 
 TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh& part,
