@@ -1195,6 +1195,12 @@ public enum TopOptKit {
     /// RED CONTROL (tests, release 27): the display keeps the voxel surface, as before release 27.
     public static func setControlDisplayVoxelSurface(_ on: Bool) { topoptbridge.bridge_set_control_display_voxel_surface(on) }
 
+    /// ★ Calm surface, release 27 (tests only): the calm weight and bump size (mm) the last on-device optimize handed
+    /// core's options, on either path.
+    public static var lastPlsmCalm: (weight: Double, lengthMM: Double) {
+        (topoptbridge.bridge_last_plsm_calm_weight(), topoptbridge.bridge_last_plsm_calm_length_mm())
+    }
+
     /// ★ TEST SEAM (maintainer, 2026-10-03: "the stale-type path never asks core for
     /// numbers it can't have"). Every per-type wrapper reports (function, topology) here
     /// first. nil in production; a test installs a recorder to prove a path asks core
@@ -3081,9 +3087,11 @@ public enum TopOptKit {
     /// optional progressive-results streaming: `onVariant` fires once per accepted
     /// variant as it completes, with a one-variant partial outcome (variant + grid).
     /// `progress` returns `true` to continue or `false` to request cancellation.
+    /// `calmWeight` / `calmLengthMM`: the Calm surface (release 27) — Manual's strength % / 100 and its bump size in mm
+    /// (0 = the knot spacing); 0 / 0 is Off.
     public static func minimizePlastic(
         stlPath: String, material: String, materialsPath: String, rulesPath: String,
-        resolution: Int,
+        resolution: Int, calmWeight: Double = 0, calmLengthMM: Double = 0,
         progress: ((_ rung: Int, _ rungCount: Int, _ iteration: Int) -> Bool)? = nil,
         onVariant: ((OptimizeOutcome) -> Void)? = nil
     ) throws -> OptimizeOutcome {
@@ -3097,7 +3105,7 @@ public enum TopOptKit {
             topoptbridge.run_minimize_plastic(
                 std.string(stlPath), std.string(material), std.string(materialsPath),
                 std.string(rulesPath), Int32(resolution), pFn, pCtx, cancelFlag,
-                vFn, vCtx, &err)
+                vFn, vCtx, calmWeight, calmLengthMM, &err)
         }
         try throwIfFailed(err)
         return convertOutcome(raw)
@@ -3381,10 +3389,14 @@ public enum TopOptKit {
         anchorRegionIDs: [Int] = [],
         faceProtectionRegionIDs: [Int] = [],
         faceProtectionRegionDepthsMM: [Double] = [],
+        calmWeight: Double = 0, calmLengthMM: Double = 0,
         progress: ((_ rung: Int, _ rungCount: Int, _ iteration: Int) -> Bool)? = nil,
         onVariant: ((OptimizeOutcome) -> Void)? = nil
     ) throws -> OptimizeOutcome {
         var lc = topoptbridge.BridgeLoadCase()
+        // ★ release 27: the Calm surface (0 / 0 = Off, the POD as before)
+        lc.plsm_calm_weight = calmWeight
+        lc.plsm_calm_length_mm = calmLengthMM
         for f in anchorFaceIDs { lc.anchor_face_ids.push_back(Int32(f)) }
         // ★ THE REGION LAYER reaches the ON-DEVICE run too (task
         // 2026-08-14-face-regions). Without this a user who unions and splits and

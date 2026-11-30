@@ -97,6 +97,25 @@ std::atomic<bool> g_control_log_every_refusal{false};
 // surface), and the RED CONTROL that keeps the voxel surface as before release 27.
 std::atomic<long long> g_display_from_function{0};
 std::atomic<bool> g_control_display_voxel_surface{false};
+// ★ Calm surface, release 27 (tests only): what the last on-device optimize handed PlsmOptions.
+std::atomic<double> g_last_calm_weight{0.0};
+std::atomic<double> g_last_calm_length_mm{0.0};
+
+// The Calm surface into core's options, as the CLI's job reader does (to_setup.inc): the
+// weight (strength_pct / 100) and the bump size (0 = the knot spacing). 0 / 0 is Off and
+// leaves the options as they were.
+void bridge_log(const std::string& msg);  // below: the one place a line is written
+void arm_plsm_calm(topopt::PlsmOptions& plsm, double weight, double length_mm) {
+  plsm.calm_weight = weight > 0.0 ? weight : 0.0;
+  plsm.calm_length_mm = weight > 0.0 && length_mm > 0.0 ? length_mm : 0.0;
+  g_last_calm_weight.store(plsm.calm_weight, std::memory_order_relaxed);
+  g_last_calm_length_mm.store(plsm.calm_length_mm, std::memory_order_relaxed);
+  if (plsm.calm_weight > 0.0)
+    bridge_log("calm: mode manual: strength " + std::to_string(100.0 * plsm.calm_weight) +
+               " %, bump size " +
+               (plsm.calm_length_mm > 0.0 ? std::to_string(plsm.calm_length_mm) + " mm"
+                                          : std::string("the knot spacing")));
+}
 
 void bridge_log(const std::string& msg) {
   g_log_lines.fetch_add(1, std::memory_order_relaxed);
@@ -398,11 +417,60 @@ constexpr int kSmoothExportFactor = 2;
 // and the Keep clear cut, which the CLI applies after. Switch off, or no part, or
 // the function declines (a design-box run, no analytic design): the voxel surface
 // below, byte-identical to before.
+//
+// ★ Release 27 phase B (TOReview 11-30 12:46Z): the call is function_surface_mesh_regions,
+// the ONE function the CLI's export makes (to_export.inc), with what the run carries:
+// its keep regions, its design box and keep-outs (a growth run), its Keep clears
+// resolved as the CLI's lattice_keep_outs_from_job resolves them, and the neck floor
+// (the outer wall line, else the inner, else 0.45 mm: job.cpp's JobOutput::neck_floor_mm).
 struct DisplaySurface {
   const topopt::TriangleMesh* part = nullptr;                  // the drawn part
   const std::vector<topopt::FrozenFaceSet>* frozen = nullptr;  // the run's frozen bodies
   const topopt::StepModel* model = nullptr;                    // the STEP they are faces of
+  const std::vector<topopt::KeepRegion>* keeps = nullptr;      // the run's keep regions
+  const std::vector<topopt::DesignBox>* keep_outs = nullptr;   // a growth run's keep-outs
+  const topopt::DesignBox* box = nullptr;                      // a growth run's design box
+  std::vector<topopt::ClearanceGeometry> keep_clears;          // the run's Keep clears
+  double neck_line_mm = 0.0;                                   // the neck floor's wall line
 };
+
+// The neck floor's wall line as the CLI's job parser sets it (job.cpp, JobOutput::neck_floor_mm).
+double display_neck_line_mm(double outer_mm, double inner_mm) {
+  return outer_mm > 0.0 ? outer_mm : inner_mm > 0.0 ? inner_mm : 0.45;
+}
+
+// The run's Keep clears, resolved as the CLI's export resolves them
+// (to_export.inc, lattice_keep_outs_from_job): a cut piece through its region, a
+// hand-placed one from its own geometry, a face's from the face; invalid ones dropped.
+std::vector<topopt::ClearanceGeometry> display_keep_clears(const topopt::StepModel& model,
+                                                           const topopt::ProductionLoadCase& lc) {
+  std::vector<topopt::ClearanceGeometry> out;
+  std::vector<topopt::ResolvedFaceRegion> regions;
+  for (const auto& c : lc.clearances)
+    if (c.region_id >= 0) {
+      regions = topopt::resolve_face_regions(model, lc.face_regions);
+      break;
+    }
+  for (const auto& c : lc.clearances) {
+    if (c.region_id >= 0) {
+      for (const topopt::ResolvedFaceRegion& r : regions)
+        if (r.id == c.region_id)
+          for (const topopt::ClearanceGeometry& g :
+               topopt::resolve_clearance_from_region(model, r, c.params))
+            out.push_back(g);
+      continue;
+    }
+    topopt::ClearanceGeometry g;
+    if (c.manual) {
+      g = topopt::resolve_clearance_manual(c.manual_geom, c.params);
+    } else {
+      if (c.face_id < 0 || c.face_id >= model.face_count) continue;
+      g = topopt::resolve_clearance_from_face(model, c.face_id, c.params);
+    }
+    if (g.valid) out.push_back(g);
+  }
+  return out;
+}
 
 const topopt::TriangleMesh& export_display_mesh(
     const topopt::MinimizePlasticVariant& v, const topopt::VoxelGrid& solved_grid,
@@ -414,9 +482,11 @@ const topopt::TriangleMesh& export_display_mesh(
   if (topopt::to_surface_on() && surface.part != nullptr &&
       !g_control_display_voxel_surface.load(std::memory_order_relaxed)) {
     std::string why;
-    topopt::TriangleMesh m = topopt::function_surface_mesh(
+    static const std::vector<topopt::KeepRegion> kNoKeeps;
+    topopt::TriangleMesh m = topopt::function_surface_mesh_regions(
         v, solved_grid, *surface.part, factor, /*printed_iso=*/0.5, &why, nullptr,
-        surface.frozen, surface.model);
+        surface.frozen, surface.model, surface.keeps != nullptr ? *surface.keeps : kNoKeeps,
+        surface.keep_outs, &surface.keep_clears, surface.box, surface.neck_line_mm);
     if (!m.triangles.empty()) {
       scratch = std::move(m);
       g_display_from_function.fetch_add(1, std::memory_order_relaxed);
@@ -1151,6 +1221,7 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
                                     int resolution, ProgressFn progress,
                                     void* ctx, const bool* cancel_flag,
                                     VariantFn variant_fn, void* variant_ctx,
+                                    double calm_weight, double calm_length_mm,
                                     BridgeError& err) {
   return guarded_err("run_minimize_plastic", err, [&]() -> OptimizeResult {
     OptimizeResult result;
@@ -1228,6 +1299,7 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
     // the feature scale to one resolution and would be a second opinion about a
     // rule core already owns.
     opts.plsm.mode = topopt::PlsmMode::Parametric;
+    arm_plsm_calm(opts.plsm, calm_weight, calm_length_mm);  // ★ release 27: the Calm surface
     // ── BAKING IS OFF ON THE ON-DEVICE PATH, DELIBERATELY (handoff
     // 2026-08-01-bake-build-orientation) ────────────────────────────────────
     // The core's default is "auto": with no declared build direction it CHOOSES
@@ -1268,7 +1340,9 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
       if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
     };
 
-    const DisplaySurface surface{&mesh, nullptr, nullptr};  // ★ stage 3: the STL itself
+    DisplaySurface surface{&mesh, nullptr, nullptr};  // ★ stage 3: the STL itself
+    // release 27 phase B: the neck floor's line, as the CLI reads it (no box, no keeps here)
+    surface.neck_line_mm = display_neck_line_mm(opts.wall_line_width_outer_mm, opts.wall_line_width_mm);
     set_variant_stream(opts, grid, variant_fn, variant_ctx, surface);  // progressive results
     // Gate diagnosis material lever (READ ONLY); `lib` outlives the call below.
     opts.material_catalog = &lib;
@@ -2187,6 +2261,8 @@ OptimizeResult run_minimize_plastic_loadcase(
     // Mirrored in `run_minimize_plastic` above and in
     // RemoteRunner.buildJobJSON. ALL THREE MOVE TOGETHER.
     setup.options.plsm.mode = topopt::PlsmMode::Parametric;
+    // ★ release 27: the Calm surface, as RemoteRunner's "plsm.calm" gives the CLI.
+    arm_plsm_calm(setup.options.plsm, load_case.plsm_calm_weight, load_case.plsm_calm_length_mm);
     for (const auto& pr : setup.face_protection_reports)
       bridge_log("loadcase: face-protection " +
                  (pr.region_id >= 0 ? "region=" + std::to_string(pr.region_id)
@@ -2214,8 +2290,18 @@ OptimizeResult run_minimize_plastic_loadcase(
         progress(ctx, static_cast<uint64_t>(r), static_cast<uint64_t>(rc), iter);
       if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
     };
-    // ★ stage 3: the drawn part (the 0.01 mm copy with the switch on), the frozen bodies.
-    const DisplaySurface surface{&model.drawn_mesh(), &setup.options.frozen_sets, &model};
+    // ★ stage 3: the drawn part (the 0.01 mm copy with the switch on), the frozen bodies;
+    // release 27 phase B: the keep regions, and on a growth run its box, keep-outs and
+    // Keep clears, as the CLI's export passes them (to_export.inc: box, keep-outs and
+    // clears only with a box); the neck floor's line from the load case's wall lines.
+    DisplaySurface surface{&model.drawn_mesh(), &setup.options.frozen_sets, &model};
+    surface.keeps = &lc.keep_regions;
+    if (setup.options.design_box.has_value()) {
+      surface.box = &*setup.options.design_box;
+      surface.keep_outs = &setup.options.keep_out_boxes;
+      surface.keep_clears = display_keep_clears(model, lc);
+    }
+    surface.neck_line_mm = display_neck_line_mm(lc.wall_line_width_outer_mm, lc.wall_line_width_mm);
     set_variant_stream(setup.options, setup.solved_grid, variant_fn, variant_ctx, surface);
 
     topopt::MaterialLibrary lib = topopt::load_materials_file(materials_path);
@@ -2354,6 +2440,16 @@ void bridge_set_control_display_voxel_surface(bool on) {
   guarded("bridge_set_control_display_voxel_surface",
           [&]() { g_control_display_voxel_surface.store(on, std::memory_order_relaxed); },
           [](const std::string&) {});
+}
+double bridge_last_plsm_calm_weight() {
+  return guarded_empty("bridge_last_plsm_calm_weight", [&]() -> double {
+    return g_last_calm_weight.load(std::memory_order_relaxed);
+  });
+}
+double bridge_last_plsm_calm_length_mm() {
+  return guarded_empty("bridge_last_plsm_calm_length_mm", [&]() -> double {
+    return g_last_calm_length_mm.load(std::memory_order_relaxed);
+  });
 }
 
 std::string bridge_guard_self_test(int kind) {

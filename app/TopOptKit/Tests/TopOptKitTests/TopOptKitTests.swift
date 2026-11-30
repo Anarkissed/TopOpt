@@ -43,7 +43,7 @@ final class TopOptKitTests: XCTestCase {
 
     func testLoadMaterials() throws {
         let mats = try TopOptKit.loadMaterials(path: Self.materialsPath)
-        XCTAssertEqual(mats.count, 12)
+        XCTAssertEqual(mats.count, 13)   // PA6 joined the library (76ded9eb, release 26)
         let pla = try XCTUnwrap(mats.first { $0.name == "PLA" })
         XCTAssertEqual(pla.youngsModulusMPa, 3500)
         XCTAssertEqual(pla.family, "fdm")
@@ -286,7 +286,11 @@ final class TopOptKitTests: XCTestCase {
                                                         depthVoxels: 1, resolution: 12))
     }
 
+    // The voxel path refuses a depth under one voxel. Since stage 1's switch-on (0eda6797, release 26) the default masks
+    // by the drawn face in mm, floored, so the refusal belongs to TOPOPT_FACE_LOADS=voxel, the old path, set here.
     func testMaskStepFaceBadDepthThrows() {
+        setenv("TOPOPT_FACE_LOADS", "voxel", 1)
+        defer { unsetenv("TOPOPT_FACE_LOADS") }
         XCTAssertThrowsError(try TopOptKit.maskStepFace(stepPath: Self.lbracketSTEP,
                                                         faceID: 0, mask: .frozenSolid,
                                                         depthVoxels: 0, resolution: 12))
@@ -518,6 +522,106 @@ final class TopOptKitTests: XCTestCase {
                        "the control shows the voxel surface: the count stays")
     }
 
+    // ★ Release 27 phase B (TOReview 11-30 12:46Z): the display calls function_surface_mesh_regions with the run's design
+    // box and keep-outs, so a design-box run is shown from the function too, inside its box (the box holds the part here).
+    // RED CONTROL: the voxel surface leaves the count where it was.
+    func testSwitchOnADesignBoxRunIsShownFromTheFunctionInsideItsBox() throws {
+        let res = 10
+        let mesh = try TopOptKit.importMesh(path: Self.lbracketSTEP)
+        var taggable: [Int] = []
+        for f in 0..<mesh.faceCount {
+            let n = (try? TopOptKit.tagStepFace(stepPath: Self.lbracketSTEP, faceID: f,
+                                                asFixture: true, resolution: res)) ?? 0
+            if n > 0 { taggable.append(f) }
+            if taggable.count == 2 { break }
+        }
+        try XCTSkipIf(taggable.count < 2, "need two taggable faces on the fixture")
+        var mn = SIMD3<Double>(repeating: .greatestFiniteMagnitude)
+        var mx = SIMD3<Double>(repeating: -.greatestFiniteMagnitude)
+        var i = 0
+        while i + 2 < mesh.vertices.count {
+            let p = SIMD3<Double>(Double(mesh.vertices[i]), Double(mesh.vertices[i + 1]), Double(mesh.vertices[i + 2]))
+            mn = simd_min(mn, p); mx = simd_max(mx, p)
+            i += 3
+        }
+        let pad = simd_length(mx - mn) * 0.1
+        let box = TopOptKit.DesignBoxSpec(min: mn - SIMD3(repeating: pad), max: mx + SIMD3(repeating: pad))
+        setenv("TOPOPT_SURFACE", "on", 1)
+        defer { unsetenv("TOPOPT_SURFACE"); TopOptKit.setControlDisplayVoxelSurface(false) }
+        func run() throws -> OptimizeOutcome {
+            try TopOptKit.minimizePlasticLoadCase(
+                stepPath: Self.lbracketSTEP, material: "PLA",
+                materialsPath: Self.materialsPath, rulesPath: Self.rulesPath,
+                resolution: res, anchorFaceIDs: [taggable[0]],
+                loadGroups: [.init(faceIDs: [taggable[1]], force: SIMD3(0, 0, -5))],
+                minimizePlastic: true, designBox: box)
+        }
+        let before = TopOptKit.displayFromFunctionCount
+        let outcome = try run()
+        let shown = outcome.variants.filter { !$0.meshVertices.isEmpty }
+        XCTAssertGreaterThan(shown.count, 0, "the box run shows at least one version")
+        XCTAssertGreaterThanOrEqual(TopOptKit.displayFromFunctionCount - before, shown.count,
+                                    "every version of the box run is shown from the function")
+        let voxel = simd_reduce_max(box.max - box.min) / Double(res)
+        let lo = box.min - SIMD3(repeating: voxel), hi = box.max + SIMD3(repeating: voxel)
+        for v in shown {
+            var outside = 0
+            var j = 0
+            while j + 2 < v.meshVertices.count {
+                let p = SIMD3<Double>(Double(v.meshVertices[j]), Double(v.meshVertices[j + 1]),
+                                      Double(v.meshVertices[j + 2]))
+                if !(all(p .>= lo) && all(p .<= hi)) { outside += 1 }
+                j += 3
+            }
+            XCTAssertEqual(outside, 0, "every shown vertex lies inside the design box (one voxel's slack)")
+        }
+
+        TopOptKit.setControlDisplayVoxelSurface(true)   // RED CONTROL: the voxel surface
+        let beforeControl = TopOptKit.displayFromFunctionCount
+        XCTAssertGreaterThan(try run().variants.count, 0)
+        XCTAssertEqual(TopOptKit.displayFromFunctionCount, beforeControl, "the control keeps the voxel surface")
+    }
+
+    // ★ Release 27 phase B: the Calm surface reaches core's PlsmOptions on BOTH on-device paths (self-weight and the
+    // declared load case), as the job's plsm.calm reaches the CLI: weight = strength % / 100, the bump size in mm.
+    // CONTROL: Off hands 0 / 0, the options as before release 27.
+    func testTheCalmSurfaceReachesBothOnDeviceRuns() throws {
+        _ = try TopOptKit.minimizePlastic(stlPath: Self.cubeSTL, material: "PLA",
+                                          materialsPath: Self.materialsPath, rulesPath: Self.rulesPath,
+                                          resolution: 6, calmWeight: 1.5, calmLengthMM: 3)
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.weight, 1.5)
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.lengthMM, 3)
+        _ = try TopOptKit.minimizePlastic(stlPath: Self.cubeSTL, material: "PLA",
+                                          materialsPath: Self.materialsPath, rulesPath: Self.rulesPath,
+                                          resolution: 6)
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.weight, 0, "Off: no calm term")
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.lengthMM, 0)
+
+        let res = 10
+        let mesh = try TopOptKit.importMesh(path: Self.lbracketSTEP)
+        var taggable: [Int] = []
+        for f in 0..<mesh.faceCount {
+            let n = (try? TopOptKit.tagStepFace(stepPath: Self.lbracketSTEP, faceID: f,
+                                                asFixture: true, resolution: res)) ?? 0
+            if n > 0 { taggable.append(f) }
+            if taggable.count == 2 { break }
+        }
+        try XCTSkipIf(taggable.count < 2, "need two taggable faces on the fixture")
+        func run(_ w: Double, _ l: Double) throws {
+            _ = try TopOptKit.minimizePlasticLoadCase(
+                stepPath: Self.lbracketSTEP, material: "PLA",
+                materialsPath: Self.materialsPath, rulesPath: Self.rulesPath,
+                resolution: res, anchorFaceIDs: [taggable[0]],
+                loadGroups: [.init(faceIDs: [taggable[1]], force: SIMD3(0, 0, -5))],
+                minimizePlastic: true, calmWeight: w, calmLengthMM: l)
+        }
+        try run(1.0, 0)   // Manual at 100 %, the bump size following the grid
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.weight, 1.0)
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.lengthMM, 0)
+        try run(0, 0)     // CONTROL: Off
+        XCTAssertEqual(TopOptKit.lastPlsmCalm.weight, 0)
+    }
+
     // M7.dom-app: a design box LARGER than the part must reach the core through the
     // bridge and expand the optimize grid (dom-core expand_design_domain), while the
     // no-box run stays on the imported grid (byte-identical default). This is the
@@ -607,7 +711,7 @@ final class TopOptKitTests: XCTestCase {
 
     func testBridgeSmoke() throws {
         let smoke = try TopOptKit.smoke(materialsPath: Self.materialsPath, meshPath: Self.cubeSTL)
-        XCTAssertEqual(smoke.materialCount, 12)
+        XCTAssertEqual(smoke.materialCount, 13)   // PA6 joined the library (76ded9eb, release 26)
         XCTAssertEqual(smoke.triangleCount, 12)
         XCTAssertTrue(smoke.watertight)
         // Smoke summary agrees with the individual wrapper calls.

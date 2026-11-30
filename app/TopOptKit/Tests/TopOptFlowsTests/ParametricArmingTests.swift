@@ -143,6 +143,20 @@ final class ParametricArmingTests: XCTestCase {
                      "Off with numbers kept from an earlier Manual still sends nothing")
     }
 
+    // ★ Release 27 phase B: an on-device run gets the same numbers core's job reader stores from the block above
+    // (job.cpp: weight = strength_pct / 100, length = bump_mm, 0 when empty); Off is 0 / 0.
+    func testCalmSurfaceOnDeviceIsTheJobBlocksNumbers() {
+        let set = CalmSurface(manual: true, strengthPct: 150, bumpMM: 2.5).bridgeCalm
+        XCTAssertEqual(set.weight, 1.5)
+        XCTAssertEqual(set.lengthMM, 2.5)
+        let grid = CalmSurface(manual: true).bridgeCalm
+        XCTAssertEqual(grid.weight, CalmSurface.defaultStrengthPct / 100)
+        XCTAssertEqual(grid.lengthMM, 0, "empty bump size: the knot spacing")
+        let off = CalmSurface(manual: false, strengthPct: 150, bumpMM: 2.5).bridgeCalm
+        XCTAssertEqual(off.weight, 0)
+        XCTAssertEqual(off.lengthMM, 0)
+    }
+
     // ★ Release 27 item 2: saved only when Manual, so an older file (no key) opens as Off and a project that never chose
     // Manual saves as before.
     func testCalmSurfaceSavesOnlyWhenManualAndOldFilesOpenOff() throws {

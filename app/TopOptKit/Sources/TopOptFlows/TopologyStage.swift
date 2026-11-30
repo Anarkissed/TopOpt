@@ -243,6 +243,13 @@ public struct CalmSurface: Codable, Equatable, Sendable {
         return b
     }
 
+    /// The same for an on-device run, as core's job reader stores the block (job.cpp): the weight is strength_pct / 100,
+    /// the bump size in mm (0 = the knot spacing); Off is 0 / 0.
+    public var bridgeCalm: (weight: Double, lengthMM: Double) {
+        guard manual else { return (0, 0) }
+        return (strengthPct / 100, bumpMM ?? 0)
+    }
+
     /// The (i): in words until a measured pool of parts gives the table (his 11-29 ruling).
     public static let info = "Smooths small bumps on the optimized surface, at a little stiffness. Strength: how strongly "
         + "it prefers a calm surface (100 % to start; up to 200 %). High strengths can leave the lightest versions short "

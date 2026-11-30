@@ -1329,6 +1329,7 @@ public final class RunModel: ObservableObject {
         // option for a bare STL with no face selection.
         let hasLoadCase = !request.anchorFaceIDs.isEmpty || !request.loadGroups.isEmpty
             || !request.faceRegions.isEmpty
+        let calm = request.calmSurface?.bridgeCalm ?? (weight: 0, lengthMM: 0)
         if request.isStepModel || hasLoadCase {
             return try TopOptKit.minimizePlasticLoadCase(
                 stepPath: request.modelPath, material: request.material,
@@ -1355,12 +1356,15 @@ public final class RunModel: ObservableObject {
                 anchorRegionIDs: request.anchorRegionIDs,
                 faceProtectionRegionIDs: request.faceProtectionRegionIDs,
                 faceProtectionRegionDepthsMM: request.faceProtectionRegionDepthsMM,
+                // ★ release 27: the Calm surface on the device too (RemoteRunner sends it as plsm.calm)
+                calmWeight: calm.weight, calmLengthMM: calm.lengthMM,
                 progress: progress, onVariant: onVariant)
         }
         return try TopOptKit.minimizePlastic(
             stlPath: request.modelPath, material: request.material,
             materialsPath: request.materialsPath, rulesPath: request.rulesPath,
-            resolution: request.resolution, progress: progress, onVariant: onVariant)
+            resolution: request.resolution, calmWeight: calm.weight, calmLengthMM: calm.lengthMM,
+            progress: progress, onVariant: onVariant)
     }
 
     // MARK: - Lifecycle
