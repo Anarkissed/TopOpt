@@ -469,98 +469,118 @@ Checking an Organic part's strength means solving the printed shape itself, ever
 - Risks: (a) struts thinner than a coarse block can be lost when averaged (measured: not on SP, the thinnest piece: 723 rounds against 2,396 today); (b) the coarsest direct solve's memory grows with the part; (c) a second solve path to keep in step with the first (the reason it must be small and tested against today's answers).
 - Where it sits: not stage 5 (stage 5 is the optimiser's solves); a new item, his call.
 
-## 7. The failure notice (plan 2026-11-29, for his yes and TOReview's; nothing built)
+## 7. The failure notice (plan 2026-11-29, TOReview's ruling folded in 2026-11-30; for his yes; nothing built; not in release 26)
 
 His words (2026-11-28): "As long as we can clearly identify the issue and be helpful in expressing how best the user can resolve them by editing the model ... we need redundant measures to ensure that the user has a clear way forward after a failure."
 
 ### In plain words (for Nadim)
-- **Today:** when a run cannot finish, the Optimize button says "Couldn't finish · tap to try again". It never says why. Trying again runs the same job and fails the same way. The engine often knows the reason and even the fix, for example "this keep-clear zone cuts the load's only path; shrink it to 4 mm or less". That text never reaches the screen.
-- **The plan:** every failed run ends with one pop-up in the middle of the screen. It has a short title (5 words at most, plus an (i) for detail), one sentence on what went wrong, and "Try this:" with the change to make to the model. When the engine knows where the problem is, a "Show me" button lights up that spot on the model.
-- **Four layers, each a backstop for the one before** (your "redundant measures"):
+- **Today:**
+  - When a run cannot finish, the Optimize button says "Couldn't finish · tap to try again". It never says why, and trying again fails the same way. The engine often knows the reason and the fix, but that text never reaches the screen.
+  - When every version is refused for a reason other than strength, the app still says "Not strong enough to print", with a margin of 0.00×. The real reason could be, for example, that the design cut its own load path, or that it ran far too slowly. That is a wrong statement, so fixing it is the first step.
+  - None of your runs saved on this Mac hit that wrong sheet. All 26 runs with a report were refused for strength, and that was true. Another 15 runs stopped early without a report, and their files do not say why.
+- **The plan:**
+  - Every failed run ends with one pop-up in the middle of the screen.
+  - It has a short title, one sentence on what happened, and "Try this:" with the change to make to the model.
+  - Where the engine knows the spot, "Show me" lights it up on a picture of the part.
+- **Four layers, each catching what the one before misses:**
   1. The engine names the cause.
   2. The solver finds the spot.
-  3. The helper that runs the engine notices crashes the engine could not report.
+  3. The helper program that runs the engine catches crashes the engine could not report.
   4. The app shows the pop-up.
-  A failure nobody foresaw still gets a pop-up: "Send us the report", with the engine's own words under (i).
-- **What you will notice:** the pop-up, and nothing else. Runs that pass are untouched: the same results to the last byte, checked as always.
+  
+  A failure nobody foresaw still gets a pop-up: "Send us the report".
+- **What you will notice:** only the pop-up. Runs that pass give the same files to the last byte.
+- **When:** after your yes. It goes into the first release it is ready for, on your word; not release 26.
+- **One question for you:** should the pop-up open by itself when a run fails, or only when you tap the button line?
+  - My recommendation is that it opens by itself. TOReview recommends the same, because of your rule that errors are centred pop-ups.
+  - Your ruling of 2026-11-02 put the failure on the button line. It was made because the app had shown the engine's raw text in a warning card ("topopt-cli: job.json: face region 107 …"). It reads: "An engine failure is one plain line on the button that failed, never the raw engine text in a card."
+  - The new pop-up shows only plain words, so it keeps that ruling's purpose.
+
+### His rules for the words on screen (word for word, from his rulings)
+- Positive words: "he asked for positive words, no 'don't/can't'" (11-26).
+- Short: "This should be at most 5 words!" (11-20, the line under a setting). Captions are 5 words or fewer, and anything longer sits behind an (i) opened on demand. "At most 5 words for the link."
+- Errors: "All errors should be nice looking Pop-ups at the centre of the screen in clear basic english. It should never be in small text and in technical language." (11-20)
+- Never a bottom note: "No, never show the bottom note!" (11-21)
+- No face numbers: "Please don't provide face numbers. I don't see face numbers. Show me" (10-24). "Show me" shows the place as a picture.
+- The fix names the edit to the MODEL, or to the one setting that fixes it.
+
+### The words, for his approval (title of 5 words or fewer / what happened / Try this / Show me)
+The (i) link reads "Show the details" (3 words). It opens a longer plain explanation; for `unknown` it holds the engine's own words, to send to us.
+
+**Step 1, the wrong sheet: versions refused for a reason other than strength**
+
+| code | title | what happened | Try this | Show me |
+|---|---|---|---|---|
+| version_path_lost | Choose a smaller weight saving | At this weight saving the design let go of the load. | Choose a smaller weight saving, or add an anchor nearer the load. | the load and the anchors |
+| version_ran_away | Choose a smaller weight saving | At this weight saving the design's maths ran away. | Choose a smaller weight saving. | none |
+| version_too_slow | Lower the detail level | This version ran far slower than the first, so it was stopped. | Lower the detail level, or choose a smaller weight saving. | none |
+
+**Steps 2 to 4, every way a run can fail**
+
+| code | title | what happened | Try this | Show me |
+|---|---|---|---|---|
+| model_unreadable | Re-export as a solid | This file holds surfaces only, or its skin has gaps. | Export it again from Shapr3D as a solid body (STEP or 3MF). | none |
+| no_force | Give this load a force | This load is set to zero. | Enter its force in the load settings. | the load's faces |
+| face_too_small | Pick a larger load face | This load face is finer than the detail level sees. | Pick a larger face, or raise the detail level. | that face |
+| anchor_too_small | Pick larger anchor faces | These anchor faces are finer than the detail level sees. | Pick larger faces, or raise the detail level. | those faces |
+| path_severed | Shrink this keep-clear zone | This keep-clear zone sits across the only way from the load to an anchor. | Make it X mm or smaller, or move it aside. | the zone, the load, the anchors |
+| load_unheld | Join this piece | This loaded piece stands apart from every anchor. | Join it to the rest of the part, or add an anchor on it. | the piece |
+| solve_stalled | Thicken this area | This area is held so loosely that the maths keeps moving. | Thicken it or join it to the rest; an anchor near it also works. | the area |
+| no_material | Choose a smaller weight saving | At this weight saving too little material is left to carry the load. | Choose a smaller weight saving. | the load's faces |
+| scenario_too_light | Raise this scenario's load | This scenario is too light to shape the design. | Raise its load, or remove the scenario. | none |
+| out_of_memory | Lower the detail level | At this detail level the part needs more memory than this Mac has free. | Lower the detail level, or close other apps and run it again. | none |
+| stopped_unexpectedly | Run it once more | The run stopped before it could report why. | Run it again; if it stops again, send us the report. | none |
+| unknown | Send us the report | Something unexpected stopped the run. | Send us the report from "Show the details". | none |
+
+- Buttons: "Show me" (when there is a place) and "Close". "Run it again" appears only for `out_of_memory` and `stopped_unexpectedly`, where a retry can help.
+- The existing pop-ups keep their words: "Not strong enough to print" (now only for a real strength refusal), "No print file passed the final check", the nozzle advice, and "Your part needs strengthening".
 
 ### Today (survey 2026-11-29, read only; the main claims checked against the code)
-- **Every hard refusal ends on the button line and nothing else.** That covers exit 1 (any `JobError`, a bad file, `std::bad_alloc`) and exit 4 (`SolverStopped`).
-  - The button line is "Couldn't finish · tap to try again" (RunModel.swift:1810, `failureShowsOnButton = true  // ★ B1 (O1): engine text, never a card`), plus a system notification.
-  - The worker sends the whole stderr as the message (tools/topopt-worker/topopt_worker.py:644). Only a lattice file's report carries a plain reason and code (`_report_reason`).
+- **Every hard refusal ends on the button line.** That covers exit 1 (any `JobError`, a bad file, `std::bad_alloc`) and exit 4 (`SolverStopped`).
+  - The button line is "Couldn't finish · tap to try again" (RunModel.swift:1810, `failureShowsOnButton = true  // ★ B1 (O1): engine text, never a card`; EngineFailureLineHostedTests.swift:1-6 holds the ruling's words).
+  - The worker sends the whole stderr as the message (topopt_worker.py:644). Only a lattice report carries a plain reason and code.
   - Nothing reads report.json's `"status":"stopped"`.
-- **The core already words the cause and a fix, but the user never sees it:**
-  - the severed load path at pre-flight (loadcase.cpp:1680-1846: anchor faces, the clearance, "Reduce it to <= X mm");
-  - no external load (to_setup.inc:77, loadcase.cpp:1852-1880: group, face, "set a non-zero force" / "raise the resolution or select a larger face");
-  - a scenario too light (loadcase.cpp:1388-1487: "Raise it or remove the scenario");
-  - the frozen share (to_run.inc:2616: "release protections").
+- **The wrong sheet.** When every version is refused, RunModel.swift:1745-1780 reads the LAST refused version's margin and shows `.allRejectedOnMargin` ("Not strong enough to print"). The exceptions are a final-check refusal, an as-drawn failure, too small for the nozzle, and "the load has no path to a mount" (TrueLoadsReport.swift:108-134).
+  - A version refused as infeasible, diverged, over the time budget or non-convergent has zero placeholders for its margin (report.hpp:268-280). So the sheet says "Not strong enough" with 0.00×.
+  - The console line also prints every unanalysed version as "rung infeasible (load path lost)": main.cpp:942 and to_run.inc:2486 print kRungInfeasibleReason for any `v.infeasible`. report.json's `rejection_reason` is correct (minimize_plastic.cpp:2884-2886), but the app never reads it for these reasons.
+  - On disk (his worker runs, ~/.topopt-worker, read 2026-11-30): 26 reports. Every refused version in them reads "margin below required", and run_info's rung_infeasible, rung_diverged, rung_time_budget and rung_non_convergent are all false. So no saved run of his would have read differently. 15 more runs have run_info.json but no report (1-30 iteration rows each); their files do not say why they stopped.
+- **Worded with a fix in the core, never shown:**
+  - the severed path at pre-flight (loadcase.cpp:1680-1846);
+  - no external load (to_setup.inc:77, loadcase.cpp:1852-1880);
+  - a scenario too light (loadcase.cpp:1388-1487);
+  - the frozen share (to_run.inc:2616).
 - **No place and no fix:**
-  - the solve not converging: a stall (to_run.inc:2530), or the 45-minute safety net (matfree.cpp:1037);
-  - a load with no path to a mount (multigrid.cpp:3023: piece and voxel counts only);
-  - a singular system (matfree.cpp:755);
-  - running out of memory (`std::bad_alloc`, exit 1);
-  - an unreadable or open model (part.cpp, step.cpp, to_run.inc:869).
-- **Per version:**
-  - Diverged and time-budget rungs are labelled "rung infeasible (load path lost)" (pipeline.hpp:1072).
-  - When every version fails that way, the app shows "Not strong enough to print" with a 0.00× placeholder margin.
-  - When other versions pass, a version refused for not converging shows nothing.
+  - not converging (to_run.inc:2530, matfree.cpp:1037);
+  - no path to a mount (multigrid.cpp:3023, counts only);
+  - singular (matfree.cpp:755);
+  - out of memory (`std::bad_alloc`);
+  - an unreadable model (part.cpp, step.cpp, to_run.inc:869).
 
-### The design: one reason per failure, carried end to end
-1. **Core** (cli, report): report.json gains `failure: {code, title, cause, fix, place, detail}`.
-   - It is written on EVERY exit path (exit 1, 3 and 4), and per version in `rejected_variants[].failure`.
-   - `code` comes from the fixed catalogue below.
-   - `place` holds face, group and zone ids and/or a box in model mm, when known.
-   - A top-level catch writes `unknown` with the raw text in `detail`, so no exit leaves without a block.
-   - The per-version labels are made true: diverged and time budget are no longer "load path lost".
-2. **Solver** (TOSolver's files). Each place below is computed only after a solve has already failed, so a passing solve is untouched.
-   - `load_unheld`: the box and centre (model mm) of each loaded loose piece; the loose-piece pass already has its voxels.
-   - `solve_stalled`: the box of the region where the remaining error sits. These are the nodes in the top 1 % of the last preconditioned residual, after a light smoothing. On a weakly held part this is the weakly held piece.
-   - `no_material`: the loaded faces.
-3. **Worker**: it forwards report.json's failure block and code instead of stderr. When the CLI dies with no report (killed, out of memory, a crash), it writes its own block from the exit status: `out_of_memory` or `stopped_unexpectedly`.
-4. **App**: one centred pop-up for every code.
-   - Its parts: a title (≤ 5 words, positive words) plus (i); one sentence on the cause; "Try this:" with the fix; buttons "Show me" (when there is a place) and "Close".
-   - "Try again" appears only for codes a retry can cure (`out_of_memory`, `stopped_unexpectedly`).
-   - The (i) holds the core's own detail text.
-   - The existing sheets ("Not strong enough to print", "No print file passed the final check", the nozzle advice) stay. They take the true cause when the versions failed for another reason.
-   - The button line is a ruling (B1/O1). His choice: the pop-up opens by itself, or from the button line.
+### The build, in order (owners by TOReview's ruling of 2026-11-30)
+1. **The wrong sheet (first).** The console lines print the true reason (main.cpp:942, to_run.inc:2486). Each refused version in report.json gains `failure {code, ...}`.
+2. **The core block.** report.json gains `failure: {code, title, cause, fix, place, detail}` on every failed exit (1, 3, 4) and on every refused version.
+   - `place` holds the faces, groups or zone the app highlights, and/or a box in model mm.
+   - A top-level catch writes `unknown`, so no exit leaves without a block.
+   - The words live in ONE table in the core (the catalogue above), so the app and the tests read the same strings.
+3. **The solver places** (multigrid.cpp, matfree.cpp). Each is computed only after a solve has already failed.
+   - `load_unheld`: the box and centre of each loaded loose piece.
+   - `solve_stalled`: the box of the nodes in the top 1 % of the last preconditioned residual, after a light smoothing.
+- **Steps 1-3 are built by TOSolver,** including in TOReview's files (to_run.inc, main.cpp, report.hpp, pipeline.hpp, to_setup.inc, loadcase.cpp), on a branch from TOReview's tip 27abc159. The report lists every line touched in those files.
+4. **Worker and app: #362's.** TOSolver gives #362 the block's spec and edits none of its files.
+   - The worker forwards the block. When the CLI dies without a report, the worker writes `out_of_memory` or `stopped_unexpectedly` from the exit status.
+   - The app shows the one centred pop-up with "Show me".
 
-### The catalogue (code: title / cause / fix; the place shown by "Show me")
-| code | title | cause (plain) | try this | Show me |
-|---|---|---|---|---|
-| model_unreadable | Re-export as a solid | The file has no closed solid (gaps in the skin, or only surfaces) | Export it again from Shapr3D as a solid body (STEP or 3MF) | none |
-| no_force | Set a force here | Load group N has no force | Enter a force for group N | the group's faces |
-| face_too_small | Pick a larger face | Face F is smaller than one block at this detail level | Raise the detail level, or pick a larger face | face F |
-| anchor_too_small | Pick larger anchor faces | The anchor faces are smaller than one block | Raise the detail level, or pick larger faces | the anchor faces |
-| path_severed | Shrink this keep-clear | A keep-clear zone cuts the only way from the load to an anchor | Reduce it to X mm or less, or move it | the zone and the faces |
-| load_unheld | Join this piece | A loaded piece touches no anchor | Join it to the rest, or add an anchor on it | the piece |
-| solve_stalled | Thicken this area | One area is held so weakly that the maths cannot settle | Thicken or join that area, or add an anchor near it | the area |
-| no_material | Lower the weight saving | Nothing is left to carry the load | Choose a smaller weight saving | the loaded faces |
-| scenario_too_light | Raise this scenario | Scenario S is too light to count | Raise it, or remove it | none |
-| out_of_memory | Lower the detail level | The part is too large for this Mac at this detail level | Lower the detail level, or close other apps and try again | none |
-| stopped_unexpectedly | Try once more | The run stopped before it could report | Try again; if it repeats, send the report | none |
-| unknown | Send us the report | (the engine's words, under (i)) | Send the report | none |
-| (existing) not strong enough / final check / nozzle | unchanged | unchanged | unchanged | unchanged |
-
-### Who builds what, in order (each part needs its owner's yes)
-- **A. Core block and catalogue:** to_run.inc, main.cpp, report.hpp, pipeline.hpp, to_setup.inc, loadcase.cpp. These are not TOSolver's files: TOReview, or whoever TOReview names.
-- **B. Solver places:** multigrid.cpp, matfree.cpp. TOSolver.
-- **C. Worker:** topopt_worker.py. #362, or as TOReview rules.
-- **D. App pop-up and "Show me":** #362. The words go to him first.
-
-### Tests (as little as gives proof)
-- **Core:**
-  - Every catalogue entry has a title of 5 words or fewer, a cause and a fix.
-  - One tiny job per code: its report.json carries that code and never `unknown`.
-  - The per-version labels are true.
-- **Solver:**
-  - The loose loaded cube (test_to_solver_switch's case) gives a box around the loose piece.
+### Marks
+- **A run that passes gives the same bytes in every file as before, report.json included.** The block appears only on a failed run or a refused version. This is checked against the old build on the stand at res 64 and on the scenario job.
+- **The core:**
+  - Every catalogue entry has a title of 5 words or fewer and a "Try this".
+  - One tiny job per code: its report.json carries that code, never `unknown`.
+  - The console names each refused version's true reason.
+- **The solver:**
+  - The loose loaded cube (test_to_solver_switch's case) gives a box around its loose piece.
   - A near-mechanism bracket gives a stall box that contains its weak arm.
-  - Same bytes against the old build on the stand at res 64 and the scenario job. The places are computed only after a failure.
-- **Worker:** a killed CLI gives `stopped_unexpectedly`.
-- **App:** one hosted test per pop-up family.
-
-### Stop rule
-If the stall box does not land on the weak piece in the test cases, `solve_stalled` ships without "Show me", with the general fix only.
+  - Stop rule: if the stall box misses, `solve_stalled` ships without "Show me".
+- **Worker and app:** #362's own tests (one per pop-up family; a killed CLI gives `stopped_unexpectedly`).
 
 ## The caller side of the connection rule (TOReview, 2026-11-26 15:20)
 
