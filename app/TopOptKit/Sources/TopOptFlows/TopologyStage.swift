@@ -171,7 +171,7 @@ extension WorkspaceStage {
 /// iPad | Mac, Units, Minimize plastic, Protect skin, Design box, Print parameters). CAD surfaces (an EXPORT setting, STEP only)
 /// is a row too — it decides the run's output, so it is not a view icon.
 public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
-    case quality, plate, gravity, compute, units, minimizePlastic, generative, protectSkin, cadFaces, designBox, printParameters, material
+    case quality, plate, gravity, compute, units, minimizePlastic, generative, calmSurface, protectSkin, cadFaces, designBox, printParameters, material
 
     public var title: String {
         switch self {
@@ -182,6 +182,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .units: return "Units"
         case .minimizePlastic: return "Plastic"
         case .generative: return "Generative"   // ★ release 26 (his 11-29): under Plastic, only with Strengthen
+        case .calmSurface: return "Calm surface"   // ★ release 27 item 2 (calm-surface.md): Off / Manual
         case .protectSkin: return "Protect skin"
         case .cadFaces: return "CAD surfaces"
         case .designBox: return "Allow growth here"   // B6: the list of up to 6 (★ B2, U4: never "primitives")
@@ -207,6 +208,46 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
             }
         }
     }
+}
+
+/// ★ Release 27 item 2 (calm-surface.md on tosurface/calm-surface; his 11-29 rulings; TOSurface's answers 11-30 12:37Z):
+/// the Calm surface row. Off writes no `plsm.calm` block, so the job is today's. Manual writes
+/// `{"mode": "manual", "strength_pct": x}`, plus `"bump_mm"` only when he set one; empty, the engine uses the knot
+/// spacing, two voxels, so it follows the grid. Auto comes the release after.
+public struct CalmSurface: Codable, Equatable, Sendable {
+    /// What Manual starts at. TOSurface 11-30: he judged 10 % far too little ("Skip to 100%"); if he picks 150 or 200 from
+    /// the v4 stand pictures, this one number moves.
+    public static let defaultStrengthPct = 100.0
+    /// TOSurface 11-30: 0 to 200 (the job key widens to 200 with its item 2). At 200 % the lighter version on the v4 stand
+    /// sits at margin 1.54 against the 1.5 floor.
+    public static let strengthRange: ClosedRange<Double> = 0 ... 200
+    /// The job key's own range: above 0, up to 50 mm.
+    public static let bumpRange: ClosedRange<Double> = 0.1 ... 50
+    /// Where a set bump size starts (about the knot spacing on the v4 stand: 3.41 mm at 96, 3.97 at 64).
+    public static let bumpStartMM = 3.0
+
+    public var manual = false
+    public var strengthPct = CalmSurface.defaultStrengthPct
+    /// nil: follows the grid (the knot spacing).
+    public var bumpMM: Double? = nil
+
+    public init(manual: Bool = false, strengthPct: Double = CalmSurface.defaultStrengthPct, bumpMM: Double? = nil) {
+        self.manual = manual; self.strengthPct = strengthPct; self.bumpMM = bumpMM
+    }
+
+    /// The job's `plsm.calm` block; nil when Off (no key: the same job as before release 27).
+    public var jobBlock: [String: Any]? {
+        guard manual else { return nil }
+        var b: [String: Any] = ["mode": "manual", "strength_pct": strengthPct]
+        if let bumpMM { b["bump_mm"] = bumpMM }
+        return b
+    }
+
+    /// The (i): in words until a measured pool of parts gives the table (his 11-29 ruling).
+    public static let info = "Smooths small bumps on the optimized surface, at a little stiffness. Strength: how strongly "
+        + "it prefers a calm surface (100 % to start; up to 200 %). High strengths can leave the lightest versions short "
+        + "of your safety margin, so fewer versions pass. Bump size: the smallest bump it smooths. Empty, it follows the "
+        + "grid: two cells of the run's grid, so it grows with the part and shrinks with a finer Quality."
 }
 
 // MARK: - the group line's eye and trash (B1)
@@ -427,6 +468,7 @@ enum TopologySettingsInfo {
         case .compute: return "The app remembers your Mac and finds it when you press Optimize."
         case .minimizePlastic: return "Minimize plastic, or Redesign to strengthen."
         case .generative: return "Searches for the lightest part that meets your safety margin. Takes longer; runs on your Mac."
+        case .calmSurface: return CalmSurface.info
         case .protectSkin: return ProtectKeepRegions.info   // ★ exact Protect (ruling 2026-10-26 23:44): which faces come out exact
         case .designBox: return "Boxes and cylinders where the part may grow (Grow here) or must stay empty (Keep empty). Up to 6."
         default: return nil

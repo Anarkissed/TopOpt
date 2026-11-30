@@ -265,6 +265,8 @@ public final class ProjectModel: ObservableObject {
     /// Release 26: "Generative" on the strengthen side (stage 6's search for the lightest part that meets the margin).
     /// Shown only while "Redesign to strengthen" is chosen (his 11-29); off by default; saved with the project.
     @Published public var generative = false
+    /// ★ Release 27 item 2: Calm surface (Off / Manual), saved with the project.
+    @Published public var calmSurface = CalmSurface()
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -398,6 +400,7 @@ public final class ProjectModel: ObservableObject {
         self.force = snapshot.force
         self.minimizePlastic = snapshot.minimizePlastic ?? true
         self.generative = snapshot.generative ?? false   // ★ release 26
+        self.calmSurface = snapshot.calmSurface ?? CalmSurface()   // ★ release 27
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
         self.designBox = snapshot.designBox ?? DesignBoxModel()
@@ -4069,7 +4072,9 @@ public final class ProjectModel: ObservableObject {
                                // ★ notes27: the face he chose for the bed (nil: as placed, never written)
                                plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 },
                                // ★ release 26: Generative, written only when on
-                               generative: generative ? true : nil)
+                               generative: generative ? true : nil,
+                               // ★ release 27: Calm surface, written only when Manual
+                               calmSurface: calmSurface.manual ? calmSurface : nil)
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

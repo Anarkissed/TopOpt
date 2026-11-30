@@ -442,6 +442,8 @@ public final class AppModel: ObservableObject {
         // ★ release 26 (his 11-29: "hidden until Strengthen is selected, and then you can select Generative"): only on the
         // strengthen side; RemoteRunner sends it only beside loads.redesign "strengthen"
         request.generative = !project.minimizePlastic && project.generative
+        // ★ release 27 item 2: Calm surface, Manual only (Off sends no plsm.calm: the job is today's)
+        request.calmSurface = project.calmSurface.manual ? project.calmSurface : nil
         // ★ exact Protect: always reaching past the face — core 139a5411 (ruling 06:13, fix 2) cuts only the part's own skin
         // in that band and keeps grown material, so growth runs no longer need flush regions
         request.keepRegions = project.protectKeepRegions(protections, resolution: request.resolution)

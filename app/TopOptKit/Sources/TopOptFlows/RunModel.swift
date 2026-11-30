@@ -197,6 +197,8 @@ public struct RunRequest: Equatable, Sendable {
     /// Release 26: stage 6's Generative search for a "Redesign to strengthen" run (`loads.generative`). Off by default;
     /// sent only beside `redesign` "strengthen". Part of the request identity, so turning it on re-runs.
     public var generative: Bool = false
+    /// Release 27 item 2: Calm surface, Manual only (`plsm.calm`); nil = Off, no key. Part of the request identity.
+    public var calmSurface: CalmSurface? = nil
 
     /// True for a STEP/STP part (B-rep source). NOT a proxy for "has a load case":
     /// an STL/3MF part also carries selectable faces (segmentation pseudo-faces,

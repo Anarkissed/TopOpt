@@ -36,8 +36,8 @@ import TopOptKit
 @MainActor
 final class ParametricArmingTests: XCTestCase {
 
-    private static func optimizeJob() throws -> [String: Any] {
-        let request = RunRequest(
+    private static func optimizeJob(calm: CalmSurface? = nil) throws -> [String: Any] {
+        var request = RunRequest(
             modelPath: "/tmp/part.step", material: "PLA", materialsPath: "",
             rulesPath: "", resolution: 64, projectName: "parametric",
             anchorFaceIDs: [3],
@@ -49,6 +49,7 @@ final class ParametricArmingTests: XCTestCase {
             wallLineWidthOuterMM: 0.45, wallLineWidthInnerMM: 0.45,
             lattice: nil,
             projectCADFaces: true)
+        request.calmSurface = calm   // ★ release 27 item 2
         let cfg = RemoteRunnerConfig(host: "127.0.0.1", port: 8757,
                                      expectedFingerprint: "test")
         let run = RemoteRun(config: cfg, request: request,
@@ -107,12 +108,50 @@ final class ParametricArmingTests: XCTestCase {
         let allowed: Set<String> = ["enabled", "basis", "knots", "support",
                                     "eta_voxels", "max_iterations", "seed",
                                     "refit_every", "move",
-                                    "cg_tolerance_loose", "warm_start"]
+                                    "cg_tolerance_loose", "warm_start",
+                                    "calm"]   // ★ release 27 item 2 (core job.cpp, tosurface/calm-surface)
         for key in plsm.keys {
             XCTAssertTrue(allowed.contains(key),
                           "\"plsm.\(key)\" is not in core's job schema — the "
                           + "schema rejects unknown keys, so this fails the run "
                           + "on the device, not here")
         }
+    }
+
+    // ★ Release 27 item 2 (calm-surface.md; core job.cpp on tosurface/calm-surface): Calm surface Off sends no plsm.calm,
+    // so the job is the one before release 27. Manual sends mode + strength_pct, and bump_mm only when he set one (empty:
+    // the engine's knot spacing). The engine refuses "strength_pct" or "bump_mm" beside "off", so Off must send no block.
+    func testCalmSurfaceOffSendsNoBlockManualSendsItsNumbers() throws {
+        XCTAssertNil(try XCTUnwrap(Self.optimizeJob()["plsm"] as? [String: Any])["calm"], "no setting: no calm key")
+        XCTAssertNil(try XCTUnwrap(Self.optimizeJob(calm: nil)["plsm"] as? [String: Any])["calm"], "Off: no calm key")
+
+        let manual = try XCTUnwrap(try XCTUnwrap(Self.optimizeJob(calm: CalmSurface(manual: true))["plsm"]
+                                                    as? [String: Any])["calm"] as? [String: Any])
+        XCTAssertEqual(manual["mode"] as? String, "manual")
+        XCTAssertEqual(manual["strength_pct"] as? Double, CalmSurface.defaultStrengthPct)
+        XCTAssertNil(manual["bump_mm"], "empty bump size: the engine's knot spacing (follows the grid)")
+        XCTAssertEqual(Set(manual.keys), ["mode", "strength_pct"])
+
+        let set = try XCTUnwrap(try XCTUnwrap(Self.optimizeJob(calm: CalmSurface(manual: true, strengthPct: 150,
+                                                                                   bumpMM: 2.5))["plsm"]
+                                                 as? [String: Any])["calm"] as? [String: Any])
+        XCTAssertEqual(set["strength_pct"] as? Double, 150)
+        XCTAssertEqual(set["bump_mm"] as? Double, 2.5)
+        XCTAssertEqual(Set(set.keys), ["mode", "strength_pct", "bump_mm"])
+
+        XCTAssertNil(CalmSurface(manual: false, strengthPct: 150, bumpMM: 2.5).jobBlock,
+                     "Off with numbers kept from an earlier Manual still sends nothing")
+    }
+
+    // ★ Release 27 item 2: saved only when Manual, so an older file (no key) opens as Off and a project that never chose
+    // Manual saves as before.
+    func testCalmSurfaceSavesOnlyWhenManualAndOldFilesOpenOff() throws {
+        let manual = CalmSurface(manual: true, strengthPct: 200, bumpMM: 4)
+        let back = try JSONDecoder().decode(CalmSurface.self, from: JSONEncoder().encode(manual))
+        XCTAssertEqual(back, manual)
+        XCTAssertEqual(CalmSurface().manual, false, "a new project starts Off")
+        XCTAssertEqual(CalmSurface().strengthPct, 100, "Manual starts at 100 % (TOSurface 11-30: he skipped to 100)")
+        XCTAssertNil(CalmSurface().bumpMM, "and its bump size follows the grid")
+        XCTAssertEqual(CalmSurface.strengthRange, 0 ... 200)
     }
 }

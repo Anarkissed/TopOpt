@@ -743,7 +743,10 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
         //
         // Core's DEFAULT is still SIMP (`PlsmMode::Off`), so `topopt-cli` and
         // every existing job document are unaffected. The front-end opts in.
-        job["plsm"] = ["enabled": true]
+        // ★ Release 27 item 2: Calm surface Manual adds plsm.calm (calm-surface.md); Off adds nothing (today's bytes).
+        var plsm: [String: Any] = ["enabled": true]
+        if let calm = request.calmSurface?.jobBlock { plsm["calm"] = calm }
+        job["plsm"] = plsm
         // The true source format when `model` is a working copy in another format
         // (a 3MF normalised to STL at import, handoff 2026-07-26-3mf-optimize-path).
         // The worker echoes it into run_info so the record names the real source even
