@@ -107,6 +107,13 @@ constexpr int kAlgCoarseDofCapMirror = kMgCoarseDofCap;
 // 239 DOFs. A bottom this size is a sparse direct solve (its stencil shrinks as the
 // chain stalls: 50 nonzeros per row there), factored once per solve.
 constexpr int kAlgBottomCap = 2 * kAlgCoarseDofCapMirror;
+// TO stage 5, the reviewer's condition after release 25 (2026-11-29): the 2x bottom is for a
+// STALLED chain only (its last candidate failed the coarsening control and was kept
+// as the bottom). Every other ending (the parent kept as the bottom, the coarse-bytes
+// cap, kAlgMaxLevels) must reach the plain cap, as before stage 5.
+constexpr bool alg_bottom_fits(int bottom_dofs, bool stalled_bottom) {
+  return bottom_dofs <= (stalled_bottom ? kAlgBottomCap : kAlgCoarseDofCapMirror);
+}
 
 constexpr int kAlgMaxLevels = 12;
 
