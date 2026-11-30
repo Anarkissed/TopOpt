@@ -1469,8 +1469,10 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (mode == "manual") {
         if (st == nullptr) schema_fail("\"plsm.calm\" mode \"manual\" takes \"strength_pct\"");
         const double x = require_number(*st, "plsm.calm.strength_pct");
-        if (!(x >= 0.0 && x <= 20.0))
-          schema_fail("\"plsm.calm.strength_pct\" goes from 0 to 20");
+        // 0-100: the research (calm-auto-research.md 1.4) puts knot-scale calming at
+        // about 10-50 %; the measured table in the (i) says what each value removes.
+        if (!(x >= 0.0 && x <= 100.0))
+          schema_fail("\"plsm.calm.strength_pct\" goes from 0 to 100");
         job.plsm_calm_weight = x / 100.0;
         if (bm != nullptr) {
           const double b = require_number(*bm, "plsm.calm.bump_mm");
@@ -1482,10 +1484,8 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
         if (st != nullptr || bm != nullptr)
           schema_fail("\"plsm.calm\": \"strength_pct\" and \"bump_mm\" go with mode "
                       "\"manual\" only");
-        if (mode == "auto")
-          schema_fail("\"plsm.calm\" mode \"auto\" arrives with the calm-surface "
-                      "pictures (stages/calm-surface.md, step F); use \"manual\" or \"off\" "
-                      "for now");
+        // "auto" is EXPERIMENTAL (the maintainer 11-29): the program chooses the
+        // strength and the bump size from the run itself (calm-auto-research.md).
       } else {
         schema_fail("\"plsm.calm.mode\" is \"off\", \"auto\" or \"manual\"");
       }

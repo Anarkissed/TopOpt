@@ -351,6 +351,10 @@ struct PlsmOptions {
   // sets the weight, for the measuring sweep.
   double calm_weight = 0.0;
   double calm_length_mm = 0.0;
+  // AUTO (EXPERIMENTAL, the maintainer 11-29): w and a per-voxel bump size chosen from
+  // the run itself (calm-auto-research.md section 6); calm_weight is then ignored.
+  // TOPOPT_CALM=auto in the environment does the same.
+  bool calm_auto = false;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
@@ -405,10 +409,12 @@ double plsm_frozen_floor_occupancy(const PlsmFrozenBoolean& fb, double eta_voxel
 // share of the target volume lying within l of the surface. A voxel on the grid's
 // edge (a missing neighbour) does not count. When dS_dphi is given it receives
 // dS/dphi_v (size n), accumulated in a fixed serial order: the same bytes at any
-// thread count.
+// thread count. `weight` (size n), when given, multiplies voxel v's term (Auto's
+// r*(v) / r*); a voxel of weight 0 does not count.
 double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
                       const std::vector<unsigned char>& in, double l, double vstar,
-                      double eps, std::vector<double>* dS_dphi);
+                      double eps, std::vector<double>* dS_dphi,
+                      const std::vector<double>* weight = nullptr);
 
 // ── the run ────────────────────────────────────────────────────────────────
 
@@ -530,6 +536,24 @@ struct PlsmRunResult {
   double calm_length_mm = 0.0;
   double calm_skin_first = 0.0;
   double calm_skin_last = 0.0;
+  // Auto (experimental): what it chose. calm_weight above is its last w; r* the bump
+  // size, rmin the smallest r*(v) on a member (thin members are capped at 0.1 x their
+  // thickness), beta and eta the smoothed readings; resolution_limited when r* hit the
+  // knot spacing (smaller bumps need a finer grid).
+  bool calm_auto = false;
+  double calm_auto_rstar_mm = 0.0;
+  double calm_auto_rmin_mm = 0.0;
+  double calm_auto_beta = 0.0;
+  double calm_auto_eta = 0.0;
+  bool calm_auto_resolution_limited = false;
+  // The end-of-run check (logged runs only): the tightest inside rounding on the
+  // optimised surface (1st and 5th percentiles of -1/H, mm) and the knot-scale ripple (mm).
+  double calm_check_inside_p1_mm = 0.0;
+  double calm_check_inside_p5_mm = 0.0;
+  double calm_check_ripple_mm = 0.0;
+  // the first iteration whose iterate may ship with the calm term on (the full weight has
+  // acted for 5 updates); 0 if it never did, and then the stop reason ends "+calm-not-reached"
+  int calm_ship_from = 0;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over

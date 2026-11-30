@@ -621,6 +621,28 @@ void test_calm_skin_measure_and_gradient() {
   }
   std::fprintf(stderr, "[calm] gradient: %d voxels, worst relative error %.2e\n", tested, worst);
   CHECK(tested > 50 && bad == 0, "calm skin: the gradient disagrees with finite differences");
+  // Auto's per-voxel weight: all ones = no weight, bit for bit; a graded weight keeps
+  // the gradient exact.
+  std::vector<double> ones(n, 1.0), wt(n);
+  for (std::size_t v = 0; v < n; ++v) wt[v] = 0.2 + 0.8 * static_cast<double>(v % 5) / 4.0;
+  std::vector<double> g1, gw;
+  const double S1 = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, &g1, &ones);
+  CHECK(S1 == S && g1 == g, "calm skin: a weight of ones changes S or its gradient");
+  topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, &gw, &wt);
+  int badw = 0, testedw = 0;
+  for (std::size_t v = 3; v < n; v += 11) {
+    if (std::fabs(phi[v]) > 2.0 * h) continue;
+    const double e = 1e-6, keep = phi[v];
+    phi[v] = keep + e;
+    const double sp = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, nullptr, &wt);
+    phi[v] = keep - e;
+    const double sm = topopt::plsm_calm_skin(N, N, N, h, phi, in, l, vstar, eps, nullptr, &wt);
+    phi[v] = keep;
+    const double fd = (sp - sm) / (2.0 * e);
+    if (std::fabs(fd - gw[v]) / std::max(std::fabs(fd), 1e-3 * l / vstar) > 1e-4) ++badw;
+    ++testedw;
+  }
+  CHECK(testedw > 30 && badw == 0, "calm skin: the weighted gradient disagrees with finite differences");
 }
 
 }  // namespace

@@ -248,7 +248,11 @@ JobSetup build_job_setup(const JobDescription& job, const StepModel& model,
     options.plsm.warm_start = job.plsm_warm_start;
     options.plsm.calm_weight = job.plsm_calm_weight;
     options.plsm.calm_length_mm = job.plsm_calm_length_mm;
-    if (job.plsm_calm_mode != "off")
+    options.plsm.calm_auto = job.plsm_calm_mode == "auto";
+    if (job.plsm_calm_mode == "auto")
+      std::fprintf(stderr, "[calm] mode auto (EXPERIMENTAL): the run chooses the strength "
+                           "and the bump size\n");
+    else if (job.plsm_calm_mode != "off")
       std::fprintf(stderr, "[calm] mode %s: strength %.3g %%, bump size %s\n",
                    job.plsm_calm_mode.c_str(), 100.0 * job.plsm_calm_weight,
                    job.plsm_calm_length_mm > 0.0
