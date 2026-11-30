@@ -439,6 +439,9 @@ public final class AppModel: ObservableObject {
         request.safetyMargin = project.force.safetyMarginValue   // ★ the safety margin (ruling 2026-10-26 13:12)
         request.topSolidLayers = project.printParams.topLayers   // ★ notes30: the solid skins he set, for TO's printed grams
         request.bottomSolidLayers = project.printParams.bottomLayers
+        // ★ release 26 (his 11-29: "hidden until Strengthen is selected, and then you can select Generative"): only on the
+        // strengthen side; RemoteRunner sends it only beside loads.redesign "strengthen"
+        request.generative = !project.minimizePlastic && project.generative
         // ★ exact Protect: always reaching past the face — core 139a5411 (ruling 06:13, fix 2) cuts only the part's own skin
         // in that band and keeps grown material, so growth runs no longer need flush regions
         request.keepRegions = project.protectKeepRegions(protections, resolution: request.resolution)

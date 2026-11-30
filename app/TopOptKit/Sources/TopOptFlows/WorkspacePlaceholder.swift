@@ -6776,7 +6776,12 @@ public struct WorkspacePlaceholder: View {
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
-        case .minimizePlastic: minimizePlasticChip.background(chipWidthReader(id))
+        case .minimizePlastic:
+            // ★ release 26 (his 11-29): "Generative" is hidden until Strengthen is chosen, then sits under it
+            VStack(alignment: .trailing, spacing: DS.Space.s) {
+                minimizePlasticChip.background(chipWidthReader(id))
+                if !project.minimizePlastic { generativeChip }
+            }
         case .quality: qualityChip.background(chipWidthReader(id))
         case .cadFaces: cadFacesChip.background(chipWidthReader(id))
         case .bandChips: bandChipsToggleChip.background(chipWidthReader(id))
@@ -7125,6 +7130,27 @@ public struct WorkspacePlaceholder: View {
             .foregroundStyle(DS.Color.textPrimary.color)
         }
         .buttonStyle(.plain)
+    }
+
+    /// ★ RELEASE 26 (his 11-29: "hidden until Strengthen is selected, and then you can select Generative"): stage 6's
+    /// search for the lightest part that meets the margin, on a Redesign to strengthen run. Off by default; a tap turns
+    /// it on or off; saved with the project; sent as `loads.generative` (AppModel.makeRunRequest, RemoteRunner).
+    private var generativeChip: some View {
+        Button { project.generative.toggle() } label: {
+            HStack(spacing: DS.Space.s) {
+                Image(systemName: project.generative ? "checkmark.circle.fill" : "circle")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle((project.generative ? DS.Color.accent : DS.Color.textTertiary).color)
+                Text("Generative").dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
+            }
+            .padding(.vertical, 9).padding(.horizontal, DS.Space.l)
+            .background(Capsule().fill(DS.Surface.bar.color)
+                .overlay(Capsule().strokeBorder(DS.Color.textPrimary.opacity(0.12).color, lineWidth: 1)))
+            .foregroundStyle(DS.Color.textPrimary.color)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Generative")
+        .accessibilityValue(project.generative ? "On" : "Off")
     }
 
     /// ★ HIDE / SHOW THE BAND CHIPS (his 2026-09-28: "add a button at the bottom right corner
