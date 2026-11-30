@@ -307,7 +307,7 @@ All read in place from `~/dev/TopOpt/agent-scratch/toreview/opt24/` and `baselin
   - today's version 1 (120 g, 1.68);
   - Generative versions 1 (93 g, 1.55) and 2 (177 g, 1.83).
 
-### 6. Release 27 (smooth surfaces on): the floor-bound labelling fix (DESIGN ONLY, not coded until the reviewer has read it)
+### 6. Release 27 (smooth surfaces on): the floor-bound labelling fix (DESIGN ONLY, for release 28; not coded until the reviewer has read it)
 
 TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c with `TOPOPT_SURFACE` unset: it fails 4 checks; with the switch off it passes. The level rules are unchanged; the B-spline loop's iterates on the 16x6x6 beam break the 2-voxel floor from 69 % of the space down (from 42 % with the switch off).
 
@@ -334,7 +334,8 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - 1.75: floor-limited at 62.2 %, the same as level 2. The probe's wider test labelled it so; its 2 tightenings must still be shown to be floor raises, not a file-check raise;
 - 1.5: floor-limited at 59.7 %, run from 1.75's design as before, no longer raised to 62.2 %.
 - Result: 3 of the 4 checks pass.
-- The 4th (level 1.5 no heavier than today's bracket, 52.5 %) still fails. With the switch on, that bracket design breaks the 2-voxel floor, so it is held to less than Generative. Whether the bar should floor-check the bracket too is the reviewer's call. No bar moves.
+- The 4th (level 1.5 no heavier than today's bracket, 52.5 %) still fails as the test stands. With the switch on, that bracket design breaks the 2-voxel floor, so it is held to less than Generative.
+- Reviewer 2026-11-30 21:15Z: the comparison bracket is floor-checked too, like for like. Its search accepts a fraction only when the design both meets the level and holds `generative_floor_holds`. That change comes WITH this fix, not before. Release 27 lists the test as known (Generative is opt-in); this fix is for release 28.
 
 **Cost and risk.**
 - One more level run after each floor-limited level. On the beam that is seconds; on his parts, about the same as a level that is not floor-limited.
