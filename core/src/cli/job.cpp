@@ -3299,6 +3299,10 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       schema_fail("\"loads.redesign\": \"strengthen\" needs a \"design_box\": it "
                   "rebuilds the part inside the box");
   }
+  // The neck floor's wall line (JobOutput::neck_floor_mm): the outer line, else the inner.
+  job.output.neck_floor_mm = job.loads.wall_line_width_outer_mm > 0.0 ? job.loads.wall_line_width_outer_mm
+                             : job.loads.wall_line_width_mm > 0.0     ? job.loads.wall_line_width_mm
+                                                                      : 0.45;
   return job;
 }
 

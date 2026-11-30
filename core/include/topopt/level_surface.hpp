@@ -136,6 +136,10 @@ struct FunctionSurfaceReport {
   long long evaluations = 0, triangles = 0;
   double mesh_s = 0.0, cut_s = 0.0;
   double slope_min = 0.0, slope_median = 0.0, slope_max = 0.0;  // |grad phi| at vertices
+  // The neck floor (level_surface.cpp): w = max(one wall line, one voxel); the voxels
+  // found at necks thinner than w, and all the voxels stamped after joining them.
+  double neck_floor_mm = 0.0, neck_s = 0.0;
+  long long neck_places = 0, neck_voxels = 0;
 };
 TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelGrid& sg,
                                    const TriangleMesh& part, int smooth_factor,
@@ -146,6 +150,7 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
                                    const std::vector<KeepRegion>* keeps = nullptr,
                                    const TriangleMesh* keep_solid = nullptr,
                                    const DesignBox* box = nullptr,
-                                   const TriangleMesh* box_cut = nullptr);
+                                   const TriangleMesh* box_cut = nullptr,
+                                   double neck_line_mm = 0.0);
 
 }  // namespace topopt

@@ -125,6 +125,11 @@ struct JobOutput {
   // Set "project_cad_faces": false to export the voxelised approximation
   // instead — the OFF control, so the same job can be run both ways.
   bool project_cad_faces = true;
+
+  // The job's wall line width (outer, else inner, else 0.45 mm), copied here from
+  // "loads" when the job is read, for the surface from the function's neck floor
+  // (level_surface.cpp, stage 3 limit 4): not a key of "output". 0 = one voxel.
+  double neck_floor_mm = 0.0;
 };
 
 // Optional "lattice" block (handoff 2026-07-28-lattice-generation-production).

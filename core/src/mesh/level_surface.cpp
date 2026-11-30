@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <sstream>
+#include <thread>
 
 #include <memory>
 #include <set>
@@ -394,7 +395,8 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
                                    const std::vector<KeepRegion>* keeps,
                                    const TriangleMesh* keep_solid,
                                    const DesignBox* box,
-                                   const TriangleMesh* box_cut) {
+                                   const TriangleMesh* box_cut,
+                                   double neck_line_mm) {
   FunctionSurfaceReport local;
   FunctionSurfaceReport& R = rep ? *rep : local;
   R = FunctionSurfaceReport{};
@@ -584,8 +586,10 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     w[2] = -1.5 * t3 + 2.0 * t2 + 0.5 * t;
     w[3] = 0.5 * t3 - 0.5 * t2;
   };
-  auto smooth_set = [&](const std::vector<char>& m, double x, double y, double z) {
+  auto smooth_set = [&](const std::vector<char>& m, double x, double y, double z,
+                        bool* any = nullptr) {
     // x, y, z in voxel coordinates (centres at integers); outside the grid is 0.
+    // `any` (may be null): set when a voxel of the set is in the 4x4x4 support.
     const int i0 = static_cast<int>(std::floor(x)), j0 = static_cast<int>(std::floor(y)),
               k0 = static_cast<int>(std::floor(z));
     double wx[4], wy[4], wz[4];
@@ -602,8 +606,10 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
         for (int a = 0; a < 4; ++a) {
           const int ii = i0 - 1 + a;
           if (ii < 0 || ii >= nx) continue;
-          if (m[(static_cast<std::size_t>(kk) * ny + jj) * nx + ii])
+          if (m[(static_cast<std::size_t>(kk) * ny + jj) * nx + ii]) {
             f += wx[a] * wy[b] * wz[c];
+            if (any) *any = true;
+          }
         }
       }
     }
@@ -613,10 +619,225 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     // fuller, they fuse, as their hexes share nodes in the solve.
     return (0.5 - f) * h - 0.01;
   };
+
+  // ★ THE NECK FLOOR (stage 3 limit 4: TOReview 11-26 09:27, the maintainer's word
+  // 13:01, the release 27 ruling 11-29 20:58). Where the optimiser's own solid (phi
+  // and its stamped voxels) necks thinner than w = max(one wall line, one voxel), the
+  // voxel nearest the middle of the neck is stamped solid: the file holds about one
+  // voxel there (a stamped voxel's 0.5 level is about 1.1 h across) and that voxel's
+  // centre is inside it by h/2. Why a voxel: the finished file is re-checked on voxel
+  // centres (file_loose_pieces), and a neck thinner than a voxel that no centre falls
+  // in read as a loose piece although the mesh is one body (TOReview's bracket at
+  // res 64, vf 0.26: "After finishing, a piece is loose"). So print and check agree.
+  // Stamps that meet only on an edge or a corner are joined face to face (a corner
+  // pair's smooth sets do not fuse: 0.36 at the shared corner against the 0.5 level),
+  // and where a wall line is wider than a voxel they are grown face by face to about
+  // one line.
+  // A neck is read on a lattice of kq = max(4, 2 x smooth_factor) samples per voxel
+  // side: a solid sample is in a neck when, along one of the 13 lattice directions,
+  // the solid chord through it is shorter than w AND the surface faces the chord at
+  // both ends (outward normals within 32 deg of it, opposite ways). A convex corner's
+  // cut-off chord meets its faces at 45 deg or more, so corners and edges are not
+  // thickened; a wedge sharper than about 64 deg with a tip under w is.
+  // Frozen bodies are the drawn part's and are not read; Keep clears and other voids
+  // are applied after, so a stamp never puts material in them.
+  // Nothing found: the field is today's, byte for byte.
+  std::vector<char> st_neck;
+  {
+    const auto tn = std::chrono::steady_clock::now();
+    const double w = std::max(neck_line_mm, h);
+    R.neck_floor_mm = w;
+    const int kq = std::max(4, 2 * std::max(1, smooth_factor));
+    const double c = h / kq;
+    const int Nx = nx * kq, Ny = ny * kq, Nz = nz * kq;
+    const std::size_t N = static_cast<std::size_t>(Nx) * Ny * Nz;
+    auto vc = [&](int a) { return (a + 0.5) / kq - 0.5; };  // sample -> voxel coordinate
+    const unsigned hc = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<float> s(N);
+    {
+      std::vector<std::thread> pool;
+      for (unsigned t = 0; t < hc; ++t)
+        pool.emplace_back([&, t] {
+          for (int d = static_cast<int>(t); d < Nz; d += static_cast<int>(hc))
+            for (int b = 0; b < Ny; ++b)
+              for (int a = 0; a < Nx; ++a) {
+                const double x = vc(a), y = vc(b), z = vc(d);
+                double f = phi_vox(x, y, z);
+                if (R.stamped_solid > 0) f = std::min(f, smooth_set(st_solid, x, y, z));
+                s[(static_cast<std::size_t>(d) * Ny + b) * Nx + a] = static_cast<float>(f);
+              }
+        });
+      for (std::thread& th : pool) th.join();
+    }
+    // Off the lattice reads as void, a little outside (the grid's own border).
+    const float off = static_cast<float>(0.5 * h);
+    auto at = [&](int a, int b, int d) -> float {
+      if (a < 0 || b < 0 || d < 0 || a >= Nx || b >= Ny || d >= Nz) return off;
+      return s[(static_cast<std::size_t>(d) * Ny + b) * Nx + a];
+    };
+    auto unit_grad = [&](int a, int b, int d, double g[3]) {
+      g[0] = at(a + 1, b, d) - at(a - 1, b, d);
+      g[1] = at(a, b + 1, d) - at(a, b - 1, d);
+      g[2] = at(a, b, d + 1) - at(a, b, d - 1);
+      const double l = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+      if (l > 0.0)
+        for (int q = 0; q < 3; ++q) g[q] /= l;
+      return l > 0.0;
+    };
+    static const int kDirs[13][3] = {{1, 0, 0},  {0, 1, 0},  {0, 0, 1},  {1, 1, 0},  {1, -1, 0},
+                                     {1, 0, 1},  {1, 0, -1}, {0, 1, 1},  {0, 1, -1}, {1, 1, 1},
+                                     {1, 1, -1}, {1, -1, 1}, {1, -1, -1}};
+    constexpr double kFace = 0.85;  // cos 32 deg
+    std::vector<std::vector<std::size_t>> found(hc);
+    {
+      std::vector<std::thread> pool;
+      for (unsigned t = 0; t < hc; ++t)
+        pool.emplace_back([&, t] {
+          std::vector<std::size_t>& mk = found[t];
+          for (int d = static_cast<int>(t); d < Nz; d += static_cast<int>(hc))
+            for (int b = 0; b < Ny; ++b)
+              for (int a = 0; a < Nx; ++a) {
+                if (!(at(a, b, d) < 0.0f)) continue;
+                for (const auto& e : kDirs) {
+                  const double len = std::sqrt(static_cast<double>(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]));
+                  const double el = c * len;
+                  const int lim = static_cast<int>(std::ceil(w / el)) + 1;
+                  int nf = 0;
+                  while (nf < lim && at(a + (nf + 1) * e[0], b + (nf + 1) * e[1], d + (nf + 1) * e[2]) < 0.0f) ++nf;
+                  if (nf >= lim) continue;
+                  int nb = 0;
+                  while (nb < lim && at(a - (nb + 1) * e[0], b - (nb + 1) * e[1], d - (nb + 1) * e[2]) < 0.0f) ++nb;
+                  if (nb >= lim) continue;
+                  // Where the chord leaves the solid, between samples (linear).
+                  const double fi = at(a + nf * e[0], b + nf * e[1], d + nf * e[2]),
+                               fo = at(a + (nf + 1) * e[0], b + (nf + 1) * e[1], d + (nf + 1) * e[2]);
+                  const double bi = at(a - nb * e[0], b - nb * e[1], d - nb * e[2]),
+                               bo = at(a - (nb + 1) * e[0], b - (nb + 1) * e[1], d - (nb + 1) * e[2]);
+                  const double tf = fi / (fi - fo), tb = bi / (bi - bo);
+                  if ((nf + nb + tf + tb) * el >= w) continue;
+                  // One mark per chord: only the sample nearest its middle.
+                  const double mid = 0.5 * ((nf + tf) - (nb + tb));  // in steps along e
+                  if (std::fabs(mid) > 0.5) continue;
+                  double gf[3], gb[3];
+                  if (!unit_grad(a + nf * e[0], b + nf * e[1], d + nf * e[2], gf) ||
+                      !unit_grad(a - nb * e[0], b - nb * e[1], d - nb * e[2], gb))
+                    continue;
+                  const double df = (gf[0] * e[0] + gf[1] * e[1] + gf[2] * e[2]) / len,
+                               db = (gb[0] * e[0] + gb[1] * e[1] + gb[2] * e[2]) / len;
+                  if (df < kFace || db > -kFace) continue;
+                  const long i = std::lround(vc(a) + mid * e[0] / kq),
+                             j = std::lround(vc(b) + mid * e[1] / kq),
+                             k2 = std::lround(vc(d) + mid * e[2] / kq);
+                  if (i < 0 || j < 0 || k2 < 0 || i >= nx || j >= ny || k2 >= nz) break;
+                  mk.push_back((static_cast<std::size_t>(k2) * ny + j) * nx + i);
+                  break;  // one direction is enough for this sample
+                }
+              }
+        });
+      for (std::thread& th : pool) th.join();
+    }
+    std::vector<float>().swap(s);
+    st_neck.assign(n, 0);
+    long long places = 0;
+    for (const auto& mk : found)
+      for (std::size_t q : mk)
+        if (sg.tags[q] != VoxelTag::Empty && !st_neck[q]) {
+          st_neck[q] = 1;
+          ++places;
+        }
+    if (places > 0) {
+      // Join stamps that meet only on an edge or a corner, face to face, through the
+      // voxels where phi is most solid (index order: the same bytes on any thread count).
+      auto idx = [&](int i, int j, int k2) {
+        return (static_cast<std::size_t>(k2) * ny + j) * nx + i;
+      };
+      auto in = [&](int i, int j, int k2) {
+        return i >= 0 && j >= 0 && k2 >= 0 && i < nx && j < ny && k2 < nz;
+      };
+      auto marked = [&](int i, int j, int k2) { return in(i, j, k2) && st_neck[idx(i, j, k2)] != 0; };
+      std::vector<std::size_t> add;
+      for (int k2 = 0; k2 < nz; ++k2)
+        for (int j = 0; j < ny; ++j)
+          for (int i = 0; i < nx; ++i) {
+            if (!st_neck[idx(i, j, k2)]) continue;
+            for (int dz = -1; dz <= 1; ++dz)
+              for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                  const int l1 = std::abs(dx) + std::abs(dy) + std::abs(dz);
+                  if (l1 < 2 || !marked(i + dx, j + dy, k2 + dz)) continue;
+                  if (idx(i + dx, j + dy, k2 + dz) < idx(i, j, k2)) continue;  // each pair once
+                  // The unit steps of the offset, and every order of taking them.
+                  int st[3][3], ns = 0;
+                  if (dx) { st[ns][0] = dx; st[ns][1] = 0; st[ns][2] = 0; ++ns; }
+                  if (dy) { st[ns][0] = 0; st[ns][1] = dy; st[ns][2] = 0; ++ns; }
+                  if (dz) { st[ns][0] = 0; st[ns][1] = 0; st[ns][2] = dz; ++ns; }
+                  static const int kOrd2[2][3] = {{0, 1, 2}, {1, 0, 2}};
+                  static const int kOrd3[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                                                  {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+                  const int nord = ns == 3 ? 6 : 2;
+                  bool joined = false;
+                  double best = std::numeric_limits<double>::infinity();
+                  std::array<std::array<int, 3>, 2> best_path{};
+                  for (int oi = 0; oi < nord && !joined; ++oi) {
+                    const int* perm = ns == 3 ? kOrd3[oi] : kOrd2[oi];
+                    int p[3] = {i, j, k2};
+                    std::array<std::array<int, 3>, 2> path{};
+                    bool all = true, ok = true;
+                    double cost = 0.0;
+                    for (int q = 0; q + 1 < ns; ++q) {  // the voxels between the pair
+                      for (int r = 0; r < 3; ++r) p[r] += st[perm[q]][r];
+                      path[q] = {p[0], p[1], p[2]};
+                      if (!in(p[0], p[1], p[2]) || sg.tags[idx(p[0], p[1], p[2])] == VoxelTag::Empty) {
+                        ok = false;
+                        break;
+                      }
+                      all = all && marked(p[0], p[1], p[2]);
+                      cost += phi_vox(p[0], p[1], p[2]);
+                    }
+                    if (ok && all) joined = true;
+                    if (ok && cost < best) {
+                      best = cost;
+                      best_path = path;
+                    }
+                  }
+                  if (joined || !std::isfinite(best)) continue;
+                  for (int q = 0; q + 1 < ns; ++q)
+                    add.push_back(idx(best_path[q][0], best_path[q][1], best_path[q][2]));
+                }
+          }
+      for (std::size_t q : add) st_neck[q] = 1;
+      // A wall line wider than a voxel: grown face by face to about one line.
+      const int grow = w > 1.1 * h ? static_cast<int>(std::ceil((w / h - 1.1) / 2.0)) : 0;
+      for (int pass = 0; pass < grow; ++pass) {
+        std::vector<char> g2 = st_neck;
+        for (int k2 = 0; k2 < nz; ++k2)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              if (!st_neck[idx(i, j, k2)]) continue;
+              const int d6[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+              for (const auto& e : d6)
+                if (in(i + e[0], j + e[1], k2 + e[2]) &&
+                    sg.tags[idx(i + e[0], j + e[1], k2 + e[2])] != VoxelTag::Empty)
+                  g2[idx(i + e[0], j + e[1], k2 + e[2])] = 1;
+            }
+        st_neck.swap(g2);
+      }
+    }
+    R.neck_places = places;
+    if (places == 0) std::vector<char>().swap(st_neck);
+    for (char x : st_neck) R.neck_voxels += x;
+    R.neck_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tn).count();
+  }
+
   auto field = [&](const Vec3& p) {
     const double x = (p.x - o.x) / h - 0.5, y = (p.y - o.y) / h - 0.5, z = (p.z - o.z) / h - 0.5;
     double f = phi_vox(x, y, z);
     if (R.stamped_solid > 0) f = std::min(f, smooth_set(st_solid, x, y, z));
+    if (R.neck_voxels > 0) {  // only near a stamp: elsewhere the field is today's
+      bool near_neck = false;
+      const double fn = smooth_set(st_neck, x, y, z, &near_neck);
+      if (near_neck) f = std::min(f, fn);
+    }
     // Far from zero the exact value never decides the surface: skip the distance
     // queries there.
     if (any_solid_body && f > -cap) f = std::min(f, frozen_solid(p));

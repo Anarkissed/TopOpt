@@ -239,7 +239,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
           variant, sg, cad->drawn_mesh(), std::max(1, out.smooth_factor), printed_iso, &why,
           &fr, frozen, cad, keeps.empty() ? nullptr : &keeps,
           keep_solid.triangles.empty() ? nullptr : &keep_solid, box,
-          box_cut.triangles.empty() ? nullptr : &box_cut);
+          box_cut.triangles.empty() ? nullptr : &box_cut, out.neck_floor_mm);
       if (!m.triangles.empty()) {
         std::fprintf(stderr,
                      "[surface] vf %.2f: from the function: %lld triangles, mesh %.2f s, "
@@ -249,6 +249,11 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                      variant.requested_volume_fraction, fr.triangles, fr.mesh_s, fr.cut_s,
                      fr.frozen_sets, keeps.size(), fr.stamped_solid, fr.stamped_void,
                      fr.slope_min, fr.slope_median, fr.slope_max);
+        std::fprintf(stderr,
+                     "[surface] vf %.2f: neck floor %.2f mm: %lld neck place(s), %lld voxel(s) "
+                     "stamped, %.2f s\n",
+                     variant.requested_volume_fraction, fr.neck_floor_mm, fr.neck_places,
+                     fr.neck_voxels, fr.neck_s);
         return m;
       }
       std::fprintf(stderr, "[surface] vf %.2f: kept the voxel export: %s\n",
