@@ -97,19 +97,19 @@ final class Notes30BridgeLogTests: XCTestCase {
 // MARK: - 2 · Setup │ Lattice, each over what it shows
 
 final class Notes30CapsuleTests: XCTestCase {
-    override func tearDown() { LatticeStagePage.controlSettingsUnderLattice = false; super.tearDown() }
+    override func tearDown() { LatticeStagePage.controlSetupFirst = false; super.tearDown() }
 
-    func testSetupIsTheSettingsAndLatticeIsTheLaidLattice() {
-        XCTAssertEqual(LatticeStagePage.capsuleOrder.primary, .cells, "★ Setup first: the settings")
-        XCTAssertEqual(LatticeStagePage.capsuleOrder.secondary, .regions, "★ Lattice second: the laid lattice")
+    /// ★ notes31 (his 11-30): Lattice first (the laid lattice), Setup second (the settings), each over what it shows.
+    func testLatticeFirstSetupSecondEachOverWhatItShows() {
+        XCTAssertEqual(LatticeStagePage.capsuleOrder.primary, .regions, "★ Lattice first: the laid lattice")
+        XCTAssertEqual(LatticeStagePage.capsuleOrder.secondary, .cells, "★ Setup second: the settings")
         XCTAssertEqual(LatticeStagePage.cells.capsuleTitle, "Setup")
         XCTAssertEqual(LatticeStagePage.regions.capsuleTitle, "Lattice")
         XCTAssertEqual(LatticeStagePage.current(cellsUp: true).capsuleTitle, "Setup", "★ the settings up: Setup lit")
         XCTAssertEqual(LatticeStagePage.current(cellsUp: false).capsuleTitle, "Lattice", "★ the lattice up: Lattice lit")
-        LatticeStagePage.controlSettingsUnderLattice = true
-        XCTAssertEqual(LatticeStagePage.current(cellsUp: true).capsuleTitle, "Lattice",
-                       "RED CONTROL: releases 19-21 lit Lattice over the settings")
-        XCTAssertEqual(LatticeStagePage.capsuleOrder.primary, .regions)
+        LatticeStagePage.controlSetupFirst = true
+        XCTAssertEqual(LatticeStagePage.capsuleOrder.primary, .cells, "RED CONTROL: releases 22-26 drew Setup first")
+        XCTAssertEqual(LatticeStagePage.current(cellsUp: true).capsuleTitle, "Setup", "the words stay over what they open")
     }
 }
 
@@ -123,7 +123,7 @@ final class Notes30HostedTests: XCTestCase {
     final class Probe { var all: [String: CGRect] = [:] }
 
     override func tearDownWithError() throws {
-        LatticeStagePage.controlSettingsUnderLattice = false
+        LatticeStagePage.controlSetupFirst = false
         LatticeSampleView.controlBuildingAtFoot = false
         TopOptKit.setControlLogEveryRefusal(false)
         StageCapsule.recordedLit = [:]
@@ -147,24 +147,24 @@ final class Notes30HostedTests: XCTestCase {
         return (h, pr, p)
     }
 
-    /// ★ 2. The settings up: Setup is lit, left of Lattice; Lattice leaves them for the laid lattice and is lit; Setup brings
-    /// them back. RED CONTROL: releases 19-21 lit "Lattice" over the settings.
+    /// ★ 2. The settings up: Setup is lit, right of Lattice (★ notes31: Lattice first); Lattice leaves them for the laid
+    /// lattice and is lit; Setup brings them back. RED CONTROL: releases 22-26 drew Setup first.
     func testTheLitSegmentIsThePageOnScreen() throws {
         for size in [AppBuildHost.landscape13, CGSize(width: 820, height: 1180)] {
             for control in [true, false] {
-                LatticeStagePage.controlSettingsUnderLattice = control
+                LatticeStagePage.controlSetupFirst = control
                 let (h, _, _) = try stage(size)
                 if h.frames.all["latticeSettingsPanel"] == nil {
-                    try h.tap(control ? "capsuleLattice" : "capsuleSetup", "\(size): the settings", settle: 1.5)
+                    try h.tap("capsuleSetup", "\(size): the settings", settle: 1.5)
                 }
                 XCTAssertNotNil(h.frames.all["latticeSettingsPanel"], "\(size): premise: the settings are up")
-                if control {
-                    XCTAssertEqual(StageCapsule.recordedLit["lattice"], "Lattice", "\(size): RED CONTROL: Lattice lit over the settings")
-                    continue
-                }
                 XCTAssertEqual(StageCapsule.recordedLit["lattice"], "Setup", "\(size): ★ the settings up: Setup lit")
                 let setup = try h.onScreen("capsuleSetup", "\(size): Setup"), lattice = try h.onScreen("capsuleLattice", "\(size): Lattice")
-                XCTAssertLessThan(setup.maxX, lattice.minX + 1, "\(size): ★ his order: Setup, then Lattice")
+                if control {
+                    XCTAssertLessThan(setup.maxX, lattice.minX + 1, "\(size): RED CONTROL: releases 22-26 drew Setup first")
+                    continue
+                }
+                XCTAssertLessThan(lattice.maxX, setup.minX + 1, "\(size): ★ his order (notes31): Lattice, then Setup")
                 try h.tap("capsuleLattice", "\(size): Lattice, the laid lattice", settle: 1.5)
                 XCTAssertNil(h.frames.all["latticeSettingsPanel"], "\(size): ★ Lattice leaves the settings")
                 XCTAssertEqual(StageCapsule.recordedLit["lattice"], "Lattice", "\(size): ★ the lattice up: Lattice lit")

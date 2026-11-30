@@ -135,24 +135,25 @@ public enum LatticeStageMenu {
 /// "Setup │ Lattice" since B2 (11-02), Setup opening the part and Lattice the settings. Release 19 (notes28 C) turned the
 /// lattice view on by default, so the laid lattice came up under Setup and the settings under Lattice. His order again: Setup
 /// is the settings, Lattice is the laid lattice — the words where they stood, each over what it shows, the lit one the page up.
+/// ★★ notes31 (his iPad 11-30 02:22: "'Setup' has suddenly become the first tab of the Lattice Stage. It is supposed to be the
+/// SECOND. 'Lattice' is the first."): notes30 should have moved the WORDS, not what they open. Lattice (the laid lattice, where
+/// faces are picked) first, Setup (the settings) second, each over what it shows; Results stays third.
 public enum LatticeStagePage: String, Equatable, Sendable, CaseIterable {
-    case cells, regions   // the capsule's order: Setup, then Lattice
+    case cells, regions   // pages; the capsule's order is `capsuleOrder`: Lattice, then Setup
 
     public var title: String { self == .cells ? "Setup" : "Lattice" }   // ★ notes30: Setup = the settings, Lattice = the lattice
 
     /// The lit page: Cells while the settings are up, else Regions (the laid lattice).
     public static func current(cellsUp: Bool) -> LatticeStagePage { cellsUp ? .cells : .regions }
 
-    /// The capsule's two segments in order: Setup (the settings), then Lattice (the laid lattice).
+    /// The capsule's two segments in order: Lattice (the laid lattice), then Setup (the settings). ★ notes31.
     public static var capsuleOrder: (primary: LatticeStagePage, secondary: LatticeStagePage) {
-        controlSettingsUnderLattice ? (.regions, .cells) : (.cells, .regions)
+        controlSetupFirst ? (.cells, .regions) : (.regions, .cells)
     }
-    /// The words its segment shows (the RED CONTROL: as releases 19-21 showed them).
-    public var capsuleTitle: String {
-        Self.controlSettingsUnderLattice ? (self == .regions ? "Setup" : "Lattice") : title
-    }
-    /// RED CONTROL (tests, notes30): the capsule as releases 19-21 drew it — Setup over the part, Lattice over the settings.
-    nonisolated(unsafe) public static var controlSettingsUnderLattice = false
+    /// The words its segment shows: its own title, over what it opens.
+    public var capsuleTitle: String { title }
+    /// RED CONTROL (tests, notes31): the capsule as releases 22-26 drew it — Setup first, Lattice second.
+    nonisolated(unsafe) public static var controlSetupFirst = false
 }
 
 public enum LatticeStageCopy {
