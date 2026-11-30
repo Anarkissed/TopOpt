@@ -274,6 +274,16 @@ public enum FlexAnimation {
 /// with the applied load, so the load that first reaches yield is a direct
 /// derivation from ALREADY-COMPUTED data (peak von Mises + material yield + the
 /// load the user applied). Nothing here solves, meshes, or calls the optimizer.
+/// ★ RELEASE 26 (his 11-29: "Yes, put the one-number fix in release 26"): THE strength number every screen shows for a
+/// solid version (Results, the Library and Compare, the print-orientation "before"): core's `margin_effective` (after the
+/// infill knockdown, the number its gate compared) when the run carried it, else the raw worst case knocked down at the
+/// version's OWN infill (results saved before release 26). Never the raw worst case on its own.
+public enum ShownMargin {
+    public static func of(_ v: OptimizeVariant, infillPercent: Int) -> Double {
+        v.marginEffective ?? v.worstCaseMargin * FailureLoad.infillKnockdown(percent: Double(infillPercent))
+    }
+}
+
 public enum FailureLoad {
     /// Gibson-Ashby knockdown exponent — MUST match the core's
     /// `analyze.cpp infill_margin_knockdown()` (`kKnockdownExponent`), so the
@@ -3022,7 +3032,9 @@ public final class ResultsModel: ObservableObject {
                                                        remote: !hasScalars),
                 layerShear: LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
                 maxStressMPa: v.maxStressMPa,
-                worstCaseMargin: v.worstCaseMargin * knockdown,
+                // ★ release 26 (his 11-29, "one number"): core's margin_effective when the run carried it; else today's
+                // raw x knockdown (a lattice print file passes knockdown 1 and shows core's governing margin instead)
+                worstCaseMargin: v.marginEffective ?? v.worstCaseMargin * knockdown,
                 minFeatureViolations: v.minFeatureViolations,
                 minFeatureWarning: v.minFeatureWarning,
                 isRecommended: isRecommended,

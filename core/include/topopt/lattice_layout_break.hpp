@@ -98,7 +98,7 @@ struct BreakAsk {
   double smooth_mm = 0.45;
   int min_voxels_across = 3;            // the judged (resolved) gate
   double near_post_mm = 2.0;            // the class "solid near a post's end"
-  double tolerance = 1e-2;              // the solve's relative residual
+  double tolerance = 1e-3;              // the solve's relative residual
   int max_rounds = 15000;               // a solve that does not settle within it gives no number
   std::size_t places_listed = 20;       // at most this many not-judged places under the pass line
   // C2. The print frame the print, the part and `up` are in (off: the model frame); every position and direction the

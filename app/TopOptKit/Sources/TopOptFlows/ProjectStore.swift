@@ -94,6 +94,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// coordinates). nil — never written — when he never chose one (as placed), so older files decode and save as before. A
     /// setting: a new face on a version with a result makes the next version (his 11-23 rule).
     public var plateUp: SIMD3<Float>?
+    /// Release 26: "Generative" on the strengthen side. Written only when ON, so older files decode and save as before.
+    public var generative: Bool?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -103,7 +105,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 optimized: Bool? = nil, printParams: PrintParams? = nil,
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
-                latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil) {
+                latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
+                generative: Bool? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -125,6 +128,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.latticePageManual = latticePageManual
         self.newModel = newModel
         self.plateUp = plateUp
+        self.generative = generative
     }
 }
 

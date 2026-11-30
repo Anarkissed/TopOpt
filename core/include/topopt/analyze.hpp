@@ -489,7 +489,12 @@ FixedDesignAnalysis analyze_fixed_design(
     // stress fields and the margins use the view; the mass, the printed grams and
     // counts, the support proxy and the V3 / exported density keep `grid` and
     // `density`. Same dimensions as `grid`. Ignored when `lattice` is given.
-    const StressView* stress_view = nullptr);
+    const StressView* stress_view = nullptr,
+    // TO stage 3, test P (TOReview's ruling 11-28): a starting iterate for the FIRST
+    // certification solve, at the same tolerance. Only the stage 3 margin probe passes
+    // one (the iteration's own solution for the same density, switch on); the field
+    // lands inside the same residual ball. Null: the cold solve, byte-for-byte.
+    const FeaSolution* initial_guess = nullptr);
 
 // ═══ THE MARGIN-REPRODUCTION BAND ═══════════════════════════════════════════
 // (task 2026-08-08-lattice-variant-margin-tolerance, S1)

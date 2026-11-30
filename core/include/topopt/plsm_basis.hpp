@@ -36,12 +36,29 @@
 
 namespace topopt {
 
-// ── the two bases ───────────────────────────────────────────────────────────
+// ── the bases ───────────────────────────────────────────────────────────────
 //
-// Both are written as functions of the NORMALISED radius r = |x - x_i|_R, where
-// |·|_R is the ellipsoidal norm with per-axis radii R_a. Both vanish at r >= 1,
-// so the support test is the same test for both.
-enum class PlsmBasisKind { Wendland, Gaussian };
+// The radial ones are written as functions of the NORMALISED radius
+// r = |x - x_i|_R, where |·|_R is the ellipsoidal norm with per-axis radii R_a,
+// and vanish at r >= 1. The cubic B-spline is a tensor product, not radial: its
+// support is the box |x_a - x_ia| < R_a with R_a = 2 knot spacings (its reach is
+// fixed by its degree), and it reproduces every linear function exactly on the
+// knot lattice, so a flat wall fitted at any tilt carries no knot ripple.
+//
+// TO rebuild stage 3 (ledger B-01): the Gaussian below has a slope step at r = 1
+// (a crease on a sphere round every knot); Wendland C2 / C4 and the B-spline have
+// none. Which ships is chosen by measurement (stages/stage-3-surfaces.md).
+enum class PlsmBasisKind { Wendland, Gaussian, WendlandC4, BSpline3 };
+
+inline const char* plsm_basis_name(PlsmBasisKind b) {
+  switch (b) {
+    case PlsmBasisKind::Wendland: return "wendland";
+    case PlsmBasisKind::Gaussian: return "gaussian";
+    case PlsmBasisKind::WendlandC4: return "wendland_c4";
+    case PlsmBasisKind::BSpline3: return "bspline";
+  }
+  return "gaussian";
+}
 
 // Wendland C²: (1-r)_+^4 (4r+1). Positive definite in R³ for this form.
 inline double plsm_psi_wendland(double r) {
@@ -49,6 +66,38 @@ inline double plsm_psi_wendland(double r) {
   const double t = 1.0 - r;
   const double t2 = t * t;
   return t2 * t2 * (4.0 * r + 1.0);
+}
+
+// Wendland C⁴: (1-r)_+^6 (35r² + 18r + 3) / 3, scaled to 1 at r = 0. Positive
+// definite in R³; slope and curvature are zero at the edge of its reach.
+inline double plsm_psi_wendland_c4(double r) {
+  if (r >= 1.0) return 0.0;
+  const double t = 1.0 - r;
+  const double t3 = t * t * t;
+  return t3 * t3 * (35.0 * r * r + 18.0 * r + 3.0) / 3.0;
+}
+
+// The uniform cubic B-spline of one variable, u in knot spacings, support |u| < 2,
+// scaled to 1 at u = 0 (its own peak is 2/3). Scaling all coefficients alike keeps
+// the partition of unity a constant (1.5³), which the volume offset absorbs.
+inline double plsm_bspline3(double u) {
+  const double a = std::fabs(u);
+  if (a >= 2.0) return 0.0;
+  if (a >= 1.0) {
+    const double t = 2.0 - a;
+    return 0.25 * t * t * t;
+  }
+  return 1.0 - 1.5 * a * a + 0.75 * a * a * a;
+}
+inline double plsm_bspline3_d(double u) {  // d/du of the above
+  const double a = std::fabs(u);
+  if (a >= 2.0) return 0.0;
+  const double s = u < 0.0 ? -1.0 : 1.0;
+  if (a >= 1.0) {
+    const double t = 2.0 - a;
+    return -0.75 * t * t * s;
+  }
+  return (-3.0 * a + 2.25 * a * a) * s;
 }
 
 // A 3σ-truncated Gaussian: exp(-(3r)²/2), so r = 1 is three standard deviations
@@ -63,7 +112,47 @@ inline double plsm_psi_gaussian(double r) {
 }
 
 inline double plsm_psi(PlsmBasisKind b, double r) {
-  return b == PlsmBasisKind::Wendland ? plsm_psi_wendland(r) : plsm_psi_gaussian(r);
+  switch (b) {
+    case PlsmBasisKind::Wendland: return plsm_psi_wendland(r);
+    case PlsmBasisKind::WendlandC4: return plsm_psi_wendland_c4(r);
+    default: return plsm_psi_gaussian(r);
+  }
+}
+
+// d psi / d r of the radial bases (r normalised).
+inline double plsm_psi_dr(PlsmBasisKind b, double r) {
+  if (r >= 1.0) return 0.0;
+  const double t = 1.0 - r;
+  switch (b) {
+    case PlsmBasisKind::Wendland:  // d/dr (1-r)^4 (4r+1) = -20 r (1-r)^3
+      return -20.0 * r * t * t * t;
+    case PlsmBasisKind::WendlandC4: {  // = -(56/3) r (1-r)^5 (5r+1)
+      const double t5 = t * t * t * t * t;
+      return -(56.0 / 3.0) * r * t5 * (5.0 * r + 1.0);
+    }
+    default: {
+      constexpr double kEdge = 0.011108996538242306;
+      return -9.0 * r * std::exp(-4.5 * r * r) / (1.0 - kEdge);
+    }
+  }
+}
+
+// The weight of the knot at offset (dx, dy, dz) (voxel units) from a point, for a
+// lattice with per-axis reach (rx, ry, rz) and spacing (sx, sy, sz). 0 outside
+// the support. The one place every basis is evaluated.
+inline double plsm_weight(PlsmBasisKind b, double dx, double dy, double dz, double rx,
+                          double ry, double rz, double sx, double sy, double sz) {
+  if (b == PlsmBasisKind::BSpline3)
+    return plsm_bspline3(dx / sx) * plsm_bspline3(dy / sy) * plsm_bspline3(dz / sz);
+  const double ux = dx / rx, uy = dy / ry, uz = dz / rz;
+  const double r2 = ux * ux + uy * uy + uz * uz;
+  if (r2 >= 1.0) return 0.0;
+  return plsm_psi(b, std::sqrt(r2));
+}
+
+// The B-spline's reach is fixed by its degree: two spacings each side.
+inline double plsm_effective_support(PlsmBasisKind b, double support) {
+  return b == PlsmBasisKind::BSpline3 ? 2.0 : support;
 }
 
 // ── the knot lattice: PER AXIS, and padded so the boundary is covered ───────
@@ -163,6 +252,23 @@ inline void plsm_support_of(const PlsmKnotLattice& L, PlsmBasisKind b, double x,
   const int c0 = std::max(0, static_cast<int>(std::ceil((z - L.rz) / L.dz)) + L.padz);
   const int c1 = std::min(L.mz - 1,
                           static_cast<int>(std::floor((z + L.rz) / L.dz)) + L.padz);
+  if (b == PlsmBasisKind::BSpline3) {
+    for (int c = c0; c <= c1; ++c) {
+      const double wz = plsm_bspline3((z - L.uz(c)) / L.dz);
+      if (wz == 0.0) continue;
+      for (int bb = b0; bb <= b1; ++bb) {
+        const double wy = plsm_bspline3((y - L.uy(bb)) / L.dy);
+        if (wy == 0.0) continue;
+        for (int a = a0; a <= a1; ++a) {
+          const double v = wz * wy * plsm_bspline3((x - L.ux(a)) / L.dx);
+          if (v == 0.0) continue;
+          idx.push_back(static_cast<int>(L.at(a, bb, c)));
+          w.push_back(v);
+        }
+      }
+    }
+    return;
+  }
   for (int c = c0; c <= c1; ++c) {
     const double dz3 = (z - L.uz(c)) / L.rz;
     const double z2 = dz3 * dz3;
@@ -182,6 +288,63 @@ inline void plsm_support_of(const PlsmKnotLattice& L, PlsmBasisKind b, double x,
       }
     }
   }
+}
+
+// phi and its gradient (per voxel unit) at a point in VOXEL coordinates, straight
+// from the coefficients: what the print surface is meshed from.
+inline double plsm_value_grad(const PlsmKnotLattice& L, PlsmBasisKind b,
+                              const std::vector<double>& alpha, double x, double y,
+                              double z, double* g) {
+  const int a0 = std::max(0, static_cast<int>(std::ceil((x - L.rx) / L.dx)) + L.padx);
+  const int a1 = std::min(L.mx - 1,
+                          static_cast<int>(std::floor((x + L.rx) / L.dx)) + L.padx);
+  const int b0 = std::max(0, static_cast<int>(std::ceil((y - L.ry) / L.dy)) + L.pady);
+  const int b1 = std::min(L.my - 1,
+                          static_cast<int>(std::floor((y + L.ry) / L.dy)) + L.pady);
+  const int c0 = std::max(0, static_cast<int>(std::ceil((z - L.rz) / L.dz)) + L.padz);
+  const int c1 = std::min(L.mz - 1,
+                          static_cast<int>(std::floor((z + L.rz) / L.dz)) + L.padz);
+  double s = 0.0, gx = 0.0, gy = 0.0, gz = 0.0;
+  for (int c = c0; c <= c1; ++c) {
+    const double ez = z - L.uz(c);
+    for (int bb = b0; bb <= b1; ++bb) {
+      const double ey = y - L.uy(bb);
+      for (int a = a0; a <= a1; ++a) {
+        const double ex = x - L.ux(a);
+        const double al = alpha[L.at(a, bb, c)];
+        if (b == PlsmBasisKind::BSpline3) {
+          const double ux = ex / L.dx, uy = ey / L.dy, uz = ez / L.dz;
+          const double wx = plsm_bspline3(ux), wy = plsm_bspline3(uy),
+                       wz = plsm_bspline3(uz);
+          if (wx == 0.0 || wy == 0.0 || wz == 0.0) continue;
+          s += al * wx * wy * wz;
+          if (g) {
+            gx += al * plsm_bspline3_d(ux) / L.dx * wy * wz;
+            gy += al * wx * plsm_bspline3_d(uy) / L.dy * wz;
+            gz += al * wx * wy * plsm_bspline3_d(uz) / L.dz;
+          }
+          continue;
+        }
+        const double ux = ex / L.rx, uy = ey / L.ry, uz = ez / L.rz;
+        const double r2 = ux * ux + uy * uy + uz * uz;
+        if (r2 >= 1.0) continue;
+        const double r = std::sqrt(r2);
+        s += al * plsm_psi(b, r);
+        if (g && r > 0.0) {
+          const double d = al * plsm_psi_dr(b, r) / r;
+          gx += d * ux / L.rx;
+          gy += d * uy / L.ry;
+          gz += d * uz / L.rz;
+        }
+      }
+    }
+  }
+  if (g) {
+    g[0] = gx;
+    g[1] = gy;
+    g[2] = gz;
+  }
+  return s;
 }
 
 inline PlsmCsr plsm_build_A(int nx, int ny, int nz, const PlsmKnotLattice& L,
@@ -285,13 +448,30 @@ struct PlsmFitResult {
 // error where it costs least. The band residual and the whole-domain residual are
 // BOTH reported for every fit, so the trade is visible and the weight cannot hide
 // inside an average. W = 1 turns it off and is the honest default.
+//
+// `x0` (optional, TO rebuild stage 3): start the CG from these coefficients instead
+// of zero. A re-fit's target is the current design re-normalised, so the current
+// coefficients are already close: the solve then reaches its tolerance in a fraction
+// of the iterations (from zero it stopped at the 2,000 cap on his parts).
 inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
                                        const std::vector<double>& rhs_f,
                                        const std::vector<double>& w, double lambda,
-                                       int max_iters, double tol, int threads) {
+                                       int max_iters, double tol, int threads,
+                                       const std::vector<double>* x0 = nullptr,
+                                       const std::vector<char>* free_knots = nullptr) {
+  // `free_knots` (optional, stage 3, with `x0`): solve only for these coefficients;
+  // the others keep their `x0` values. A narrow-band re-fit frees only the knots
+  // whose reach touches the surface band: the far knots see nothing but the
+  // low-weight voxels, and they are what made the full system stall at its cap.
+  auto keep = [&](std::vector<double>& v) {
+    if (free_knots == nullptr) return;
+    for (std::size_t i = 0; i < v.size(); ++i)
+      if (!(*free_knots)[i]) v[i] = 0.0;
+  };
   const std::size_t m = A.cols;
   PlsmFitResult out;
   out.alpha.assign(m, 0.0);
+  if (x0 != nullptr && x0->size() == m) out.alpha = *x0;
 
   std::vector<double> diag(m, 0.0);
   for (std::size_t r = 0; r < At.rows; ++r) {
@@ -311,6 +491,14 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
   }
 
   r = b;
+  if (x0 != nullptr && x0->size() == m) {  // r = b - (A^T W A + lambda I) x0
+    std::vector<double> t(A.rows), q(m);
+    plsm_spmv(A, out.alpha, t, threads);
+    for (std::size_t i = 0; i < t.size(); ++i) t[i] *= w[i];
+    plsm_spmv(At, t, q, threads);
+    for (std::size_t i = 0; i < m; ++i) r[i] -= q[i] + lambda * out.alpha[i];
+  }
+  keep(r);
   for (std::size_t i = 0; i < m; ++i) z[i] = r[i] / diag[i];
   p = z;
   const double bnorm = std::sqrt(plsm_dot(b, b));
@@ -325,6 +513,7 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
     for (std::size_t i = 0; i < tmp.size(); ++i) tmp[i] *= w[i];
     plsm_spmv(At, tmp, Ap, threads);
     for (std::size_t i = 0; i < m; ++i) Ap[i] += lambda * p[i];
+    keep(Ap);
     const double pAp = plsm_dot(p, Ap);
     if (!(pAp > 0.0)) { out.cg_iters = it; return out; }
     const double a = rz / pAp;
@@ -337,6 +526,204 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
     for (std::size_t i = 0; i < m; ++i) p[i] = z[i] + beta * p[i];
     out.cg_iters = it + 1;
   }
+  return out;
+}
+
+// ── ★ STAGE 3 (TOReview 11-28 (b)): THE BAND-WEIGHTED FIT, PRECONDITIONED ─────
+// The same system as plsm_solve_normal, (A^T W A + lambda I) alpha = A^T W f on the
+// free knots, but ASSEMBLED on the knot lattice's stencil and solved by CG with an
+// INCOMPLETE CHOLESKY (IC(0)) preconditioner. The band weights (1 in the surface band,
+// plsm_band_far_weight() outside) leave the diagonal-scaled system so ill-conditioned
+// that the Jacobi CG ran Top Motor Mount's every re-fit to its 2,000 cap without
+// reaching 1e-10 (1.3e-8 at 96, 3e-6 at 32). Measured on 22 saved re-fits (Top Motor
+// Mount at 32, the stand at 64): 8 to 16 iterations to the same 1e-10, true residual
+// checked. Everything is serial and in a fixed order: the same bytes at any thread
+// count. The stopping rule is plsm_solve_normal's (the recursive residual against
+// tol * |b|, b over all knots).
+inline PlsmFitResult plsm_solve_normal_ic(const PlsmCsr& A, const PlsmCsr& At,
+                                          const std::vector<double>& rhs_f,
+                                          const std::vector<double>& w, double lambda,
+                                          int max_iters, double tol, int threads,
+                                          const PlsmKnotLattice& L,
+                                          const std::vector<double>* x0 = nullptr,
+                                          const std::vector<char>* free_knots = nullptr) {
+  const std::size_t m = A.cols;
+  PlsmFitResult out;
+  out.alpha.assign(m, 0.0);
+  if (x0 != nullptr && x0->size() == m) out.alpha = *x0;
+  const long mx = L.mx, my = L.my;
+  auto coord = [&](long k, int& a, int& b, int& c) {
+    a = static_cast<int>(k % mx);
+    b = static_cast<int>((k / mx) % my);
+    c = static_cast<int>(k / (mx * my));
+  };
+  // The free knots, compactly.
+  std::vector<int> ci(m, -1);
+  std::vector<long> knot;
+  for (std::size_t k = 0; k < m; ++k)
+    if (free_knots == nullptr || (*free_knots)[k]) {
+      ci[k] = static_cast<int>(knot.size());
+      knot.push_back(static_cast<long>(k));
+    }
+  const std::size_t f = knot.size();
+  // The stencil's half-width, from the data (two knots couple when one sample sees both).
+  int hw = 0;
+  for (std::size_t v = 0; v < A.rows; ++v) {
+    int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-1, -1, -1};
+    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
+      int c3[3];
+      coord(A.col[p], c3[0], c3[1], c3[2]);
+      for (int d = 0; d < 3; ++d) { lo[d] = std::min(lo[d], c3[d]); hi[d] = std::max(hi[d], c3[d]); }
+    }
+    for (int d = 0; d < 3; ++d) if (hi[d] >= lo[d]) hw = std::max(hw, hi[d] - lo[d]);
+  }
+  // The stencil's linear offsets order like its index only when each axis is longer
+  // than the stencil; a lattice that small is cheap for the Jacobi CG.
+  if (L.mx <= 2 * hw || L.my <= 2 * hw || L.mz <= 2 * hw)
+    return plsm_solve_normal(A, At, rhs_f, w, lambda, max_iters, tol, threads, x0, free_knots);
+  const int S = 2 * hw + 1, S3 = S * S * S, c0 = S3 / 2;
+  std::vector<long> off(static_cast<std::size_t>(S3));
+  auto oidx = [&](int a, int b, int c) {
+    return (a < -hw || a > hw || b < -hw || b > hw || c < -hw || c > hw)
+               ? -1 : (a + hw) + S * ((b + hw) + S * (c + hw));
+  };
+  for (int o = 0; o < S3; ++o)
+    off[static_cast<std::size_t>(o)] = (o % S - hw) + mx * ((o / S) % S - hw + my * (o / (S * S) - hw));
+  // N = A^T W A + lambda I on the free knots, row i = knot[i], column = stencil offset.
+  std::vector<double> N(f * static_cast<std::size_t>(S3), 0.0);
+  for (std::size_t v = 0; v < A.rows; ++v) {
+    const double wv = w[v];
+    if (wv == 0.0) continue;
+    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
+      const int ip = ci[static_cast<std::size_t>(A.col[p])];
+      if (ip < 0) continue;
+      int ai, bi, cc;
+      coord(A.col[p], ai, bi, cc);
+      double* row = &N[static_cast<std::size_t>(ip) * S3];
+      for (std::size_t q = A.row[v]; q < A.row[v + 1]; ++q) {
+        if (ci[static_cast<std::size_t>(A.col[q])] < 0) continue;
+        int aj, bj, cj;
+        coord(A.col[q], aj, bj, cj);
+        row[oidx(aj - ai, bj - bi, cj - cc)] += wv * A.val[p] * A.val[q];
+      }
+    }
+  }
+  for (std::size_t i = 0; i < f; ++i) N[i * S3 + c0] += lambda;
+  // IC(0) on N's own pattern: Lf row i holds L[i][o] for o < c0 and the pivot at c0.
+  // comb[o * S3 + p] = the offset index of (offset o) + (offset p), or -1.
+  std::vector<int> comb(static_cast<std::size_t>(S3) * S3, -1);
+  for (int o = 0; o < c0; ++o)
+    for (int p = 0; p < c0; ++p)
+      comb[static_cast<std::size_t>(o) * S3 + p] =
+          oidx(o % S - hw + p % S - hw, (o / S) % S - hw + (p / S) % S - hw,
+               o / (S * S) - hw + p / (S * S) - hw);
+  // A plain IC(0) can meet a non-positive pivot on these matrices (Top Motor Mount at 32:
+  // CG breakdowns in two versions of four), so the factor is SHIFTED when it must be:
+  // N + s diag(N), s = 0, 1e-3, 1e-2, 1e-1, 1, the first s whose every pivot stays
+  // above 1e-12 of its diagonal (Manteuffel's shifted incomplete Cholesky).
+  std::vector<double> Lf(f * static_cast<std::size_t>(S3), 0.0);
+  const double shifts[5] = {0.0, 1e-3, 1e-2, 1e-1, 1.0};
+  for (double shift : shifts) {
+    bool ok = true;
+    std::fill(Lf.begin(), Lf.end(), 0.0);
+    for (std::size_t i = 0; i < f && ok; ++i) {
+      double* Li = &Lf[i * S3];
+      const double* Ni = &N[i * S3];
+      for (int o = 0; o < c0; ++o) {
+        if (Ni[o] == 0.0) continue;
+        const int jc = ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])];
+        const double* Lj = &Lf[static_cast<std::size_t>(jc) * S3];
+        double s = Ni[o];
+        for (int p = 0; p < c0; ++p) {
+          if (Lj[p] == 0.0) continue;
+          const int q = comb[static_cast<std::size_t>(o) * S3 + p];
+          if (q >= 0 && q < c0) s -= Li[q] * Lj[p];
+        }
+        Li[o] = s / Lj[c0];
+      }
+      const double dd = Ni[c0] * (1.0 + shift);
+      double d = dd;
+      for (int o = 0; o < c0; ++o) d -= Li[o] * Li[o];
+      if (!(d > 1e-12 * dd)) { ok = false; break; }
+      Li[c0] = std::sqrt(d);
+    }
+    if (ok) break;
+    if (shift == shifts[4])  // never reached on the parts measured; Jacobi as a floor
+      for (std::size_t i = 0; i < f; ++i) {
+        double* Li = &Lf[i * S3];
+        std::fill(Li, Li + S3, 0.0);
+        Li[c0] = std::sqrt(N[i * S3 + c0]);
+      }
+  }
+  auto nmul = [&](const std::vector<double>& x, std::vector<double>& y) {  // compact vectors
+    for (std::size_t i = 0; i < f; ++i) {
+      const double* Ni = &N[i * S3];
+      double a = 0.0;
+      for (int o = 0; o < S3; ++o)
+        if (Ni[o] != 0.0) a += Ni[o] * x[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])])];
+      y[i] = a;
+    }
+  };
+  auto precond = [&](const std::vector<double>& r, std::vector<double>& z) {
+    for (std::size_t i = 0; i < f; ++i) {  // L y = r
+      const double* Li = &Lf[i * S3];
+      double a = r[i];
+      for (int o = 0; o < c0; ++o)
+        if (Li[o] != 0.0) a -= Li[o] * z[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[i] + off[static_cast<std::size_t>(o)])])];
+      z[i] = a / Li[c0];
+    }
+    for (std::size_t ii = f; ii-- > 0;) {  // L^T z = y, column-oriented
+      const double* Li = &Lf[ii * S3];
+      z[ii] /= Li[c0];
+      for (int o = 0; o < c0; ++o)
+        if (Li[o] != 0.0) z[static_cast<std::size_t>(ci[static_cast<std::size_t>(knot[ii] + off[static_cast<std::size_t>(o)])])] -= Li[o] * z[ii];
+    }
+  };
+
+  // The right-hand side and the warm start's residual, as plsm_solve_normal forms them.
+  std::vector<double> b(m, 0.0);
+  {
+    std::vector<double> wf(A.rows);
+    for (std::size_t i = 0; i < A.rows; ++i) wf[i] = w[i] * rhs_f[i];
+    plsm_spmv(At, wf, b, threads);
+  }
+  std::vector<double> rfull = b;
+  if (x0 != nullptr && x0->size() == m) {
+    std::vector<double> t(A.rows), q(m);
+    plsm_spmv(A, out.alpha, t, threads);
+    for (std::size_t i = 0; i < t.size(); ++i) t[i] *= w[i];
+    plsm_spmv(At, t, q, threads);
+    for (std::size_t k = 0; k < m; ++k) rfull[k] -= q[k] + lambda * out.alpha[k];
+  }
+  std::vector<double> r(f), z(f, 0.0), p(f), Ap(f), x(f, 0.0);
+  for (std::size_t i = 0; i < f; ++i) r[i] = rfull[static_cast<std::size_t>(knot[i])];
+  const double bnorm = std::sqrt(plsm_dot(b, b));
+  const double target = tol * (bnorm > 0.0 ? bnorm : 1.0);
+  precond(r, z);
+  p = z;
+  double rz = plsm_dot(r, z);
+  bool broke = false;
+  for (int it = 0; it < max_iters; ++it) {
+    const double rn = std::sqrt(plsm_dot(r, r));
+    out.rel_resid = bnorm > 0.0 ? rn / bnorm : rn;
+    if (rn <= target) { out.cg_iters = it; break; }
+    nmul(p, Ap);
+    const double pAp = plsm_dot(p, Ap);
+    if (!(pAp > 0.0) || !(rz > 0.0)) { out.cg_iters = it; broke = true; break; }
+    const double a = rz / pAp;
+    for (std::size_t i = 0; i < f; ++i) { x[i] += a * p[i]; r[i] -= a * Ap[i]; }
+    precond(r, z);
+    const double rz1 = plsm_dot(r, z);
+    const double beta = rz1 / rz;
+    rz = rz1;
+    for (std::size_t i = 0; i < f; ++i) p[i] = z[i] + beta * p[i];
+    out.cg_iters = it + 1;
+  }
+  // A breakdown (Top Motor Mount at 32, one re-fit in 44: stopped at 1.4 after 29
+  // steps): the Jacobi CG from the same start, today's answer.
+  if (broke)
+    return plsm_solve_normal(A, At, rhs_f, w, lambda, max_iters, tol, threads, x0, free_knots);
+  for (std::size_t i = 0; i < f; ++i) out.alpha[static_cast<std::size_t>(knot[i])] += x[i];
   return out;
 }
 
@@ -371,6 +758,10 @@ inline std::vector<double> plsm_evaluate(const PlsmKnotLattice& L, PlsmBasisKind
     const int c1 = std::min(L.mz - 1,
                             static_cast<int>(std::floor((z + L.rz) / L.dz)) + L.padz);
     double s = 0.0;
+    if (b == PlsmBasisKind::BSpline3) {
+      out[v] = plsm_value_grad(L, b, alpha, x, y, z, nullptr);
+      return;
+    }
     for (int c = c0; c <= c1; ++c) {
       const double dz3 = (z - L.uz(c)) / L.rz;
       const double z2 = dz3 * dz3;

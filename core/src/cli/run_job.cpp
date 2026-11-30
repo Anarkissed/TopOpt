@@ -10192,7 +10192,7 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
                // bool->int, int->double) it COMPILED and silently carried wrong
                // values. test_job_loadcase_copy caught it; that is what it is for.
                j_build_dir, j_infill_percent, j_layer_height_mm,
-               j_minimize_plastic, j_redesign, j_anchor_model, j_scenarios,
+               j_minimize_plastic, j_redesign, j_generative, j_anchor_model, j_scenarios,
                j_safety_margin, j_wall_loops,
                j_wall_line_width_mm, j_wall_line_width_outer_mm,
                j_top_solid_layers, j_bottom_solid_layers, j_top_solid_mm,
@@ -10204,6 +10204,10 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
   (void)j_bottom_solid_layers;
   (void)j_top_solid_mm;
   (void)j_bottom_solid_mm;
+  // NOT CARRIED, on purpose (release 26): `generative` asks the strengthen run for stage 6's search; the
+  // strengthen path reads it from `job.loads` directly (to_run.inc, around strengthen_versions), and no load
+  // case, solve or ladder reads it. Named here so the ledger stays complete.
+  (void)j_generative;
   // NOT CARRIED, on purpose: `present` answers "was a loads block given at all",
   // which is the CALLER's question (every call site gates on job.loads.present
   // before asking for a load case). ProductionLoadCase has no counterpart and

@@ -1061,6 +1061,11 @@ struct JobLoadCase {
 
   bool minimize_plastic = true;             // true = reduction ladder + pad
   std::string redesign;                     // item 50: "" | "strengthen"
+  // Release 26 (the reviewer's ruling 2026-11-29 23:44Z): `loads.generative: true` asks
+  // this job for stage 6's Generative search (TOPOPT_GENERATIVE=on for this run).
+  // Only with redesign "strengthen". Absent or false = today's bytes; the environment
+  // switch still turns it on for a measuring run.
+  bool generative = false;
   // REAL BOLTS (the reviewer's brief of 2026-10-25 20:10): "" or "glued" = anchors
   // clamped (today); "bearing" = compression-only frictionless springs.
   std::string anchor_model;

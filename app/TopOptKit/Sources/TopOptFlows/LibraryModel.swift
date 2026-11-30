@@ -655,7 +655,9 @@ public final class LibraryModel: ObservableObject {
                     LibraryResult(index: i,
                                   mesh: ViewerMesh(vertices: v.meshVertices, indices: v.meshIndices, faceIDs: [],
                                                    smoothShaded: true),
-                                  massGrams: v.massGrams, margin: v.worstCaseMargin,
+                                  // ★ release 26 (his 11-29, "one number"): the shown margin, as Results shows it
+                                  massGrams: v.massGrams,
+                                  margin: ShownMargin.of(v, infillPercent: (snap?.printParams ?? .fdmDefault).infillPercent),
                                   fraction: v.achievedVolumeFraction, accepted: v.accepted, word: words[i], printUp: up,
                                   marginWords: marginWords)
                 }
@@ -855,7 +857,9 @@ public final class LibraryModel: ObservableObject {
             try store.saveRelatticeArtifacts(jobJSON: art.jobJSON, designBin: Data(), id: folder)
         }
         let keptMark = v.mark(for: picked)
-        let keptSummary = [ResultSummary(massGrams: decodedPick.massGrams, worstCaseMargin: decodedPick.worstCaseMargin,
+        let pickInfill = (store.snapshot(id: folder)?.printParams ?? .fdmDefault).infillPercent   // ★ release 26: one number
+        let keptSummary = [ResultSummary(massGrams: decodedPick.massGrams,
+                                         worstCaseMargin: ShownMargin.of(decodedPick, infillPercent: pickInfill),
                                          accepted: decodedPick.accepted, achievedVolumeFraction: decodedPick.achievedVolumeFraction,
                                          word: v.summary.flatMap { $0[safe: picked] }?.word,   // ★ Q1: it keeps its word
                                          marginWords: v.summary.flatMap { $0[safe: picked] }?.marginWords)]   // ★ notes30

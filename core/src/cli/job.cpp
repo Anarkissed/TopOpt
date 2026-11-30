@@ -654,7 +654,7 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
         lv, {"anchors", "anchor_face_ids", "face_regions", "anchor_region_ids",
              "groups", "clearances",
              "face_protections", "face_protection_depth_mm", "build_dir",
-             "infill_percent", "minimize_plastic", "redesign", "anchor_model", "scenarios",
+             "infill_percent", "minimize_plastic", "redesign", "generative", "anchor_model", "scenarios",
              "safety_margin",
              "wall_loops",
              "layer_height_mm",
@@ -1080,6 +1080,13 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (job.loads.redesign != "strengthen")
         schema_fail("\"loads.redesign\" must be \"strengthen\" (got \"" +
                     job.loads.redesign + "\")");
+    }
+    // Release 26: stage 6's Generative search, asked per job (checked with redesign
+    // at the end of the parse). Absent => false, byte for byte.
+    if (const JsonValue* gv = find_key(lv, "generative")) {
+      if (gv->type != JsonValue::Type::Bool)
+        schema_fail("\"loads.generative\" must be a boolean");
+      job.loads.generative = (gv->num != 0.0);
     }
     // REAL BOLTS — how anchors hold: "glued" (clamped, the default) or "bearing"
     // (compression-only, frictionless springs). Absent => glued, byte for byte.
@@ -3265,6 +3272,9 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       schema_fail("\"loads.redesign\": \"strengthen\" needs a \"design_box\": it "
                   "rebuilds the part inside the box");
   }
+  if (job.loads.generative && job.loads.redesign != "strengthen")
+    schema_fail("\"loads.generative\": true needs \"loads.redesign\": \"strengthen\" "
+                "(the Generative search runs in Redesign to strengthen)");
   return job;
 }
 

@@ -6,6 +6,17 @@
 // namespace topopt, so every name resolves exactly as before. Do not compile
 // it on its own and do not include it anywhere else.
 
+// TO rebuild stage 3: the print surface from the optimiser's own function
+// (level_surface.hpp). This file sits inside run_job.cpp's `namespace topopt {
+// namespace {`, so the header is included at file scope by closing and reopening
+// both (the same unnamed namespace is reopened). Goes when to_export becomes a
+// real .cpp.
+}  // namespace
+}  // namespace topopt
+#include "topopt/level_surface.hpp"
+namespace topopt {
+namespace {
+
 // ENGINE BATCH E1 — a run's finishing context (finish.hpp): the printable minimum
 // (2 x the outer wall line width), the export cell, the forbidden voxels (Keep clear
 // and Protect's reach), the box (growth) or the part (reduction), and the CAD.
@@ -16,10 +27,22 @@ struct RunFinish {
   std::vector<ClearanceGeometry> keep_clears;  // the job's declared Keep clears, resolved
   const TriangleMesh* part = nullptr;          // the part's own solid (wins over a Keep clear)
   std::shared_ptr<const KeepClearCut> keep_clear_cut;  // made once (null: nothing to cut)
+  // Stage 3: the frozen bodies as drawn-face geometry (frozen_sets.hpp), for the
+  // surface from the function. Empty unless stage 1 filled them.
+  std::vector<FrozenFaceSet> frozen;
+  // Stage 3: a design-box run's keep-outs (Empty on its grid), which the surface from
+  // the function leaves out of the box.
+  std::vector<DesignBox> keep_outs;
 };
 
+// `cut_once` (may be null): a run's one Keep-clear cutter. The cutter depends only on
+// the part as drawn, its Keep clears and its Keep regions, none of which a run changes,
+// so a run makes it on its first call and shares it after (test P, 11-28: on the
+// 0.01 mm drawn mesh one build is about 9.5 s, and a run made one per version plus one
+// for the finish check). The same object, so the same bytes.
 RunFinish make_run_finish(const JobDescription& job, const MinimizePlasticOptions& o,
-                          const StepModel* cad, const VoxelGrid& sg) {
+                          const StepModel* cad, const VoxelGrid& sg,
+                          std::shared_ptr<const KeepClearCut>* cut_once = nullptr) {
   RunFinish f;
   const double outer = o.wall_line_width_outer_mm > 0.0 ? o.wall_line_width_outer_mm
                                                          : o.wall_line_width_mm;
@@ -39,6 +62,7 @@ RunFinish make_run_finish(const JobDescription& job, const MinimizePlasticOption
   if (f.ctx.growth) {
     f.ctx.has_box = true;
     f.ctx.box = *o.design_box;
+    f.keep_outs = o.keep_out_boxes;
   } else {
     f.part_solid.resize(sg.voxel_count());
     for (std::size_t i = 0; i < sg.voxel_count(); ++i) f.part_solid[i] = sg.tags[i] != VoxelTag::Empty;
@@ -61,14 +85,25 @@ RunFinish make_run_finish(const JobDescription& job, const MinimizePlasticOption
   }
   if (cad != nullptr && !cad->mesh.empty()) {  // every file is cut out of its Keep clears
     f.keep_clears = lattice_keep_outs_from_job(job, *cad);
-    f.part = &cad->mesh;
-    if (!f.keep_clears.empty() || !job.keep_regions.empty())
-      f.keep_clear_cut = std::make_shared<const KeepClearCut>(
-          make_keep_clear_cut(cad->mesh, f.keep_clears, job.keep_regions));
+    f.part = &cad->drawn_mesh();  // stage 3: the 0.01 mm copy when made
+    if (!f.keep_clears.empty() || !job.keep_regions.empty()) {
+      if (cut_once != nullptr && *cut_once != nullptr) {
+        f.keep_clear_cut = *cut_once;
+      } else {
+        const auto t_cut0 = std::chrono::steady_clock::now();
+        f.keep_clear_cut = std::make_shared<const KeepClearCut>(
+            make_keep_clear_cut(cad->drawn_mesh(), f.keep_clears, job.keep_regions));
+        if (cut_once != nullptr) *cut_once = f.keep_clear_cut;
+        std::fprintf(stderr, "[timing] Keep-clear cutter made: %.2f s (%zu clears, %zu keep regions)\n",
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t_cut0).count(),
+                     f.keep_clears.size(), job.keep_regions.size());
+      }
+    }
   }
   f.ctx.slim_line_mm = 2.0 * f.ctx.min_thickness_mm;  // his ruling 2026-11-03: slim
   // A latticed job's versions carry a lattice companion built from the unfinished shape.
   f.ctx.outward_only = job.lattice.present || job.grading.present;
+  f.frozen = o.frozen_sets;
   return f;
 }
 
@@ -117,10 +152,19 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                                        const std::vector<KeepRegion>& keeps = {},
                                        const RunFinish* fin = nullptr,
                                        FinishBlock* fb = nullptr,
-                                       TriangleMesh* unfinished = nullptr) {
+                                       TriangleMesh* unfinished = nullptr,
+                                       const std::vector<FrozenFaceSet>* frozen = nullptr,
+                                       const DesignBox* box = nullptr,
+                                       const std::vector<DesignBox>* keep_outs = nullptr,
+                                       const std::vector<ClearanceGeometry>* keep_clears = nullptr) {
   if (fin != nullptr) {  // E1: the finished shape, after CAD projection and exact Protect
-    const TriangleMesh raw = variant_export_model_mesh(variant, out, sg, printed_iso, cad, keeps);
+    const TriangleMesh raw = variant_export_model_mesh(
+        variant, out, sg, printed_iso, cad, keeps, nullptr, nullptr, nullptr, &fin->frozen,
+        fin->ctx.has_box ? &fin->ctx.box : nullptr, fin->ctx.has_box ? &fin->keep_outs : nullptr,
+        fin->ctx.has_box ? &fin->keep_clears : nullptr);
     FinishContext c = fin->ctx;
+    // Stage 3: a surface meshed from the function needs no curvature flow.
+    if (to_surface_on()) c.flow = false;
     c.density = &variant.optimization.physical_density;
     if (!fin->part_solid.empty()) c.part_solid = &fin->part_solid;
     c.part_voxels = fin->part_voxels.empty() ? nullptr : &fin->part_voxels;
@@ -138,9 +182,84 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
     if (unfinished) *unfinished = raw;
     return m;
   }
+  // Stage 3 (switch on): the surface from the function, with the keep regions
+  // joined before its one cut by the drawn part (no second union, no nudge).
+  if (to_surface_on() && cad != nullptr && !cad->mesh.empty()) {
+    TriangleMesh keep_solid, box_cut;
+#ifdef TOPOPT_HAVE_MANIFOLD
+    if (box != nullptr && (!keeps.empty() || (keep_outs != nullptr && !keep_outs->empty()) ||
+                           (keep_clears != nullptr && !keep_clears->empty()))) {
+      // What the box may not hold outside the part: the keep regions grown 0.02 mm
+      // (past keep_solid's 0.01, so no face of one lies on the other), the keep-outs
+      // grown 0.01 mm (past the box's faces they share), and the declared Keep clears
+      // (a bolt's swept cylinder, a face's slab) grown 0.01 mm, the solids the finish
+      // cuts with: the surface is then exact there, not a smoothed voxel stamp the
+      // finish cuts afterwards. (A Keep clear given as voxels or an outline has no
+      // solid here; its stamp and the finish's cut still hold it.)
+      manifold::Manifold C;
+      for (const KeepRegion& k : keeps) C = C + keep_region_solid(k, 0.02);
+      if (keep_clears != nullptr)
+        for (const ClearanceGeometry& kc : *keep_clears) C = C + clearance_solid(kc, 0.01);
+      if (keep_outs != nullptr)
+        for (const DesignBox& b : *keep_outs)
+          C = C + manifold::Manifold::Cube(manifold::vec3(b.max.x - b.min.x + 0.02,
+                                                          b.max.y - b.min.y + 0.02,
+                                                          b.max.z - b.min.z + 0.02))
+                      .Translate(manifold::vec3(b.min.x - 0.01, b.min.y - 0.01, b.min.z - 0.01));
+      const manifold::MeshGL64 g = C.GetMeshGL64();
+      for (std::size_t v = 0; v < g.NumVert(); ++v)
+        box_cut.vertices.push_back({g.vertProperties[v * g.numProp],
+                                    g.vertProperties[v * g.numProp + 1],
+                                    g.vertProperties[v * g.numProp + 2]});
+      for (std::size_t t = 0; t < g.NumTri(); ++t)
+        box_cut.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
+                                     static_cast<int>(g.triVerts[3 * t + 1]),
+                                     static_cast<int>(g.triVerts[3 * t + 2])});
+    }
+    if (!keeps.empty()) {
+      manifold::Manifold K;
+      // Grown 0.01 mm, as keep_regions_exact's kCut: two regions that meet only along
+      // an edge then overlap instead of leaving four triangles on that edge.
+      for (const KeepRegion& k : keeps) K = K + keep_region_solid(k, 0.01);
+      const manifold::MeshGL64 g = K.GetMeshGL64();
+      for (std::size_t v = 0; v < g.NumVert(); ++v)
+        keep_solid.vertices.push_back({g.vertProperties[v * g.numProp],
+                                       g.vertProperties[v * g.numProp + 1],
+                                       g.vertProperties[v * g.numProp + 2]});
+      for (std::size_t t = 0; t < g.NumTri(); ++t)
+        keep_solid.triangles.push_back({static_cast<int>(g.triVerts[3 * t]),
+                                        static_cast<int>(g.triVerts[3 * t + 1]),
+                                        static_cast<int>(g.triVerts[3 * t + 2])});
+    }
+#endif
+    if (keeps.empty() || !keep_solid.triangles.empty()) {
+      std::string why;
+      FunctionSurfaceReport fr;
+      TriangleMesh m = function_surface_mesh(
+          variant, sg, cad->drawn_mesh(), std::max(1, out.smooth_factor), printed_iso, &why,
+          &fr, frozen, cad, keeps.empty() ? nullptr : &keeps,
+          keep_solid.triangles.empty() ? nullptr : &keep_solid, box,
+          box_cut.triangles.empty() ? nullptr : &box_cut);
+      if (!m.triangles.empty()) {
+        std::fprintf(stderr,
+                     "[surface] vf %.2f: from the function: %lld triangles, mesh %.2f s, "
+                     "cut %.2f s, %d frozen bodies by distance, %zu keep regions, stamped "
+                     "%lld solid / %lld void voxels, slope at the surface %.2f / %.2f / %.2f "
+                     "(min / median / max)\n",
+                     variant.requested_volume_fraction, fr.triangles, fr.mesh_s, fr.cut_s,
+                     fr.frozen_sets, keeps.size(), fr.stamped_solid, fr.stamped_void,
+                     fr.slope_min, fr.slope_median, fr.slope_max);
+        return m;
+      }
+      std::fprintf(stderr, "[surface] vf %.2f: kept the voxel export: %s\n",
+                   variant.requested_volume_fraction, why.c_str());
+    }
+  }
   if (!keeps.empty() && cad != nullptr)  // item KEEP: exact inside each keep region
     return keep_regions_exact(
-        variant_export_model_mesh(variant, out, sg, printed_iso, cad, {}), cad->mesh,
+        variant_export_model_mesh(variant, out, sg, printed_iso, cad, {}, nullptr, nullptr,
+                                  nullptr, frozen, box),
+        cad->drawn_mesh(),
         keeps, sg.spacing * sg.spacing * sg.spacing);
   const int sf = out.smooth_factor;
   TriangleMesh smooth;  // only populated when sf > 1
@@ -472,6 +591,15 @@ std::string export_variant_mesh(const MinimizePlasticVariant& variant,
                                 const std::vector<KeepRegion>& keeps = {},
                                 const RunFinish* fin = nullptr,
                                 const TriangleMesh* finished = nullptr) {
+  // Test P's split (TOReview 11-28): each file's export time, on stderr only.
+  struct ExportTimer {
+    double vf;
+    std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
+    ~ExportTimer() {
+      std::fprintf(stderr, "[timing] export of vf %.4g: %.2f s\n", vf,
+                   std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+  } export_timer{variant.requested_volume_fraction};
   const std::string path = join_path(
       out_dir, mesh_file_name(out.mesh_prefix, variant.requested_volume_fraction,
                               out.mesh_format));

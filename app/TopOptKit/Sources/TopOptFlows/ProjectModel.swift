@@ -262,6 +262,9 @@ public final class ProjectModel: ObservableObject {
     /// no forces → self-weight removal; on with forces → removal under the forces;
     /// off with forces → one conservative force-adequate variant. Default on.
     @Published public var minimizePlastic = true
+    /// Release 26: "Generative" on the strengthen side (stage 6's search for the lightest part that meets the margin).
+    /// Shown only while "Redesign to strengthen" is chosen (his 11-29); off by default; saved with the project.
+    @Published public var generative = false
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -394,6 +397,7 @@ public final class ProjectModel: ObservableObject {
             selection: snapshot.selection, faceCount: importedMesh.faceCount)
         self.force = snapshot.force
         self.minimizePlastic = snapshot.minimizePlastic ?? true
+        self.generative = snapshot.generative ?? false   // ★ release 26
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
         self.designBox = snapshot.designBox ?? DesignBoxModel()
@@ -4063,7 +4067,9 @@ public final class ProjectModel: ObservableObject {
                                // ★ Upload new version (decision 12): the groups still waiting for faces
                                newModel: newModel.map { var n = $0; n.lostGroups = lostFaceGroups.map(\.id); return n },
                                // ★ notes27: the face he chose for the bed (nil: as placed, never written)
-                               plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 })
+                               plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 },
+                               // ★ release 26: Generative, written only when on
+                               generative: generative ? true : nil)
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by
