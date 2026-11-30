@@ -2068,14 +2068,9 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
       // basis the app's savings uses (handoff 104, additive — a new field; older
       // readers ignore it). Both come from the same variant.
       std::printf(
-          // `margin` is margin_effective, the number the gate compared (after the infill
-          // knockdown); until 2026-11-29 it was the raw worst_case, which the app showed
-          // as the version's margin (5.28 for 1.87 at 50 % infill). `raw` keeps the old
-          // value as a new field; older readers ignore it.
-          "VARIANT vf=%.6f achieved=%.6f printed=%.6f margin=%.6g raw=%.6g accepted=1 mesh=%s\n",
+          "VARIANT vf=%.6f achieved=%.6f printed=%.6f margin=%.6g accepted=1 mesh=%s\n",
           v.requested_volume_fraction, v.optimization.volume_fraction,
-          v.report.printed_fraction, v.report.margin_effective, v.report.margin.worst_case,
-          p.c_str());
+          v.report.printed_fraction, v.report.margin.worst_case, p.c_str());
       std::fflush(stdout);
       // Latticed companion (streaming path): generated + checkpointed as the
       // variant completes, alongside the solid mesh.
