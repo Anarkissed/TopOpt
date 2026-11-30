@@ -306,3 +306,38 @@ All read in place from `~/dev/TopOpt/agent-scratch/toreview/opt24/` and `baselin
   - as drawn (63 g, 0.66);
   - today's version 1 (120 g, 1.68);
   - Generative versions 1 (93 g, 1.55) and 2 (177 g, 1.83).
+
+### 6. Release 27 (smooth surfaces on): the floor-bound labelling fix (DESIGN ONLY, not coded until the reviewer has read it)
+
+TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c with `TOPOPT_SURFACE` unset: it fails 4 checks; with the switch off it passes. The level rules are unchanged; the B-spline loop's iterates on the 16x6x6 beam break the 2-voxel floor from 69 % of the space down (from 42 % with the switch off).
+
+**What goes wrong.**
+- Level 2 holds at 60.9 %, where every strong-enough reading is under the floor. The descent caps those just under 1 and raises once to 62.2 %, settles and ends `Done` ("settled at 1.20 x").
+- `floor_bound` in `close_level` (`generative.cpp:212`) counts only a `Refused` descent with floor misses. So level 2 ships "accepted", 19.8 % over, and fails the 5 % bar. A floor-limited level is exempt from that bar.
+- Level 1.75 starts from level 2's design and ships the same 62.2 % (28 % over). It fails the 5 % bar and "lighter".
+
+**Fix part 1: a floor raise is counted, and a Done descent built on floor raises is floor-bound.**
+- `DescentState` gains `floor_raises`: a raise whose hold had at least one reading that met the level before the floor capped it. The fix keeps the hold's strongest *uncapped* headroom beside `hold_best`, and the raise counts when that is >= 1.
+- `close_level` reads: floor-bound when `floor_misses > 0` and either
+  - (a) the descent ended `Refused`, as today; or
+  - (b) it ended `Done`, `raises > 0`, `raises == floor_raises`, and the shipped margin is over the band.
+- A Done descent that raised for strength (any raise that is not a floor raise) stays "accepted", as today. The label and reason are the existing "thinnest member" text.
+
+**Fix part 2: a floor-limited level no longer ends the search; only the smallest volume does.**
+- Today `limited = floor_limited || at_smallest_volume` copies the level's design onto every lighter level with no run. That assumes the floor is a property of the volume, so a lighter level could not get under it.
+- The beam shows the floor is a property of the path. With the switch on, level 1.5 reaches 59.7 % with every member 2 voxels or thicker, starting from 62.2 %.
+- Change: only `at_smallest_volume` copies. After a floor-limited level, the next level starts exactly as after an accepted level does today: from the shipped design at its fraction (`restart_fill = shipped_fill`, `restart_fraction = shipped_fraction`, `descent_start(aims[k], ...)`). It never starts from the seed or from a lighter iterate that broke the floor.
+- The "no heavier" rule stays. A lighter level that cannot go below the level before it ships that level's design ("the same design as level X"), never a heavier one.
+
+**Expected on the beam with the switch on** (from the probes, not a build of this design):
+- 2.0: floor-limited at 62.2 %;
+- 1.75: floor-limited at 62.2 %, the same as level 2. The probe's wider test labelled it so; its 2 tightenings must still be shown to be floor raises, not a file-check raise;
+- 1.5: floor-limited at 59.7 %, run from 1.75's design as before, no longer raised to 62.2 %.
+- Result: 3 of the 4 checks pass.
+- The 4th (level 1.5 no heavier than today's bracket, 52.5 %) still fails. With the switch on, that bracket design breaks the 2-voxel floor, so it is held to less than Generative. Whether the bar should floor-check the bracket too is the reviewer's call. No bar moves.
+
+**Cost and risk.**
+- One more level run after each floor-limited level. On the beam that is seconds; on his parts, about the same as a level that is not floor-limited.
+- The at-smallest-volume copy is unchanged, so his older stand (all three levels at 2 %) runs exactly as today.
+- Files: `generative_descent.cpp`/`.hpp` (the counter) and `generative.cpp` (`close_level`). No file outside stage 6.
+- The mark before anything ships: same bytes with the switch off (the beam and the tiny job), and the three level checks with it on.
