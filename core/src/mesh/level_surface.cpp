@@ -643,6 +643,7 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   // are applied after, so a stamp never puts material in them.
   // Nothing found: the field is today's, byte for byte.
   std::vector<char> st_neck;
+  std::vector<std::size_t> neck_place_list;  // the places found (before joins), index order
   {
     const auto tn = std::chrono::steady_clock::now();
     const double w = std::max(neck_line_mm, h);
@@ -743,6 +744,7 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
       for (std::size_t q : mk)
         if (sg.tags[q] != VoxelTag::Empty && !st_neck[q]) {
           st_neck[q] = 1;
+          neck_place_list.push_back(q);
           ++places;
         }
     if (places > 0) {
@@ -824,6 +826,7 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
       }
     }
     R.neck_places = places;
+    std::sort(neck_place_list.begin(), neck_place_list.end());
     if (places == 0) std::vector<char>().swap(st_neck);
     for (char x : st_neck) R.neck_voxels += x;
     R.neck_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - tn).count();
@@ -845,6 +848,45 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
     if (any_void_body && f < cap) f = std::max(f, -frozen_void(p));
     return f;
   };
+
+  // TOPOPT_NECK_DIAG (TOReview 11-30 08:34Z: where each neck place is and why it changed
+  // nothing): one stderr line per place found. The stamp's own set is sampled on a 7^3
+  // lattice over +-0.6 h about the place's centre; each sample inside it (fn < 0) is read
+  // in the field's own order: already solid by phi (or a stamped solid), already solid
+  // by a frozen band, outside the drawn part (the cut takes it), voided (a stamped void
+  // or Keep clear wins), else ADDED (the stamp puts material in the file there).
+  // Logging only: the field and the file are unchanged.
+  if (!neck_place_list.empty() && std::getenv("TOPOPT_NECK_DIAG") != nullptr) {
+    MeshDistance psd(part);
+    int pi = 0;
+    for (std::size_t q : neck_place_list) {
+      const int i = static_cast<int>(q % nx), j = static_cast<int>((q / nx) % ny),
+                k2 = static_cast<int>(q / (static_cast<std::size_t>(nx) * ny));
+      const Vec3 c = sg.voxel_center(i, j, k2);
+      long long nin = 0, by_phi = 0, by_frozen = 0, outside = 0, voided = 0, added = 0;
+      for (int dz = -3; dz <= 3; ++dz)
+        for (int dy = -3; dy <= 3; ++dy)
+          for (int dx = -3; dx <= 3; ++dx) {
+            const Vec3 p{c.x + 0.2 * h * dx, c.y + 0.2 * h * dy, c.z + 0.2 * h * dz};
+            const double x = (p.x - o.x) / h - 0.5, y = (p.y - o.y) / h - 0.5, z = (p.z - o.z) / h - 0.5;
+            if (!(smooth_set(st_neck, x, y, z) < 0.0)) continue;
+            ++nin;
+            double fb = phi_vox(x, y, z);
+            if (R.stamped_solid > 0) fb = std::min(fb, smooth_set(st_solid, x, y, z));
+            if (fb < 0.0) ++by_phi;
+            else if (any_solid_body && frozen_solid(p) <= 0.0) ++by_frozen;
+            else if (psd.signed_distance(p) <= 0.0) ++outside;
+            else if (field(p) >= 0.0) ++voided;
+            else ++added;
+          }
+      std::fprintf(stderr,
+                   "[neck diag] place %d: voxel (%d,%d,%d) at (%.2f, %.2f, %.2f) mm, tag %d: of %lld "
+                   "samples in its stamp, solid by phi %lld, by a frozen band %lld, outside the part "
+                   "%lld, voided %lld, ADDED %lld\n",
+                   ++pi, i, j, k2, c.x, c.y, c.z, static_cast<int>(sg.tags[q]), nin, by_phi, by_frozen,
+                   outside, voided, added);
+    }
+  }
 
   if (const char* pr = std::getenv("TOPOPT_SURFACE_PROBE")) {  // "x,y,z;x,y,z;..."
     std::stringstream ss(pr);
