@@ -417,8 +417,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // stage's (level_surface.hpp), and the function is carried across the drawn
   // faces (extend_into_empty).
   const SurfaceSwitch surf = to_surface_switch();
+  // The job's basis is checked whether or not the switch is on (TOReview 11-30
+  // 15:40Z): an unknown name is refused, never silently replaced by the stage's.
+  const PlsmBasisKind asked_basis = parse_basis(plsm.basis);
   const PlsmBasisKind basis =
-      surf.on ? (surf.basis_set ? surf.basis : PlsmBasisKind::BSpline3) : parse_basis(plsm.basis);
+      surf.on ? (surf.basis_set ? surf.basis : PlsmBasisKind::BSpline3) : asked_basis;
   const double support =
       plsm_effective_support(basis, surf.on && surf.basis_set ? surf.reach : plsm.support);
   const int fk = plsm.frac_samples;
