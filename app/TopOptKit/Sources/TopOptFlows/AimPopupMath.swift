@@ -39,8 +39,8 @@ public struct AimSide: Equatable, Sendable {
 
 public enum AimPopupMath {
     /// The handle snaps onto a multiple of 45° when it is this near (free between).
-    public static let detentStepDeg: Float = 45
-    public static let detentSnapDeg: Float = 6
+    public static let detentStepDeg: Float = LoadAimMath.detentStepDeg   // ★ release 28: one set of detents, the main view's too
+    public static let detentSnapDeg: Float = LoadAimMath.detentSnapDeg
 
     /// The six model views, by the way each looks: along −Y, +X, +Y, −X (the four round the part), −Z (from above), +Z.
     public static let sixLooks: [SIMD3<Float>] = [SIMD3(0, -1, 0), SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(-1, 0, 0),
