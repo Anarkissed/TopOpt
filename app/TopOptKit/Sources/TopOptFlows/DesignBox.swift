@@ -564,6 +564,24 @@ public enum DesignPrimitivesCopy {
     public static func hiddenToast(_ name: String) -> String { "\(name) hidden from view only." }
 }
 
+/// ★ TO Settings page (his 11-30 ~03:20, with a picture of the Lattice stage's zones): Allow growth here left the Settings
+/// panel for the Selections panel — "hidden behind a button "add design box" at the very bottom of the "Selections" modal".
+/// His words name it: the button and the section (DESIGN BOXES) say "design box"; the (i) says what it is.
+public enum DesignBoxesCopy {
+    public static let add = "Add design box"
+    public static let section = "Design boxes"
+    public static let info = "Boxes and cylinders where the part may grow (Grow here) or must stay empty (Keep empty). Up to "
+        + "\(DesignBoxModel.maxPrimitives). Tap one to change it; its handles show on the part."
+    /// A row's size on its line: "40 × 30 × 20 mm", a cylinder "⌀ 12 × 30 mm".
+    public static func sizeWords(_ p: DesignPrimitive) -> String {
+        func n(_ v: Float) -> String { v >= 10 || v.rounded() == v ? String(format: "%.0f", v) : String(format: "%.1f", v) }
+        switch p.shape {
+        case .box: return "\(n(p.length)) \u{00D7} \(n(p.width)) \u{00D7} \(n(p.height)) mm"
+        case .cylinder: return "\u{2300} \(n(p.diameter)) \u{00D7} \(n(p.height)) mm"
+        }
+    }
+}
+
 /// What the model draws of the list: the shown rows (each by shape and sign) and the gaps of the shown rows that stop short.
 public struct DesignPrimitiveDrawing: Equatable, Sendable {
     public var rows: [DesignPrimitive]

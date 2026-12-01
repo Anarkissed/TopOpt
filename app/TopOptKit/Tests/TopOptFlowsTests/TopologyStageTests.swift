@@ -91,9 +91,10 @@ final class TopologyStageTests: XCTestCase {
         n.opened()
         XCTAssertFalse(n.dot)
         // the page is the caller's: only his tap opens Results
-        XCTAssertEqual(TopologyPage.current(resultsOpen: false, hasResults: true), .setup)
+        XCTAssertEqual(TopologyPage.current(resultsOpen: false, hasResults: true), .optimize)   // ★ RE-PINNED (TO Settings page, his 11-30: Optimize | Setup | Results | ✂)
         XCTAssertFalse(TopologyPage.enabled(.results, hasResults: false))
-        XCTAssertEqual(TopologyPage.allCases, [.setup, .results])   // ★ RE-PINNED (UI-Notes B4, plan.md §B4: "The Smooth page is deleted"; core finishes every result, E1)
+        XCTAssertEqual(TopologyPage.allCases, [.optimize, .setup, .results])   // ★ RE-PINNED (TO Settings page, his 11-30: Optimize | Setup | Results | ✂)
+        XCTAssertTrue(TopologyPage.enabled(.optimize, hasResults: false))
         XCTAssertTrue(TopologyPage.enabled(.setup, hasResults: false))
         // a project reopened with results: no dot (nothing landed)
         var o = TopologyResultsNotice(); o.seed(accepted: 3); o.note(accepted: 3, streaming: false, resultsOpen: false)
@@ -226,9 +227,11 @@ final class TopologyStageTests: XCTestCase {
 
     func testTheSetupChipCarriesTheChipColumnAndTheBar() {
         XCTAssertEqual(TopologySetupRow.visible(protectCount: 0, isStep: false, designBoxDrawn: true).map(\.title),
-                       ["Quality", "Plate", "Gravity", "Runs on", "Units", "Plastic", "Calm surface", "Allow growth here",
-                        "Print parameters", "Material"])   // ★ RE-PINNED (UI-Notes B3, app-map §3.9): + Material, last;
-                                                           // ★ release 27 item 2: + Calm surface, after Plastic
+                       ["Gravity", "Runs on", "Units", "Print parameters", "Material"])   // ★ RE-PINNED (TO Settings page, his
+                       // 11-30 ~03:10): Quality, Plastic, Generative, Safety margin, Plate and Calm surface moved to Topology's
+                       // Setup page; Allow growth here to the Selections panel's DESIGN BOXES (his 11-30 ~03:20)
+        XCTAssertEqual(TopologySetupRow.page(strengthen: true).map(\.title),
+                       ["Quality", "Plastic", "Generative", "Safety margin", "Plate", "Calm surface"])
         XCTAssertTrue(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.protectSkin))
         XCTAssertFalse(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.cadFaces),
                        "★ CAD surfaces hidden (ruling 2026-10-26 23:44)")

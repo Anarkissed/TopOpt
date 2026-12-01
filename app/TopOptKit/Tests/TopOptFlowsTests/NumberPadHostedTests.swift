@@ -31,6 +31,7 @@ final class NumberPadHostedTests: XCTestCase {
         p.lattice.flexible = nil
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: size, test: self)
         h.pump(3)
+        try h.tap("capsuleSetup", "\(size): the Setup page (★ RE-PINNED, TO Settings page: the Safety margin is there)", settle: 1.5)
         return (h, p, r.app)
     }
 

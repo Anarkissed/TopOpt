@@ -40,9 +40,9 @@ final class RowHeightsHostedTests: XCTestCase {
                 let header = try h.onScreen("selHeader", "\(what): the panel's header")
                 XCTAssertEqual(header.height, 44, accuracy: 0.5, "\(what): its header is 44 pt")
                 if !lattice {
-                    let margin = try h.onScreen("settingRow-safetyMargin", "\(what): Safety margin's row")
-                    XCTAssertEqual(margin.height, 44, accuracy: 0.5, "\(what): ★ a setting row is 44 pt")
-                    _ = try h.probe("safetyMargin", "\(what): its value, a 44 pt target", minHit: 44)
+                    // ★ RE-PINNED (TO Settings page, his 11-30): the footer's last row is "+ Add design box" (the Safety margin
+                    // moved to Topology's Setup page)
+                    _ = try h.probe("addDesignBox", "\(what): + Add design box, a 44 pt target", minHit: 44)
                 }
             }
         }

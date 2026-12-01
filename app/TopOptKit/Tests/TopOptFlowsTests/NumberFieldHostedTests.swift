@@ -30,7 +30,9 @@ final class NumberFieldHostedTests: XCTestCase {
         p.designBox.setBoxSize(id, length: 20, width: 10, height: 8)
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: size, test: self)
         h.pump(3)
-        try h.tap("setupChip", "\(size): the Settings chip")
+        // ★ RE-PINNED (TO Settings page, his 11-30 ~03:20): the box is a row of the Selections panel's DESIGN BOXES; picked,
+        // it shows its numbers
+        try h.tap("designRowPick-\(id)", "\(size): the box's row")
         return (h, p, id)
     }
 
@@ -57,7 +59,6 @@ final class NumberFieldHostedTests: XCTestCase {
         for size in AppBuildHost.sweep {   // ★ B10: the six windows
             let (h, p, id) = try host(size)
             let key = "numberField-topology-primitive-field-\(id)-l"
-            h.scrollIntoPanel(key, panel: "settingsPanel")   // ★ B10: at 11″ landscape the panel scrolls (U10); he scrolls to it
             let field = try h.probe(key, "\(size): ★ U11 — the box's Length is a number field", minHit: 44)
             try h.tap(key, "\(size): Length")
             let pad = try XCTUnwrap(h.padFrame("numberPad"), "\(size): ★ a tap opens the app's pad")

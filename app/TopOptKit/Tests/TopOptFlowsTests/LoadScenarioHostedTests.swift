@@ -274,7 +274,9 @@ final class LoadScenarioHostedTests: XCTestCase {
         try picture(h, "two_folders_open.png")
     }
 
-    /// The safety margin's row is on the same screen (ruling 13:12), pinned with the add row.
+    /// The safety margin's row is on the same screen (ruling 13:12), pinned with the add row. ★ RE-PINNED (TO Settings page,
+    /// his 11-30: "remove it from the Selections folder"): the footer's last row is "+ Add design box"; the Safety margin is
+    /// on Topology's Setup page (TOSettingsPageHostedTests).
     func testTheSafetyMarginIsOnHisScreen() throws {
         let r = try project()
         let h = host(WorkspacePlaceholder(model: r.app, project: r.project), size: CGSize(width: 1032, height: 1376))
@@ -284,8 +286,9 @@ final class LoadScenarioHostedTests: XCTestCase {
             XCTAssertNil(h.frames.all["safetyMargin"], "★ no picker until the core that reads it ships (it would change nothing)")
             return
         }
-        let sm = try onScreen(h, "safetyMargin", "the safety margin")
-        XCTAssertGreaterThan(sm.minY, add.minY, "under the add row")
+        XCTAssertNil(h.frames.all["safetyMargin"], "★ the Safety margin left the footer")
+        let box = try onScreen(h, "addDesignBox", "+ Add design box")
+        XCTAssertGreaterThan(box.minY, add.minY, "under the add row")
     }
 
     /// d2e6b945's other piece: "Worst case: …" is laid out on the real Results screen.

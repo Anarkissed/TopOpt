@@ -62,16 +62,16 @@ final class RedesignAnswersModeTests: XCTestCase {
     // MARK: 2 — Results and Smooth are hidden without results, shown with them (both pages, both ways)
 
     func testResultsAndSmoothAreHiddenWithoutResultsAndShownWithThem() throws {
-        // no results: only Setup is drawn
-        XCTAssertEqual(TopologyPage.shown(hasResults: false), [.setup])
-        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: false), [.secondary, .tertiary])
+        // ★ RE-PINNED (TO Settings page, his 11-30): Optimize | Setup | Results | ✂ — no results: Optimize and Setup drawn
+        XCTAssertEqual(TopologyPage.shown(hasResults: false), [.optimize, .setup])
+        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: false), [.tertiary])
         XCTAssertEqual(StageCapsule.drawnPages(hasTertiary: true, hidden: TopologyPage.hiddenSegments(hasResults: false)),
-                       [.primary], "Results AND Smooth hidden")
-        // results (a run landed, or a project reopened with them): Setup and Results — ★ Smooth is gone (his note 2026-10-27)
-        XCTAssertEqual(TopologyPage.shown(hasResults: true), [.setup, .results])
-        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: true), [.tertiary])
+                       [.primary, .secondary], "Results hidden")
+        // results (a run landed, or a project reopened with them): all three — ★ Smooth is gone (his note 2026-10-27)
+        XCTAssertEqual(TopologyPage.shown(hasResults: true), [.optimize, .setup, .results])
+        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: true), [])
         XCTAssertEqual(StageCapsule.drawnPages(hasTertiary: true, hidden: TopologyPage.hiddenSegments(hasResults: true)),
-                       [.primary, .secondary], "Results shown, Smooth never")
+                       [.primary, .secondary, .tertiary], "Results shown, Smooth never")
         // the lattice stage's two-page capsule hides nothing
         XCTAssertEqual(StageCapsule.drawnPages(hasTertiary: false, hidden: []), [.primary, .secondary])
 

@@ -524,6 +524,10 @@ public struct WorkspacePlaceholder: View {
     @State private var showLatticeWizard = false
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
+    /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
+    @State private var showTopologySetupPage = false
+    /// ★ TO Settings page: the row he changed last on it, so the sample shows that value's run.
+    @State private var topologySetupLastRow: TopologySetupRow? = nil
 
     /// ★ WHICH STAGE THE WORKSPACE IS SHOWING (task 2026-08-14-lattice-separation
     /// §1/§2/§3). The TO page and the lattice page are the SAME page — same
@@ -745,11 +749,18 @@ public struct WorkspacePlaceholder: View {
     /// `!showLatticePage` at each site, so the third page had to remember to add
     /// itself to eight separate conditions, and it did not. ONE predicate,
     /// gating every site, is what makes a fourth page correct by default.
-    private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage }
+    private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage || topologySetupPageUp }
 
     /// ★ B2 (U1, note 16, IMG_0564 — the Cells page dropped the back row): the Cells page (today's `showLatticeWizard`) is the
     /// one full-screen page that keeps the workspace's top-left block; with any other page up the chrome is hidden as before.
-    private var cellsPageKeepsChrome: Bool { showLatticeWizard && !showLatticePage && !showFlexiblePage }
+    /// ★ TO Settings page: Topology's Setup page is the Cells page's chrome, so it keeps the block too.
+    private var cellsPageKeepsChrome: Bool { (showLatticeWizard || topologySetupPageUp) && !showLatticePage && !showFlexiblePage }
+
+    /// ★ TO Settings page: Topology's Setup page is on screen (Topology, a part, not Edit faces, not Results).
+    private var topologySetupPageUp: Bool {
+        showTopologySetupPage && stage == .topology && viewerMesh != nil && !editFaces.isEditing
+            && !flexibleMain.owns(project, stage) && !(topologyResultsPageUp)
+    }
 
     /// ★ THE STAGE IS ON AND THE QUESTION IS UNANSWERED. `nil` is "not yet asked" —
     /// deliberately not a default, so a project made before the modes existed reopens
@@ -1534,6 +1545,8 @@ public struct WorkspacePlaceholder: View {
             if showLatticeWizard, latticeSampleUp {
                 DS.Color.background.color.ignoresSafeArea().latticeID("lattice-sample-cover")
             }
+            // ★ TO Settings page: the same cover under Topology's Setup page (its sample is the bracket, never his part)
+            if topologySetupPageUp { DS.Color.background.color.ignoresSafeArea().latticeID("to-settings-cover") }
             if !fullScreenPageUp || cellsPageKeepsChrome { chrome }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
@@ -1784,6 +1797,11 @@ public struct WorkspacePlaceholder: View {
                 .transition(.opacity)
             }
             if showLatticeWizard, stage == .lattice, viewerMesh != nil { latticeCapsuleOverlay }
+            // ★ TO Settings page (release 28): Topology's Setup page, under its capsule (Optimize | Setup | Results | ✂)
+            if topologySetupPageUp {
+                topologySetupPage.transition(.opacity)
+                topologyCapsuleOverlay
+            }
             // Round-2 L18: the ONE Selections library, mounted OVER the lattice page
             // when its Regions & faces row opens it — the SAME `selectionsPanel`
             // view over the SAME `project.selection` the TO page uses. Never a
@@ -6451,6 +6469,7 @@ public struct WorkspacePlaceholder: View {
         if dest != .topology || dest != stage {
             viewOriginal = true
         }
+        if dest != stage { showTopologySetupPage = false }   // ★ TO Settings page: a stage change leaves Topology's Setup page
         let entersLattice = dest == .lattice && stage != .lattice   // ★ notes28
         stage = dest
         latticeDisclosure.closeAll()
@@ -13539,7 +13558,9 @@ public struct WorkspacePlaceholder: View {
     }
 
     /// ★ PINNED under Topology's list, never scrolled away: the last-anchor refusal, "+ Add a load scenario" and its (i),
-    /// then the safety margin (reviewer 2026-10-26 13:22 + 13:12).
+    /// then (★ TO Settings page, his 11-30 ~03:20) "+ Add design box" at the very bottom, where "Start from" is on the Lattice
+    /// stage. The Safety margin that sat last (reviewer 2026-10-26 13:12) moved to Topology's Setup page (his 11-30: "Yes,
+    /// but then remove it from the Selections folder").
     var selectionsFooter: AnyView? {
         guard scenariosApply else { return nil }
         return AnyView(VStack(alignment: .leading, spacing: 0) {
@@ -13548,9 +13569,43 @@ public struct WorkspacePlaceholder: View {
                     .padding(.horizontal, DS.Space.l).padding(.top, DS.Space.xs)
             }
             addScenarioRow   // ★ notes29: its (i) opens the centred notification (it opened the words under the row)
-            // the picker shows only once the core that reads it ships (its key named): a picker that changes nothing is a lie
-            if SafetyMargin.jobKey != nil { safetyMarginRow }
+            // RED CONTROL only: release 27's footer, the Safety margin last
+            if Self.controlMarginInFooter, SafetyMargin.jobKey != nil { safetyMarginRow }
+            if visible.designBox { addDesignBoxRow }
         })
+    }
+
+    /// RED CONTROL (tests): the Selections footer as release 27 drew it, the Safety margin pinned last.
+    nonisolated(unsafe) static var controlMarginInFooter = false
+
+    /// ★ TO Settings page (his 11-30 ~03:20: "hidden behind a button "add design box" at the very bottom of the
+    /// "Selections" modal"): the first tap adds a box (today's DesignBoxModel.add) and the DESIGN BOXES section shows,
+    /// attached under the groups (`designBoxesSection`).
+    private var addDesignBoxRow: some View {
+        let d = project.designBox
+        return HStack(spacing: DS.Space.s) {
+            Button { addDesignBox() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                    Text(DesignBoxesCopy.add).dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(DS.Color.accent.color)
+            .disabled(!d.canAdd || viewerMesh == nil)
+            .opacity(d.canAdd ? 1 : 0.4)
+            .background(DSParts.publish("addDesignBox"))
+            .accessibilityIdentifier("add-design-box")
+            AppInfoButton(title: TopologySetupRow.designBox.title, text: DesignBoxesCopy.info, label: "About design boxes")
+            Spacer()
+        }
+        .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.s)
+    }
+
+    /// Add one design box round the part (today's B6 add; at 6 it greys out).
+    private func addDesignBox() {
+        guard let mesh = viewerMesh, project.designBox.add(around: mesh.bounds) != nil else { return }
+        primitiveTrashed = nil
     }
 
     /// A scenario's folder row: tap to open it; ⋯ renames it (and removes any but Scenario 1); the open one offers Add Anchor.
@@ -13672,37 +13727,55 @@ public struct WorkspacePlaceholder: View {
     }
 
     /// ★ THE SAFETY MARGIN, once per project (ruling 2026-10-26 13:12): one line, a menu of three presets and Custom…
+    /// ★ TO Settings page: it lives on Topology's Setup page now (`safetyMarginControl` + `safetyCustomField`, the same menu and
+    /// number); this footer row is release 27's, drawn under the red control only.
     private var safetyMarginRow: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             // ★ B2 (round 1, §4.21): the setting row — Safety margin  Light use · 150 % ⌄ (i)
             SettingRow(key: "safetyMargin", id: "safety-margin", label: "Safety margin",
                        value: SafetyMargin.label(for: force.safetyMarginValue), info: SafetyMargin.info,
-                       infoLabel: "About the safety margin") {
-                ForEach(SafetyMargin.presets, id: \.value) { p in
-                    Button(p.label) { force.setSafetyMargin(p.value); safetyCustomDraft = nil }
-                }
-                Button(SafetyMargin.customLabel) {
-                    safetyCustomDraft = String(format: "%.0f", force.safetyMarginValue * 100)
-                }
-            }
-            if safetyCustomDraft != nil {
-                // ★ B2 (U11, U15): Custom… is a number field whose pad opens at once; Done or a tap elsewhere keeps it, and
-                // under 150 % keeps 150 % ("Kept 150 % (150 % and up)", the app-map's "Custom… (150 % and up)")
-                HStack(spacing: DS.Space.s) {
-                    NumberField(key: "safety-custom", title: "Safety margin",
-                                spec: FlexNumberSpec(value: (force.safetyMarginValue * 100).rounded(), unit: "%", step: 25,
-                                                     range: SafetyMargin.minimum * 100 ... 1000, decimals: 0),
-                                padRange: NumberRange(SafetyMargin.minimum * 100, nil),
-                                open: Binding(get: { safetyCustomPadOpen },
-                                              set: { safetyCustomPadOpen = $0; if !$0 { safetyCustomDraft = nil } })) { v in
-                        force.setSafetyMargin(v / 100)
-                    }
-                    Text("of your load").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textSecondary.color)
-                }
-                .onAppear { safetyCustomPadOpen = true }
-            }
+                       infoLabel: "About the safety margin") { safetyMarginItems }
+            if safetyCustomDraft != nil { safetyCustomField }
         }
         .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.m)
+    }
+
+    /// The Safety margin's menu: the three presets and Custom….
+    @ViewBuilder private var safetyMarginItems: some View {
+        ForEach(SafetyMargin.presets, id: \.value) { p in
+            Button(p.label) { force.setSafetyMargin(p.value); safetyCustomDraft = nil }
+        }
+        Button(SafetyMargin.customLabel) {
+            safetyCustomDraft = String(format: "%.0f", force.safetyMarginValue * 100)
+        }
+    }
+
+    /// ★ TO Settings page: the Safety margin's value and its menu, as a Settings row's value box (§4.4) on the Setup page.
+    /// Its frame keeps the footer row's key ("safetyMargin").
+    private var safetyMarginControl: some View {
+        Menu { safetyMarginItems } label: {
+            DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu)
+        }
+        .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .background(NumberPad.published("safetyMargin"))
+        .accessibilityIdentifier("safety-margin")
+    }
+
+    /// ★ B2 (U11, U15): Custom… is a number field whose pad opens at once; Done or a tap elsewhere keeps it, and under 150 %
+    /// keeps 150 % ("Kept 150 % (150 % and up)", the app-map's "Custom… (150 % and up)").
+    private var safetyCustomField: some View {
+        HStack(spacing: DS.Space.s) {
+            NumberField(key: "safety-custom", title: "Safety margin",
+                        spec: FlexNumberSpec(value: (force.safetyMarginValue * 100).rounded(), unit: "%", step: 25,
+                                             range: SafetyMargin.minimum * 100 ... 1000, decimals: 0),
+                        padRange: NumberRange(SafetyMargin.minimum * 100, nil),
+                        open: Binding(get: { safetyCustomPadOpen },
+                                      set: { safetyCustomPadOpen = $0; if !$0 { safetyCustomDraft = nil } })) { v in
+                force.setSafetyMargin(v / 100)
+            }
+            Text("of your load").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textSecondary.color)
+        }
+        .onAppear { safetyCustomPadOpen = true }
     }
 
     /// "+ Add a load scenario" and its (i).
@@ -14867,10 +14940,25 @@ extension WorkspacePlaceholder {
 
     /// The page the capsule lights.
     private var topologyPage: TopologyPage {
-        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0)
+        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0, setupOpen: showTopologySetupPage)
     }
 
-    /// ● Topology ⌄ | Setup | Results | ✂ — where the lattice and surface stages put their back button.
+    /// ★ TO Settings page: a capsule segment's page — Optimize (the Selections, today's page), Setup (the settings page) or
+    /// Results. Each leaves the others.
+    private func openTopologyPage(_ p: TopologyPage) {
+        switch p {
+        case .optimize: showTopologySetupPage = false; viewOriginal = true
+        case .setup:
+            viewOriginal = true
+            model.cornerDrawers.close()
+            topologySetupLastRow = nil   // the sample opens on the default run
+            showTopologySetupPage = true
+        case .results: showTopologySetupPage = false; viewOriginal = false
+        }
+    }
+
+    /// ● Topology ⌄ | Optimize | Setup | Results | ✂ (★ TO Settings page: the app-wide law, StageTabLaw) — where the lattice
+    /// and surface stages put their back button.
     @ViewBuilder var topologyCapsuleOverlay: some View {
         let has = acceptedVariantCount > 0
         let gate = LatticeEntryButtonGate.compute(gravitySet: force.gravityIsSet,
@@ -14881,19 +14969,15 @@ extension WorkspacePlaceholder {
                               detail: r.detail, enabled: r.enabled, checked: r.checked,
                               action: r.target == .lattice ? .lattice : r.target == .editFaces ? .editFaces : .none)
         }
-        let page: StageCapsule.Page = {
-            switch topologyPage {
-            case .setup: return .primary
-            case .results: return .secondary
-            }
-        }()
+        let law = StageTabLaw.titles(name: TopologyPage.stageTabTitle)   // ★ the app-wide law: {name} | Setup | Results | ✂
         StageCapsule(project: project, title: WorkspaceStage.topology.title, accent: DS.Color.accent.color,
-                     primaryTitle: TopologyPage.setup.title, secondaryTitle: TopologyPage.results.title, idPrefix: "topology",
-                     page: page,
-                     go: { goToStage($0) },
-                     primary: { viewOriginal = true },
-                     secondary: { viewOriginal = false },
+                     primaryTitle: law.primary, secondaryTitle: law.secondary, idPrefix: "topology",
+                     page: topologyPage.capsulePage,
+                     go: { showTopologySetupPage = false; goToStage($0) },
+                     primary: { openTopologyPage(TopologyPage.of(.primary)) },
+                     secondary: { openTopologyPage(TopologyPage.of(.secondary)) },
                      about: {},
+                     tertiaryTitle: law.tertiary, tertiary: { openTopologyPage(TopologyPage.of(.tertiary)) },
                      greyed: TopologyPage.hiddenSegments(hasResults: has),
                      noticeDot: topoNotice.dot,
                      menuRows: rows,
@@ -14943,6 +15027,7 @@ extension WorkspacePlaceholder {
         case .topology(let page):
             if stage != .topology { goToStage(.topology) }
             viewOriginal = page != .results
+            showTopologySetupPage = page == .setup   // ★ TO Settings page: back to the Setup page when it was up
         case .lattice(let page):
             if stage != .lattice { goToStage(.lattice) }
             if page == .cells { showLatticeWizard = true }
@@ -15361,12 +15446,7 @@ extension WorkspacePlaceholder {
                         topologySettingsValue(row)
                     }
                     .frame(minHeight: 44)
-                    switch row {
-                    case .plate where showBuildOrientation: buildOrientationDrawer
-                    case .calmSurface where project.calmSurface.manual: calmSurfaceDrawer   // ★ release 27 item 2
-                    case .designBox: designPrimitivesList   // ★ B6: the list, always (not only while the gizmo is up)
-                    default: EmptyView()
-                    }
+                    if let d = topologySetupDrawer(row) { d }   // ★ TO Settings page: one drawer function, the page's too
                 }
                 .dsPanelRow("settingsRow-\(row.rawValue)")   // ★ B3: SettingsPanelHostedTests; T3: the cue counts it
                 .accessibilityIdentifier("topology-setup-row-\(row.rawValue)")
@@ -15375,6 +15455,78 @@ extension WorkspacePlaceholder {
         }
         .padding(.horizontal, 14).padding(.vertical, DS.Space.xs)
         .animation(DS.Motion.emphasized, value: showBuildOrientation)
+    }
+
+    /// What the Settings panel — and Topology's Setup page, the same function — draws under a row: Plate's picture, Calm
+    /// surface's Manual fields (release 27 item 2), a custom Safety margin's number, the design-box list (B6; the panel's under
+    /// the red control only: Allow growth here is the Selections panel's DESIGN BOXES now).
+    private func topologySetupDrawer(_ row: TopologySetupRow) -> AnyView? {
+        switch row {
+        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
+        case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
+        case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
+        case .designBox: return AnyView(designPrimitivesList)
+        default: return nil
+        }
+    }
+
+    // MARK: ★ TO Settings page (release 28) — Topology's Setup page
+
+    /// Topology's Setup page (TOSettingsPage): his six rows, each through the panel's own control and drawer.
+    private var topologySetupPage: some View {
+        let ask = topologySetupAsk
+        return TOSettingsPage(rows: TopologySetupRow.page(strengthen: !project.minimizePlastic),
+                              control: { AnyView(topologySettingsValue($0)) },
+                              drawer: { topologySetupDrawer($0) },
+                              ask: ask.ask, askTitle: ask.title, askWords: ask.words,
+                              reset: { resetTopologySetup() })
+            // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
+            .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
+            .onChange(of: project.minimizePlastic) { _ in topologySetupLastRow = .minimizePlastic }
+            .onChange(of: project.generative) { _ in topologySetupLastRow = .generative }
+            .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
+            .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
+            .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
+    }
+
+    /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
+    private var topologySetupAsk: (ask: TOSettingsSample.Ask, title: String, words: String) {
+        guard let row = topologySetupLastRow else { return (.defaults, "", "") }
+        switch row {
+        case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
+        case .minimizePlastic:
+            let m = project.minimizePlastic
+            return (.init(setting: "plastic", value: m ? "minimize" : "strengthen"), row.title, m ? "Minimize" : "Strengthen")
+        case .generative:
+            let on = project.generative
+            return (.init(setting: "generative", value: on ? "on" : "off"), row.title, on ? "On" : "Off")
+        case .safetyMargin:
+            let v = force.safetyMarginValue
+            return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
+        case .plate:
+            let placed = project.buildOrientation.isInferredFromGravity
+            return (.init(setting: "plate", value: placed ? "as_placed" : "chosen_face"), row.title,
+                    PrintOrientationWords.plateValue(project.buildOrientation))
+        case .calmSurface:
+            let c = project.calmSurface
+            return c.manual ? (.init(setting: "calm_surface", value: "manual", number: c.strengthPct), row.title,
+                               String(format: "%.0f %%", c.strengthPct))
+                            : (.init(setting: "calm_surface", value: "off"), row.title, "Off")
+        default: return (.defaults, "", "")
+        }
+    }
+
+    /// Reset all (asked in place on the page): his six settings back to a new part's — Fast, Minimize, Generative off, the
+    /// Safety margin every new part starts with (Library ⋯ › Settings), as placed, Calm surface Off.
+    private func resetTopologySetup() {
+        project.quality = .fast
+        project.minimizePlastic = true
+        project.generative = false
+        force.setSafetyMargin(appSettings.safetyMargin)
+        safetyCustomDraft = nil
+        project.buildOrientation.plateUp = nil
+        project.calmSurface = CalmSurface()
+        topologySetupLastRow = nil
     }
 
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
@@ -15417,7 +15569,9 @@ extension WorkspacePlaceholder {
     /// ★ LOOK PER SCREEN (his ruling 11-04, mockup #corner-settings): each Settings row's value as §4.4's value box — the
     /// same actions as the chips other stages still draw (they move over with their own screen's rebuild).
     @ViewBuilder private func topologySettingsValue(_ row: TopologySetupRow) -> some View {
+        let _ = TOSettingsPage.noteControl(row)   // ★ TO Settings page: the page draws THIS function's control (tests)
         switch row {
+        case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
             Menu {
                 ForEach(RunQuality.allCases, id: \.self) { q in
@@ -15518,6 +15672,7 @@ extension WorkspacePlaceholder {
         case .generative:   // ★ release 26: the same switch as the Settings panel's row
             DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
         case .calmSurface: calmSurfaceSegments   // ★ release 27: the same segments as the Settings panel's row
+        case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the same menu as the Setup page's row
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact
             HStack(spacing: 0) {
                 faceProtectDepthChip
@@ -15632,12 +15787,11 @@ extension WorkspacePlaceholder {
                 .background(DSParts.publish(picked ? "designRowPicked-\(id)" : "designRowPick-\(id)"))
                 .accessibilityLabel(picked ? "\(row.name), its handles shown" : "Show \(row.name)'s handles")
                 .accessibilityAddTraits(picked ? .isSelected : [])
+                // ★ TO Settings page (the plan: "one row per box (name, size, eye, trash)"): its size on the line
+                Text(DesignBoxesCopy.sizeWords(row)).dsStyle(DS.TypeScale.footnote)
+                    .foregroundStyle(DS.Color.textTertiary.color).lineLimit(1).fixedSize()
+                    .accessibilityIdentifier("topology-primitive-size-\(id)")
                 Spacer(minLength: DS.Space.s)
-                Picker("Shape", selection: Binding(get: { row.shape }, set: { project.designBox.setShape(id, $0) })) {
-                    ForEach(DesignPrimitiveShape.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).frame(width: 150)
-                .accessibilityIdentifier("topology-primitive-shape-\(id)")
                 Button {
                     project.designBox.setShown(id, !row.isShown)
                     if row.isShown { model.toast = DesignPrimitivesCopy.hiddenToast(row.name) }
@@ -15665,6 +15819,37 @@ extension WorkspacePlaceholder {
                                          },
                                          cancel: { primitiveDeleteAsk = nil }))
             }
+            // ★ TO Settings page: a picked row opens today's B6 editing — Box | Cylinder, Grow here | Keep empty, its numbers
+            // (its handles are on the part)
+            if picked || Self.controlBoxRowsAlwaysOpen { designPrimitiveEditing(row) }
+            if let gap {
+                // ★ A primitive that stops short is PLAINLY visible: named here, its gap amber on the model
+                Label(DesignPrimitivesCopy.gapNote(mm: gap.mm, of: gapReferenceName(gap.reference)),
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.05))
+                    .accessibilityIdentifier("topology-primitive-gap-\(id)")
+            }
+        }
+        .padding(.vertical, DS.Space.xs)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(primitiveColor(row.sign)).frame(width: 3).offset(x: -DS.Space.s)
+        }
+        .accessibilityIdentifier("topology-primitive-row-\(id)")
+    }
+
+    /// Release 27's design-box rows showed their editing at all times (the Settings panel's list).
+    nonisolated(unsafe) static var controlBoxRowsAlwaysOpen = false
+
+    /// Today's B6 editing of one design box: Box | Cylinder, Grow here | Keep empty and its meaning, its number fields.
+    @ViewBuilder private func designPrimitiveEditing(_ row: DesignPrimitive) -> some View {
+        let id = row.id
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            Picker("Shape", selection: Binding(get: { row.shape }, set: { project.designBox.setShape(id, $0) })) {
+                ForEach(DesignPrimitiveShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).frame(width: 150)
+            .accessibilityIdentifier("topology-primitive-shape-\(id)")
             Picker("Kind", selection: Binding(get: { row.sign }, set: { project.designBox.setSign(id, $0) })) {
                 ForEach(DesignPrimitiveSign.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -15688,20 +15873,7 @@ extension WorkspacePlaceholder {
                 }
                 Text("mm").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textTertiary.color)
             }
-            if let gap {
-                // ★ A primitive that stops short is PLAINLY visible: named here, its gap amber on the model
-                Label(DesignPrimitivesCopy.gapNote(mm: gap.mm, of: gapReferenceName(gap.reference)),
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.05))
-                    .accessibilityIdentifier("topology-primitive-gap-\(id)")
-            }
         }
-        .padding(.vertical, DS.Space.xs)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(primitiveColor(row.sign)).frame(width: 3).offset(x: -DS.Space.s)
-        }
-        .accessibilityIdentifier("topology-primitive-row-\(id)")
     }
 
     /// ★ B2 (U11, U15): a size is a number field — tap → the app's pad (never the system keyboard), drag → steps of 0.5 mm.
@@ -15744,13 +15916,13 @@ extension WorkspacePlaceholder {
                            toggleEye: { toggleTopologyEye($0) },
                            ask: TopologySelectionsCopy.deleteAsk)
                 .scenarioHooks(folders: scenarioFolders, loose: scenarioLooseGroups, lineAccessory: { scenarioLineSwitch($0) }, footer: selectionsFooter)   // ★ load scenarios (reviewer 2026-10-26 13:22)
+                // ★ TO Settings page (his 11-30 ~03:20, "like the "Zones" in the lattice stage: Just below the Selections
+                // modal but attached"): DESIGN BOXES, attached under the groups as LATTICE ZONES is — once there is a box
+                .latticeSections(tail: scenariosApply && visible.designBox && !project.designBox.primitives.isEmpty
+                                    ? AnyView(designBoxesSection) : nil,
+                                 isOpen: { topologyGroupOpen($0) }, toggleOpen: { toggleTopologyGroupOpen($0) })
                 .openAndResize(isOpen: { topologyGroupOpen($0) },
-                               toggleOpen: { id in
-                                   if topologyGroupOpen(id) {
-                                       openGroups.remove(id)
-                                       if selection.activeGroupID == id { closedWhilePicked.insert(id) }
-                                   } else { closedWhilePicked.remove(id); openGroups.insert(id) }
-                               },
+                               toggleOpen: { toggleTopologyGroupOpen($0) },
                                height: $selectionsHeight,
                                pickedStaysOpen: false)   // ★ his ask 11-13 (as Lattice): the chevron closes a picked group, which stays picked
                 .onChange(of: selection.activeGroupID) { id in closedWhilePicked = closedWhilePicked.filter { $0 == id } }   // ★ his iPad 2026-10-26: open buttons, resizable
@@ -15770,6 +15942,40 @@ extension WorkspacePlaceholder {
                 }
             }
         }
+    }
+
+    /// A group line's open/close button on Topology (his iPad 2026-10-26; his ask 11-13: a picked group closes and stays picked).
+    private func toggleTopologyGroupOpen(_ id: UUID) {
+        if topologyGroupOpen(id) {
+            openGroups.remove(id)
+            if selection.activeGroupID == id { closedWhilePicked.insert(id) }
+        } else { closedWhilePicked.remove(id); openGroups.insert(id) }
+    }
+
+    /// ★ TO Settings page (his 11-30 ~03:20; the plan's "The design box moves to the Selections panel"): "DESIGN BOXES N ·
+    /// + Add design box" (DSPanelSection, as LATTICE ZONES), one row per box — today's B6 rows and editing (DesignBoxModel;
+    /// a run still sends the first Grow here box, DesignBoxModel.bridgeBox) — and the trash's one-step Undo.
+    private var designBoxesSection: some View {
+        let d = project.designBox
+        let gaps = DesignPrimitiveGaps.find(d.primitives, part: viewerMesh?.bounds)
+        return VStack(alignment: .leading, spacing: 0) {
+            DSPanelSection(DesignBoxesCopy.section, count: d.primitives.count, key: "designBoxesSection",
+                           action: d.canAdd ? ("+ " + DesignBoxesCopy.add, { addDesignBox() }) : nil)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(d.primitives) { row in designPrimitiveRow(row, gap: gaps.first { $0.primitiveID == row.id }) }
+                if let t = primitiveTrashed, project.canUndoTrashPrimitive(t) {
+                    HStack(spacing: DS.Space.s) {
+                        Text(DesignPrimitivesCopy.deletedToast(t.name)).dsStyle(DS.TypeScale.footnote)
+                            .foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
+                        CornerPairStyle.small(DesignPrimitivesCopy.undo, id: "topology-primitive-undo") {
+                            project.undoTrashPrimitive(t); primitiveTrashed = nil
+                        }
+                    }
+                }
+            }
+            .padding(.leading, 22).padding(.trailing, 12).padding(.bottom, DS.Space.s)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The role word for the face chip's join button ("anchor", "load", "keep clear", "protect").

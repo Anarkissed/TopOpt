@@ -124,7 +124,7 @@ final class ResultsRedesignTests: XCTestCase {
 
     /// Smooth is gone from the Topology capsule (his note 2026-10-27).
     func testTheSmoothPageIsGone() {
-        XCTAssertEqual(TopologyPage.allCases, [.setup, .results], "★ RE-PINNED (UI-Notes B4, plan.md §B4: \"The Smooth page is deleted\"; core finishes every result, E1)")
-        XCTAssertTrue(TopologyPage.hiddenSegments(hasResults: true).contains(.tertiary))
+        XCTAssertEqual(TopologyPage.allCases, [.optimize, .setup, .results], "★ RE-PINNED (TO Settings page, his 11-30: Optimize | Setup | Results | ✂)")
+        XCTAssertFalse(TopologyPage.allCases.map(\.title).contains("Smooth"), "the Smooth page is deleted (UI-Notes B4)")
     }
 }

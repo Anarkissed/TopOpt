@@ -197,7 +197,9 @@ var packageTargets: [Target] = [
         // directory of that name fails CodeSign — "bundle format unrecognized".)
         // ★ Install 3 (his 11-17): the strength check's explainer — the repo's docs/strength-check files as bundled copies
         // (StrengthCheckDocsTests holds them byte-equal), the page, KaTeX 0.16.11 and marked 12.0.2 (MIT; offline).
-        resources: [.copy("OrganicSample"), .copy("StrengthCheckWeb")],
+        // ★ TO Settings page (release 28): the sample bracket's pool — tools/to-settings-sample/make_pool.py's engine runs,
+        // a manifest and a small mesh per setting value (the placeholder pool, the plain bracket, until it has run).
+        resources: [.copy("OrganicSample"), .copy("StrengthCheckWeb"), .copy("TOSettingsSample")],
         swiftSettings: [.interoperabilityMode(.Cxx)]
     ),
     .testTarget(
