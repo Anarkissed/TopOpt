@@ -338,17 +338,37 @@ static VoxelGrid voxelize_fill(const TriangleMesh& mesh, const Vec3& lo, double 
       for (int i = i0; i <= i1; ++i) {
         const double px = col_x(i);
 
-        // Boundary-inclusive point-in-triangle on the XY projection, via the
-        // three edge functions. Inclusive so a centre lying exactly on a shared
-        // edge is seen by both triangles; the winding sum tolerates that.
+        // Point-in-triangle on the XY projection, via the three edge functions.
+        // e0..e2 as before give the barycentric weights for z below.
         const double e0 =
             (b.x - a.x) * (py - a.y) - (b.y - a.y) * (px - a.x);
         const double e1 =
             (c.x - b.x) * (py - b.y) - (c.y - b.y) * (px - b.x);
         const double e2 =
             (a.x - c.x) * (py - c.y) - (a.y - c.y) * (px - c.x);
-        const bool inside = (e0 >= 0.0 && e1 >= 0.0 && e2 >= 0.0) ||
-                            (e0 <= 0.0 && e1 <= 0.0 && e2 <= 0.0);
+        // HALF-OPEN edges (the top-left rule; reviewer 2026-12-01). The test was
+        // boundary-inclusive, on the reading that a centre exactly on a shared
+        // edge may be seen by both triangles. It may not: two same-facing
+        // triangles then each record the crossing, the column's winding total is
+        // off by one, and every voxel on one side of that crossing reads solid
+        // (a pillar of material that is in no file: his Base, 2026-11-30).
+        // Now a centre on an edge belongs to exactly one of the two triangles,
+        // and on a vertex to exactly one of the fan. Each edge is evaluated from
+        // its lexicographically lower end, so both triangles of a shared edge
+        // compute the same number with opposite signs and cannot disagree by
+        // rounding; a centre exactly on the edge goes to the triangle that, taken
+        // counter-clockwise in the projection, walks the edge from its lower end
+        // to its higher end. At a fold (an up-facing and a down-facing triangle)
+        // both or neither take it, and their signs cancel either way.
+        auto owns = [&](const Vec3& p, const Vec3& q) {
+          const bool fwd = (p.x < q.x) || (p.x == q.x && p.y < q.y);
+          const Vec3& l = fwd ? p : q;
+          const Vec3& u = fwd ? q : p;
+          const double f = (u.x - l.x) * (py - l.y) - (u.y - l.y) * (px - l.x);
+          const double n = (fwd == (sign > 0)) ? f : -f;  // >= 0 on the inner side
+          return n > 0.0 || (n == 0.0 && fwd == (sign > 0));
+        };
+        const bool inside = owns(a, b) && owns(b, c) && owns(c, a);
         if (!inside) continue;
 
         // z of the triangle plane at (px,py) via barycentric interpolation.
