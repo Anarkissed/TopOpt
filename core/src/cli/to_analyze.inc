@@ -463,6 +463,26 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
                  recheck_fill_sub(), cut, added);
   }
 
+  // THE CHECKED BODY, SAID OUT LOUD (TOReview 12-01 06:31Z, for the grown samples): a
+  // body that holds no anchor voxel floats, and its solve still "converges" with a tiny
+  // stress, so its margin means nothing. Log what the checked body holds.
+  {
+    std::size_t solid = 0, fix = 0, load = 0;
+    double vol = 0.0;
+    const double vv = design_grid.spacing * design_grid.spacing * design_grid.spacing;
+    for (std::size_t i = 0; i < density.size(); ++i) {
+      if (design_grid.tags[i] == VoxelTag::Empty || !(density[i] > 0.0)) continue;
+      ++solid;
+      vol += density[i] * vv;
+      if (design_grid.tags[i] == VoxelTag::Fixture) ++fix;
+      if (design_grid.tags[i] == VoxelTag::Load) ++load;
+    }
+    std::fprintf(stderr,
+                 "[check] checked body: %zu voxels holding material, %.0f mm^3 (%.1f g solid at "
+                 "%.3f mm voxels); %zu of them on an anchor (Fixture), %zu on a load\n",
+                 solid, vol, material.density_g_cm3 * vol / 1000.0, design_grid.spacing, fix, load);
+  }
+
   // ── the certification load case (production config already on `options`) ─────
   // The production solver config + margin + gravity/build orientation were set on
   // `options` in the mode branch above (build_production_loadcase in loadcase mode,
