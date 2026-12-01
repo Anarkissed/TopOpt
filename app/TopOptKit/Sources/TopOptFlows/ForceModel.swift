@@ -233,6 +233,8 @@ public struct ForceModel: Equatable, Sendable, Codable {
     /// ★ B3 (note 5; LoadAim.swift): each load's aim and its Flipped check. nil = into / away from the face, byte-identical.
     public internal(set) var loadAims: [UUID: LoadAim]? = nil
     public internal(set) var loadFlips: Set<UUID>? = nil
+    /// ★ Loads and lists §7 (ExtraLoads.swift): each load group's further loads. nil = one load per group, byte-identical.
+    public internal(set) var extraLoadMap: [UUID: [ExtraLoad]]? = nil
 
     /// Per selection-group role/direction/weight, keyed by `SelectionGroup.id`.
     /// A group with no entry here is `.pending`.
@@ -611,6 +613,7 @@ public struct ForceModel: Equatable, Sendable, Codable {
         if var map = suppressedClearanceByGroup { map[id] = nil; suppressedClearanceByGroup = map.isEmpty ? nil : map }
         if var map = loadAims { map[id] = nil; loadAims = map.isEmpty ? nil : map }   // ★ B3 (note 5)
         if var set = loadFlips { set.remove(id); loadFlips = set.isEmpty ? nil : set }
+        if var map = extraLoadMap { map[id] = nil; extraLoadMap = map.isEmpty ? nil : map }   // ★ Loads and lists §7
         pruneBoreOverrides { $0 != id }
     }
 
@@ -640,6 +643,7 @@ public struct ForceModel: Equatable, Sendable, Codable {
             if let bores = captured.clearanceBoreOverrides?.filter({ $0.key.hasPrefix(id.uuidString) }), !bores.isEmpty {
                 clearanceBoreOverrides = (clearanceBoreOverrides ?? [:]).merging(bores) { _, new in new }
             }
+            if let v = captured.extraLoadMap?[id] { var m = extraLoadMap ?? [:]; m[id] = v; extraLoadMap = m }   // ★ Loads and lists §7
         }
     }
 
@@ -649,6 +653,7 @@ public struct ForceModel: Equatable, Sendable, Codable {
         let live = Set(groups.map { $0.id })
         kinds = kinds.filter { live.contains($0.key) }
         syncAims(live: live)   // ★ B3 (note 5)
+        syncExtraLoads(live: live)   // ★ Loads and lists §7: a deleted group's further loads go with it
         if let map = clearanceOverrides {
             let pruned = map.filter { live.contains($0.key) }
             clearanceOverrides = pruned.isEmpty ? nil : pruned
@@ -1013,6 +1018,7 @@ extension ForceModel {
         case safetyMargin           // the safety margin (2026-10-26, optional; nil = 150 %)
         case autoKeepClear          // "Auto keep clear" per group (2026-10-27, optional; nil = on for anchors)
         case loadAims, loadFlips    // ★ B3 (note 5): each load's aim and Flipped (optional; nil = into / away from the face)
+        case extraLoads             // ★ Loads and lists §7: each load group's further loads (optional; nil = one load each)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1065,6 +1071,7 @@ extension ForceModel {
         autoKeepClear = try c.decodeIfPresent([UUID: Bool].self, forKey: .autoKeepClear)
         loadAims = try c.decodeIfPresent([UUID: LoadAim].self, forKey: .loadAims)
         loadFlips = try c.decodeIfPresent(Set<UUID>.self, forKey: .loadFlips)
+        extraLoadMap = try c.decodeIfPresent([UUID: [ExtraLoad]].self, forKey: .extraLoads)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1097,6 +1104,7 @@ extension ForceModel {
         try c.encodeIfPresent(safetyMargin, forKey: .safetyMargin)
         try c.encodeIfPresent(loadAims, forKey: .loadAims)
         try c.encodeIfPresent(loadFlips, forKey: .loadFlips)
+        try c.encodeIfPresent(extraLoadMap, forKey: .extraLoads)   // ★ Loads and lists §7: only with a second load
     }
 }
 

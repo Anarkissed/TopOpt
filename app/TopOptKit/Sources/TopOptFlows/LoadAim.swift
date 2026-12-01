@@ -132,6 +132,8 @@ public enum LoadAimCopy {
         [kind == .pull ? "Away from the face" : "Into the face", "Along X", "Along Y", "Along Z", pick, flippedTitle]
     }
     public static let pick = "Pick on the part"
+    /// ★ Loads and lists §6: the Direction row's first choice — the aim pop-up.
+    public static let aim = "Aim"
     public static let flippedTitle = "Flipped"
     public static let pickHint = "Tap a point on the part; the arrow aims at it"
     public static let info = "Into the face pushes straight into it. Pick an axis, or drag the arrow\u{2019}s round handle on the part. "

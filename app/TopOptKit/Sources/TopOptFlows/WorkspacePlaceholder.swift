@@ -15833,7 +15833,11 @@ extension WorkspacePlaceholder {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             autoKeepClearRow(g)   // ★ first, right under the group's line, where he looks (not under its primitives)
             groupRow(g, inList: true)   // (its Keep clear's idle pieces: a warning glyph beside the toggle, his 11-22)
-            if force.kind(for: g.id).isLoad { loadRows(g) }   // ★ B3 (note 5): Kind, Weight, Direction
+            if force.kind(for: g.id).isLoad {
+                loadRows(g)   // ★ B3 (note 5): Kind, Weight, Direction
+                // ★ Loads and lists §7: each further load's own rows, and "Add a load"
+                ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id))
+            }
             // ★ his ask 2026-10-26 + his iPad 14:13: every face its own card, picked one at a time, with its own eye and trash
             VStack(spacing: PieceRowPick.spacing) {
                 ForEach(g.faces, id: \.self) { f in
