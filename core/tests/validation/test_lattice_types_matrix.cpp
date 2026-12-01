@@ -266,12 +266,13 @@ SkinCount skin_count(const Outcome& o) {
   return n;
 }
 // What a Skin case judges:
-//   (1) the MADE lattice, as the shipping path lays it (after the drop): no cut end open, and the loose check holds.
-//       Every type, the octet too.
+//   (1) the MADE lattice, as the shipping path lays it (after the drop): no cut end open. Every type, the octet too.
+//       (The loose check is its own row.)
 //   (2) before the drop: a type passes when it leaves no more of its cut ends open than a quarter, or than the octet
-//       leaves on the same case (and five points): "as well as the octet does"; OR when it leaves no more cut ends open,
-//       by COUNT, than the octet does on the same case. The octet is the reference (its own skin rule leaves 44 % open
-//       on the stepped bracket) and is judged by the share alone; its bytes are pinned below.
+//       leaves on the same case (and five points): "as well as the octet does"; OR, by the count door, when its skin
+//       laid bars and it leaves no more cut ends open, by COUNT, than the octet does on the same case. The octet is the
+//       reference (its own skin rule leaves 44 % open on the stepped bracket) and is judged by the share alone; its
+//       bytes are pinned below. The line says which door a pass came through.
 // Why the count as a second way: over a dozen ends the share flips on a 2 % move in stub length. The trace of
 // 2026-12-01: kelvin on aes-auto-3mf-bracket left the same 4 ends open (across the plate's holes, where no skin bar may
 // cross) with the surface switch off and on, but on the true hole wall 8 joined stub ends fell under one strut width
@@ -625,27 +626,30 @@ int main() {
             }
             const auto oct = g_octet_skin.find(c.tag);
             const double allowed = std::max(kSkinOpenMost, oct == g_octet_skin.end() ? 0.0 : oct->second + 0.05);
-            // (2) the share line as it was; else, for a type other than the octet, the open count against the octet's.
-            std::string found = check_skin(kept, allowed);
+            // (2) today's line (check_skin: no cut end, or skin bars laid and the share within its allowance); else, for
+            // a type other than the octet, the count door: every condition of today's line but the share (skin bars
+            // laid), and no more ends open than the octet leaves.
+            const bool by_share = check_skin(kept, allowed).empty();
             const auto oct_open = g_octet_open.find(c.tag);
-            if (!found.empty() && ty.t != LatticeTopology::Octet && oct_open != g_octet_open.end() &&
-                k.open <= oct_open->second)
-              found.clear();
-            // (1) the made lattice: no cut end open, nothing loose.
+            const bool octet = ty.t == LatticeTopology::Octet;
+            const bool by_count = !by_share && !octet && oct_open != g_octet_open.end() && k.skin_bars > 0 &&
+                                  k.open <= oct_open->second;
+            // (1) the made lattice: no cut end open.
             const SkinCount made = skin_count(o);
-            const std::string loose = check_loose(o, session);
-            char counts[192];
-            if (oct_open == g_octet_open.end())
-              std::snprintf(counts, sizeof counts,
-                            "%zu of %zu cut ends open before the drop (octet not run), %zu open in the made lattice",
-                            k.open, k.cut, made.open);
-            else
-              std::snprintf(counts, sizeof counts,
-                            "%zu of %zu cut ends open before the drop (octet %zu), %zu open in the made lattice", k.open,
-                            k.cut, oct_open->second, made.open);
-            std::printf("  [%s] skin: %s\n", tag.c_str(), counts);
-            if (!found.empty() || made.open > 0 || !loose.empty())
-              found = std::string(counts) + (loose.empty() ? "" : "; " + loose);
+            const double share = k.cut ? static_cast<double>(k.open) / static_cast<double>(k.cut) : 0.0;
+            char octet_part[48] = "";
+            if (!octet) {
+              if (oct_open == g_octet_open.end()) std::snprintf(octet_part, sizeof octet_part, "; octet not run");
+              else std::snprintf(octet_part, sizeof octet_part, "; octet %zu open", oct_open->second);
+            }
+            char line[256];
+            std::snprintf(line, sizeof line,
+                          "%zu of %zu open before the drop (%.0f %%, allowed %.0f %%%s): %s; %zu open in the made "
+                          "lattice; %zu skin bars",
+                          k.open, k.cut, 100.0 * share, 100.0 * allowed, octet_part,
+                          by_share ? "pass by share" : (by_count ? "pass by count" : "FAIL"), made.open, k.skin_bars);
+            std::printf("  [%s] skin: %s\n", tag.c_str(), line);
+            const std::string found = (by_share || by_count) && made.open == 0 ? "" : line;
             record(ty.id, "skin", c.tag, found);
           }
           record(ty.id, "joins", c.tag, check_joins(kept));
