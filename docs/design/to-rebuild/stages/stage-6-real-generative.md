@@ -343,88 +343,110 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - Files: `generative_descent.cpp`/`.hpp` (the counter) and `generative.cpp` (`close_level`). No file outside stage 6.
 - The mark before anything ships: same bytes with the switch off (the beam and the tiny job), and the three level checks with it on.
 
-### 7. The thickness slider (his idea, 11-30; PLAN ONLY, no code until he says yes)
+### 7. The thickness slider (his idea and his design, 11-30 / 12-01; PLAN ONLY, no code until he says yes)
 
 #### In plain words, for you
 
-**Your idea.** Make each shape once, at the strength you asked for (1.5 means it holds 1.5 times your load). Then a slider adds plastic to the shape's own body only, never to your faces, screw holes or keep-clear spaces. The left end of the slider is the 1.5 shape, and sliding right makes it thicker. The strength is checked a second time on the body you pick.
+**Your design.** Generative makes each shape once, at the strength you asked for (1.5 means it holds 1.5 times your load). Then you get a slider that thickens only the shape's own body; your faces, screw holes and keep-clear spaces stay exactly as drawn. While you drag, a quick **preview** shows what the thicker shape will look like. When you let go and press a button, the app makes it **for real** and tells you its true strength.
 
-**What I found.**
-- **Fusion's slider is not a thickener.** Autodesk's help says the bar holds "the total number of iterations" of a result. The weight and the other numbers change to match the one you pick. The help does not say how those are made. My reading is that they are the steps the solver took on its way to the final shape, saved as it went. So Fusion lets you go back in time. Your idea is a different thing: the same shape, just thicker.
-- **Thickening one shape without solving again is a known method, and our solver can do it.**
-  - A 2011 paper (Wang, Lazarov and Sigmund) makes one design in three thicknesses (thinner, as is and thicker) by moving one cut-off number on the same field.
-  - Our solver saves the field behind each version next to its file.
-  - TOSurface (who owns the smooth surface) confirms that lowering that field by one number draws a thicker body, and that your faces, screw holes and keep-clear spaces stay exactly as drawn.
-  - The catch: done plainly, the extra layer is uneven. In some places it comes out at 0.44 times the step, in others at 1.09 times. To make it even all over, the Mac re-measures the field once first, which takes about a second.
-- **The thicker body is always clean.** It cannot fold over itself. As it thickens, thin bars merge and small holes close. Right at the moment a hole closes there can be a pinhole or a very thin web for one step. The checks we already have catch that, or the slider skips that step.
-- **Thicker is always stiffer, but not always stronger.** Adding plastic can never make the part bend more under the same load. The strength number is a different matter: it says how close the weakest spot comes to breaking. It can drop a little when thickening makes a sharper inside corner, or closes a hole and moves where the force gathers. So the slider cannot promise that thicker means stronger. Every step has to be measured.
-- **Each step costs seconds, not minutes.**
-  - Drawing one thicker step takes about 5 seconds on the Mac at detail 64.
-  - The strength check on a finished file took 1.6 to 1.7 seconds in my three checks on your screw-hole stand. TOSurface estimates 7 seconds, and up to about 70 seconds the first time. I will measure it in the trial.
-  - Either way, 5 steps for each of 3 shapes adds about 2 to 3 minutes to a run that takes about 30 minutes or more.
-  - Today's repair is slow because each try runs the whole solver again. The slider steps avoid that.
-- **Dragging the slider freely is not instant.** 5 seconds per step is too slow to follow your finger. So the slider snaps between steps that were made and checked in advance.
+**What you see while you drag (the preview).**
+- The thicker shape, redrawn from numbers the Mac keeps ready, and its weight.
+- No strength number. The preview never shows a strength it has not measured.
+- How fast. TOSurface measured it on your v4 stand at detail 64, on one Mac core:
+  - About 0.55 seconds per redraw, under the 1 second you asked for.
+  - Getting the numbers ready takes about 1.8 seconds, once, when you open the slider.
+- Honestly, 0.55 seconds is not yet a shape that follows your finger smoothly. It redraws about twice a second while you drag. The iPad has not been timed yet. Its graphics chip may be much faster; #362 owes that number.
+- How close it is to the real thing. The preview is drawn on a grid of about 1 mm, so its surface can sit a hair off the real file's surface; how far is not measured yet. Its edges at your drawn faces are only approximate. It already removes the thin slivers the real file would remove, so it never shows something the file will not have.
 
-**The plan.**
-- Each shape is made once, at your strength.
-- At the end of the run, the Mac makes 5 thicker steps of each shape, with an even extra layer, and checks the strength of every one.
-- The slider in the app snaps between those steps. Each step shows its real weight and its real strength. The pictures swap, with no animation.
-- The body you pick has already been checked. That is your second check, done before you see it.
-- A step that comes out heavier but not stronger than a thinner step is left out. You only ever see steps where more plastic bought more strength.
-- **Later, if you want it:** a smooth slider that redraws the shape on the iPad as you drag, with a "Check" button that sends the body you stop on to the Mac for its strength. #362 suggested this. The app does not fetch the field yet, and the drawing speed on the iPad is not measured yet.
+**What "for real" can mean: two choices, and you can use both.**
+1. **Thicken the shape you picked, exactly as previewed.** The Mac makes the exact file (about 1 second) and checks its strength. One strength check on your screw-hole stand took 1.6 to 1.7 seconds in my three tests. TOSurface's estimate from reading the code is 7 to 70 seconds. The first trial measures it. You get the true weight and the true strength in seconds, not minutes.
+2. **Re-run the solver at that weight.** The solver designs a new shape for exactly that much plastic, instead of thickening the old one. It can come out stronger for the same weight, but it takes as long as a normal Generative run, about half an hour or more on your stand.
+- **Both together.** You get choice 1 at once, and choice 2 runs in the background. Then you see the two side by side and keep the better one.
+
+**Why "for real" is needed at all.**
+- Thicker is always stiffer: adding plastic can never make the part bend more under the same load.
+- Thicker is not always stronger. Strength depends on the weakest spot. Thickening can make a sharper inside corner, or close a hole and move where the force gathers, so the strength can even drop a little.
+- So every strength number you see comes from a real check, never from a guess along the slider.
 
 **What changes for you.**
-- Versions 2 and 3 (aimed at 1.75 and 2) would become steps on the slider of version 1's shape, instead of shapes solved separately.
+- Versions 2 and 3 (aimed at 1.75 and 2) would be replaced by the slider on version 1's shape.
 - The other shape families stay.
 - Until you say yes, nothing changes.
 
 **What I need from you.**
-1. A yes to this plan. After that, the work goes in this order:
+1. A yes to this design. After that, the work goes in this order:
    - the core part, with the switch off proven to change nothing;
    - a trial on the test beam;
-   - your v4 stand, with a picture of each step beside your drawing;
+   - your v4 stand, with pictures of the preview beside the real file at a few slider positions, and the real strength of each;
    - the slider in the app (#362).
-2. How far the slider should go. My proposal is 5 steps, each adding about the same weight, up to about 50 % heavier than the 1.5 shape.
+2. How far the slider should go. My proposal is up to about 50 % heavier than the 1.5 shape.
+3. For real: choice 1, choice 2, or both. My suggestion is both, with choice 1 first.
 
 #### Technical
 
-- **The field and the shift** (TOSurface, 12-01, code-read).
-  - Each shipped version writes its PLSM coefficients (`variant_NNN_alpha.f64` + `.meta`).
-  - Subtracting t from every coefficient lowers phi by exactly t everywhere, because the pad ring gives sum psi = 1. The same `function_surface_mesh_regions` call then meshes the result.
-  - Faces, keeps, keep-outs, keep-clears and the box are joined or cut after the design field, so they stay as drawn.
-  - `printed_iso` is a density threshold, not this level.
-- **Even offset.**
-  - The surface moves t/|grad phi|. On the stand at 64, |grad phi| at export is 0.92 / 1.40 / 2.27 (min / median / max), so a plain shift thickens by 0.44 to 1.09 t.
-  - Re-distance once on the grid and re-project (the optimiser's own re-fit; about 1 s). On the stand at 64 that moves the surface rms 0.39 mm, max 0.77 mm. Measure once.
-  - The re-fit clamps at 6 voxels (about 12 mm at 64). Offsets past about 5 voxels need a wider clamp.
-  - These are TOSurface's files (`plsm.cpp`, `level_surface*`): I describe the change and TOSurface makes it.
-- **Topology.**
-  - An iso-surface cannot self-cross.
-  - Near a closing value there is a pinhole or thin web for about one voxel of t. The neck floor (1.98 mm at 64) and the loose-piece check handle it, or the step is skipped.
-- **Cost per step at 64.**
-  - Mesh 4.4 s + cut 0.45 s + neck floor 0.1 s (TOSurface; stand at 64, 60k triangles). Memory stays under the run's peak.
-  - Strength check: I measured `analyze --mesh` at 1.58 / 1.66 / 1.72 s real, 188-206 MB (his screw-hole stand, 3 shipped versions). TOSurface's code-read estimate is 7 s warm and up to about 70 s cold. The trial measures it.
-  - 15 steps is about 2-3 min per run. Today each repair attempt re-runs the optimiser (`to_strengthen.inc` about line 1090).
-- **What is monotone and what is not.**
-  - Compliance cannot rise when material is added under fixed loads, so stiffness is monotone.
-  - Peak stress is not monotone: re-entrant corners appear, and a closing hole moves the load path.
-  - Rule: measured values at the steps only. Keep the Pareto set, where each shown step is heavier and stronger than the last. Every step must read at least the target.
-- **App** (#362, 12-01, code-read).
-  - The app keeps per version the STL, `design.bin`, `fields.bin` and the scenario fields. It does not fetch the alpha files.
-  - First release: the app fetches the steps' STLs and numbers. `report.json` gets per version `thicken_steps[]`: `{offset_mm, mass_grams, verified_margin, file}`.
-  - Later (fine slider): the app fetches alpha + `.meta`. The iPad re-meshes with the same core call. A "Check" button needs a new worker mode, or `analyze` with a level key (#362's files: `job.*`, `run_job.cpp`, `bridge.cpp`). iPad timing is not measured; #362 times it after release 27.
-- **Switch.** `TOPOPT_GEN_SLIDER` (TOReview adds it to `to_stage_switch.hpp`). With it off, versions 2 and 3 stay as today.
-- **The mark before anything ships.**
-  - Same bytes with the switch off, on the beam and the tiny job.
-  - With it on, for every step:
-    - the step contains the 1.5 body;
-    - keep-clears stay empty;
-    - faces are untouched;
-    - mass rises from step to step;
-    - the shown steps are Pareto.
-- **Sources.**
-  - Wang, F., Lazarov, B.S., Sigmund, O. (2011), "On projection methods, convergence and robust formulations in topology optimization", Struct. Multidisc. Optim. 43:767-784, doi 10.1007/s00158-010-0602-y. Eroded, intermediate and dilated designs come from one field by a threshold shift. Read from the abstract and later citations; the full text is paywalled.
-  - Autodesk help, "Explore outcomes in the Outcome View" (help.autodesk.com, Fusion Generative Design): the iterations bar, with the outcome properties updated to the chosen iteration. It does not say how the iterations are made.
-- **Open questions.**
-  - His number of steps and how far the slider goes.
-  - Whether the even offset (the re-fit) is worth its 0.39 mm rms move: TOSurface measures it once.
+**Preview cache** (TOSurface, 12-01, MEASURED: stand at 64, 1 thread, Mac, throwaway patch removed, file bytes unchanged 00db1403).
+- Today's `function_surface_mesh` takes 5.8 s. Of that:
+  - frozen bodies 0.009 s;
+  - stamps + neck floor 1.05 s (neck 0.10);
+  - mesh 4.26 s (1.36 M field evaluations, cell 0.99 mm, smooth factor 2);
+  - cut 0.44 s;
+  - carrying bodies 0.02 s.
+- The cache does not depend on the offset:
+  - design phi;
+  - solid side = min(stamps, neck, frozen solid);
+  - void side = max(−stamped void, −frozen void);
+  - stored as float, read by trilinear lookup.
+- Built once: 0.76 s, 438 k points, 5 MB.
+- Per step from the cache: +0.5 mm 0.445 s, +1.0 mm 0.450 s, about 143 k triangles before the cut.
+- Preview step with the neck floor redone: about 0.55 s. Exact step with the cut: about 1.0 s. One-off on opening the slider: about 1.8 s.
+- Limits:
+  - Trilinear on a 0.99 mm lattice, so preview vertices can differ from the exact field; not measured.
+  - 1 thread on the Mac; the iPad is not measured (#362).
+  - The trim at drawn faces in the preview is approximate.
+  - Whether the one-off includes the re-distance for an even layer (raw shift = t/|grad phi|, 0.44-1.09 t on this stand) is for TOSurface to confirm. The re-fit clamps at 6 voxels, about 12 mm at 64.
+- These are TOSurface's files (`plsm.cpp`, `level_surface*`): I describe the change and TOSurface makes it.
+
+**For real, choice 1 (thicken).**
+- Exact step (about 1.0 s), then the file check (`recheck_file` / `analyze --mesh`).
+  - I measured the check at 1.58 / 1.66 / 1.72 s real, 188-206 MB (his screw-hole stand, 3 versions).
+  - TOSurface's code-read estimate is 7 s warm and up to about 70 s cold. The trial settles it.
+- Today the worker has no mode for this (modes: run, analyze, lattice_variant, lattice_part, lattice_file). It needs a new mode, or `analyze` with an offset key, taking (job, version, offset) and returning STL + mass + margin. These are #362's files (`job.*`, `run_job.cpp`, `bridge.cpp`).
+
+**For real, choice 2 (re-optimise).**
+- A Generative level run at the target volume read from the previewed mass, seeded from the picked shape (the descent's own level step).
+- Cost: one level of a normal run (at 64, 1 thread, his stand: tens of minutes).
+- It needs a target-volume key on the job: #362's files.
+
+**App** (#362, 12-01, code-read).
+- The app keeps the STL, `design.bin`, `fields.bin` and the scenario fields. It does not fetch the alpha files or a cache.
+- Either the Mac writes the cache at run end (0.76 s and 5 MB per version) and the app fetches it, or the app fetches alpha + `.meta` and builds the cache itself; on the iPad the cost of that is unknown.
+- Preview on the device via `function_surface_mesh_regions` (the core is in the app). Pictures swap with no animation (his rule). Weight is shown while dragging; strength only after "for real".
+
+**Monotone or not.**
+- Compliance cannot rise when material is added under fixed loads.
+- Peak stress is not monotone (re-entrant corners, hole closure).
+- So margins come only from checks.
+- If a thicker for-real check reads lower than a thinner one he already checked, the app says so plainly.
+
+**Fallback.** If the iPad cannot preview at a usable speed, the Mac makes and checks a few steps at run end (15 steps about 0.5 min of meshing plus the checks), and the slider snaps between them.
+
+**Switch.** `TOPOPT_GEN_SLIDER` (TOReview adds it to `to_stage_switch.hpp`). With it off, versions 2 and 3 stay as today.
+
+**The mark before anything ships.**
+- Same bytes with the switch off, on the beam and the tiny job.
+- With it on, at each of a few offsets:
+  - the preview against the exact file: max and rms distance, measured and shown;
+  - the exact file contains the 1.5 body;
+  - keep-clears stay empty;
+  - faces are untouched;
+  - mass rises with the offset;
+  - margin from the check only.
+
+**Sources.**
+- Wang, F., Lazarov, B.S., Sigmund, O. (2011), "On projection methods, convergence and robust formulations in topology optimization", Struct. Multidisc. Optim. 43:767-784, doi 10.1007/s00158-010-0602-y. Eroded, intermediate and dilated designs come from one field by a threshold shift. Read from the abstract and later citations; the full text is paywalled.
+- Autodesk help, "Explore outcomes in the Outcome View" (Fusion Generative Design): an iterations bar, with the properties updated to the chosen iteration. It does not say how the iterations are made, and it is not a thickener.
+
+**Owed before code.**
+- His yes, his range and his choice of "for real".
+- The iPad preview time (#362).
+- The preview-against-file distance (in the trial).
