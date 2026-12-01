@@ -2218,6 +2218,13 @@ public struct LatticeSettings: Codable, Equatable, Sendable {
     /// ★ B6 s2b (notes 24, 27): the lattice groups set to Protect skin. Until the engine has a per-region skin (E2.4) each
     /// runs as No lattice (its `groupRoles` entry is `.exclude`); not written while empty, so older bytes are unchanged.
     public var skinGroups: Set<UUID> = []
+    /// ★ release 27 item 3 (the owner's decision 11-29; LatticeReview's spec, answers 11-30): THE FIXED-FACE SKIN. Every face of
+    /// a Topology Anchor group is solid one lattice cell deep in a lattice job, by default (LatticeAnchorSkin.swift). Only his
+    /// DEVIATIONS are stored, keyed by the Topology anchor group's id (as `topologyExcluded` is): the groups he switched off,
+    /// and the depths he typed (mm). Neither is written while empty, so a project with no change saves the same bytes; an
+    /// older project decodes with none and gets the skin on its next lattice run (the new default for all).
+    public var anchorSkinOff: Set<UUID> = []
+    public var anchorSkinDepthMM: [UUID: Double] = [:]
     /// ★ B6 s3a (notes 25, 25a): the lattice groups that are ZONES (one shape, no faces — LatticeZones). Not written while
     /// empty, so older bytes are unchanged.
     public var zoneGroups: Set<UUID> = []
@@ -2704,6 +2711,8 @@ public struct LatticeSettings: Codable, Equatable, Sendable {
         case latticeList            // ★ B6: the Lattice stage's own groups (absent ⇒ not yet made)
         case topologyExcluded       // ★ B6 s2a: the switched-off Topology scenarios and groups (absent ⇒ every one in)
         case skinGroups             // ★ B6 s2b: the Protect skin groups (absent ⇒ none)
+        case anchorSkinOff          // ★ release 27 item 3: fixed-face skins switched off (absent ⇒ every one on)
+        case anchorSkinDepthMM      // ★ release 27 item 3: fixed-face skin depths he typed (absent ⇒ one cell)
         case zoneGroups             // ★ B6 s3a: the lattice zones (absent ⇒ none)
         case wholePart              // ★ B6 s3b: Start from − (absent ⇒ +)
         case thinWallsNoticeSeen    // ★ his 11-09: the Structural thin-wall pop-up answered (absent ⇒ not yet)
@@ -2856,6 +2865,8 @@ public struct LatticeSettings: Codable, Equatable, Sendable {
         latticeList = try c.decodeIfPresent(SelectionModel.self, forKey: .latticeList)
         topologyExcluded = try c.decodeIfPresent(Set<UUID>.self, forKey: .topologyExcluded) ?? []
         skinGroups = try c.decodeIfPresent(Set<UUID>.self, forKey: .skinGroups) ?? []
+        anchorSkinOff = try c.decodeIfPresent(Set<UUID>.self, forKey: .anchorSkinOff) ?? []
+        anchorSkinDepthMM = try c.decodeIfPresent([UUID: Double].self, forKey: .anchorSkinDepthMM) ?? [:]
         zoneGroups = try c.decodeIfPresent(Set<UUID>.self, forKey: .zoneGroups) ?? []
         wholePart = try c.decodeIfPresent(Bool.self, forKey: .wholePart) ?? false
         thinWallsNoticeSeen = try c.decodeIfPresent(Bool.self, forKey: .thinWallsNoticeSeen) ?? false
@@ -3008,6 +3019,8 @@ public struct LatticeSettings: Codable, Equatable, Sendable {
         try c.encodeIfPresent(latticeList, forKey: .latticeList)   // ★ B6: written once made; older bytes unchanged
         if !topologyExcluded.isEmpty { try c.encode(topologyExcluded, forKey: .topologyExcluded) }   // ★ B6 s2a: older bytes unchanged
         if !skinGroups.isEmpty { try c.encode(skinGroups, forKey: .skinGroups) }   // ★ B6 s2b: older bytes unchanged
+        if !anchorSkinOff.isEmpty { try c.encode(anchorSkinOff, forKey: .anchorSkinOff) }   // ★ release 27 item 3: deviations only
+        if !anchorSkinDepthMM.isEmpty { try c.encode(anchorSkinDepthMM, forKey: .anchorSkinDepthMM) }
         if !zoneGroups.isEmpty { try c.encode(zoneGroups, forKey: .zoneGroups) }   // ★ B6 s3a: older bytes unchanged
         if wholePart { try c.encode(wholePart, forKey: .wholePart) }   // ★ B6 s3b: older bytes unchanged
         if thinWallsNoticeSeen { try c.encode(true, forKey: .thinWallsNoticeSeen) }   // ★ his 11-09: older bytes unchanged

@@ -215,7 +215,11 @@ final class LatticePageRound2Tests: XCTestCase {
 
         let result = p.latticeJobRegions()
         XCTAssertEqual(result.skippedFaces, 0, "both faces carry exact geometry")
-        XCTAssertEqual(result.regions.count, 2)
+        // ★ RE-PINNED 2 -> 3 (release 27 item 3, the fixed-face skin by default): the bore is an ANCHOR, so it also carries
+        // its Solid skin — a third region, an exclude bolt on the bore after the two this test is about
+        XCTAssertEqual(result.regions.count, 3)
+        XCTAssertEqual(result.regions.filter { $0.selectableKey == LatticeAnchorSkin.key(1) }.map(\.role), [.exclude],
+                       "the third is the anchor's skin")
         let roles = Set(result.regions.map(\.role))
         XCTAssertEqual(roles, [.include, .exclude], "BOTH roles are emitted")
         for r in result.regions { XCTAssertTrue(r.isValid, "no refusable entry is emitted") }
@@ -226,7 +230,7 @@ final class LatticePageRound2Tests: XCTestCase {
         let job = try Self.jobDict(request: Self.request(lattice: spec))
         let lat = try XCTUnwrap(job["lattice"] as? [String: Any])
         let regions = try XCTUnwrap(lat["regions"] as? [[String: Any]])
-        XCTAssertEqual(regions.count, 2)
+        XCTAssertEqual(regions.count, 3)   // ★ RE-PINNED 2 -> 3 (release 27 item 3): + the anchor's skin, as above
         for entry in regions {
             // `face_id` joined the allowed set in task 2026-08-12 §0a — core's
             // `reject_unknown_keys` accepts it and USES it, to refuse a job whose

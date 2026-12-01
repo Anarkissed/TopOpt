@@ -5678,6 +5678,9 @@ public struct WorkspacePlaceholder: View {
             h.combine(g.id)
             for f in g.faces { h.combine(f) }
             for r in g.regionIDs { h.combine(r) }      // ★ a group has TWO memberships
+            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin, a Protect's take it off them
+            h.combine(force.kind(for: g.id).isAnchor)
+            h.combine(force.isProtected(g.id))
         }
         for r in project.faceRegions.regions { h.combine(r.id) }
         let l = project.lattice
@@ -12870,7 +12873,29 @@ public struct WorkspacePlaceholder: View {
             // about the part, not loads — so a group with neither load nor hold shows no switch
             if project.latticeGroupSwitches(g.id) { latticeIncludeSwitch(g.id, name: g.name) }
         }
+        // ★ release 27 item 3: an Anchor's fixed-face skin, one line under it
+        if project.usesLatticeList, force.kind(for: g.id).isAnchor { latticeAnchorSkinRow(g) }
         if picked { topologyGroupRows(g).background(DSParts.publish("latticeTopoRows-\(g.id.uuidString)")) }
+    }
+
+    /// ★ release 27 item 3 (LatticeAnchorSkin): an Anchor group's Solid skin — its (i), its depth while on (the default, one
+    /// lattice cell, until he types one; tap to type, drag to change) and its switch (off: the lattice reaches the face).
+    private func latticeAnchorSkinRow(_ g: SelectionGroup) -> some View {
+        let on = project.latticeAnchorSkinIsOn(g.id)
+        let key = "latticeAnchorSkin-\(g.id.uuidString)"
+        return DSRow(.face, key: key, name: LatticeAnchorSkinCopy.title) {
+            InfoPopoverButton(text: LatticeAnchorSkinCopy.info, id: key + "-info", label: LatticeAnchorSkinCopy.infoLabel)
+                .background(DSParts.publish(key + "-info"))
+            if on {
+                NumberField(key: key + "-depth", title: LatticeAnchorSkinCopy.depth,
+                            spec: FlexNumberSpec(value: project.latticeAnchorSkinDepthMM(group: g.id), unit: "mm", step: 0.5,
+                                                 range: LatticeAnchorSkin.typedRange, decimals: 1)) { v in
+                    project.setLatticeAnchorSkinDepthMM(g.id, mm: v)
+                }
+            }
+            DSSwitch(isOn: on, key: key + "-switch", small: true) { project.setLatticeAnchorSkin(g.id, on: !on) }
+                .accessibilityLabel("\(g.name): \(LatticeAnchorSkinCopy.title)")
+        }
     }
 
     /// ★ 11-22: a row's tap in Lattice Setup's Topology view — Topology's pick (again: let go), one shape at a time.
@@ -15338,6 +15363,7 @@ extension WorkspacePlaceholder {
                     .frame(minHeight: 44)
                     switch row {
                     case .plate where showBuildOrientation: buildOrientationDrawer
+                    case .calmSurface where project.calmSurface.manual: calmSurfaceDrawer   // ★ release 27 item 2
                     case .designBox: designPrimitivesList   // ★ B6: the list, always (not only while the gizmo is up)
                     default: EmptyView()
                     }
@@ -15349,6 +15375,43 @@ extension WorkspacePlaceholder {
         }
         .padding(.horizontal, 14).padding(.vertical, DS.Space.xs)
         .animation(DS.Motion.emphasized, value: showBuildOrientation)
+    }
+
+    /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
+    /// or "Follows the grid": the engine's knot spacing). The (i) on the row explains both.
+    private var calmSurfaceDrawer: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Strength").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textSecondary.color)
+                Spacer(minLength: DS.Space.s)
+                NumberField(key: "settings-calmStrength", title: "Strength",
+                            spec: FlexNumberSpec(value: project.calmSurface.strengthPct, unit: "%", step: 10,
+                                                 range: CalmSurface.strengthRange, decimals: 0)) {
+                    project.calmSurface.strengthPct = Swift.min(CalmSurface.strengthRange.upperBound,
+                                                                Swift.max(CalmSurface.strengthRange.lowerBound, $0))
+                }
+            }
+            .frame(minHeight: 44)
+            HStack(spacing: 6) {
+                Text("Bump size").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textSecondary.color)
+                Spacer(minLength: DS.Space.s)
+                if let mm = project.calmSurface.bumpMM {
+                    NumberField(key: "settings-calmBump", title: "Bump size",
+                                spec: FlexNumberSpec(value: mm, unit: "mm", step: 0.5, range: CalmSurface.bumpRange,
+                                                     decimals: 1)) {
+                        project.calmSurface.bumpMM = Swift.min(CalmSurface.bumpRange.upperBound,
+                                                               Swift.max(CalmSurface.bumpRange.lowerBound, $0))
+                    }
+                    Button { project.calmSurface.bumpMM = nil } label: { DSValueBox("Grid") }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpGrid")
+                } else {
+                    Button { project.calmSurface.bumpMM = CalmSurface.bumpStartMM } label: { DSValueBox("Follows the grid") }
+                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpSet")
+                }
+            }
+            .frame(minHeight: 44)
+        }
+        .accessibilityIdentifier("settings-calmSurfaceDrawer")
     }
 
     /// ★ LOOK PER SCREEN (his ruling 11-04, mockup #corner-settings): each Settings row's value as §4.4's value box — the
@@ -15393,6 +15456,10 @@ extension WorkspacePlaceholder {
             // ★ release 26 (his 11-29): the switch under Plastic, shown only while Strengthen is chosen; off by default,
             // saved with the project, sent as loads.generative beside loads.redesign (AppModel.makeRunRequest)
             DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        case .calmSurface:
+            // ★ release 27 item 2 (calm-surface.md): [Off │ Manual]; Manual opens Strength and Bump size under the row.
+            // Auto comes the release after.
+            calmSurfaceSegments
         case .compute:
             // ★ T3: the device's glyph and name in a value box; its tap opens today's picker
             ComputeLocationControl(compute: compute, asValueBox: true)
@@ -15431,6 +15498,14 @@ extension WorkspacePlaceholder {
         }
     }
 
+    /// ★ Release 27 item 2: Calm surface [Off │ Manual].
+    private var calmSurfaceSegments: some View {
+        SegmentedGlass([.init(false, "Off"), .init(true, "Manual")],
+                       selection: Binding(get: { project.calmSurface.manual },
+                                          set: { project.calmSurface.manual = $0 }), small: true)
+            .accessibilityIdentifier("topology-setup-calmSurface")
+    }
+
     @ViewBuilder private func topologySetupControl(_ row: TopologySetupRow) -> some View {
         switch row {
         case .quality: qualityChip
@@ -15442,6 +15517,7 @@ extension WorkspacePlaceholder {
         case .minimizePlastic: minimizePlasticChip
         case .generative:   // ★ release 26: the same switch as the Settings panel's row
             DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        case .calmSurface: calmSurfaceSegments   // ★ release 27: the same segments as the Settings panel's row
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact
             HStack(spacing: 0) {
                 faceProtectDepthChip

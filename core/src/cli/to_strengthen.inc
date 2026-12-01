@@ -289,6 +289,10 @@ MinimizePlasticResult strengthen_versions(
   sr.gamma = kStrengthenGamma;
   sr.vf_step = 0.0;  // bracketing search, no per-step cap (see above)
   sr.margin_required = options.margin_stop;
+  // ★ Release 27 item 4: stage 6's Generative search for THIS job comes from its own key
+  // (loads.generative), with no change to the process's environment for the run.
+  // TOPOPT_GENERATIVE=on still turns it on for every job (the measuring arm).
+  const bool gen_on = job.loads.generative || generative_on();
   const double iso = run_printed_iso(options);
   // One Keep-clear cutter for every attempt's verify (test P, 11-28): the same part,
   // Keep clears and Keep regions each time.
@@ -367,7 +371,7 @@ MinimizePlasticResult strengthen_versions(
     sr.ceiling_margin = ceil.analysis.margin_effective;
     sr.ceiling_unheld = ceil.unheld_scenario;
     strengthen_cap_site(sr, G, ceil.analysis.von_mises_field, model);
-    if (generative_on() && ceil.analysis.build_direction_auto_applied) {
+    if (gen_on && ceil.analysis.build_direction_auto_applied) {
       gen_chosen_dir = ceil.analysis.applied_build_dir;
       gen_dir_chosen = true;
     }
@@ -446,7 +450,7 @@ MinimizePlasticResult strengthen_versions(
   // today. Unset: nothing here runs.
   GenerativeResult gen;
   VoxelGrid gen_grid;
-  if (generative_on() && sr.ceiling_unheld.empty()) {
+  if (gen_on && sr.ceiling_unheld.empty()) {
     GenerativeOptions go;
     go.target_margin = sr.margin_required;
     go.strength = 0.0;  // set on the first call: the filled design reads the ceiling
@@ -678,16 +682,16 @@ MinimizePlasticResult strengthen_versions(
     p_step = "search";
     say(0);
     vr.stress_cut = 0.0;  // the old ladder's field; the target rule says what it is now
-    vr.target_rule = generative_on() && k > 0
+    vr.target_rule = gen_on && k > 0
                          ? std::string(k == 1 ? "your safety margin + 0.25" : "your safety margin + 0.5")
                      : k == 0 ? "your safety margin"
                             : "10% over version " + std::to_string(k) + "'s verified margin";
     const double target =
-        generative_on() ? sr.margin_required + 0.25 * k
+        gen_on ? sr.margin_required + 0.25 * k
                         : k == 0 ? sr.margin_required
                : std::max(kStrengthenLadderStep, kStrengthenStepOver) * prev_verified;
     vr.target_margin = target;
-    if (!prev_ok && !generative_on()) {  // generative: each level stands on its own
+    if (!prev_ok && !gen_on) {  // generative: each level stands on its own
       vr.status = "unreachable";
       vr.note = "version " + std::to_string(k) + " was not built, so there is nothing to " +
                 "build 10% over";
@@ -723,7 +727,7 @@ MinimizePlasticResult strengthen_versions(
     std::vector<double> pass_design;  // the passing coarse design (coarse grid)
     VoxelGrid pass_grid;
     std::string gen_note;  // generative: why its level made no design
-    if (generative_on()) {  // the level's design from the generative run, in place of the bracket
+    if (gen_on) {  // the level's design from the generative run, in place of the bracket
       const std::size_t gi = gen.versions.size() == 3 ? static_cast<std::size_t>(2 - k) : gen.versions.size();
       if (gi < gen.versions.size() && gen.versions[gi].accepted && !gen.versions[gi].fill.empty() &&
           gen.versions[gi].fill.size() == gen_grid.voxel_count()) {
@@ -738,7 +742,7 @@ MinimizePlasticResult strengthen_versions(
                        : "the generative run made no design for it";
       }
     }
-    while (!generative_on() && vr.coarse_runs < kStrengthenCoarseRuns) {
+    while (!gen_on && vr.coarse_runs < kStrengthenCoarseRuns) {
       std::vector<double> cseed;
       if (!coarse_last.empty()) {
         StrengthenStart cs = clean_strengthen_start(coarse_domain.grid, coarse_last,
@@ -782,7 +786,7 @@ MinimizePlasticResult strengthen_versions(
                     "no fraction of the box reached it on the coarse grid (best "
                     "margin %.4g)",
                     best_m);
-      vr.note = generative_on() ? gen_note : std::string(note);
+      vr.note = gen_on ? gen_note : std::string(note);
       vr.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
                        .count();
       sr.versions.push_back(vr);
@@ -963,7 +967,7 @@ MinimizePlasticResult strengthen_versions(
                                           "repaired design")
                        .design;
       const double ratio = verified > 0.0 ? target / verified : 2.0;
-      if (generative_on() && verified > 0.0 && verified < target) {
+      if (gen_on && verified > 0.0 && verified < target) {
         // GENERATIVE (TOReview 2026-11-29): a margin miss adds the least the miss calls
         // for, aimed like the first try at target x (1 + kStrengthenDelta) with today's
         // exponent, and no x1.25 floor (on the v4 stand the floor took a 1.40 against

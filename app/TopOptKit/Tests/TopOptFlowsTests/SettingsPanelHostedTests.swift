@@ -61,6 +61,9 @@ final class SettingsPanelHostedTests: XCTestCase {
         try h.tap("setupChip", "the corner's Settings chip")
         let options = (p.process == .resin ? r.app.resinMaterials : r.app.fdmMaterials).map(\.name)
         guard let other = options.first(where: { $0 != p.material }) else { throw XCTSkip("one material only in this catalogue") }
+        // ★ release 27 item 2: with the Calm surface row, Material sits below the panel's fold at 13″ landscape too; he
+        // scrolls to it with the panel's "N more ⌄" cue (U10), as at 11″ since B10
+        h.scrollIntoPanel("settingsRow-material", panel: "settingsPanel")
         let row = try h.onScreen("settingsRow-material", "the Material row")
         let menu = try h.probe("settingsMaterial", "★ Material's value, a 44 pt target", minHit: 44)
         XCTAssertLessThanOrEqual(row.height, 44.5, "★ one line")

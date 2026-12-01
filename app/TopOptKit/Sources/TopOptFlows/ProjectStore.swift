@@ -96,6 +96,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     public var plateUp: SIMD3<Float>?
     /// Release 26: "Generative" on the strengthen side. Written only when ON, so older files decode and save as before.
     public var generative: Bool?
+    /// Release 27: Calm surface. Written only when Manual, so older files decode and save as before.
+    public var calmSurface: CalmSurface?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -106,7 +108,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
-                generative: Bool? = nil) {
+                generative: Bool? = nil, calmSurface: CalmSurface? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -129,6 +131,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.newModel = newModel
         self.plateUp = plateUp
         self.generative = generative
+        self.calmSurface = calmSurface
     }
 }
 

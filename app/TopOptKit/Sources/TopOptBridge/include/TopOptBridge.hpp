@@ -492,6 +492,8 @@ using VariantFn = void (*)(void* ctx, const OptimizeResult* partial);
 // This is the M7.7 run seam; the app supplies the tagged grid in later tasks,
 // but M7.1 proves the driver + progress path end-to-end. On failure returns an
 // empty result and sets `err`.
+// `calm_weight` / `calm_length_mm`: the Calm surface (release 27), as BridgeLoadCase's
+// plsm_calm_* fields; 0 / 0 is Off, byte-identical to before.
 OptimizeResult run_minimize_plastic(const std::string& stl_path,
                                     const std::string& material_name,
                                     const std::string& materials_path,
@@ -499,6 +501,7 @@ OptimizeResult run_minimize_plastic(const std::string& stl_path,
                                     int resolution, ProgressFn progress,
                                     void* ctx, const bool* cancel_flag,
                                     VariantFn variant_fn, void* variant_ctx,
+                                    double calm_weight, double calm_length_mm,
                                     BridgeError& err);
 
 // ---------------------------------------------------------------------------
@@ -862,6 +865,13 @@ struct BridgeLoadCase {
   // this is the depth the user dragged its lattice primitive to, so the device
   // freezes exactly the slab the lattice will fill. An entry <= 0 => the global.
   std::vector<double> face_protection_depths_mm;
+
+  // ★ CALM SURFACE (release 27): the job's "plsm.calm" on the device. Manual sends
+  // strength_pct / 100 as the weight and the bump size in mm (0 = the knot spacing),
+  // as core's job parser stores them (job.cpp, plsm_calm_weight / plsm_calm_length_mm).
+  // Off (the default): both 0, the run is byte-identical to before.
+  double plsm_calm_weight = 0.0;
+  double plsm_calm_length_mm = 0.0;
 };
 
 // Voxelize the STEP part once, tag the anchor faces Fixture (clamped) and each
@@ -1135,6 +1145,14 @@ std::string bridge_guard_self_test(int kind);
 long long bridge_log_line_count();
 // RED CONTROL (tests): every refusal written to the log, as before notes30.
 void bridge_set_control_log_every_refusal(bool on);
+// ★ stage 3, release 27 (tests only): how many displayed meshes this process came from the function, the print
+// file's surface (TOPOPT_SURFACE on); and the RED CONTROL that keeps the voxel surface, as before release 27.
+long long bridge_display_from_function_count();
+void bridge_set_control_display_voxel_surface(bool on);
+// ★ Calm surface, release 27 (tests only): the calm weight and the bump size (mm) the last on-device optimize handed
+// core's PlsmOptions, on either path.
+double bridge_last_plsm_calm_weight();
+double bridge_last_plsm_calm_length_mm();
 
 // ---------------------------------------------------------------------------
 // Lattice certification limits (lattice mode UI, handoff 2026-07-29-lattice-mode-

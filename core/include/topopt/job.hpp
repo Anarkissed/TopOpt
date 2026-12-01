@@ -125,6 +125,11 @@ struct JobOutput {
   // Set "project_cad_faces": false to export the voxelised approximation
   // instead — the OFF control, so the same job can be run both ways.
   bool project_cad_faces = true;
+
+  // The job's wall line width (outer, else inner, else 0.45 mm), copied here from
+  // "loads" when the job is read, for the surface from the function's neck floor
+  // (level_surface.cpp, stage 3 limit 4): not a key of "output". 0 = one voxel.
+  double neck_floor_mm = 0.0;
 };
 
 // Optional "lattice" block (handoff 2026-07-28-lattice-generation-production).
@@ -1062,7 +1067,7 @@ struct JobLoadCase {
   bool minimize_plastic = true;             // true = reduction ladder + pad
   std::string redesign;                     // item 50: "" | "strengthen"
   // Release 26 (the reviewer's ruling 2026-11-29 23:44Z): `loads.generative: true` asks
-  // this job for stage 6's Generative search (TOPOPT_GENERATIVE=on for this run).
+  // this job for stage 6's Generative search (read by strengthen_versions; release 27: no setenv).
   // Only with redesign "strengthen". Absent or false = today's bytes; the environment
   // switch still turns it on for a measuring run.
   bool generative = false;
@@ -1280,6 +1285,14 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
+  // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "manual",
+  // "strength_pct": 0-200, "bump_mm": > 0}. Absent or "off" = weight 0 (the same
+  // bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the bump
+  // size (absent = the knot spacing). The job key refuses "auto" (release 27); the
+  // experimental Auto stays behind TOPOPT_CALM=auto only (calm-auto-research.md).
+  std::string plsm_calm_mode = "off";
+  double plsm_calm_weight = 0.0;
+  double plsm_calm_length_mm = 0.0;
   // ── the volume-fraction ersatz and the margin-plateau stop (2026-08-13) ────
   // "fraction" | "heaviside". The second is PR 324/325/326's centre-sampled
   // smoothed Heaviside, kept reachable so the change is an A/B on this path.

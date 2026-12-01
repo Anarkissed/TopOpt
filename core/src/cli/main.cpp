@@ -21,10 +21,16 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <new>  // std::bad_alloc (TO stage 5, section 7)
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include "topopt/failure_notice.hpp"  // TO stage 5, section 7: the failure block
+#include "topopt/part.hpp"      // PartError (the failure notice)
+#include "topopt/step.hpp"      // StepError
+#include "topopt/stl.hpp"       // StlError
+#include "topopt/threemf.hpp"   // ThreeMfError
 #include "topopt/fea.hpp"  // SolverStopped (the solver's safety net)
 #include "topopt/job.hpp"
 #include "topopt/lattice_layout_file.hpp"  // `lattice-file` subcommand
@@ -195,10 +201,70 @@ int report_solver_stopped(const topopt::SolverStopped& e, const std::string& job
       << json_escape(topopt::kSolverStoppedMessage) << "\",\n  \"job\": \""
       << json_escape(job_id) << "\",\n  \"job_file\": \"" << json_escape(job_path)
       << "\",\n  \"model\": \"" << json_escape(model) << "\",\n  \"detail\": \""
-      << json_escape(e.detail) << "\",\n  \"solver\": {" << nums << "}\n}\n";
+      << json_escape(e.detail) << "\",\n  \"solver\": {" << nums << "},\n"
+      << "  \"failure\": "  // TO stage 5, section 7: the area to thicken
+      << topopt::failure_json("solve_stalled", e.place, e.detail) << "\n}\n";
     std::fprintf(stderr, "report: %s\n", path.c_str());
   }
   return 4;
+}
+
+// TO stage 5, section 7 (the failure notice): a run that ends on an error writes
+// report.json with ONE reason, so the app can say what happened and what to change
+// in the model. The cause comes from the exception's own type (the solver's), else
+// from the note its throw site left (failure_notice.hpp), else from a fixed phrase
+// of the shared library; anything else is "unknown", with the engine's words as the
+// detail. stderr is untouched (the worker still forwards it as it did).
+int report_failure(const std::exception& e, const std::string& job_path,
+                   const std::string& out_dir, const std::string& report_name,
+                   const std::string& model) {
+  const std::string what = e.what();
+  std::string code;
+  topopt::FailurePlace place;
+  double mm = -1.0;
+  if (const auto* u = dynamic_cast<const topopt::FeaLoadUnheld*>(&e)) {
+    code = "load_unheld";
+    place = u->place;
+  } else if (const auto* nc = dynamic_cast<const topopt::SolverNonConvergence*>(&e)) {
+    code = "solve_stalled";
+    place = nc->place;
+  } else if (dynamic_cast<const std::bad_alloc*>(&e) != nullptr) {
+    code = "out_of_memory";
+  } else {
+    const topopt::FailureNote note = topopt::failure_note_for(what);
+    if (!note.code.empty()) {
+      code = note.code;
+      place = note.place;
+      mm = note.mm;
+    } else {
+      code = topopt::failure_code_for_message(what);
+    }
+  }
+  // The model file itself: a reader's own error type, naming the job's model.
+  if (code.empty() && !model.empty() &&
+      (dynamic_cast<const topopt::StepError*>(&e) != nullptr ||
+       dynamic_cast<const topopt::PartError*>(&e) != nullptr ||
+       dynamic_cast<const topopt::StlError*>(&e) != nullptr ||
+       dynamic_cast<const topopt::ThreeMfError*>(&e) != nullptr) &&
+      what.find(std::filesystem::path(model).filename().string()) != std::string::npos)
+    code = "model_unreadable";
+  if (code.empty()) code = "unknown";
+  if (out_dir.empty()) return 1;
+  std::error_code ec;
+  const std::filesystem::path abs = std::filesystem::absolute(job_path, ec);
+  const std::string job_id =
+      ec ? dirname_of(job_path) : abs.parent_path().filename().string();
+  std::filesystem::create_directories(out_dir, ec);
+  const std::string path =
+      out_dir + "/" + (report_name.empty() ? std::string("report.json") : report_name);
+  std::ofstream f(path, std::ios::binary | std::ios::trunc);
+  if (f)
+    f << "{\n  \"status\": \"failed\",\n  \"error\": \"" << json_escape(what)
+      << "\",\n  \"job\": \"" << json_escape(job_id) << "\",\n  \"job_file\": \""
+      << json_escape(job_path) << "\",\n  \"model\": \"" << json_escape(model)
+      << "\",\n  \"failure\": " << topopt::failure_json(code, place, what, mm)
+      << "\n}\n";
+  return 1;
 }
 
 // `analyze` subcommand — parse its flags and run analyze_job. Returns the process
@@ -283,7 +349,7 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
                                  stop_model);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
-    return 1;
+    return report_failure(e, job_path, out_dir, "analysis_report.json", stop_model);
   }
 }
 
@@ -938,6 +1004,14 @@ int main(int argc, char** argv) {
       // Handoff 131 — an infeasible rung has NO measured margin (its analysis was
       // skipped), so printing one would be a fabricated number: print the reason.
       if (v.infeasible) {
+        // TO stage 5, section 7: a diverged or over-budget rung is flagged
+        // infeasible too; it says its OWN reason (it used to print as "load path
+        // lost", with the infeasibility iteration it never had).
+        if (!v.optimization.infeasible && !v.report.rejection_reason.empty()) {
+          std::printf("  vf %.2f: %s, not analysed\n", v.requested_volume_fraction,
+                      v.report.rejection_reason.c_str());
+          continue;
+        }
         std::printf("  vf %.2f: %s — ended at iteration %d, not analysed\n",
                     v.requested_volume_fraction, topopt::kRungInfeasibleReason,
                     v.optimization.infeasible_iteration);
@@ -1083,6 +1157,6 @@ int main(int argc, char** argv) {
     return report_solver_stopped(e, job_path, out_dir, stop_report, stop_model);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
-    return 1;
+    return report_failure(e, job_path, out_dir, stop_report, stop_model);
   }
 }

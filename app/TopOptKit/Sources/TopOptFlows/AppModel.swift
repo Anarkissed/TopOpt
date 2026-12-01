@@ -390,6 +390,12 @@ public final class AppModel: ObservableObject {
         // from the EMITTED regions, not the role map, so a role whose face has no usable
         // B-rep geometry cannot select a mode with nothing to fit into.
         let latticeSpec = withLattice ? project.latticeRunSpec(emission: emission) : nil
+        // ★ release 27 item 3: the fixed-face skins' protections ride a job that carries the lattice, and only one — each at
+        // the deepest face region naming its face that core keeps in `regions` (its depth tie); Topology's own Optimize sends
+        // exactly what it did
+        let jobProtections = latticeSpec.map {
+            project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart)
+        } ?? protections
         // ★ B6 (note 23b): a job carrying the lattice leaves out the Topology groups switched off in Lattice Setup
         let leftOut = latticeSpec == nil ? [] : project.latticeLeftOutGroups
         let lc = project.loadCase(leavingOut: leftOut)
@@ -416,17 +422,17 @@ public final class AppModel: ObservableObject {
                           designBox: project.designBox.bridgeBox,
                           keepOutBoxes: project.designBox.bridgeKeepOuts,
                           clearances: project.clearanceSpecs(),
-                          faceProtections: protections.faceIDs,
-                          faceProtectionDepthMM: protections.depthMM,
-                          faceProtectionDepthsMM: protections.depthsMM,
+                          faceProtections: jobProtections.faceIDs,
+                          faceProtectionDepthMM: jobProtections.depthMM,
+                          faceProtectionDepthsMM: jobProtections.depthsMM,
                           // ★ THE REGION LAYER (task 2026-08-14-face-regions §1).
                           // Emitted only when the user authored one, so an
                           // untouched project ships the identical request — and
                           // hence the identical job.json — it always did (R1).
                           faceRegions: FaceRegionSend.kept(project.faceRegions.regions),   // ★ B1 (note 38): never an empty region
                           anchorRegionIDs: lc.anchorRegionIDs,
-                          faceProtectionRegionIDs: protections.regionIDs,
-                          faceProtectionRegionDepthsMM: protections.regionDepthsMM,
+                          faceProtectionRegionIDs: jobProtections.regionIDs,
+                          faceProtectionRegionDepthsMM: jobProtections.regionDepthsMM,
                           projectID: project.id,
                           sourceFormat: file.sourceFormat,
                           lattice: latticeSpec,
@@ -442,9 +448,11 @@ public final class AppModel: ObservableObject {
         // ★ release 26 (his 11-29: "hidden until Strengthen is selected, and then you can select Generative"): only on the
         // strengthen side; RemoteRunner sends it only beside loads.redesign "strengthen"
         request.generative = !project.minimizePlastic && project.generative
+        // ★ release 27 item 2: Calm surface, Manual only (Off sends no plsm.calm: the job is today's)
+        request.calmSurface = project.calmSurface.manual ? project.calmSurface : nil
         // ★ exact Protect: always reaching past the face — core 139a5411 (ruling 06:13, fix 2) cuts only the part's own skin
         // in that band and keeps grown material, so growth runs no longer need flush regions
-        request.keepRegions = project.protectKeepRegions(protections, resolution: request.resolution)
+        request.keepRegions = project.protectKeepRegions(jobProtections, resolution: request.resolution)
         return request
     }
 

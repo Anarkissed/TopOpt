@@ -19,9 +19,10 @@
 namespace topopt {
 
 // TOPOPT_SURFACE:
-//   unset / "off"  today's export (voxel fill -> resample -> CAD snap -> flow).
-//   "on"           the surface from the function, drawn faces exact, with the
+//   "off"          the old export (voxel fill -> resample -> CAD snap -> flow).
+//   unset / "on"   the surface from the function, drawn faces exact, with the
 //                  basis, reach and knot spacing stage 3 chose by measurement.
+//                  Release 27 flip: unset is exactly "on" (it was "off" before).
 //   "on:<basis>:<reach>:<knot>"  a measurement arm: basis gaussian | wendland |
 //                  wendland_c4 | bspline; reach in knot spacings (ignored for
 //                  bspline, whose reach is 2); knot spacing in print LINE WIDTHS
@@ -136,6 +137,10 @@ struct FunctionSurfaceReport {
   long long evaluations = 0, triangles = 0;
   double mesh_s = 0.0, cut_s = 0.0;
   double slope_min = 0.0, slope_median = 0.0, slope_max = 0.0;  // |grad phi| at vertices
+  // The neck floor (level_surface.cpp): w = max(one wall line, one voxel); the voxels
+  // found at necks thinner than w, and all the voxels stamped after joining them.
+  double neck_floor_mm = 0.0, neck_s = 0.0;
+  long long neck_places = 0, neck_voxels = 0;
 };
 TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelGrid& sg,
                                    const TriangleMesh& part, int smooth_factor,
@@ -146,6 +151,23 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
                                    const std::vector<KeepRegion>* keeps = nullptr,
                                    const TriangleMesh* keep_solid = nullptr,
                                    const DesignBox* box = nullptr,
-                                   const TriangleMesh* box_cut = nullptr);
+                                   const TriangleMesh* box_cut = nullptr,
+                                   double neck_line_mm = 0.0);
+
+// function_surface_mesh with the keep regions, keep-outs and Keep clears made into the
+// solids it joins and cuts with (`keep_solid`, `box_cut` above): ONE function the CLI
+// export and the device bridge both call (TOReview 11-30 12:46Z). Empty with `why` set
+// as above, or when there are keep regions and no Manifold to make their solid.
+struct ClearanceGeometry;
+TriangleMesh function_surface_mesh_regions(const MinimizePlasticVariant& v, const VoxelGrid& sg,
+                                           const TriangleMesh& part, int smooth_factor,
+                                           double printed_iso, std::string* why,
+                                           FunctionSurfaceReport* rep,
+                                           const std::vector<FrozenFaceSet>* frozen,
+                                           const StepModel* model,
+                                           const std::vector<KeepRegion>& keeps,
+                                           const std::vector<DesignBox>* keep_outs,
+                                           const std::vector<ClearanceGeometry>* keep_clears,
+                                           const DesignBox* box, double neck_line_mm);
 
 }  // namespace topopt

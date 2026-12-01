@@ -33,6 +33,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
@@ -609,6 +610,112 @@ void MatfreeReduced::apply_kgg(const std::vector<double>& xg,
   apply_kgg_raw(xg.data(), yg.data());
 }
 
+// TO stage 5, section 7 (the failure notice): the place of the last failed
+// matrix-free solve. Set only where a solve gives up; cleared as every solve's
+// reduced system is built (mf_build_reduced, below) and when taken.
+thread_local FailurePlace g_failure_place;
+
+// The area a failed solve's remaining error sits in: the residual of the iterate
+// it gave up on, summed per node (squared); the nodes in its top 1 % joined into
+// 26-connected clusters; the box (one voxel of margin, inside the grid) of the
+// cluster holding the most of it. On a part held weakly in one area, that is the
+// area: a near-free motion there is what the iteration cannot settle, and the
+// residual it leaves sits where that motion is resisted.
+FailurePlace mf_stall_place_from_residual(const VoxelGrid& grid,
+                                          const MatfreeReduced& m,
+                                          const double* r) {
+  FailurePlace p;
+  const int ng = m.ng;
+  if (ng <= 0 || r == nullptr ||
+      static_cast<int>(m.kept_global.size()) < ng)
+    return p;
+  const std::size_t nnx = static_cast<std::size_t>(grid.nx) + 1;
+  const std::size_t nny = static_cast<std::size_t>(grid.ny) + 1;
+  const std::size_t nnz = static_cast<std::size_t>(grid.nz) + 1;
+  const std::size_t nn = nnx * nny * nnz;
+  std::vector<double> rn(nn, 0.0);
+  for (int k = 0; k < ng; ++k) {
+    const std::size_t node =
+        static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)]) / 3;
+    const double v = r[k];
+    if (node < nn && std::isfinite(v)) rn[node] += v * v;
+  }
+  std::vector<double> vals;
+  for (const double v : rn)
+    if (v > 0.0) vals.push_back(v);
+  if (vals.empty()) return p;
+  const std::size_t q = vals.size() - 1 - vals.size() / 100;  // the 99th percentile
+  std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(q),
+                   vals.end());
+  const double thr = vals[q];
+  auto hot = [&](std::size_t n) { return rn[n] > 0.0 && rn[n] >= thr; };
+  std::vector<char> seen(nn, 0);
+  std::vector<std::size_t> queue;
+  double best = -1.0;
+  long long blo[3] = {0, 0, 0}, bhi[3] = {0, 0, 0};
+  for (std::size_t s0 = 0; s0 < nn; ++s0) {
+    if (seen[s0] || !hot(s0)) continue;
+    seen[s0] = 1;
+    queue.assign(1, s0);
+    double sum = 0.0;
+    long long lo[3] = {LLONG_MAX, LLONG_MAX, LLONG_MAX}, hi[3] = {-1, -1, -1};
+    for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+      const std::size_t n = queue[qi];
+      const long long c[3] = {static_cast<long long>(n % nnx),
+                              static_cast<long long>((n / nnx) % nny),
+                              static_cast<long long>(n / (nnx * nny))};
+      sum += rn[n];
+      for (int d = 0; d < 3; ++d) {
+        lo[d] = std::min(lo[d], c[d]);
+        hi[d] = std::max(hi[d], c[d]);
+      }
+      for (long long dz = -1; dz <= 1; ++dz)
+        for (long long dy = -1; dy <= 1; ++dy)
+          for (long long dx = -1; dx <= 1; ++dx) {
+            const long long a = c[0] + dx, b = c[1] + dy, cc = c[2] + dz;
+            if (a < 0 || b < 0 || cc < 0 || a >= static_cast<long long>(nnx) ||
+                b >= static_cast<long long>(nny) || cc >= static_cast<long long>(nnz))
+              continue;
+            const std::size_t f = (static_cast<std::size_t>(cc) * nny +
+                                   static_cast<std::size_t>(b)) * nnx +
+                                  static_cast<std::size_t>(a);
+            if (!seen[f] && hot(f)) {
+              seen[f] = 1;
+              queue.push_back(f);
+            }
+          }
+    }
+    if (sum > best) {
+      best = sum;
+      for (int d = 0; d < 3; ++d) { blo[d] = lo[d]; bhi[d] = hi[d]; }
+    }
+  }
+  const double o[3] = {grid.origin.x, grid.origin.y, grid.origin.z};
+  const long long nmax[3] = {grid.nx, grid.ny, grid.nz};
+  for (int d = 0; d < 3; ++d) {
+    p.lo[d] = o[d] + static_cast<double>(std::max(0LL, blo[d] - 1)) * grid.spacing;
+    p.hi[d] = o[d] + static_cast<double>(std::min(nmax[d], bhi[d] + 1)) * grid.spacing;
+  }
+  p.has_box = true;
+  return p;
+}
+
+// The same, from the iterate x (ng long): r = rg - K x, one apply. The matvec
+// counter is put back, so a failed solve's records read as they did before.
+FailurePlace mf_stall_place(const VoxelGrid& grid, const MatfreeReduced& m,
+                            const double* x) {
+  const int ng = m.ng;
+  if (ng <= 0 || x == nullptr || static_cast<int>(m.rg.size()) < ng) return {};
+  std::vector<double> r(static_cast<std::size_t>(ng));
+  const long long mv = g_mf_matvecs;
+  m.apply_kgg_raw(x, r.data());
+  g_mf_matvecs = mv;
+  for (int k = 0; k < ng; ++k)
+    r[static_cast<std::size_t>(k)] =
+        m.rg[static_cast<std::size_t>(k)] - r[static_cast<std::size_t>(k)];
+  return mf_stall_place_from_residual(grid, m, r.data());
+}
+
 // Build the matrix-free reduced system. Mirrors assemble_reduced + the M3.1 gate
 // (void_dof_survivors) but without ever assembling a sparse matrix. On a void-gate
 // rejection it sets `*info` (converged=false, 0 iterations) and throws, matching
@@ -621,6 +728,7 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
                                 const char* who, CgInfo* info,
                                 const std::vector<char>* active_mask,
                                 const MfLatticeArrays* lattice) {
+  g_failure_place = FailurePlace{};  // TO stage 5, section 7: a new solve
   const int num_nodes = fea_node_count(grid);
   const int ndof = 3 * num_nodes;
 
@@ -752,9 +860,13 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
       if (touched[static_cast<std::size_t>(fr)]) { any = true; break; }
     if (!any) {
       if (info) { info->converged = false; info->iterations = 0; info->residual = 0.0; }
-      throw std::runtime_error(
+      const std::string msg =
           std::string(who) +
-          ": singular system (no stiffness — every free DOF is void)");
+          ": singular system (no stiffness — every free DOF is void)";
+      FailurePlace place;
+      place.load_and_anchors = true;
+      failure_note("no_material", msg, place);  // TO stage 5, section 7
+      throw std::runtime_error(msg);
     }
   }
 
@@ -1041,7 +1153,11 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
                       "its %.0f s time limit, at rel res %.3e",
                       i, solving / 1000.0, net_credit_ms / 1000.0, net_ms / 1000.0,
                       error_out);
-        throw SolverStopped(buf, i, error_out, solving);
+        SolverStopped stop(buf, i, error_out, solving);
+        if (ctx != nullptr && ctx->grid != nullptr)  // TO stage 5, section 7
+          stop.place = mf_stall_place_from_residual(*ctx->grid, m, residual.data());
+        g_failure_place = stop.place;
+        throw stop;
       }
     }
     if (fea_detail::mf_test_pause_at() > 0 && i == fea_detail::mf_test_pause_at())  // TEST ONLY
@@ -1218,11 +1334,15 @@ FeaSolution solve_cg_matfree_impl(const VoxelGrid& grid, double youngs_modulus,
     diag.t_total_ms = fea_detail::mf_steady_ms() - t_entry;
     diag.matvecs = fea_matvec_count() - mv_entry;
     if (info) *info = diag;
-    if (!diag.converged)
-      throw SolverNonConvergence(
+    if (!diag.converged) {
+      SolverNonConvergence nc(
           "fea_solve_cg_matfree: CG did not reach the requested tolerance "
           "within max_iterations",
           diag.iterations, diag.residual);
+      nc.place = fea_detail::mf_stall_place(grid, m, x.data());  // TO stage 5, section 7
+      fea_detail::g_failure_place = nc.place;
+      throw nc;
+    }
     for (int k = 0; k < m.ng; ++k)
       u[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)])] =
           x[static_cast<std::size_t>(k)];
@@ -1404,6 +1524,14 @@ double fea_geneo_rebuild_factor() { return fea_detail::kGeneoRebuildFactor; }
 int fea_matfree_thread_count() { return fea_detail::mf_thread_count(); }
 bool fea_matfree_galerkin_block_cache_enabled() {
   return fea_detail::mf_galerkin_block_cache_enabled();
+}
+
+// TO stage 5, section 7: hand the last failed solve's place to the caller that
+// refuses the version it ended, and clear it.
+FailurePlace fea_take_failure_place() {
+  FailurePlace p = fea_detail::g_failure_place;
+  fea_detail::g_failure_place = FailurePlace{};
+  return p;
 }
 
 FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid, double youngs_modulus,

@@ -1645,6 +1645,7 @@ if(Eigen3_FOUND)
   # grid. Drives simp_optimize / fea_solve_mgcg_matfree, so it is Eigen-gated.
   add_executable(test_coarsen_rule tests/validation/test_coarsen_rule.cpp)
   target_link_libraries(test_coarsen_rule PRIVATE topopt)
+  target_include_directories(test_coarsen_rule PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   add_test(NAME coarsen_rule COMMAND test_coarsen_rule)
 
   # Design-box grid-report guard: the grid minimize_plastic REPORTS (solved_grid /

@@ -2125,6 +2125,8 @@ public final class LatticeLayoutPreview: ObservableObject {
         let ring = p.printParams.wallRingMM, cover = ring > 0 ? ring : -1   // Covered's shell: the printer's own wall
         // ★ 11-13: Protect skins of one depth go as ONE skin (the same solid, rule D5). The engine's reading asks every skin in
         // turn: his v4 stand's 26 skins of 4 mm took 289 s to lay on the Mac, one group of them 0.7 s, the lattice identical.
+        // ★ release 27 item 3: every fixed face's solid skin (LatticeAnchorSkin), merged with his own; ids after the chip's
+        s.protect += p.latticeAnchorSkinProtects(firstID: id + 1)
         s.protect = Self.mergedByDepth(s.protect)
         // ★ Organic cut 1: every lattice region is woven, not filled with cells
         if Self.organic(l) {
