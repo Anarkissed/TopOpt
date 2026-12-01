@@ -357,7 +357,7 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - No strength number. The preview never shows a strength it has not measured.
 - How fast. TOSurface measured it on your v4 stand at detail 64, on one Mac core:
   - About 0.55 seconds per redraw, under the 1 second you asked for.
-  - Getting the numbers ready takes about 1.8 seconds, once, when you open the slider.
+  - Getting the numbers ready takes about 7 to 9 seconds per version. The Mac does it at the end of the run, so opening the slider costs you nothing.
 - Honestly, 0.55 seconds is not yet a shape that follows your finger smoothly. It redraws about twice a second while you drag. The iPad has not been timed yet. Its graphics chip may be much faster; #362 owes that number.
 - How close it is to the real thing. The preview is drawn on a grid of about 1 mm, so its surface can sit a hair off the real file's surface; how far is not measured yet. Its edges at your drawn faces are only approximate. It already removes the thin slivers the real file would remove, so it never shows something the file will not have.
 
@@ -402,12 +402,13 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
   - stored as float, read by trilinear lookup.
 - Built once: 0.76 s, 438 k points, 5 MB.
 - Per step from the cache: +0.5 mm 0.445 s, +1.0 mm 0.450 s, about 143 k triangles before the cut.
-- Preview step with the neck floor redone: about 0.55 s. Exact step with the cut: about 1.0 s. One-off on opening the slider: about 1.8 s.
+- Preview step with the neck floor redone: about 0.55 s. Exact step with the cut: about 1.0 s.
+- One-off per version: about 7-9 s at 64, at run end on the Mac. Most of it is the even-layer distance; see the spec, A (1).
 - Limits:
   - Trilinear on a 0.99 mm lattice, so preview vertices can differ from the exact field; not measured.
   - 1 thread on the Mac; the iPad is not measured (#362).
   - The trim at drawn faces in the preview is approximate.
-  - Whether the one-off includes the re-distance for an even layer (raw shift = t/|grad phi|, 0.44-1.09 t on this stand) is for TOSurface to confirm.
+  - A raw shift of phi moves the surface by t/|grad phi|, 0.44-1.09 t on this stand. So the even layer uses a true signed distance; see the spec, A (1).
   - The re-fit clamps at 6 voxels, about 12 mm at 64. His range is 1.5x the 1.5 shape's mass; whether that passes 6 voxels depends on the part. The clamp is set from the design box's largest inscribed distance, so the range never meets it.
 - These are TOSurface's files (`plsm.cpp`, `level_surface*`): I describe the change and TOSurface makes it.
 
@@ -424,7 +425,7 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 
 **App** (#362, 12-01, code-read).
 - The app keeps the STL, `design.bin`, `fields.bin` and the scenario fields. It does not fetch the alpha files or a cache.
-- Either the Mac writes the cache at run end (0.76 s and 5 MB per version) and the app fetches it, or the app fetches alpha + `.meta` and builds the cache itself; on the iPad the cost of that is unknown.
+- Either the Mac writes the cache at run end (about 7-9 s and about 7 MB per version at 64) and the app fetches it, or the app fetches alpha + `.meta` and builds the cache itself; on the iPad the cost of that is unknown.
 - Preview on the device via `function_surface_mesh_regions` (the core is in the app). Pictures swap with no animation (his rule). Weight is shown while dragging; strength only after "for real".
 
 **Monotone or not.**
@@ -457,21 +458,30 @@ The three owners start from this on the same day. Names are proposals; each owne
 
 **A. TOSurface (`level_surface*`, `plsm.cpp`).**
 ```cpp
-struct SurfaceOffsetCache;   // offset-free: re-distanced design phi (even layer), solid side, void side;
-                             // float, trilinear on the 0.99 mm (at 64) lattice; clamp from max_offset_mm
+struct SurfaceOffsetCache;   // offset-free, 4 float channels, trilinear on the 0.99 mm (at 64) lattice: the signed
+                             // distance to the offset-0 surface (even layer), solid side, void side, drawn part's SDF
 bool build_surface_offset_cache(/* the same inputs as function_surface_mesh_regions */,
                                 double max_offset_mm, SurfaceOffsetCache* out, std::string* why);
 TriangleMesh surface_offset_preview(const SurfaceOffsetCache&, double offset_mm,
                                     FunctionSurfaceReport* rep);  // neck floor + loose pieces; approx. trim
 TriangleMesh surface_offset_exact(const SurfaceOffsetCache&, double offset_mm, const TriangleMesh& part,
                                   std::string* why, FunctionSurfaceReport* rep);  // + exact cut, file-ready
-std::vector<double> surface_offset_volumes(const SurfaceOffsetCache&, const std::vector<double>& offsets_mm);
+struct OffsetMeasure { double volume_mm3, free_area_mm2; };   // inside the drawn part's cut, mesh-free
+std::vector<OffsetMeasure> surface_offset_volumes(const SurfaceOffsetCache&, const std::vector<double>& offsets_mm);
 bool write_surface_offset_cache(const SurfaceOffsetCache&, const std::string& path);   // for the app
 bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out);
 ```
 - `offset_mm = 0` through `surface_offset_exact` gives the same bytes as `function_surface_mesh_regions` with the same inputs.
-- `max_offset_mm` comes from the design box: the largest inscribed distance, so "the space is full" is reachable. This is the wider clamp.
-- `surface_offset_volumes` is cheap, with no mesh. It builds the slider's offset-to-grams scale.
+- TOSurface's eight changes (12-01, accepted by TOReview 05:06Z):
+  1. **Even layer.** The design channel is the signed distance to the offset-0 surface: MeshDistance on the uncut `mesh_level_surface` output, sign from phi, capped at `max_offset_mm`. It is not an eikonal re-distance on the 0.99 mm lattice, which is first order (about 0.5 cell) and would likely miss M6 at t = 1 mm. The one-off grows to about 7-9 s per version at 64, at run end on the Mac.
+  2. **M6 gets an absolute floor** (in D).
+  3. **Offset 0 calls today's path on the exact field** (M0b). Any t > 0 reads the cache. So M5's "strictly rising" starts at the first nonzero step, and the scale's t = 0 point comes from today's file.
+  4. **`surface_offset_volumes` returns volume and free-surface area** per offset, mesh-free, inside the drawn part. I convert them to printed grams with the app's wall/infill model, because volume alone would miss M5's 0.5 % (walls).
+  5. **The neck floor and loose pieces** read the offset field at each step, not today's rho-based bodies. Carrying-body labels come from the cache at voxel centres.
+  6. **The preview trim** is the fourth channel, the drawn part's SDF, which closes the preview. Sharp edges are the risk for M1 near faces; measured in the trial.
+  7. **The cache file** is 4 float channels plus a header, about 7 MB at 64. The Mac's `thicken_variant` REBUILDS the cache from alpha + job, so a "for real" result never depends on a fetched cache.
+  8. **`max_offset_mm`** is the voxel EDT maximum over the design space, so "the space is full" is reachable. The one-off grows with the box; timed in the trial.
+- TOSurface's time: 2.5-3 working days for part A plus lock time, after calm E and release 27, on TOReview's start.
 
 **B. #362 (`job.*`, `run_job.cpp`, `bridge.cpp`, the app).**
 - For real, choice 1: a new mode, `"mode": "thicken_variant"`.
@@ -482,13 +492,13 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
     - plus the run's own job keys (loads, keeps, Keep clears, material, print settings).
   - Response: `out/thicken.stl` and `out/thicken_report.json` (keys in C).
 - For real, choice 2: `"mode": "minimize_plastic"` with Generative on and `"reoptimise": {"seed_alpha": "variant_NNN_alpha.f64", "seed_variant": {...as above}, "target_mass_grams": g}`. One level only, seeded from the picked shape. The normal run outputs come back.
-- Fetch: per version, `variant_NNN_offset.cache` (written by the run, about 5 MB at 64), or alpha + `.meta` if the app builds the cache itself. #362 picks after timing the iPad.
+- Fetch: per version, `variant_NNN_offset.cache` (written by the run, about 7 MB at 64), or alpha + `.meta` if the app builds the cache itself. #362 picks after timing the iPad. It is for the preview only: `thicken_variant` rebuilds the cache on the Mac (A 7).
 - UI: the slider shows the preview and the weight while dragging. Strength appears only from a choice-1 or choice-2 result.
 
 **C. Me (core, outside A and B).**
 - With `TOPOPT_GEN_SLIDER` on, Generative makes level 1.5 only, per shape. With it off, nothing changes.
 - The run writes the cache per shipped version, through A.
-- `report.json` → `strengthen.versions[]`, per version: `"slider": {"cache": "variant_NNN_offset.cache", "alpha": "variant_NNN_alpha.f64", "top_mass_factor": 1.5, "space_full_mass_grams": g, "scale": [[offset_mm, grams], ...]}`.
+- `report.json` → `strengthen.versions[]`, per version: `"slider": {"cache": "variant_NNN_offset.cache", "alpha": "variant_NNN_alpha.f64", "top_mass_factor": 1.5, "space_full_mass_grams": g, "scale": [[offset_mm, grams], ...]}`. The t = 0 point is today's file's printed grams. Each t > 0 point is printed grams from A's volume and free-surface area through the app's wall/infill model (A 4).
 - The `thicken_variant` path: `surface_offset_exact`, then `recheck_file`, then `thicken_report.json`. Keys:
   - `offset_mm`, `mass_grams` (printed), `solid_grams`, `verified_margin`;
   - `status` (`verified` | `refused`), `note`;
@@ -505,8 +515,8 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
 - **M2 The 1.5 body stays inside.** On the check's voxel grid, voxels solid in the 1.5 file but empty in a step: at most 0.1 % of the 1.5 file's solid voxels.
 - **M3 Keep-clears.** `keep_clear_voxels` = 0 for every step. No tolerance.
 - **M4 Faces untouched.** Sample points on every drawn face lie within 0.05 mm of the step's mesh.
-- **M5 Mass.** Strictly rising with the offset. At offset 0, within 0.5 % of the 1.5 file's mass.
-- **M6 Even layer.** Free surface only, excluding places where bodies merged or holes closed: median layer thickness within 10 % of t; 90 % of points within 25 % of t.
+- **M5 Mass.** Strictly rising from the first nonzero step on. The scale's printed grams at each step within 0.5 % of the exact file's printed grams. At offset 0, the 1.5 file's own mass (A 3).
+- **M6 Even layer.** Free surface only, excluding places where bodies merged or holes closed: median layer thickness within max(10 % of t, 0.1 mm); 90 % of points within max(25 % of t, 0.3 mm).
 - **M7 Strength only from checks.** Every margin in `thicken_report.json` and `slider` comes from `recheck_file`. A unit test fails if a step carries a margin without a check.
 - **M8 Range stop.** The scale stops at `top_mass_factor` × the 1.5 mass, or at `space_full_mass_grams` (≥ 99 % of the ceiling's mass), whichever comes first. Tested on the beam at 1.5, and at 2.5 to exercise the space-full stop.
 - **M9 Re-optimise.** `achieved_mass_grams` within 5 % of `target_mass_grams`. The margin comes from the check. No material outside the design box or inside keep-outs.
