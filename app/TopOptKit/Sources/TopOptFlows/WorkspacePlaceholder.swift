@@ -15597,11 +15597,8 @@ extension WorkspacePlaceholder {
             let placed = project.buildOrientation.isInferredFromGravity
             return (.init(setting: "plate", value: placed ? "as_placed" : "chosen_face"), row.title,
                     PrintOrientationWords.plateValue(project.buildOrientation))
-        case .calmSurface:
-            let c = project.calmSurface
-            return c.manual ? (.init(setting: "calm_surface", value: "manual", number: c.strengthPct), row.title,
-                               String(format: "%.0f %%", c.strengthPct))
-                            : (.init(setting: "calm_surface", value: "off"), row.title, "Off")
+        // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
+        case .calmSurface: return (.defaults, "", "")
         default: return (.defaults, "", "")
         }
     }

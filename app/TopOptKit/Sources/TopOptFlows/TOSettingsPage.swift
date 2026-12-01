@@ -165,6 +165,18 @@ public struct TOSettingsSample: Equatable, Sendable {
         return "Shown at \(TOSettingsSample.numberWords(ask.setting, pn))"
     }
 
+    /// ★ His pool rulings (release 28): what the page offers that has its own picture — every value of each row but its
+    /// default (the default run's picture). Safety margin: the menu's three presets only (SafetyMargin.presets, 150 % being the
+    /// default run); no other number. Calm surface: none ("No need"): its row shows the default bracket.
+    public static var offered: [Ask] {
+        [Ask(setting: "quality", value: "balanced"), Ask(setting: "quality", value: "fine"),
+         Ask(setting: "plastic", value: "strengthen"),
+         Ask(setting: "generative", value: "on"), Ask(setting: "generative", value: "off"),
+         Ask(setting: "plate", value: "as_placed"), Ask(setting: "plate", value: "chosen_face")]
+            + SafetyMargin.presets.map(\.value).filter { abs($0 - SafetyMargin.defaultValue) > 1e-9 }
+                .map { Ask(setting: "safety_margin", value: "", number: $0) }
+    }
+
     public static let placeholderCaption = "Sample bracket"
     public static let defaultCaption = "Sample bracket"
 

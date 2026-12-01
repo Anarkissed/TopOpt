@@ -76,13 +76,11 @@ RUNS = [
     ("plastic-strengthen", "plastic", "strengthen", None, strengthen),
     # Generative rides only with Strengthen (release 26); its Off is the Strengthen run (an alias in the manifest)
     ("generative-on", "generative", "on", None, lambda j: (strengthen(j), j["loads"].__setitem__("generative", True))),
+    # ★ his ruling (release 28): Safety margin's pictures are the menu's three presets only (SafetyMargin.presets: 150 / 200 /
+    # 300 %); 150 % is the default run. There is no 400.
     ("margin-200", "safety_margin", "", 2.0, lambda j: j["loads"].__setitem__("safety_margin", 2.0)),
     ("margin-300", "safety_margin", "", 3.0, lambda j: j["loads"].__setitem__("safety_margin", 3.0)),
-    ("margin-400", "safety_margin", "", 4.0, lambda j: j["loads"].__setitem__("safety_margin", 4.0)),
-    ("calm-100", "calm_surface", "manual", 100.0,
-     lambda j: j["plsm"].__setitem__("calm", {"mode": "manual", "strength_pct": 100.0})),
-    ("calm-200", "calm_surface", "manual", 200.0,
-     lambda j: j["plsm"].__setitem__("calm", {"mode": "manual", "strength_pct": 200.0})),
+    # ★ his ruling (release 28): Calm surface has no pictures ("No need"); its row shows the default bracket.
 ]
 
 LOG = sys.stdout
