@@ -4040,8 +4040,8 @@ public final class ProjectModel: ObservableObject {
     }
 
     /// ★ Track "Loads and lists" §1 (his go 2026-11-30): the normal a Push or Pull presses against. Faces that agree: their
-    /// mean (as before). Faces that disagree: an aim of an axis or a vector needs no normal (an axis then pushes −axis);
-    /// a bore (or bore + chamfer) presses along its axis (`LoadBoreAxis`); two plain opposite faces are still refused.
+    /// mean (as before). Faces that disagree: a bore (or bore + chamfer) presses along its axis (`LoadBoreAxis`), aimed or
+    /// not; other faces aimed by an axis or a vector need no normal (an axis then pushes −axis); un-aimed, they are refused.
     enum LoadFaceNormal: Equatable { case normal(SIMD3<Float>), opposite, noFace }
 
     func loadFaceNormal(_ g: SelectionGroup) -> LoadFaceNormal { loadFaceNormal(g, aim: force.aim(for: g.id)) }
@@ -4050,12 +4050,13 @@ public final class ProjectModel: ObservableObject {
     func loadFaceNormal(_ g: SelectionGroup, aim: LoadAim?) -> LoadFaceNormal {
         guard let (mean, agreement) = groupNormalAgreement(g) else { return .noFace }
         if agreement >= Self.loadNormalAgreementFloor { return .normal(mean) }
-        switch aim {
-        case .axis?, .vector?: return .normal(.zero)   // the vector ignores it; an axis keeps −axis (`LoadAimMath`)
-        case .face?, nil: break
-        }
+        // ★ Release 28 fix c: a bore's outward axis is its normal, aimed or not — Details' "From the face / Around" and the aim
+        // pop-up read their angles against it, and a zero base made them NaN
         if let b = groupBore(g) { return .normal(b.outward) }
-        return .opposite
+        switch aim {
+        case .axis?, .vector?: return .normal(.zero)   // faces that disagree and make no bore: the aim alone (an axis: −axis)
+        case .face?, nil: return .opposite
+        }
     }
 
     /// The group's bore (its outward axis and centroid), or nil when its faces do not make one.

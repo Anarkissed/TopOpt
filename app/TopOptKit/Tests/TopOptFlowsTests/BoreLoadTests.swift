@@ -123,6 +123,33 @@ final class BoreLoadTests: XCTestCase {
         XCTAssertEqual(simd_normalize(try force(p, g)).y, -1, accuracy: 1e-5, "aimed, it loads")
     }
 
+    /// ★ Release 28 fix c: an AIMED bore keeps its axis as its normal, so Details' "From the face / Around" (and the aim
+    /// pop-up) read finite angles against it. Red control: against the zero base the aimed group used to get, the angles are
+    /// not his (NaN, or clamped to nonsense).
+    func testAnAimedBoresDetailsReadFiniteAngles() throws {
+        let p = project(chamfer: true)
+        let g = load(p, faces: [2, 3, 4])
+        let aim = LoadAim.vector(simd_normalize(SIMD3<Float>(1, 0, -1)))
+        p.force.setAim(g, aim)
+        let n = try XCTUnwrap(p.loadFaceNormalModel(for: g), "★ the aimed bore has its normal")
+        XCTAssertEqual(n.z, 1, accuracy: 1e-4, "its outward axis, out of the mouth")
+        let base = -n   // Details' base: the Push straight in (WorkspacePlaceholder.loadPushBase)
+        let push = try XCTUnwrap(LoadAimMath.direction(.push, faceNormal: n, aim: aim, flipped: false))
+        let a = LoadAimMath.angles(of: push, base: base)
+        XCTAssertTrue(a.fromFace.isFinite && a.around.isFinite, "★ finite: \(a)")
+        XCTAssertEqual(a.fromFace, 45, accuracy: 0.01, "45° off straight in")
+        let zero = LoadAimMath.angles(of: push, base: .zero)   // the control: the base the aimed bore used to get
+        XCTAssertFalse(zero.fromFace.isFinite && abs(zero.fromFace - 45) < 1, "the control: a zero base never reads his 45°: \(zero)")
+        // the job is unchanged by it: the vector aim decides
+        guard case .vector(let f) = try XCTUnwrap(p.loadDirection(for: g)) else { return XCTFail("a vector") }
+        XCTAssertEqual(simd_normalize(f).x, push.x, accuracy: 1e-5)
+        // aimed faces that disagree and make no bore still read the aim alone
+        let q = project(chamfer: false)
+        let h = load(q, faces: [5, 6])
+        q.force.setAim(h, .axis(1))
+        XCTAssertNil(q.loadFaceNormalModel(for: h), "no bore: no normal, the aim alone")
+    }
+
     /// The bore finder on its own: the axis of a hole tilted off every model axis (any imported part, never the reference).
     func testTheBoreAxisFollowsATiltedHole() throws {
         let p = project(chamfer: false)
