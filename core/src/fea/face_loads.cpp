@@ -255,6 +255,178 @@ std::vector<NodalLoad> face_traction_loads(const std::vector<NodeArea>& areas,
   return loads;
 }
 
+// ---------------------------------------------------------------------------
+// A LOAD AT A POINT (release 28; face_loads.hpp).
+// ---------------------------------------------------------------------------
+namespace {
+
+// A global node id's position in mm (the grid's frame = the model's).
+Vec3 point_load_node_mm(const VoxelGrid& g, int node) {
+  const int nxp = g.nx + 1, nyp = g.ny + 1;
+  const int a = node % nxp, b = (node / nxp) % nyp, c = node / (nxp * nyp);
+  return Vec3{g.origin.x + g.spacing * a, g.origin.y + g.spacing * b,
+              g.origin.z + g.spacing * c};
+}
+
+Vec3 point_load_cross(const Vec3& u, const Vec3& v) {
+  return Vec3{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z, u.x * v.y - u.y * v.x};
+}
+
+// Cyclic Jacobi on a symmetric 3x3 (Golub & Van Loan 8.5): eigenvalues lam[k],
+// eigenvectors the columns of V.
+void point_load_sym3_eigen(const double Ain[3][3], double lam[3], double V[3][3]) {
+  double A[3][3];
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j) {
+      A[i][j] = Ain[i][j];
+      V[i][j] = (i == j) ? 1.0 : 0.0;
+    }
+  for (int sweep = 0; sweep < 60; ++sweep) {
+    const double off = std::fabs(A[0][1]) + std::fabs(A[0][2]) + std::fabs(A[1][2]);
+    const double diag = std::fabs(A[0][0]) + std::fabs(A[1][1]) + std::fabs(A[2][2]);
+    if (off == 0.0 || off <= 1e-18 * diag) break;
+    for (int p = 0; p < 2; ++p)
+      for (int q = p + 1; q < 3; ++q) {
+        if (A[p][q] == 0.0) continue;
+        const double theta = (A[q][q] - A[p][p]) / (2.0 * A[p][q]);
+        const double t = (theta >= 0.0 ? 1.0 : -1.0) /
+                         (std::fabs(theta) + std::sqrt(theta * theta + 1.0));
+        const double c = 1.0 / std::sqrt(t * t + 1.0), s = t * c;
+        for (int k = 0; k < 3; ++k) {  // columns p, q of A
+          const double akp = A[k][p], akq = A[k][q];
+          A[k][p] = c * akp - s * akq;
+          A[k][q] = s * akp + c * akq;
+        }
+        for (int k = 0; k < 3; ++k) {  // rows p, q of A
+          const double apk = A[p][k], aqk = A[q][k];
+          A[p][k] = c * apk - s * aqk;
+          A[q][k] = s * apk + c * aqk;
+        }
+        for (int k = 0; k < 3; ++k) {  // columns p, q of V
+          const double vkp = V[k][p], vkq = V[k][q];
+          V[k][p] = c * vkp - s * vkq;
+          V[k][q] = s * vkp + c * vkq;
+        }
+      }
+  }
+  for (int k = 0; k < 3; ++k) lam[k] = A[k][k];
+}
+
+}  // namespace
+
+std::vector<NodalLoad> face_point_loads(const VoxelGrid& grid,
+                                        const std::vector<NodeArea>& areas,
+                                        Vec3 total_force, Vec3 point,
+                                        PointLoadShare* share, bool point_is_move) {
+  // The total area, summed exactly as face_traction_loads sums it.
+  double total_area = 0.0;
+  for (const NodeArea& a : areas) total_area += a.area;
+  if (!(total_area > 0.0))
+    throw std::invalid_argument("face_point_loads: the face found no solid voxel to load");
+  // The area-weighted centroid of the nodes. (Each piece's area is shared between
+  // its voxel's corners by where it sits, so this is also the drawn area's own
+  // centre as the nodes carry it.)
+  double sx = 0.0, sy = 0.0, sz = 0.0;
+  for (const NodeArea& a : areas) {
+    const Vec3 x = point_load_node_mm(grid, a.node);
+    sx += a.area * x.x;
+    sy += a.area * x.y;
+    sz += a.area * x.z;
+  }
+  const Vec3 centroid{sx / total_area, sy / total_area, sz / total_area};
+  const Vec3 arm = point_is_move
+                       ? point
+                       : Vec3{point.x - centroid.x, point.y - centroid.y, point.z - centroid.z};
+  const Vec3 acts_at = point_is_move
+                           ? Vec3{centroid.x + point.x, centroid.y + point.y, centroid.z + point.z}
+                           : point;
+  const Vec3 moment = point_load_cross(arm, total_force);
+  Vec3 spin{0.0, 0.0, 0.0};
+  const bool turns = moment.x != 0.0 || moment.y != 0.0 || moment.z != 0.0;
+  if (turns) {
+    // J = sum w (|r|^2 I - r r^T), r = node - centroid.
+    double J[3][3] = {{0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 0.0}};
+    for (const NodeArea& a : areas) {
+      const Vec3 x = point_load_node_mm(grid, a.node);
+      const double r[3] = {x.x - centroid.x, x.y - centroid.y, x.z - centroid.z};
+      const double rr = r[0] * r[0] + r[1] * r[1] + r[2] * r[2];
+      for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j)
+          J[i][j] += a.area * ((i == j ? rr : 0.0) - r[i] * r[j]);
+    }
+    double lam[3], V[3][3];
+    point_load_sym3_eigen(J, lam, V);
+    const double lam_max = std::max(lam[0], std::max(lam[1], lam[2]));
+    const double m[3] = {moment.x, moment.y, moment.z};
+    const double m_norm = std::sqrt(m[0] * m[0] + m[1] * m[1] + m[2] * m[2]);
+    double s[3] = {0.0, 0.0, 0.0};
+    for (int k = 0; k < 3; ++k) {
+      const double e[3] = {V[0][k], V[1][k], V[2][k]};
+      const double mk = e[0] * m[0] + e[1] * m[1] + e[2] * m[2];
+      if (!(lam[k] > kPointLoadRankTol * lam_max)) {
+        if (std::fabs(mk) > kPointLoadMomentTol * m_norm)
+          throw PointLoadUncarried(
+              "face_point_loads: the loaded nodes lie along one line (or at one "
+              "point), and the load turns about that line");
+        continue;
+      }
+      for (int i = 0; i < 3; ++i) s[i] += (mk / lam[k]) * e[i];
+    }
+    spin = Vec3{s[0], s[1], s[2]};
+  }
+  if (share != nullptr) {
+    share->point = acts_at;
+    share->centroid = centroid;
+    share->moment = moment;
+    share->spin = spin;
+    share->force = total_force;
+    share->total_area = total_area;
+  }
+  const double f[3] = {total_force.x, total_force.y, total_force.z};
+  std::vector<NodalLoad> loads;
+  for (const NodeArea& a : areas) {
+    double mf[3] = {0.0, 0.0, 0.0};
+    if (turns) {
+      const Vec3 x = point_load_node_mm(grid, a.node);
+      const Vec3 t = point_load_cross(
+          spin, Vec3{x.x - centroid.x, x.y - centroid.y, x.z - centroid.z});
+      mf[0] = a.area * t.x;
+      mf[1] = a.area * t.y;
+      mf[2] = a.area * t.z;
+    }
+    for (int c = 0; c < 3; ++c) {
+      // The force share is face_traction_loads' own expression; the moment share
+      // is added only when the load turns, so a point at the centroid is that
+      // function's output, bit for bit.
+      const double v = turns ? f[c] * (a.area / total_area) + mf[c]
+                             : f[c] * (a.area / total_area);
+      if (v != 0.0) loads.push_back({a.node, c, v});
+    }
+  }
+  return loads;
+}
+
+PointLoadPart point_load_part(const VoxelGrid& grid, const std::vector<NodeArea>& part,
+                              const PointLoadShare& s) {
+  PointLoadPart out;
+  if (!(s.total_area > 0.0)) return out;
+  for (const NodeArea& a : part) {
+    const Vec3 x = point_load_node_mm(grid, a.node);
+    const Vec3 t = point_load_cross(
+        s.spin, Vec3{x.x - s.centroid.x, x.y - s.centroid.y, x.z - s.centroid.z});
+    const double share = a.area / s.total_area;
+    const Vec3 fv{s.force.x * share + a.area * t.x, s.force.y * share + a.area * t.y,
+                  s.force.z * share + a.area * t.z};
+    out.force.x += fv.x;
+    out.force.y += fv.y;
+    out.force.z += fv.z;
+    const double fn = fv.x * a.normal.x + fv.y * a.normal.y + fv.z * a.normal.z;
+    out.normal_n += fn;
+    if (fn > 0.0) out.pull_n += fn;
+  }
+  return out;
+}
+
 std::vector<DirichletBC> face_clamp_bcs(const VoxelGrid& grid,
                                         const std::vector<NodeArea>& areas,
                                         double min_area_fraction) {

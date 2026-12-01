@@ -98,6 +98,15 @@ struct ProductionLoadCase {
     // face ids, so a group naming no regions is byte-identical.
     std::vector<int> region_ids;
     Vec3 force{0.0, 0.0, 0.0};  // fx, fy, fz in N
+    // A LOAD AT A POINT (release 28; his yes 12-01; face_loads.hpp
+    // face_point_loads): when set, `force` acts at `point` (mm, model frame) and
+    // the group's faces carry its moment too, shared by geometry. Unset = the
+    // force spread by area, exactly as before.
+    bool has_point = false;
+    Vec3 point{0.0, 0.0, 0.0};
+    // `point` is his MOVE from the centre of the group's faces as the engine
+    // places them (the job key point_offset_mm): a zero move is today's loads.
+    bool point_from_centre = false;
   };
   std::vector<LoadGroup> load_groups;
   // LOAD SCENARIOS (job loads.scenarios, two or more; empty = one load case). Each
@@ -319,6 +328,22 @@ struct LoadGroupReport {
   double force_mag = 0.0;       // |force| in newtons
   std::size_t voxels_tagged = 0;
   Status status = Status::Ok;
+  // A LOAD AT A POINT (release 28): filled only when the group gave a point, so
+  // a receipt without one is unchanged. What each picked face (or region) gets
+  // from the shared load, and whether it is a pull (out of the part, along its
+  // outward normal): the app points such faces out.
+  struct PointFace {
+    int face_id = -1;    // a picked face, or -1 for a region
+    int region_id = -1;  // a picked region, or -1 for a face
+    Vec3 force{0.0, 0.0, 0.0};  // N, the net force on it
+    double normal_n = 0.0;      // N, its part along the outward normal (+ = pull)
+    double pull_n = 0.0;        // N, the outward parts of the nodes that pull
+  };
+  bool has_point = false;
+  Vec3 point{0.0, 0.0, 0.0};     // mm, as given
+  Vec3 centroid{0.0, 0.0, 0.0};  // mm, area-weighted centroid of the loaded nodes
+  Vec3 moment{0.0, 0.0, 0.0};    // N mm, (point - centroid) x force
+  std::vector<PointFace> point_faces;
 };
 
 struct ProductionRunSetup;  // below
