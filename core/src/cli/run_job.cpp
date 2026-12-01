@@ -10353,6 +10353,30 @@ std::string loadcase_receipt_json(const JobDescription& job,
           s += (r ? ", " : "") + std::to_string(g.region_ids[r]);
         s += "]";
       }
+      // A LOAD AT A POINT (release 28): written only when the group gave a point,
+      // so a receipt without one is unchanged. Per picked face (or region): the
+      // net force it gets, its part along the outward normal (+ = a pull), the
+      // pulling nodes' outward parts, and "pull" when the net pulls by more than
+      // 0.1 % of the load (a bore loaded along its axis reads ~0.01 N either way on
+      // rounding; the stand's bottom countersinks read 1.7 N of 402: a pull).
+      if (g.has_point) {
+        auto v3 = [&](const Vec3& v) {
+          return "[" + json_num(v.x) + ", " + json_num(v.y) + ", " + json_num(v.z) + "]";
+        };
+        s += ", \"point\": {\"point_mm\": " + v3(g.point) +
+             ", \"centroid_mm\": " + v3(g.centroid) + ", \"moment_nmm\": " + v3(g.moment) +
+             ", \"faces\": [";
+        for (std::size_t f = 0; f < g.point_faces.size(); ++f) {
+          const LoadGroupReport::PointFace& pf = g.point_faces[f];
+          s += f ? ", {" : "{";
+          s += pf.face_id >= 0 ? "\"face_id\": " + std::to_string(pf.face_id)
+                               : "\"region_id\": " + std::to_string(pf.region_id);
+          s += ", \"force_n\": " + v3(pf.force) + ", \"normal_n\": " + json_num(pf.normal_n) +
+               ", \"pull_n\": " + json_num(pf.pull_n) + ", \"pull\": " +
+               (pf.normal_n > 1e-3 * g.force_mag ? "true" : "false") + "}";
+        }
+        s += "]}";
+      }
       s += ", \"force_mag_n\": " + json_num(g.force_mag) +
            ", \"voxels_tagged\": " + std::to_string(g.voxels_tagged) +
            ", \"status\": \"" +
