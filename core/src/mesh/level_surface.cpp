@@ -13,6 +13,8 @@
 
 #include <memory>
 #include <set>
+#include <cstdint>
+#include <unordered_map>
 
 #include "topopt/finish.hpp"
 #include "topopt/clearance.hpp"
@@ -388,6 +390,106 @@ int unpinch_as_written(TriangleMesh& m) {
   return moved;
 }
 }  // namespace
+
+int split_shared_edges_as_written(TriangleMesh& m) {
+  auto key = [](int a, int b) {
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(std::min(a, b))) << 32) |
+           static_cast<std::uint32_t>(std::max(a, b));
+  };
+  auto edge_uses = [&]() {
+    std::unordered_map<std::uint64_t, int> u;
+    u.reserve(m.triangles.size() * 2);
+    for (const auto& t : m.triangles)
+      for (int e = 0; e < 3; ++e) ++u[key(t[e], t[(e + 1) % 3])];
+    return u;
+  };
+  std::unordered_map<std::uint64_t, int> uses = edge_uses();
+  std::set<int> corners;  // ascending: the same order, and the same file, every time
+  for (const auto& kv : uses)
+    if (kv.second > 2) {
+      corners.insert(static_cast<int>(kv.first >> 32));
+      corners.insert(static_cast<int>(kv.first & 0xffffffffu));
+    }
+  if (corners.empty()) return 0;
+  std::vector<std::vector<int>> inc(m.vertices.size());
+  for (std::size_t t = 0; t < m.triangles.size(); ++t)
+    for (int k = 0; k < 3; ++k)
+      inc[static_cast<std::size_t>(m.triangles[t][k])].push_back(static_cast<int>(t));
+  constexpr double kStep = 1e-3;  // mm, as unpinch_as_written
+  int added = 0;
+  for (int v : corners) {
+    uses = edge_uses();  // the previous corner's split changed the counts
+    const std::vector<int> ts = inc[static_cast<std::size_t>(v)];
+    std::vector<int> par(ts.size());
+    for (std::size_t i = 0; i < ts.size(); ++i) par[i] = static_cast<int>(i);
+    auto find = [&](int x) {
+      while (par[static_cast<std::size_t>(x)] != x) x = par[static_cast<std::size_t>(x)];
+      return x;
+    };
+    // Two of v's triangles are in one fan when they share an edge (v, w) that exactly two
+    // triangles use. A triangle that no longer holds v (an earlier copy took it) is skipped.
+    auto holds = [&](int t, int x) {
+      const auto& tri = m.triangles[static_cast<std::size_t>(t)];
+      return tri[0] == x || tri[1] == x || tri[2] == x;
+    };
+    for (std::size_t i = 0; i < ts.size(); ++i)
+      for (std::size_t j = i + 1; j < ts.size(); ++j) {
+        if (!holds(ts[i], v) || !holds(ts[j], v)) continue;
+        const auto& a = m.triangles[static_cast<std::size_t>(ts[i])];
+        for (int ka = 0; ka < 3; ++ka) {
+          const int w = a[ka];
+          if (w == v || !holds(ts[j], w)) continue;
+          const auto it = uses.find(key(v, w));
+          if (it != uses.end() && it->second == 2) {
+            const int ri = find(static_cast<int>(i)), rj = find(static_cast<int>(j));
+            if (ri != rj) par[static_cast<std::size_t>(std::max(ri, rj))] = std::min(ri, rj);
+          }
+        }
+      }
+    std::vector<int> roots;  // fans in the order of their first triangle
+    std::vector<std::vector<int>> fans;
+    for (std::size_t i = 0; i < ts.size(); ++i) {
+      if (!holds(ts[i], v)) continue;
+      const int r = find(static_cast<int>(i));
+      std::size_t f = 0;
+      while (f < roots.size() && roots[f] != r) ++f;
+      if (f == roots.size()) {
+        roots.push_back(r);
+        fans.emplace_back();
+      }
+      fans[f].push_back(ts[i]);
+    }
+    if (fans.size() < 2) continue;
+    const Vec3 p = m.vertices[static_cast<std::size_t>(v)];
+    for (std::size_t f = 0; f < fans.size(); ++f) {
+      Vec3 n{0, 0, 0};
+      for (int t : fans[f]) {
+        const auto& tri = m.triangles[static_cast<std::size_t>(t)];
+        const Vec3& a = m.vertices[static_cast<std::size_t>(tri[0])];
+        const Vec3& b = m.vertices[static_cast<std::size_t>(tri[1])];
+        const Vec3& c = m.vertices[static_cast<std::size_t>(tri[2])];
+        const Vec3 u{b.x - a.x, b.y - a.y, b.z - a.z}, w{c.x - a.x, c.y - a.y, c.z - a.z};
+        n = Vec3{n.x + u.y * w.z - u.z * w.y, n.y + u.z * w.x - u.x * w.z,
+                 n.z + u.x * w.y - u.y * w.x};
+      }
+      int id = v;
+      if (f > 0) {  // the first fan keeps v; every other fan gets its own copy
+        id = static_cast<int>(m.vertices.size());
+        m.vertices.push_back(p);
+        ++added;
+        for (int t : fans[f])
+          for (int k = 0; k < 3; ++k)
+            if (m.triangles[static_cast<std::size_t>(t)][k] == v)
+              m.triangles[static_cast<std::size_t>(t)][k] = id;
+      }
+      const double len = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+      if (len > 0.0)
+        m.vertices[static_cast<std::size_t>(id)] =
+            Vec3{p.x - kStep * n.x / len, p.y - kStep * n.y / len, p.z - kStep * n.z / len};
+    }
+  }
+  return added;
+}
 
 TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelGrid& sg,
                                    const TriangleMesh& part, int smooth_factor,
@@ -994,6 +1096,44 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   //    sliver whose corners meet in float. Welded the way the finished file is.
   R.unpinched = unpinch_as_written(shells.mesh);
   TriangleMesh out = weld_as_written(shells.mesh);
+  // ★ THE GUARD (TOReview 12-01 07:14Z; TOSolver's trial bt/C, version 1: one edge on four
+  // triangles as written, the run lost with "Send us the report"). An edge used by more than
+  // two triangles as written is split per fan (split_shared_edges_as_written), welded and
+  // audited again; if one is still there, or the split opened an edge, this version keeps the
+  // voxel export (the caller says why) instead of writing a file its own import refuses. A
+  // clean surface is untouched: the same bytes.
+  {
+    bool shared = false;
+    {
+      std::unordered_map<std::uint64_t, int> u;
+      u.reserve(out.triangles.size() * 2);
+      for (const auto& t : out.triangles)
+        for (int e = 0; e < 3; ++e) {
+          const int a = std::min(t[e], t[(e + 1) % 3]), b = std::max(t[e], t[(e + 1) % 3]);
+          if (++u[(static_cast<std::uint64_t>(static_cast<std::uint32_t>(a)) << 32) |
+                  static_cast<std::uint32_t>(b)] > 2)
+            shared = true;
+        }
+    }
+    if (shared) {  // the full audit (it drops what a reader drops) only when the count says so
+      const WrittenAudit a0 = audit_as_written(out);
+      R.shared_edges = a0.non_manifold_edges;
+      if (a0.non_manifold_edges > 0) {
+        R.split_copies = split_shared_edges_as_written(out);
+        out = weld_as_written(out);
+        const WrittenAudit a1 = audit_as_written(out);
+        const bool fixed = a1.non_manifold_edges == 0 && a1.boundary_edges <= a0.boundary_edges;
+        std::fprintf(stderr,
+                     "[surface] %d edge(s) on more than two triangles as written: %d fan "
+                     "cop(ies) split, %s (open edges %d -> %d)\n",
+                     a0.non_manifold_edges, R.split_copies, fixed ? "fixed" : "NOT fixed",
+                     a0.boundary_edges, a1.boundary_edges);
+        if (!fixed)
+          return fail("an edge of the smooth surface is shared by more than two triangles (a "
+                      "sliver where it meets a drawn face) and could not be split");
+      }
+    }
+  }
   if (std::getenv("TOPOPT_SURFACE_DEBUG") != nullptr) {
     const WrittenAudit a = audit_as_written(out);
     std::fprintf(stderr, "[surface debug] final (%d unpinched): as written: open %d, 3+ %d, "
