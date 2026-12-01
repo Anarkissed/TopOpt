@@ -12,6 +12,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
                              const SettingsRules& rules,
                              const std::string& analyze_mesh_path,
                              const SmoothRequest& smooth) {
+  register_bond_keepout(job);  // the bracing trial (run_job.cpp): a fixed design, box glued
   // E1 (f) — "PRINT IT THIS WAY": the version's exported file re-checked along a new
   // build direction, without re-optimizing: one analysis solve with the interlayer
   // knockdown along the NEW Z, the overhang area that would need support (and the
