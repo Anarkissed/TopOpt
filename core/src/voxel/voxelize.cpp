@@ -364,7 +364,15 @@ static VoxelGrid voxelize_fill(const TriangleMesh& mesh, const Vec3& lo, double 
           const bool fwd = (p.x < q.x) || (p.x == q.x && p.y < q.y);
           const Vec3& l = fwd ? p : q;
           const Vec3& u = fwd ? q : p;
-          const double f = (u.x - l.x) * (py - l.y) - (u.y - l.y) * (px - l.x);
+          // The two products are rounded SEPARATELY before the subtraction. The
+          // compiler may otherwise fuse one of them into the subtraction (a fused
+          // multiply-add), and then a centre sitting exactly on the edge's upper
+          // end no longer gives exactly 0 (it gave -9.4e-19 on a smoothed sphere,
+          // 2026-12-01): no triangle of that vertex's fan owned the centre, a
+          // crossing was dropped and a pillar appeared. Unfused, a*b - b*a is 0.
+          volatile double p1 = (u.x - l.x) * (py - l.y);
+          volatile double p2 = (u.y - l.y) * (px - l.x);
+          const double f = p1 - p2;
           const double n = (fwd == (sign > 0)) ? f : -f;  // >= 0 on the inner side
           return n > 0.0 || (n == 0.0 && fwd == (sign > 0));
         };
