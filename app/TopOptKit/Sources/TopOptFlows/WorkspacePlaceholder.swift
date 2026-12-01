@@ -15519,7 +15519,8 @@ extension WorkspacePlaceholder {
     private var topologySetupRows: some View {
         let rows = TopologySetupRow.visible(protectCount: force.explicitProtectCount(in: selection.groups),
                                             isStep: isStepPart, designBoxDrawn: visible.designBox,
-                                            strengthen: !project.minimizePlastic)   // ★ release 26: Generative with Strengthen
+                                            strengthen: !project.minimizePlastic,   // ★ release 26: Generative with Strengthen
+                                            topologyStage: stage == .topology)   // ★ release 28: the Lattice stage keeps its rows
         // ★ LOOK PER SCREEN (T3): the rows of §4.3's panel (DSPanel draws the header: the chevron and "Settings")
         return VStack(alignment: .leading, spacing: DS.Space.s) {
             ForEach(rows, id: \.self) { row in

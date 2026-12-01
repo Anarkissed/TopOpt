@@ -225,10 +225,12 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     /// Topology's Setup page (`setupPage`), and Allow growth here moved to the Selections panel's DESIGN BOXES (his 11-30
     /// ~03:20). The panel keeps Gravity, Runs on, Units, Protect skin, Print parameters and Material; its button is untouched.
     /// Under the red control the panel is release 27's: Generative only with Strengthen, the Design box where it is drawn.
+    /// ★ Release 28 (362, 11-30): the panel is SHARED — the Lattice stage's corner opens it too, and he named Topology only.
+    /// `topologyStage` false (the Lattice stage's panel): release 27's rows, Quality, Plastic, Plate and the rest kept.
     public static func visible(protectCount: Int, isStep: Bool, designBoxDrawn: Bool,
-                               strengthen: Bool = false) -> [TopologySetupRow] {
+                               strengthen: Bool = false, topologyStage: Bool = true) -> [TopologySetupRow] {
         allCases.filter {
-            if leftThePanel.contains($0) { return false }
+            if topologyStage || controlPanelDropsEverywhere, leftThePanel.contains($0) { return false }
             switch $0 {
             case .generative: return strengthen
             case .safetyMargin: return false   // never a panel row (release 27 kept it in the Selections footer)
@@ -250,6 +252,8 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     /// BOXES now). RED CONTROL (tests): `controlPanelKeepsPageRows`, the panel as release 27 drew it.
     static var leftThePanel: Set<TopologySetupRow> { controlPanelKeepsPageRows ? [] : Set(setupPage).union([.designBox]) }
     nonisolated(unsafe) static var controlPanelKeepsPageRows = false
+    /// RED CONTROL (SharedSettingsPanelTests): the merged track's panel, the page rows dropped on every stage's panel.
+    nonisolated(unsafe) static var controlPanelDropsEverywhere = false
 
     /// The Setup page's rows shown: Generative only with Strengthen (release 26, his 11-29), as it was on the panel.
     public static func page(strengthen: Bool) -> [TopologySetupRow] {
