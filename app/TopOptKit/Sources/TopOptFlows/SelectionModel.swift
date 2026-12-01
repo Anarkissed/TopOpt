@@ -304,6 +304,18 @@ public struct SelectionModel: Equatable, Sendable, Codable {
         groups[i].name = name
     }
 
+    /// ★ Loads and lists §4 (his "Make sure these changes are app wide"): hold a row and drag it — the group moves to just
+    /// before `before` (nil: to the end). The order is the saved one, so every list showing these groups shows it.
+    /// No-op for an unknown id or when nothing moves.
+    public mutating func moveGroup(_ id: UUID, before: UUID?) {
+        guard id != before, let from = groups.firstIndex(where: { $0.id == id }) else { return }
+        var rest = groups
+        let g = rest.remove(at: from)
+        let to = before.flatMap { b in rest.firstIndex { $0.id == b } } ?? rest.count
+        rest.insert(g, at: to)
+        if rest.map(\.id) != groups.map(\.id) { groups = rest }
+    }
+
     /// Set a group's palette colour slot (tap the group's colour swatch). Wraps into
     /// `DS.Color.groupPalette` range; no-op for an unknown id.
     public mutating func setColorIndex(_ id: UUID, _ index: Int) {

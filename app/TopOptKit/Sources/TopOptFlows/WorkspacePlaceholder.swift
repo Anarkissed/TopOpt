@@ -12516,9 +12516,22 @@ public struct WorkspacePlaceholder: View {
                     .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
                     .background(DSParts.publish("latticeZonesEmpty"))
             }
-            ForEach(zones) { z in latticeZoneRow(z) }
+            // ★ Loads and lists §4: hold a zone, then drag it, to move it (the Lattice list's own order, saved)
+            ForEach(zones) { z in
+                latticeZoneRow(z)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: ReorderMidsKey.self, value: [z.id: geo.frame(in: .named(Self.zonesSpace)).midY])
+                    })
+                    .holdToReorder(z.id, key: "latticeZone-\(z.id.uuidString)", space: Self.zonesSpace,
+                                   mids: { ListReorder.noted[Self.zonesSpace] ?? [:] },
+                                   order: { project.latticeList.groups.map(\.id) },
+                                   land: { b in var l = project.latticeList; l.moveGroup(z.id, before: b); project.latticeList = l })
+            }
         }
+        .coordinateSpace(name: Self.zonesSpace)
+        .onPreferenceChange(ReorderMidsKey.self) { ListReorder.noted[Self.zonesSpace] = $0 }
     }
+    static let zonesSpace = "latticeZones"
 
     /// One zone (§4.4, a row like a group's): its swatch, "Zone 1", its size, eye, trash; picked (N3), its size as number
     /// fields, [Box │ Cylinder] and [Lattice │ No lattice] — and its shape's handles on the part (the primitive's own knob).
@@ -13763,6 +13776,9 @@ public struct WorkspacePlaceholder: View {
         }.allowsHitTesting(false))
         .accessibilityLabel(hidden ? "Show \(name)" : "Hide \(name) (it still counts in the run)")
         .accessibilityIdentifier("piece-eye-\(g.id.uuidString)-\(key)")
+        .eyeSweep("piece-eye-\(g.id.uuidString)-\(key)", hidden: hidden) {   // ★ Loads and lists §4: in its list's sweep
+            if hiddenPieces.contains(ref) { hiddenPieces.remove(ref) } else { hiddenPieces.insert(ref) }
+        }
     }
 
     /// One piece's delete. Undoable from the header like every edit.
@@ -15621,6 +15637,7 @@ extension WorkspacePlaceholder {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .eyeSweepList()   // ★ Loads and lists §4: its eyes sweep (the Selections list's column when it sits in one)
     }
 
     private func primitiveColor(_ s: DesignPrimitiveSign) -> Color { s == .positive ? Self.designGreen : Self.keepOutRed }
@@ -15669,6 +15686,9 @@ extension WorkspacePlaceholder {
                 .buttonStyle(.plain)
                 .accessibilityLabel(row.isShown ? "Hide \(row.name)" : "Show \(row.name)")
                 .accessibilityIdentifier("topology-primitive-eye-\(id)")
+                .eyeSweep("topology-primitive-eye-\(id)", hidden: !row.isShown) {   // ★ Loads and lists §4: press an eye and drag
+                    project.designBox.setShown(id, !(project.designBox.primitives.first { $0.id == row.id }?.isShown ?? true))
+                }
                 Button { primitiveDeleteAsk = id } label: {
                     Image(systemName: "trash").font(.system(size: 14, weight: .medium))
                         .foregroundStyle(DS.Color.textSecondary.color).frame(width: 44, height: 44).contentShape(Rectangle())

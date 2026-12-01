@@ -32,14 +32,14 @@ final class SelectedRowHostedTests: XCTestCase {
         SelectionsList.controlOldSelectedLook = true
         let (hc, pc) = try host(AppBuildHost.landscape13)
         let gc = try XCTUnwrap(pc.selection.groups.dropFirst().first)
-        try hc.tap("selName-\(gc.id.uuidString)", "the control: the second group's name")
+        try hc.tap("selPick-\(gc.id.uuidString)", "the control: the second group's line")
         XCTAssertEqual(outlines(hc), [], "the control: no outline")
         SelectionsList.controlOldSelectedLook = false
 
         for size in [AppBuildHost.landscape13, AppBuildHost.portrait13, AppBuildHost.landscape11] {
             let (h, p) = try host(size)
             let g = try XCTUnwrap(p.selection.groups.dropFirst().first)
-            try h.tap("selName-\(g.id.uuidString)", "\(size): the second group's name")
+            try h.tap("selPick-\(g.id.uuidString)", "\(size): the second group's line (its name renames)")
             XCTAssertEqual(outlines(h), ["selOutline-\(g.id.uuidString)"], "\(size): ★ the tapped row is outlined, and only it")
             let o = try h.onScreen("selOutline-\(g.id.uuidString)", "\(size): its outline")
             let line = try h.onScreen("selGroup-\(g.id.uuidString)", "\(size): its line")
