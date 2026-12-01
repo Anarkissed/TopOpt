@@ -371,11 +371,13 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
   return k * sum;
 }
 
-PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
-                            const std::vector<DirichletBC>& bcs,
-                            const std::vector<NodalLoad>& loads,
-                            const SimpOptions& options, const DesignMask& mask,
-                            const PlsmOptions& plsm) {
+// One level-set run at one knot spacing: the whole optimiser as it was before the
+// coarse-to-fine trial (plsm_optimize below calls it once, or once per stage).
+static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& params,
+                                       const std::vector<DirichletBC>& bcs,
+                                       const std::vector<NodalLoad>& loads,
+                                       const SimpOptions& options, const DesignMask& mask,
+                                       const PlsmOptions& plsm) {
   const std::size_t n = grid.voxel_count();
   if (mask.size() != n)
     throw std::invalid_argument("plsm_optimize: mask size != voxel_count");
@@ -2133,6 +2135,90 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   if (options.keyframe && options.keyframe_stride > 0)
     options.keyframe(r.physical_density);
   return out;
+}
+
+// ── COARSE-TO-FINE DESIGN BLOCKS (his request 12-01: "find the shape first with big
+// chunks out and then cut smaller and smaller chunks out to get more detail"). A TRIAL,
+// OFF unless TOPOPT_DESIGN_BLOCKS is set; unset = plsm_optimize_one, the run as before.
+//
+// TOPOPT_DESIGN_BLOCKS="10,7,3.4" (mm, coarse to fine). The level set is first drawn
+// with big blocks: a knot spacing of 10 mm (the basis reach is twice that), so only big,
+// smooth members can exist, while every solve stays on the run's own fine stiffness
+// grid. When that stage settles (its own stopping rule, or a third of the iteration
+// budget) the shape is redrawn with the next, smaller blocks and the optimiser carries on
+// from it (seed "inherit" from the stage's density). The last stage is today's knot
+// spacing (plsm_knots_for_grid) with the full budget: fine blocks, starting from the
+// settled shape. A listed size at or under today's spacing is folded into that last
+// stage. A job that sets its own knots, or a grid without a spacing, runs as before.
+static std::vector<double> design_blocks_mm() {
+  std::vector<double> mm;
+  const char* v = std::getenv("TOPOPT_DESIGN_BLOCKS");
+  if (v == nullptr || *v == '\0') return mm;
+  const std::string s(v);
+  std::size_t pos = 0;
+  while (pos <= s.size()) {
+    const std::size_t next = s.find(',', pos);
+    const std::string item = s.substr(pos, next == std::string::npos ? std::string::npos : next - pos);
+    char* end = nullptr;
+    const double x = std::strtod(item.c_str(), &end);
+    if (item.empty() || end == item.c_str() || *end != '\0' || !std::isfinite(x) || !(x > 0.0))
+      throw std::invalid_argument(std::string("TOPOPT_DESIGN_BLOCKS=") + v +
+                                  ": give the block sizes in mm, coarse to fine, e.g. 10,7,3.4");
+    mm.push_back(x);
+    if (next == std::string::npos) break;
+    pos = next + 1;
+  }
+  return mm;
+}
+
+PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
+                            const std::vector<DirichletBC>& bcs,
+                            const std::vector<NodalLoad>& loads,
+                            const SimpOptions& options, const DesignMask& mask,
+                            const PlsmOptions& plsm) {
+  const std::vector<double> blocks = design_blocks_mm();
+  const bool job_knots = plsm.knots.dx != 0.0 || plsm.knots.dy != 0.0 || plsm.knots.dz != 0.0;
+  const double h = grid.spacing;
+  if (blocks.empty() || job_knots || !(h > 0.0))
+    return plsm_optimize_one(grid, params, bcs, loads, options, mask, plsm);
+  const double fine = plsm_knots_for_grid(grid).dx;  // today's spacing, voxels (isotropic)
+  std::vector<double> stages;                          // knot spacings, voxels, coarse to fine
+  for (double mm : blocks)
+    if (mm / h > fine * 1.0001 && (stages.empty() || mm / h < stages.back())) stages.push_back(mm / h);
+  if (stages.empty())
+    return plsm_optimize_one(grid, params, bcs, loads, options, mask, plsm);
+
+  SimpOptions o = options;
+  PlsmOptions p = plsm;
+  const int coarse_cap = std::max(20, plsm.max_iterations / 3);
+  int total_iterations = 0;
+  for (std::size_t k = 0; k < stages.size(); ++k) {
+    p.knots.dx = p.knots.dy = p.knots.dz = stages[k];
+    p.max_iterations = std::min(plsm.max_iterations, coarse_cap);
+    const PlsmRunResult r = plsm_optimize_one(grid, params, bcs, loads, o, mask, p);
+    total_iterations += r.optimization.iterations;
+    std::fprintf(stderr,
+                 "[blocks] stage %zu: blocks %.1f mm (%.2f voxels), %d iterations, stopped "
+                 "\"%s\", volume %.4f, compliance %.6g\n",
+                 k + 1, stages[k] * h, stages[k], r.optimization.iterations,
+                 r.stop_reason.c_str(), r.optimization.volume_fraction, r.optimization.compliance);
+    if (r.optimization.cancelled || r.optimization.physical_density.size() != grid.voxel_count())
+      return r;
+    // The next stage carries on from this shape.
+    o.initial_design = r.optimization.physical_density;
+    p.seed = "inherit";
+  }
+  // The last stage: today's spacing (the production rule), the full budget.
+  p.knots = PlsmKnots{};
+  p.max_iterations = plsm.max_iterations;
+  PlsmRunResult r = plsm_optimize_one(grid, params, bcs, loads, o, mask, p);
+  total_iterations += r.optimization.iterations;
+  std::fprintf(stderr,
+               "[blocks] final stage: today's blocks %.1f mm (%.2f voxels), %d iterations, "
+               "stopped \"%s\", volume %.4f, compliance %.6g; %d iterations in all\n",
+               fine * h, fine, r.optimization.iterations, r.stop_reason.c_str(),
+               r.optimization.volume_fraction, r.optimization.compliance, total_iterations);
+  return r;
 }
 
 }  // namespace topopt
