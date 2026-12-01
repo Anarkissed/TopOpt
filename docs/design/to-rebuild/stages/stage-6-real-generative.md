@@ -385,6 +385,15 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
   - a trial on the test beam;
   - your v4 stand, with pictures of the preview beside the real file at a few positions, and the real strength of each;
   - the slider in the app (#362).
+- **How long, honestly.** Work starts only when TOReview gives the start, after release 27 has shipped and the voxeliser fix is in. Then:
+  - Three of us build our parts at the same time:
+    - TOSurface: the drawing of the thicker shape, 2.5 to 3 days.
+    - #362: the new job on the Mac and the slider in the app, about 36 hours of work, so about 4 to 5 days.
+    - Me: the "for real" steps, the reports and the checks, about 2 days.
+  - Joining the parts and running the checks: about 1 day.
+  - The trials, first the test beam and then your v4 stand: 1 to 2 days, because runs on your stand wait in line for the Mac.
+  - A release to your iPad: about 1 day.
+  - In all, about 8 working days (7 to 10) from the start. How fast the preview is on the iPad itself is only known once TOSurface's part is in the app, near the end.
 
 #### Technical
 
@@ -487,13 +496,22 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
 - For real, choice 1: a new mode, `"mode": "thicken_variant"`.
   - Request keys:
     - `"variant": {"design": "design.bin", "index" | "volume_fraction" | "fingerprint"}`, as `lattice_variant` does today;
-    - `"alpha": "variant_NNN_alpha.f64"`;
+    - `"alpha"` + `"alpha_meta"`, sent as multipart UPLOADS. Worker jobs are stateless, each in its own temp folder, the way `lattice_variant` sends `design.bin`. The worker rewrites the job keys to local names.
     - `"thicken": {"offset_mm": t}`;
     - plus the run's own job keys (loads, keeps, Keep clears, material, print settings).
   - Response: `out/thicken.stl` and `out/thicken_report.json` (keys in C).
-- For real, choice 2: `"mode": "minimize_plastic"` with Generative on and `"reoptimise": {"seed_alpha": "variant_NNN_alpha.f64", "seed_variant": {...as above}, "target_mass_grams": g}`. One level only, seeded from the picked shape. The normal run outputs come back.
-- Fetch: per version, `variant_NNN_offset.cache` (written by the run, about 7 MB at 64), or alpha + `.meta` if the app builds the cache itself. #362 picks after timing the iPad. It is for the preview only: `thicken_variant` rebuilds the cache on the Mac (A 7).
-- UI: the slider shows the preview and the weight while dragging. Strength appears only from a choice-1 or choice-2 result.
+- For real, choice 2: `"mode": "minimize_plastic"` with Generative on and `"reoptimise": {"seed_alpha", "seed_alpha_meta" (both uploads), "seed_variant": {...as above}, "target_mass_grams": g}`. One level only, seeded from the picked shape. The normal run outputs come back.
+- **Rule** (#362's question, answered by A 3 and A 7):
+  - A request never carries the cache.
+  - Offset 0 calls today's path on the exact (double) field.
+  - Any t > 0 is cut from a cache the Mac rebuilds from the uploaded alpha.
+- **Fetch.** The app fetches alpha + `.meta` for EVERY version, whatever the preview does, because "for real" uploads them. The only open fetch choice is the preview: also fetch `variant_NNN_offset.cache` (about 7 MB at 64), or build it on the iPad from alpha. #362 picks after timing the iPad.
+- **Strict schema.** `job.cpp` adds `thicken_variant`, `"alpha"`, `"thicken"` and `"reoptimise"`. `"reoptimise"` is refused unless Generative is on. The app's job key covers thicken and reoptimise. A slider whose run inputs have changed since (loads, keeps) is shown as needing a re-run, never reused.
+- **OPEN, for the reviewer.** The worker runs one job at a time, so a re-optimise (30+ min) blocks later "for real" checks. Two options:
+  - (a) #362's proposal: `thicken_variant` jobs (about 3 s, 200 MB) may run beside a running job, one at a time.
+  - (b) A plain "Runs after the re-run" line in the app.
+- **UI.** The slider shows the preview and the weight while dragging. Strength appears only from a choice-1 or choice-2 result.
+- **#362's time:** about 36 h of its work. Its core half can start on day 1 against stubs. The iPad's real preview time is known only once A is in the app's core.
 
 **C. Me (core, outside A and B).**
 - With `TOPOPT_GEN_SLIDER` on, Generative makes level 1.5 only, per shape. With it off, nothing changes.
