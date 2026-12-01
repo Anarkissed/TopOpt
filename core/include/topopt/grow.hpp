@@ -50,6 +50,8 @@ struct GrowOptions {
   int loop_min_steps = 10;          // how far apart along the branches (another tree always counts)
   int outline_keepout = -1;         // >= 0: walls hugging keep_outs[K] become its outline frame + loops
   double outline_spacing_mm = 20.0; // food points along the frame, this far apart
+  int knife_passes = 0;             // > 0: TOSurface's spreading knife on the mesh, this many passes
+  double knife_scale = 0.0;         // its sizes x this (0 = the thinnest branch's radius / 4 mm, at most 1)
 };
 
 struct GrowSample {

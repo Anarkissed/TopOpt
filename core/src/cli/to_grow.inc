@@ -131,6 +131,272 @@ inline double grow_smin(double a, double b, double k) {
   return m - k * std::log1p(std::exp(-std::fabs(a - b) / k));
 }
 
+
+// ── THE SPREADING KNIFE (TOSurface's recipe 12-01, agent-scratch/tosurface/knife.py; his ask:
+// "add this to help evenly space out the lumps"). Each free vertex moves along its normal onto
+// the weighted quadric that best fits its own sheet of surface (normals within 35 deg, within a
+// slab of its tangent plane, Gaussian weights): bumps are shaved, dips filled; the moves are
+// capped, averaged over near neighbours on the same side (the grain step), tapered to zero at
+// pinned vertices, and the volume is put back by one even normal offset at the end. Ported:
+// the fit uses the mesh's OWN vertices weighted by their area (not a random cloud), so the
+// output is the same on every run. Sizes scale by `s` (1 = the v4 settings: patch 10 mm,
+// Gaussian 5 mm, slab 4 mm, cap 1.5 mm, grain 2.5 mm, taper 3 mm).
+struct GrowHash {
+  double cell = 1.0;
+  Vec3 lo;
+  int nx = 1, ny = 1, nz = 1;
+  std::vector<int> start, items;
+  void build(const std::vector<Vec3>& P, const std::vector<char>* use, double c) {
+    cell = c;
+    Vec3 mn{1e300, 1e300, 1e300}, mx{-1e300, -1e300, -1e300};
+    for (std::size_t i = 0; i < P.size(); ++i) {
+      if (use && !(*use)[i]) continue;
+      mn = Vec3{std::min(mn.x, P[i].x), std::min(mn.y, P[i].y), std::min(mn.z, P[i].z)};
+      mx = Vec3{std::max(mx.x, P[i].x), std::max(mx.y, P[i].y), std::max(mx.z, P[i].z)};
+    }
+    if (mn.x > mx.x) { mn = mx = Vec3{0, 0, 0}; }
+    lo = mn;
+    nx = static_cast<int>((mx.x - mn.x) / c) + 1;
+    ny = static_cast<int>((mx.y - mn.y) / c) + 1;
+    nz = static_cast<int>((mx.z - mn.z) / c) + 1;
+    std::vector<int> cnt(static_cast<std::size_t>(nx) * ny * nz + 1, 0);
+    auto key = [&](const Vec3& p) {
+      const int i = std::min(nx - 1, std::max(0, static_cast<int>((p.x - lo.x) / cell)));
+      const int j = std::min(ny - 1, std::max(0, static_cast<int>((p.y - lo.y) / cell)));
+      const int k = std::min(nz - 1, std::max(0, static_cast<int>((p.z - lo.z) / cell)));
+      return (static_cast<std::size_t>(k) * ny + j) * nx + i;
+    };
+    for (std::size_t i = 0; i < P.size(); ++i)
+      if (!use || (*use)[i]) ++cnt[key(P[i]) + 1];
+    for (std::size_t q = 1; q < cnt.size(); ++q) cnt[q] += cnt[q - 1];
+    start = cnt;
+    items.assign(static_cast<std::size_t>(cnt.back()), 0);
+    std::vector<int> fill(cnt.begin(), cnt.end() - 1);
+    for (std::size_t i = 0; i < P.size(); ++i)
+      if (!use || (*use)[i]) items[static_cast<std::size_t>(fill[key(P[i])]++)] = static_cast<int>(i);
+  }
+  template <class Fn>
+  void visit(const Vec3& p, double r, Fn fn) const {
+    const int i0 = std::max(0, static_cast<int>(std::floor((p.x - r - lo.x) / cell)));
+    const int i1 = std::min(nx - 1, static_cast<int>(std::floor((p.x + r - lo.x) / cell)));
+    const int j0 = std::max(0, static_cast<int>(std::floor((p.y - r - lo.y) / cell)));
+    const int j1 = std::min(ny - 1, static_cast<int>(std::floor((p.y + r - lo.y) / cell)));
+    const int k0 = std::max(0, static_cast<int>(std::floor((p.z - r - lo.z) / cell)));
+    const int k1 = std::min(nz - 1, static_cast<int>(std::floor((p.z + r - lo.z) / cell)));
+    for (int k = k0; k <= k1; ++k)
+      for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+          const std::size_t c = (static_cast<std::size_t>(k) * ny + j) * nx + i;
+          for (int q = start[c]; q < start[c + 1]; ++q) fn(items[static_cast<std::size_t>(q)]);
+        }
+  }
+};
+
+struct KnifeStats {
+  std::size_t vertices = 0, free_vertices = 0;
+  double move_median = 0.0, move_p90 = 0.0, move_max = 0.0;
+  double volume_before = 0.0, volume_after = 0.0, restore_mm = 0.0;
+};
+
+double grow_signed_volume(const std::vector<Vec3>& V, const std::vector<std::array<int, 3>>& F) {
+  double v = 0.0;
+  for (const auto& t : F) {
+    const Vec3& a = V[static_cast<std::size_t>(t[0])];
+    const Vec3& b = V[static_cast<std::size_t>(t[1])];
+    const Vec3& c = V[static_cast<std::size_t>(t[2])];
+    v += a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x);
+  }
+  return v / 6.0;
+}
+
+// Area-weighted vertex normals (unit) and vertex areas (a third of each adjacent triangle).
+void grow_normals(const std::vector<Vec3>& V, const std::vector<std::array<int, 3>>& F,
+                  std::vector<Vec3>& N, std::vector<double>& A) {
+  N.assign(V.size(), Vec3{0, 0, 0});
+  A.assign(V.size(), 0.0);
+  for (const auto& t : F) {
+    const Vec3& a = V[static_cast<std::size_t>(t[0])];
+    const Vec3& b = V[static_cast<std::size_t>(t[1])];
+    const Vec3& c = V[static_cast<std::size_t>(t[2])];
+    const Vec3 e1{b.x - a.x, b.y - a.y, b.z - a.z}, e2{c.x - a.x, c.y - a.y, c.z - a.z};
+    const Vec3 fn{e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x};
+    const double ar = 0.5 * std::sqrt(fn.x * fn.x + fn.y * fn.y + fn.z * fn.z);
+    for (int q = 0; q < 3; ++q) {
+      Vec3& n = N[static_cast<std::size_t>(t[static_cast<std::size_t>(q)])];
+      n.x += fn.x; n.y += fn.y; n.z += fn.z;
+      A[static_cast<std::size_t>(t[static_cast<std::size_t>(q)])] += ar / 3.0;
+    }
+  }
+  for (Vec3& n : N) {
+    const double l = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
+    if (l > 1e-12) n = Vec3{n.x / l, n.y / l, n.z / l};
+  }
+}
+
+// Solve the 6x6 M c = r (Gaussian elimination, partial pivoting); false when singular.
+bool grow_solve6(double M[6][6], double r[6], double c[6]) {
+  for (int col = 0; col < 6; ++col) {
+    int piv = col;
+    for (int row = col + 1; row < 6; ++row)
+      if (std::fabs(M[row][col]) > std::fabs(M[piv][col])) piv = row;
+    if (std::fabs(M[piv][col]) < 1e-300) return false;
+    if (piv != col) {
+      for (int q = 0; q < 6; ++q) std::swap(M[col][q], M[piv][q]);
+      std::swap(r[col], r[piv]);
+    }
+    for (int row = col + 1; row < 6; ++row) {
+      const double f = M[row][col] / M[col][col];
+      for (int q = col; q < 6; ++q) M[row][q] -= f * M[col][q];
+      r[row] -= f * r[col];
+    }
+  }
+  for (int row = 5; row >= 0; --row) {
+    double x = r[row];
+    for (int q = row + 1; q < 6; ++q) x -= M[row][q] * c[q];
+    c[row] = x / M[row][row];
+  }
+  return true;
+}
+
+KnifeStats grow_knife(TriangleMesh& mesh, const std::vector<char>& free, double s, int passes) {
+  const double R = 10.0 * s, SIG = 5.0 * s, SLAB = 4.0 * s, CAP = 1.5 * s, GRAIN = 2.5 * s, BELT = 3.0 * s;
+  const double cosc = std::cos(35.0 * 3.14159265358979323846 / 180.0);
+  std::vector<Vec3>& V = mesh.vertices;
+  const auto& F = mesh.triangles;
+  KnifeStats st;
+  st.vertices = V.size();
+  // The taper: 0 at a pinned vertex, 1 at BELT mm from the nearest one.
+  std::vector<char> pinned(V.size(), 0);
+  for (std::size_t i = 0; i < V.size(); ++i) pinned[i] = free[i] ? 0 : 1;
+  GrowHash ph;
+  ph.build(V, &pinned, BELT);
+  std::vector<double> w(V.size(), 0.0);
+  for (std::size_t i = 0; i < V.size(); ++i) {
+    if (!free[i]) continue;
+    double best = BELT * BELT;
+    ph.visit(V[i], BELT, [&](int j) { best = std::min(best, grow_d2(V[i], V[static_cast<std::size_t>(j)])); });
+    w[i] = std::min(1.0, std::sqrt(best) / BELT);
+    ++st.free_vertices;
+  }
+  st.volume_before = grow_signed_volume(V, F);
+  const std::vector<Vec3> V0 = V;
+  std::vector<Vec3> N;
+  std::vector<double> A;
+  for (int pass = 0; pass < passes; ++pass) {
+    grow_normals(V, F, N, A);
+    double mean_area = 0.0;
+    for (double a : A) mean_area += a;
+    mean_area /= std::max<std::size_t>(1, A.size());
+    // As many neighbours as cover the patch (the recipe's K = 160 at 1.2 mm cloud spacing).
+    const std::size_t K = static_cast<std::size_t>(std::min(4000.0, 1.3 * 3.14159265358979 * R * R / std::max(mean_area, 1e-6)));
+    GrowHash vh;
+    vh.build(V, nullptr, R);
+    std::vector<double> disp(V.size(), 0.0);
+    std::vector<std::pair<double, int>> cand;
+    for (std::size_t i = 0; i < V.size(); ++i) {
+      if (!(w[i] > 0.0)) continue;
+      const Vec3 n0 = N[i];
+      cand.clear();
+      vh.visit(V[i], R, [&](int j) {
+        const double d2 = grow_d2(V[i], V[static_cast<std::size_t>(j)]);
+        if (d2 <= R * R) cand.emplace_back(d2, j);
+      });
+      if (cand.size() > K) {
+        std::nth_element(cand.begin(), cand.begin() + static_cast<long>(K), cand.end());
+        cand.resize(K);
+      }
+      Vec3 a = std::fabs(n0.x) < 0.9 ? Vec3{0.0, n0.z, -n0.y} : Vec3{-n0.z, 0.0, n0.x};  // n0 x e
+      const double al = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+      a = Vec3{a.x / al, a.y / al, a.z / al};
+      const Vec3 b{n0.y * a.z - n0.z * a.y, n0.z * a.x - n0.x * a.z, n0.x * a.y - n0.y * a.x};
+      double M[6][6] = {}, r[6] = {}, sw = 0.0, sx = 0.0, sy = 0.0;
+      int okc = 0;
+      for (const auto& c : cand) {
+        const std::size_t j = static_cast<std::size_t>(c.second);
+        const Vec3 Nj = N[j];
+        if (Nj.x * n0.x + Nj.y * n0.y + Nj.z * n0.z <= cosc) continue;
+        const Vec3 q{V[j].x - V[i].x, V[j].y - V[i].y, V[j].z - V[i].z};
+        const double x = q.x * a.x + q.y * a.y + q.z * a.z;
+        const double y = q.x * b.x + q.y * b.y + q.z * b.z;
+        const double z = q.x * n0.x + q.y * n0.y + q.z * n0.z;
+        if (std::fabs(z) >= SLAB) continue;
+        const double wt = A[j] * std::exp(-(x * x + y * y) / (2.0 * SIG * SIG));
+        const double ph6[6] = {1.0, x, y, x * x, x * y, y * y};
+        for (int u = 0; u < 6; ++u) {
+          r[u] += wt * ph6[u] * z;
+          for (int v2 = 0; v2 < 6; ++v2) M[u][v2] += wt * ph6[u] * ph6[v2];
+        }
+        sw += wt; sx += wt * x; sy += wt * y;
+        ++okc;
+      }
+      if (okc < 30 || !(sw > 0.0)) continue;
+      if (std::hypot(sx / sw, sy / sw) > 0.3 * R) continue;  // the edge of a sheet
+      const double tr = M[0][0] + M[1][1] + M[2][2] + M[3][3] + M[4][4] + M[5][5];
+      for (int u = 0; u < 6; ++u) M[u][u] += 1e-9 * (tr + 1e-12);
+      double coef[6];
+      if (!grow_solve6(M, r, coef)) continue;
+      disp[i] = std::max(-CAP, std::min(CAP, coef[0]));
+    }
+    // The grain step: each move averaged over its neighbours within GRAIN on the same side.
+    if (GRAIN > 0.0) {
+      GrowHash gh;
+      gh.build(V, nullptr, GRAIN);
+      std::vector<double> avg(V.size(), 0.0);
+      std::vector<std::pair<double, int>> nb;
+      for (std::size_t i = 0; i < V.size(); ++i) {
+        if (!(w[i] > 0.0)) continue;
+        nb.clear();
+        gh.visit(V[i], GRAIN, [&](int j) {
+          const double d2 = grow_d2(V[i], V[static_cast<std::size_t>(j)]);
+          if (d2 <= GRAIN * GRAIN) nb.emplace_back(d2, j);
+        });
+        if (nb.size() > 24) {
+          std::nth_element(nb.begin(), nb.begin() + 24, nb.end());
+          nb.resize(24);
+        }
+        double sum = 0.0;
+        int cntn = 0;
+        for (const auto& c : nb) {
+          const std::size_t j = static_cast<std::size_t>(c.second);
+          if (N[j].x * N[i].x + N[j].y * N[i].y + N[j].z * N[i].z <= 0.5) continue;
+          sum += disp[j];
+          ++cntn;
+        }
+        avg[i] = cntn > 0 ? sum / cntn : 0.0;
+      }
+      for (std::size_t i = 0; i < V.size(); ++i)
+        if (w[i] > 0.0) disp[i] = avg[i];
+    }
+    for (std::size_t i = 0; i < V.size(); ++i) {
+      const double m = w[i] * disp[i];
+      V[i] = Vec3{V[i].x + m * N[i].x, V[i].y + m * N[i].y, V[i].z + m * N[i].z};
+    }
+  }
+  // Put the volume back: one even normal offset of the free surface, weighted by w.
+  grow_normals(V, F, N, A);
+  const double dv = grow_signed_volume(V, F) - st.volume_before;
+  double wa = 0.0;
+  for (std::size_t i = 0; i < V.size(); ++i) wa += w[i] * A[i];
+  // The signed volume's sign says which way the normals face: outward when positive.
+  const double sgn = st.volume_before >= 0.0 ? 1.0 : -1.0;
+  st.restore_mm = wa > 0.0 ? -sgn * dv / wa : 0.0;
+  for (std::size_t i = 0; i < V.size(); ++i) {
+    const double m = w[i] * st.restore_mm;
+    V[i] = Vec3{V[i].x + m * N[i].x, V[i].y + m * N[i].y, V[i].z + m * N[i].z};
+  }
+  st.volume_after = grow_signed_volume(V, F);
+  std::vector<double> mv;
+  for (std::size_t i = 0; i < V.size(); ++i)
+    if (w[i] > 0.0) mv.push_back(std::sqrt(grow_d2(V[i], V0[i])));
+  if (!mv.empty()) {
+    std::sort(mv.begin(), mv.end());
+    st.move_median = mv[mv.size() / 2];
+    st.move_p90 = mv[static_cast<std::size_t>(0.9 * (mv.size() - 1))];
+    st.move_max = mv.back();
+  }
+  return st;
+}
+
 }  // namespace
 
 GrowJobResult grow_job(const JobDescription& job, const std::string& job_dir,
@@ -731,8 +997,50 @@ GrowJobResult grow_job(const JobDescription& job, const std::string& job_dir,
     const Vec3 lo{g.origin.x, g.origin.y, g.origin.z};
     const Vec3 hi{g.origin.x + g.nx * h, g.origin.y + g.ny * h, g.origin.z + g.nz * h};
     LevelSurfaceStats st;
-    const TriangleMesh mesh = mesh_level_surface(
+    TriangleMesh mesh = mesh_level_surface(
         [&](const Vec3& p) { return voxel_field_sample(fg, field, p); }, lo, hi, hf, hf / 10.0, &st);
+    if (opt.knife_passes > 0 && !mesh.empty()) {
+      // Pins (the recipe): vertices within 2 voxels of anything that is not free design
+      // space (kept bodies and drawn faces, keep-outs, keep-clears, outside the box, the
+      // grid's edges and so the build plate) do not move.
+      // A kept wall drawn as an outline (--outline-keepout) is design space now: its
+      // voxels are free unless they are a load or anchor face.
+      std::vector<char> freevox(n, 0);
+      for (std::size_t v = 0; v < n; ++v)
+        freevox[v] = allowed[v] && !kept[v] && g.tags[v] != VoxelTag::Load &&
+                     g.tags[v] != VoxelTag::Fixture;
+      for (int it = 0; it < 2; ++it) {  // erode the free space by 2 voxels (6-neighbours)
+        std::vector<char> nf = freevox;
+        for (int k = 0; k < g.nz; ++k)
+          for (int j = 0; j < g.ny; ++j)
+            for (int i = 0; i < g.nx; ++i) {
+              const std::size_t v = g.index(i, j, k);
+              if (!freevox[v]) continue;
+              const int nb6[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k}, {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+              for (const auto& q : nb6)
+                if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= g.nx || q[1] >= g.ny || q[2] >= g.nz ||
+                    !freevox[g.index(q[0], q[1], q[2])]) {
+                  nf[v] = 0;
+                  break;
+                }
+            }
+        freevox.swap(nf);
+      }
+      std::vector<char> vfree(mesh.vertices.size(), 0);
+      for (std::size_t q = 0; q < mesh.vertices.size(); ++q) {
+        const long long v = grow_voxel_at(g, mesh.vertices[q]);
+        vfree[q] = v >= 0 && freevox[static_cast<std::size_t>(v)];
+      }
+      // Sizes: the v4 settings, scaled to the thinnest branch (radius / 4 mm, at most 1).
+      const double ks = opt.knife_scale > 0.0 ? opt.knife_scale : std::min(1.0, tk * rmin / 4.0);
+      const KnifeStats ksst = grow_knife(mesh, vfree, ks, opt.knife_passes);
+      std::fprintf(stderr,
+                   "[knife] seed %d: %d passes at scale %.2f (patch %.1f mm); %zu of %zu vertices free; "
+                   "moves median %.3f, p90 %.3f, max %.3f mm; volume restore %+.3f mm, change %+.3f %%\n",
+                   seed, opt.knife_passes, ks, 10.0 * ks, ksst.free_vertices, ksst.vertices,
+                   ksst.move_median, ksst.move_p90, ksst.move_max, ksst.restore_mm,
+                   100.0 * (ksst.volume_after - ksst.volume_before) / std::max(1e-9, std::fabs(ksst.volume_before)));
+    }
     GrowSample out;
     out.seed = seed;
     out.islands = ni;

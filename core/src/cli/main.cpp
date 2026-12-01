@@ -393,6 +393,8 @@ int run_grow(int argc, char** argv, const std::string& materials_default) {
     else if (arg == "--loop-join") o.loop_join_mm = std::atof(val.c_str());
     else if (arg == "--outline-keepout") o.outline_keepout = std::atoi(val.c_str());
     else if (arg == "--outline-spacing") o.outline_spacing_mm = std::atof(val.c_str());
+    else if (arg == "--knife") o.knife_passes = std::atoi(val.c_str());
+    else if (arg == "--knife-scale") o.knife_scale = std::atof(val.c_str());
     else if (arg == "--materials") materials_path = val;
     else return usage(argv[0]);
   }
