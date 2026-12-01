@@ -1354,6 +1354,7 @@ public struct WorkspacePlaceholder: View {
                 .onTapRay(primitiveTapRay)   // ★ his iPad 10-28: a tap on a keep-clear volume picks it
                 .cutSibling(SurfaceTint.siblingShows(tool: surfaceTool))   // ★ his 11-14: the other half is tinted under Union only
                 .pieceOutline(outlineDrawing)   // ★ his 11-16/17 (Install 3): Outlines draw the faces as the app sends them
+                .loadArrows(loadArrowFaces)   // ★ Loads and lists §5: the loads' 3D arrows
                 .closesCornerDrawers(model.cornerDrawers)   // ★ his 11-22 (img 45): a tap on the 3D view closes the open drawer
                 .overlay(alignment: .bottom) {
                     if newEngineDrawn {
@@ -3574,10 +3575,14 @@ public struct WorkspacePlaceholder: View {
         }
 
         // ── ★ B3 (note 5): the selected load's aim handle, at its arrow's free end — the pills keep clear of it ──
-        if let mesh = viewerMesh, let g = aimHandleGroup, let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
-            elements.append(KeepOutElement(id: "aimHandle.\(g.id.uuidString)", anchor: aimHandlePoint(g, arrow),
-                                           bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
-                                           priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+        // ★ Loads and lists §5: each Push / Pull load's handle (the first keeps its key)
+        if let g = aimHandleGroup {
+            for l in project.loads(of: g) where l.kind != .gravity {
+                guard let arrow = loadArrowEnds(g, l, proj: proj) else { continue }
+                elements.append(KeepOutElement(id: "aimHandle.\(l.id)", anchor: aimHandlePoint(g, l, arrow),
+                                               bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
+                                               priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+            }
         }
 
         // ── MOVABLE (handle): the design-box / keep-out grab handles (visual + hit layer
@@ -14085,30 +14090,65 @@ public struct WorkspacePlaceholder: View {
 
     /// A load's arrow endpoints on screen: tip at the application point when the
     /// force presses into the face, else tail at it (D6). Nil if it can't project.
+    /// ★ Loads and lists §5: the group's first load's 3D arrow, its tail and tip on screen (the weight pill rides its tail).
+    /// Nil if it can't project.
     private func loadArrowGeometry(_ g: SelectionGroup, mesh: ViewerMesh,
                                    proj: CameraProjection) -> (tail: CGPoint, tip: CGPoint)? {
-        guard let cm = groupCentroidModel(g), let nm = loadArrowNormalModel(g) else { return nil }
-        let worldN = simd_normalize(settleQuat.act(nm))
-        // ★ B3 (note 5): Push / Pull point where he aimed them (no aim: today's −n / +n); Gravity as before
-        let dir = force.aimedDirection(g.id, faceNormal: nm).map { simd_normalize(settleQuat.act($0)) }
-            ?? ForceModel.directionVector(force.kind(for: g.id).loadDirection ?? .gravity, groupNormal: worldN)
-        let base = settledWorld(cm)
-        let step = max(mesh.bounds.radius, 1e-3) * 0.35
-        guard let pBase = proj.project(base), let pStep = proj.project(base + dir * step) else { return nil }
-        var ux = pStep.x - pBase.x, uy = pStep.y - pBase.y
-        let mag = max(1e-3, hypot(ux, uy)); ux /= mag; uy /= mag
-        let len: CGFloat = 74
-        let into = ForceModel.arrowTipAtApplicationPoint(direction: dir, faceNormal: worldN)
-        let tail = into ? CGPoint(x: pBase.x - ux * len, y: pBase.y - uy * len) : pBase
-        let tip  = into ? pBase : CGPoint(x: pBase.x + ux * len, y: pBase.y + uy * len)
+        guard let first = project.loads(of: g).first else { return nil }
+        return loadArrowEnds(g, first, proj: proj)
+    }
+
+    /// ★ §5: one load's 3D arrow, its tail and tip on screen.
+    private func loadArrowEnds(_ g: SelectionGroup, _ l: GroupLoad, proj: CameraProjection) -> (tail: CGPoint, tip: CGPoint)? {
+        guard let a = loadArrow3D(g, l), let tail = proj.project(settledWorld(a.tail)),
+              let tip = proj.project(settledWorld(a.tip)) else { return nil }
         return (tail, tip)
     }
 
+    /// ★ §5: one load's 3D arrow (model frame).
+    private func loadArrow3D(_ g: SelectionGroup, _ l: GroupLoad) -> LoadArrow3D? {
+        guard let mesh = viewerMesh, let anchor = project.loadAnchorModel(g), let a = project.loadArrowDirection(g, l) else { return nil }
+        let arrow = LoadArrow3D(anchor: anchor, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
+                                length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
+        return projection.map { onScreenLength(arrow, $0) } ?? arrow
+    }
+
+    /// ★ §5: sized to the part, but never longer on screen than the flat arrow it replaces (zoomed in, its free end and its
+    /// handle stay by the faces, on the screen).
+    static let arrowMaxPoints: CGFloat = 74
+    private func onScreenLength(_ a: LoadArrow3D, _ proj: CameraProjection) -> LoadArrow3D {
+        guard let p0 = proj.project(settledWorld(a.anchor)),
+              let p1 = proj.project(settledWorld(a.anchor + a.direction * a.length)) else { return a }
+        let s = hypot(p1.x - p0.x, p1.y - p0.y)
+        guard s > Self.arrowMaxPoints else { return a }
+        var b = a
+        b.length = a.length * Float(Self.arrowMaxPoints / s)
+        return b
+    }
+
+    /// ★ Loads and lists §5 (his "make it 3D"): the shown loads' 3D arrows for the scene, lit and culled for the camera it is
+    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn.
+    private var loadArrowFaces: (faces: [Float]?, key: Int) {
+        guard !Self.controlFlatArrows, visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown,
+              force.phase == .edit, let proj = projection else { return (nil, 0) }
+        let groups = loadGroups.filter { SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }
+        let arrows = project.loadArrows3D(groups).map { onScreenLength($0.arrow, proj) }
+        guard let first = arrows.first, let p = proj.project(settledWorld(first.anchor)),
+              let ray = proj.ray(throughViewPoint: p) else { return (nil, 0) }
+        let toCamera = settleQuat.inverse.act(-ray.dir)
+        let faces = LoadArrow3D.faces(arrows, toCamera: toCamera)
+        return faces.isEmpty ? (nil, 0) : (faces, faces.hashValue == 0 ? 1 : faces.hashValue)
+    }
+
+    /// RED CONTROL (LoadArrow3DTests): the flat 2D shafts drawn over the scene, as before.
+    @MainActor static var controlFlatArrows = false
+
     /// Every load group's arrow shaft, projected into the stage (tapered, group
     /// colour). The tappable weight pill at each tail lives in `loadOverlays`.
+    /// ★ Loads and lists §5: the arrows are 3D, in the scene (`loadArrowFaces`); this flat layer draws only the red control's.
     private var arrowsOverlay: some View {
         Canvas { ctx, _ in
-            guard let mesh = viewerMesh, let proj = projection, force.phase == .edit else { return }
+            guard Self.controlFlatArrows, let mesh = viewerMesh, let proj = projection, force.phase == .edit else { return }
             for g in loadGroups where SelectionArrowRule.groupShows(g.id, selectedGroup: selection.activeGroupID) {   // ★ his iPad 10-26 (2)
                 if let geo = loadArrowGeometry(g, mesh: mesh, proj: proj) {
                     drawArrow(ctx, from: geo.tail, to: geo.tip, color: g.color.color)
@@ -14192,8 +14232,15 @@ public struct WorkspacePlaceholder: View {
                     }
                     // ★ B3: the Forces view hides the weight pills (the pending chip stays — it is how a face gets a role)
                     // ★ B3 (note 5): the selected Push / Pull load's round handle, at its arrow's free end: drag it to aim
-                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup, let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {   // ★ 11-22: Lattice's Topology view too
-                        aimHandle(g, arrow: arrow, proj: proj)
+                    // ★ Loads and lists §5: one handle per Push / Pull load, at its 3D arrow's free end; a "+" beside the first adds a load
+                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup {   // ★ 11-22: Lattice's Topology view too
+                        ForEach(project.loads(of: g).filter { $0.kind != .gravity }) { l in
+                            if let arrow = loadArrowEnds(g, l, proj: proj) { aimHandle(g, l, arrow: arrow, proj: proj) }
+                        }
+                        if let first = project.loads(of: g).first, let a = loadArrow3D(g, first),
+                           let free = proj.project(settledWorld(a.freeEnd)) {
+                            addLoadOnArrow(g, at: free)
+                        }
                     }
                     ForEach((!topologyViewUp || topoForcesShown ? loadGroups : []).filter {
                         SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }) { g in   // ★ his iPad 10-26 (2)(4)
@@ -15960,54 +16007,76 @@ extension WorkspacePlaceholder {
     private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { loadArrowNormalModel(g).map { -$0 } }
 
     /// ★ B3 (note 5): the load whose arrow carries the aim handle — the selected group, a Push or a Pull.
+    /// ★ Loads and lists §7: any of its loads a Push or a Pull.
     private var aimHandleGroup: SelectionGroup? {
-        guard force.phase == .edit, let g = activeGroup, let k = force.kind(for: g.id).loadDirection, k != .gravity,
+        guard force.phase == .edit, let g = activeGroup, project.loads(of: g).contains(where: { $0.kind != .gravity }),
               loadGroups.contains(where: { $0.id == g.id }), project.groupView.canEdit(g.id) else { return nil }
         return g
     }
     static let aimHandleTouch = CGSize(width: 44, height: 44)
-    /// The arrow's free end: its tail when the tip presses into the face, else its tip.
-    private func aimHandleIsTail(_ g: SelectionGroup) -> Bool {
-        guard let nm = loadArrowNormalModel(g), let d = force.aimedDirection(g.id, faceNormal: nm) else { return true }
-        return ForceModel.arrowTipAtApplicationPoint(direction: d, faceNormal: nm)
+    /// The load's free end on screen: its tail when the tip presses into the face, else its tip.
+    private func aimHandlePoint(_ g: SelectionGroup, _ l: GroupLoad, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
+        (loadArrow3D(g, l)?.tipAtAnchor ?? true) ? arrow.tail : arrow.tip
     }
-    private func aimHandlePoint(_ g: SelectionGroup, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
-        aimHandleIsTail(g) ? arrow.tail : arrow.tip
-    }
+    /// The published frame of a load's handle: the first load's keeps the group's key.
+    static func aimHandleKey(_ l: GroupLoad) -> String { "aimHandle-" + l.id }
 
-    /// The handle: a 20 pt ring in the group's colour on a 44 pt target. A drag aims the arrow in the plane facing the camera,
-    /// stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
-    @ViewBuilder private func aimHandle(_ g: SelectionGroup, arrow: (tail: CGPoint, tip: CGPoint), proj: CameraProjection) -> some View {
-        let at = aimHandlePoint(g, arrow)
-        Circle().fill(DS.Surface.panel.color)
-            .overlay(Circle().strokeBorder(g.color.color, lineWidth: 3))
-            .frame(width: 20, height: 20)
+    /// ★ Loads and lists §5 (his "the exact handle found on every other primitive for consistency"): the primitives' round
+    /// handle (`DragHandle`'s look, ⟲) at the 3D arrow's free end, a 44 pt target. A drag aims the arrow in the plane facing
+    /// the camera, stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
+    @ViewBuilder private func aimHandle(_ g: SelectionGroup, _ l: GroupLoad, arrow: (tail: CGPoint, tip: CGPoint),
+                                       proj: CameraProjection) -> some View {
+        let at = aimHandlePoint(g, l, arrow)
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 16, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
+            .frame(width: DragHandle.size, height: DragHandle.size)
+            .background(Circle().fill(DS.Color.accent.color).overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 2)))
+            .dsShadow(DS.Shadow.panel)
             .frame(width: Self.aimHandleTouch.width, height: Self.aimHandleTouch.height)
             .contentShape(Circle())
             .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.loadOverlaySpace))
                 .onChanged { v in
-                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = aimHandleIsTail(g) }
-                    aimLoad(g, finger: v.location, proj: proj)
+                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = loadArrow3D(g, l)?.tipAtAnchor ?? true }
+                    aimLoad(g, l, finger: v.location, proj: proj)
                 }
                 .onEnded { _ in aimDragGroup = nil })
             .background(GeometryReader { geo in
-                Color.clear.preference(key: ChromeKeepOutKey.self, value: ["aimHandle-\(g.id.uuidString)": geo.frame(in: .global)])
+                Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.aimHandleKey(l): geo.frame(in: .global)])
             }.allowsHitTesting(false))
             .accessibilityLabel("Aim \(g.name)")
-            .accessibilityIdentifier("aim-handle-\(g.id.uuidString)")
+            .accessibilityIdentifier("aim-handle-" + l.id)
             .position(at)   // last: the hit area and the published frame are the 44 pt ring's, never the stage's (orbit stays free)
     }
 
+    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — beside the first load's free end.
+    private func addLoadOnArrow(_ g: SelectionGroup, at free: CGPoint) -> some View {
+        Button { force.addExtraLoad(g.id) } label: {
+            Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(g.color.color, lineWidth: 2)))
+                .frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ChromeKeepOutKey.self, value: ["loadAddOnArrow-\(g.id.uuidString)": geo.frame(in: .global)])
+        }.allowsHitTesting(false))
+        .accessibilityLabel(ExtraLoadCopy.add)
+        .accessibilityIdentifier("load-add-on-arrow-\(g.id.uuidString)")
+        .position(x: free.x + 48, y: free.y)
+    }
+
     /// ★ B3 (note 5): the handle under the finger → the load's aim (the force's world direction, back into the stored Push sense).
-    func aimLoad(_ g: SelectionGroup, finger: CGPoint, proj: CameraProjection) {
-        guard let cm = groupCentroidModel(g), let nm = loadArrowNormalModel(g), let k = force.kind(for: g.id).loadDirection,
-              k != .gravity,
-              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(cm), into: aimDragFromTail, projection: proj)
+    /// ★ §7: any of the group's loads.
+    func aimLoad(_ g: SelectionGroup, _ l: GroupLoad, finger: CGPoint, proj: CameraProjection) {
+        guard l.kind != .gravity, let now = project.currentLoad(l), let anchor = project.loadAnchorModel(g),
+              let nm = project.loadArrowNormal(g, aim: now.aim),
+              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(anchor), into: aimDragFromTail, projection: proj)
         else { return }
         var push = settleQuat.inverse.act(world)
-        if k == .pull { push = -push }
-        if force.aimIsFlipped(g.id) { push = -push }
-        force.setAim(g.id, LoadAimMath.stepped(push, base: -nm))
+        if now.kind == .pull { push = -push }
+        if now.flipped { push = -push }
+        let aim = LoadAimMath.stepped(push, base: -nm)
+        if let id = now.load { force.setExtraAim(g.id, id, aim) } else { force.setAim(g.id, aim) }
     }
     static let loadOverlaySpace = "loadOverlays"
 
