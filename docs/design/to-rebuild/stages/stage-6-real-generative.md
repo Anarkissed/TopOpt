@@ -408,7 +408,7 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
   - 1 thread on the Mac; the iPad is not measured (#362).
   - The trim at drawn faces in the preview is approximate.
   - Whether the one-off includes the re-distance for an even layer (raw shift = t/|grad phi|, 0.44-1.09 t on this stand) is for TOSurface to confirm.
-  - The re-fit clamps at 6 voxels, about 12 mm at 64. His range (to 2.5x the 1.5 shape's mass, or the design space full) needs a wider clamp, or a clamp set from the design box's largest inscribed distance.
+  - The re-fit clamps at 6 voxels, about 12 mm at 64. His range is 1.5x the 1.5 shape's mass; whether that passes 6 voxels depends on the part. The clamp is set from the design box's largest inscribed distance, so the range never meets it.
 - These are TOSurface's files (`plsm.cpp`, `level_surface*`): I describe the change and TOSurface makes it.
 
 **For real, choice 1 (thicken).**
