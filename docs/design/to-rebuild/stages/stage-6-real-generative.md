@@ -293,6 +293,9 @@ Ordered so that he sees a generated body on his own v4 stand as early as possibl
 
 ### 5. Evidence with pictures
 
+> **12-01 build note (read section 8 first):** every number and picture in this file from runs on his parts came from builds WITHOUT Manifold and lib3mf. They are not what the app ships.
+
+
 All read in place from `~/dev/TopOpt/agent-scratch/toreview/opt24/` and `baseline/standv4/`. Rendered by `agent-scratch/togenerative/render_real.py`. The drawn parts are shown as the analysis cubes (2 mm on the stand), so they look stepped.
 
 - `stand_marks.png`: his v4 stand as drawn; Protect's 63 regions (red); the 2 keep-outs (sand).
@@ -450,3 +453,27 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - His yes, his range and his choice of "for real".
 - The iPad preview time (#362).
 - The preview-against-file distance (in the trial).
+
+### 8. Build note, 12-01: my evidence came from builds without Manifold (TOReview 12-01 04:50Z and 04:52Z)
+
+- **What was wrong.**
+  - Every build I used for stage 6 configured with `CMAKE_DISABLE_FIND_PACKAGE_manifold=ON` and `CMAKE_DISABLE_FIND_PACKAGE_lib3mf=ON` (`TOPOPT_REQUIRE_DEPS=OFF`). The worker ships with both.
+  - On a job with keep regions or Keep clears, such a build keeps the voxel export ("the keep regions have no solid (no Manifold)"), and the file is "not cut out of its Keep clears".
+  - The optimisation itself is the same through version 1. The export, and every check and repair after it, can differ. On his 20.5 kg screw-hole job, TOSolver's full build gives v2 repaired at 103.46 g / 3.965, against my 86.77 g / 3.716.
+- **Affected: all 20 run folders**, all with "no Manifold" in run.stderr, all on jobs with keep regions (7 to 211) and Keep clears (5 to 18):
+  - core 57b96399 (11-29): `standv4b/gen_on`, `standv4b/today_off`.
+  - core 968e0292-dirty (11-29, the c7266565-era build): `settle`, `bracket/v4b_today_br`, `bracket/v4b_gen_br`, `bracket/base_today`, `bracket/base_today_br`, `bracket/base_gen`, `bracket/base_gen_br`, `bracket/stand_today`, `bracket/stand_today_br`, `bracket/stand_gen`, `bracket/stand_gen_br`.
+  - core d2f0b4d5 = f2c2c9d5 (11-30): `r27/v4_today_now`, `r27/v4_today_br`, `r27/v4_gen_now`, `r27/v4_gen_br`, `r27/stand_today_br_fix`, `standholes/run64`, `standholes/run64_half`.
+  - Also the stage 6a evidence before release 26: earlier runs whose folders went in the 12-01 disk cut, built by the same scripts.
+- **What that means for the claims.**
+  - The bracket tables (11-29, and the release 27 switch-on of 11-30) and the pictures in section 5 and in my reports are not what the app ships.
+  - The "old = new" voxeliser re-checks were run on voxel exports.
+  - The "A Keep clear has material in it" refusal that triggered fix (a) in my check was most likely made by the uncut export. Fix (a)'s logic stands.
+  - The same-bytes mark d2ad1505 against f2c2c9d5 compared two reduced builds, so it covers only that export path.
+- **From now on.**
+  - Builds use `TOPOPT_REQUIRE_DEPS=ON` with the vcpkg manifold and lib3mf (`agent-scratch/togenerative/build_full.sh`).
+  - Every report starts with the build line: commit, REQUIRE_DEPS, manifold yes or no.
+- **Reruns (TOReview's ruling).**
+  - The release 27 switch-on four arms on his v4 stand, on the full build, last in the lock queue; the old table beside the new.
+  - The screw-hole run is TOSolver's arm A.
+  - The Base is TOReview's.
