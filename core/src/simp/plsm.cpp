@@ -371,6 +371,22 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
   return k * sum;
 }
 
+// THE SLOW WEIGHT RAMP (his yes 12-01, with the coarse-to-fine trial; OFF unless
+// TOPOPT_WEIGHT_RAMP=<steps>): over a run's first <steps> iterations the volume may not
+// fall below a straight line from the seed's own volume down to nothing, so the layout
+// settles while the weight comes down (TOSurface 12-01: told the final weight at step
+// 1, the level set carved from 85 % to 13 % in about 4 steps). Unset = 0 = off.
+static int weight_ramp_steps() {
+  const char* v = std::getenv("TOPOPT_WEIGHT_RAMP");
+  if (v == nullptr || *v == '\0') return 0;
+  char* end = nullptr;
+  const long k = std::strtol(v, &end, 10);
+  if (end == v || *end != '\0' || k < 1 || k > 100000)
+    throw std::invalid_argument(std::string("TOPOPT_WEIGHT_RAMP=") + v +
+                                ": give the number of steps the weight takes to come down, e.g. 40");
+  return static_cast<int>(k);
+}
+
 // One level-set run at one knot spacing: the whole optimiser as it was before the
 // coarse-to-fine trial (plsm_optimize below calls it once, or once per stage).
 static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& params,
@@ -793,6 +809,11 @@ static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& 
   // Stage 6 (maintainer's decision 11-28, TOReview 22:32Z): the volume the loop holds;
   // today's target until a constraint hook sets PlsmHookOutput::target_volume.
   double target_now = target_volume;
+  // The slow weight ramp (weight_ramp_steps above): the seed's volume, read at the
+  // first iteration before any shift; this iteration's floor; the steps it held.
+  const int ramp_steps = weight_ramp_steps();
+  double ramp_v0 = -1.0, ramp_floor = 0.0;
+  int ramp_held = 0;
 
   // ── ★ CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ─────────────
   // J = ln C + w S (ln V + w S under a volume-minimising hook): a 1 % loss of
@@ -1018,9 +1039,19 @@ static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& 
     // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
     // the STARTING volume only; shifting back to it every iteration would hold the
     // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
-    const double offset = (hooked && it > 1 && hook_out.minimise_volume)
-                              ? 0.0
-                              : solve_offset(target_now);
+    double offset = (hooked && it > 1 && hook_out.minimise_volume)
+                        ? 0.0
+                        : solve_offset(target_now);
+    // The slow weight ramp: the volume is held at or above this iteration's floor.
+    ramp_floor = 0.0;
+    if (ramp_steps > 0 && it <= ramp_steps) {
+      if (ramp_v0 < 0.0) ramp_v0 = active_volume_at(0.0);
+      ramp_floor = ramp_v0 * (1.0 - static_cast<double>(it) / static_cast<double>(ramp_steps));
+      if (active_volume_at(offset) < ramp_floor) {
+        offset = solve_offset(ramp_floor);
+        ++ramp_held;
+      }
+    }
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
     sync();
@@ -1515,7 +1546,7 @@ static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& 
       }
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
-      const double g0 = active_sum - target_now;
+      const double g0 = active_sum - std::max(target_now, ramp_floor);  // the ramp's floor, when on
       // ★ THE MOVE LIMIT IS A LENGTH, NOT A FRACTION, AND PR 324's FIRST MMA RUN
       // IS WHY. Core's MMA takes `move` as a fraction of the design range because
       // its range is [rho_min, 1] and a fraction of that is a density step. An
@@ -1879,6 +1910,12 @@ static PlsmRunResult plsm_optimize_one(const VoxelGrid& grid, const SimpParams& 
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  if (ramp_steps > 0 && fb.n_active > 0)
+    std::fprintf(stderr,
+                 "[ramp] the seed filled %.1f %% of the space; over the first %d steps the "
+                 "volume was held up at its floor on %d of them; target %.1f %%\n",
+                 100.0 * ramp_v0 / static_cast<double>(fb.n_active), ramp_steps, ramp_held,
+                 100.0 * target_volume / static_cast<double>(fb.n_active));
   // ── CALM SURFACE, THE END-OF-RUN CHECK (calm-auto-research.md 6), logged only ──
   // On the SHIPPED iterate's phi (the same choice as WHICH ITERATE SHIPS below), over the optimised surface (Active voxels with |phi/|grad phi||
   // under half a voxel, more than 2 voxels from a load, support or frozen voxel):
