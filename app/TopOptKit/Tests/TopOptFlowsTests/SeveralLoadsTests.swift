@@ -135,7 +135,10 @@ final class SeveralLoadsTests: XCTestCase {
         XCTAssertNotEqual(try AppSettingsUnitsAccentHostedTests.differing(before, with), [], "control: the extra reaches the job")
         p.force.removeExtraLoad(loadGroup.id, e)
         let after = try RemoteRun.buildJobJSON(try XCTUnwrap(r.app.makeRunRequest(lattice: false)))
-        XCTAssertEqual(before, after, "★ one load: the job's bytes are today's")
+        // the job's JSON writer orders a dictionary's keys as it likes (AppSettingsUnitsAccentHostedTests.differing), so the bytes
+        // are compared value for value
+        XCTAssertEqual(try AppSettingsUnitsAccentHostedTests.differing(before, after), [], "★ one load: the job's bytes are today's")
+        XCTAssertEqual(before.count, after.count)
     }
 }
 #endif

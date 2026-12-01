@@ -812,6 +812,8 @@ public struct WorkspacePlaceholder: View {
     /// ★ B3 (note 5): the load whose arrow handle is being dragged, and whether its free end was the tail when the drag began
     @State private var aimDragGroup: UUID? = nil
     @State private var aimDragFromTail = true
+    /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
+    @ObservedObject private var aimPopups = AimPopups.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
@@ -1666,6 +1668,7 @@ public struct WorkspacePlaceholder: View {
             // over the SAME live stage — the workspace chrome above is hidden while
             // it is open, so exactly one set of controls exists at a time.
             if showLatticePage { latticePageOverlay }
+            AimPopupLayer(project: project)   // ★ Loads and lists §6: the aim pop-up, centred over everything
             if latticeThinWallGlowUp || latticeThinWallPopUpOnNewEngine { latticeThinWallsPromptCard }   // ★ his 11-09: the glow's pop-up
             // ★★★ THE MODE IS ASKED BEFORE THE STAGE IS USABLE (2026-08-21). It covers
             // everything and blurs it, it has no cancel, and answering it is the only
@@ -14242,6 +14245,8 @@ public struct WorkspacePlaceholder: View {
                             addLoadOnArrow(g, at: free)
                         }
                     }
+                    // ★ Loads and lists §6: after the aim pop-up's Done, the load's arrow wears the rotate-only gizmo
+                    loadAimGizmo(proj)
                     ForEach((!topologyViewUp || topoForcesShown ? loadGroups : []).filter {
                         SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }) { g in   // ★ his iPad 10-26 (2)(4)
                         if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
@@ -14346,7 +14351,7 @@ public struct WorkspacePlaceholder: View {
         let dir = force.kind(for: g.id).loadDirection ?? .gravity
         return HStack(spacing: DS.Space.xxs) {
             ForEach(LoadDirection.allCases, id: \.self) { d in
-                Button { force.setDirection(g.id, d) } label: {
+                Button { setLoadKind(g, d) } label: {   // ★ Loads and lists §6: made Push or Pull, the aim pop-up opens
                     Text(d.title)
                         .dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                         .foregroundStyle((d == dir ? DS.Color.textPrimary : DS.Color.textSecondary).color)
@@ -15883,7 +15888,8 @@ extension WorkspacePlaceholder {
             if force.kind(for: g.id).isLoad {
                 loadRows(g)   // ★ B3 (note 5): Kind, Weight, Direction
                 // ★ Loads and lists §7: each further load's own rows, and "Add a load"
-                ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id))
+                ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id),
+                              aim: { openAim(g, load: $0) })   // ★ §6: its "Aim", and made Push or Pull
             }
             // ★ his ask 2026-10-26 + his iPad 14:13: every face its own card, picked one at a time, with its own eye and trash
             VStack(spacing: PieceRowPick.spacing) {
@@ -15912,7 +15918,7 @@ extension WorkspacePlaceholder {
                 Spacer(minLength: DS.Space.s)
                 HStack(spacing: 2) {
                     ForEach(LoadDirection.allCases, id: \.self) { d in
-                        Button { force.setDirection(g.id, d) } label: {
+                        Button { setLoadKind(g, d) } label: {   // ★ Loads and lists §6: made Push or Pull, the aim pop-up opens
                             Text(d.title).dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                                 .foregroundStyle((d == k ? DS.Color.textPrimary : DS.Color.textSecondary).color)
                                 .padding(.horizontal, DS.Space.m).frame(minHeight: 44)
@@ -15943,7 +15949,7 @@ extension WorkspacePlaceholder {
                     Text(LoadAimCopy.title).dsStyle(DS.TypeScale.caption).fontWeight(.bold).foregroundStyle(DS.Color.textTertiary.color)
                     Text(LoadAimCopy.followsGravity).dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textTertiary.color)
                     Spacer(minLength: DS.Space.s)
-                    Button { force.setDirection(g.id, .push) } label: {
+                    Button { setLoadKind(g, .push) } label: {   // ★ Loads and lists §6: the aim pop-up opens
                         Text(LoadAimCopy.choosePush).dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
                             .foregroundStyle(DS.Color.accent.color).frame(minHeight: 44).contentShape(Rectangle())
                     }
@@ -15959,6 +15965,7 @@ extension WorkspacePlaceholder {
                     Button(choices[0]) { force.setAim(g.id, nil); aimPickGroup = nil }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { force.setAim(g.id, .axis(i)); aimPickGroup = nil } }
                     Button(LoadAimCopy.pick) { aimPickGroup = g.id; model.toast = LoadAimCopy.pickHint }
+                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil) }   // ★ Loads and lists §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { force.aimIsFlipped(g.id) },
                                                                     set: { force.setFlipped(g.id, $0) }))
@@ -16007,6 +16014,19 @@ extension WorkspacePlaceholder {
     private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { loadArrowNormalModel(g).map { -$0 } }
 
     /// ★ B3 (note 5): the load whose arrow carries the aim handle — the selected group, a Push or a Pull.
+    /// ★ Loads and lists §6: a load's Kind set — made Push or Pull (from Gravity), the aim pop-up opens for it.
+    private func setLoadKind(_ g: SelectionGroup, _ d: LoadDirection) {
+        let was = force.kind(for: g.id).loadDirection
+        force.setDirection(g.id, d)
+        if d != .gravity, was == .gravity { openAim(g, load: nil) }
+    }
+
+    /// ★ §6: the aim pop-up for one of the group's loads (nil: the first).
+    private func openAim(_ g: SelectionGroup, load: UUID?) {
+        guard let l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+        aimPopups.show(l)
+    }
+
     /// ★ Loads and lists §7: any of its loads a Push or a Pull.
     private var aimHandleGroup: SelectionGroup? {
         guard force.phase == .edit, let g = activeGroup, project.loads(of: g).contains(where: { $0.kind != .gravity }),
@@ -16079,6 +16099,79 @@ extension WorkspacePlaceholder {
         if let id = now.load { force.setExtraAim(g.id, id, aim) } else { force.setAim(g.id, aim) }
     }
     static let loadOverlaySpace = "loadOverlays"
+
+    /// ★ Loads and lists §6: after the aim pop-up's Done, the load's 3D arrow wears the positioning gizmo — rotate only (his
+    /// "this time with the positioning gizmo"): its rotation ribbons turn the arrow about its anchor; a grab elsewhere orbits.
+    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection) -> some View {
+        #if canImport(MetalKit)
+        if let l = aimPopups.gizmo, let now = project.currentLoad(l), now.kind != .gravity, selection.activeGroupID == l.group,
+           let g = selection.groups.first(where: { $0.id == l.group }), let a = loadArrow3D(g, now),
+           let center = proj.project(settledWorld(a.anchor)) {
+            let box = Self.gizmoBoxSize
+            ZStack(alignment: .topLeading) {
+                TransformGizmoMetalView(camera: cameraModel, settle: gizmoSettleMatrix, activeId: gizmoActiveId)
+                    .frame(width: box, height: box)
+                    .allowsHitTesting(false)
+                    .position(center)
+                Color.clear
+                    .frame(width: box, height: box)
+                    .contentShape(Rectangle())
+                    .gesture(loadAimGizmoGesture(proj, load: now, anchor: a.anchor, boxCenter: center, boxSize: box))
+                    .position(center)
+                CornerPairStyle.small(AimPopupCopy.done, id: "load-aim-gizmo-done") { aimPopups.gizmo = nil }
+                    .background(CornerPairStyle.publish("loadAimGizmoDone"))
+                    .position(x: center.x, y: center.y - box / 2 - 4)
+            }
+            .background(CornerPairStyle.publish("loadAimGizmo"))
+        }
+        #else
+        EmptyView()
+        #endif
+    }
+
+    /// The gizmo's one gesture: a ribbon grabbed turns the load's direction about the ribbon's axis through its anchor; a grab
+    /// on anything else (rotate only) or on empty space orbits the camera.
+    private func loadAimGizmoGesture(_ proj: CameraProjection, load l: GroupLoad, anchor: SIMD3<Float>,
+                                     boxCenter: CGPoint, boxSize: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace))
+            .onChanged { v in
+                if gizmoDrag == nil && !gizmoBoxOrbiting && gizmoBoxDragLast == nil {
+                    let local = CGPoint(x: v.startLocation.x - (boxCenter.x - boxSize / 2), y: v.startLocation.y - (boxCenter.y - boxSize / 2))
+                    if let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
+                       case .rotate = hit, let ray = modelRay(proj, at: v.location),
+                       let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
+                       let dir = project.loadArrowDirection(g, now)?.dir {
+                        gizmoActiveId = gizmoActiveIdValue(hit)
+                        gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
+                                                        startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
+                                                        grab: ray, viewDir: ray.dir)
+                        gizmoRotTickStep = 0
+                        ClearanceHaptics.grab()
+                    } else {
+                        gizmoBoxOrbiting = true
+                    }
+                    gizmoBoxDragLast = v.location
+                }
+                if gizmoBoxOrbiting {
+                    let last = gizmoBoxDragLast ?? v.startLocation
+                    cameraModel.orbit(dx: Float(v.location.x - last.x), dy: Float(v.location.y - last.y))
+                    gizmoBoxDragLast = v.location
+                    return
+                }
+                guard let drag = gizmoDrag, let ray = modelRay(proj, at: v.location), let now = project.currentLoad(l) else { return }
+                let out = drag.resolve(currentRay: ray)
+                project.setLoadAim(now, force: SIMD3<Float>(out.axis))
+                let deg = acos(min(1, abs(simd_dot(PrimitiveGizmo.unit(drag.startAxis), PrimitiveGizmo.unit(out.axis))))) * 180 / .pi
+                let step = Int(deg / 15)
+                if step != gizmoRotTickStep { if step > gizmoRotTickStep { ClearanceHaptics.detent() }; gizmoRotTickStep = step }
+            }
+            .onEnded { _ in
+                let wasDragging = gizmoDrag != nil
+                gizmoDrag = nil; gizmoBoxOrbiting = false; gizmoBoxDragLast = nil; gizmoActiveId = -1
+                if wasDragging { ClearanceHaptics.release() }
+            }
+    }
+
 
     /// ★ B3 (note 5): "Pick on the part" — the tap's point aims the waiting load (from its centre toward the point). True: taken.
     private func takeAimPick(at point: SIMD3<Float>?) -> Bool {

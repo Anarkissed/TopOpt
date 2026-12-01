@@ -54,6 +54,28 @@ final class LoadDirectionHostedTests: XCTestCase {
             let fix = try h.probe("loadDirectionFix-\(top.uuidString)", "\(what): ★ Choose Push, beside 'Follows gravity'", minHit: 44)
             h.click(CGPoint(x: fix.midX, y: fix.midY))
             XCTAssertEqual(p.force.kind(for: top).loadDirection, .push, "\(what): ★ the fix makes it a Push")
+            // ★ Loads and lists §6 (his go 2026-11-30): made a Push, the aim pop-up opens — most of the screen, centred, with its
+            // handle, Other side and Done; Done brings him back with the arrow's gizmo
+            addTeardownBlock { @MainActor in AimPopups.shared.close(); AimPopups.shared.gizmo = nil }
+            h.pump(1)
+            XCTAssertEqual(AimPopups.shared.open?.group, top, "\(what): ★ the aim pop-up opens")
+            let drawnBy = Date().addingTimeInterval(30)   // the side view is drawn off the main thread
+            while h.frames.all["aimHandle"] == nil, Date() < drawnBy { h.pump(0.5) }
+            let card = try h.onScreen("aimPopup", "\(what): ★ the pop-up")
+            XCTAssertGreaterThanOrEqual(card.width, h.size.width * 0.85, "\(what): ★ most of the screen")
+            XCTAssertGreaterThanOrEqual(card.height, h.size.height * 0.85)
+            XCTAssertEqual(card.midX, h.size.width / 2, accuracy: 2, "\(what): centred")
+            XCTAssertEqual(card.midY, h.size.height / 2, accuracy: 2)
+            _ = try h.probe("aimHandle", "\(what): ★ the arrow's round handle in it", minHit: 44)
+            _ = try h.onScreen("aimCanvas", "\(what): ★ the part's side view")
+            try h.tap("aimOtherSide", "\(what): ★ Other side", settle: 1)
+            XCTAssertTrue(AimPopups.shared.otherSide, "\(what): ★ the other side")
+            try h.tap("aimDone", "\(what): ★ Done", settle: 1)
+            XCTAssertNil(AimPopups.shared.open, "\(what): ★ closed")
+            XCTAssertEqual(AimPopups.shared.gizmo?.group, top, "\(what): ★ the arrow takes the gizmo")
+            _ = try h.onScreen("loadAimGizmoDone", "\(what): ★ the gizmo on the part, with its Done")
+            AimPopups.shared.gizmo = nil
+            h.pump(0.5)
             // Weight is a number field here too
             _ = try h.onScreen("numberField-loadWeight-\(top.uuidString)", "\(what): ★ Weight")
             // ★ Along Z: (0, 0, −F)

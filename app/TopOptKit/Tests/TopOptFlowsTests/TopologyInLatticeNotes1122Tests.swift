@@ -224,6 +224,10 @@ final class TopologyInLatticeNotes1122Tests: XCTestCase {
             h.scrollIntoPanel("loadKind-push-\(c.uuidString)", panel: "latticeTopologyPanel")
             try h.tap("loadKind-push-\(c.uuidString)", "\(what): ★ Push", settle: 1)
             XCTAssertEqual(p.force.kind(for: c).loadDirection, .push, "\(what): ★ a Push now")
+            // ★ Loads and lists §6: made a Push, the aim pop-up opens (AimPopupTests, LoadDirectionHostedTests); closed here
+            XCTAssertEqual(AimPopups.shared.open?.group, c, "\(what): ★ the aim pop-up opens")
+            AimPopups.shared.close()
+            h.pump(0.5)
             _ = try h.onScreen("aimHandle-\(c.uuidString)", "\(what): ★ its arrow's handle on the part, in Lattice Setup")
             try type(h, "numberField-loadWeight-\(c.uuidString)", "25", panel: "latticeTopologyPanel")
             XCTAssertEqual(p.force.kind(for: c).weightKg ?? 0, 25, accuracy: 1e-6, "\(what): ★ the weight typed here")

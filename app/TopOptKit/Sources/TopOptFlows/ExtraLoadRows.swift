@@ -102,9 +102,9 @@ struct ExtraLoadRows: View {
                            value: LoadAimCopy.label(e.aim, kind: e.direction, flipped: e.flipped),
                            info: LoadAimCopy.info, infoLabel: "About the direction") {
                     let choices = LoadAimCopy.choices(kind: e.direction)
-                    if let aim { Button(LoadAimCopy.aim) { aim(e.id) } }   // ★ §6: the aim pop-up
                     Button(choices[0]) { project.force.setExtraAim(g, e.id, nil) }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { project.force.setExtraAim(g, e.id, .axis(i)) } }
+                    if let aim { Button(LoadAimCopy.aim) { aim(e.id) } }   // ★ §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { project.force.extraLoads(g).first { $0.id == e.id }?.flipped ?? false },
                                                                     set: { project.force.setExtraFlipped(g, e.id, $0) }))
