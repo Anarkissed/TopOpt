@@ -15890,7 +15890,7 @@ extension WorkspacePlaceholder {
                 .buttonStyle(.plain)
                 .accessibilityLabel(row.isShown ? "Hide \(row.name)" : "Show \(row.name)")
                 .accessibilityIdentifier("topology-primitive-eye-\(id)")
-                .eyeSweep("topology-primitive-eye-\(id)", hidden: !row.isShown) {   // ★ Loads and lists §4: press an eye and drag
+                .eyeSweep("designRowEye-\(id)", hidden: !row.isShown) {   // ★ Loads and lists §4: press an eye and drag
                     project.designBox.setShown(id, !(project.designBox.primitives.first { $0.id == row.id }?.isShown ?? true))
                 }
                 Button { primitiveDeleteAsk = id } label: {

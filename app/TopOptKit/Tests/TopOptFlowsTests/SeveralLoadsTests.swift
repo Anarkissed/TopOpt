@@ -107,15 +107,16 @@ final class SeveralLoadsTests: XCTestCase {
     func testOneLoadIsByteIdentical() throws {
         let p = project()
         let g = load(p, [2], .push, kg: 3)
-        let file = try JSONEncoder().encode(p.force)
+        let enc = JSONEncoder(); enc.outputFormatting = .sortedKeys   // (JSONEncoder orders keys freely without it)
+        let file = try enc.encode(p.force)
         XCTAssertFalse(String(decoding: file, as: UTF8.self).contains("extraLoads"), "★ no new key")
         let one = try XCTUnwrap(p.loadCase().loadGroups.first).force
         let own = try XCTUnwrap(p.force.loadForceVectorModel(g, groupNormal: SIMD3(1, 0, 0)))
         XCTAssertEqual(one, SIMD3<Double>(own), "★ the first load's own vector, bit for bit")
         let e = try XCTUnwrap(p.force.addExtraLoad(g))
-        XCTAssertNotEqual(try JSONEncoder().encode(p.force), file, "control: an extra load is in the file")
+        XCTAssertNotEqual(try enc.encode(p.force), file, "control: an extra load is in the file")
         p.force.removeExtraLoad(g, e)
-        XCTAssertEqual(try JSONEncoder().encode(p.force), file, "★ deleted: the same bytes")
+        XCTAssertEqual(try enc.encode(p.force), file, "★ deleted: the same bytes")
         XCTAssertEqual(try XCTUnwrap(p.loadCase().loadGroups.first).force, one)
     }
 
