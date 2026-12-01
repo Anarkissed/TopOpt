@@ -37,6 +37,8 @@
 #include "topopt/lattice_file_strength.hpp"  // its strength check (Install 3, V4)
 #include "topopt/lattice_sample.hpp"  // `lattice-sample` subcommand
 #include "topopt/stl.hpp"
+#include "topopt/grow.hpp"  // the grown-branches sample
+#include <cmath>
 #include "topopt/flexible/run.hpp"  // `flexible` subcommand
 #include "topopt/materials.hpp"
 #include "topopt/part.hpp"
@@ -362,6 +364,70 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
 // Exit code 0 = a load path exists (or there is none to decide: a self-weight
 // job tags no load faces); 3 = `run` WOULD REFUSE this job, and the actionable
 // reason is printed. 1 = the job could not be read at all.
+// `grow` subcommand -- THE GROWN-BRANCHES SAMPLE (grow.hpp; his request 12-01): grow
+// <job.json> [--out DIR] [--seeds N] [--first-seed K] [--match-stl PATH | --volume MM3]
+// [--corridor MM] [--attractors N] [--blend MM] [--materials PATH]. Writes
+// grown_seed<k>.stl + grow.json. Exit 0 when every sample joined every kept island.
+int run_grow(int argc, char** argv, const std::string& materials_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, out_dir = ".", match_stl;
+  topopt::GrowOptions o;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (i + 1 >= argc) return usage(argv[0]);
+    const std::string val = argv[++i];
+    if (arg == "--out") out_dir = val;
+    else if (arg == "--seeds") o.seeds = std::atoi(val.c_str());
+    else if (arg == "--first-seed") o.first_seed = std::atoi(val.c_str());
+    else if (arg == "--match-stl") match_stl = val;
+    else if (arg == "--volume") o.match_volume_mm3 = std::atof(val.c_str());
+    else if (arg == "--corridor") o.corridor_mm = std::atof(val.c_str());
+    else if (arg == "--attractors") o.attractors = std::atoi(val.c_str());
+    else if (arg == "--blend") o.blend_mm = std::atof(val.c_str());
+    else if (arg == "--links") o.links = std::atoi(val.c_str());
+    else if (arg == "--points") o.points_per_island = std::atoi(val.c_str());
+    else if (arg == "--thickness") o.thickness = std::atof(val.c_str());
+    else if (arg == "--taper") o.taper = val != "off" && val != "0";
+    else if (arg == "--loops") o.loops = val != "off" && val != "0";
+    else if (arg == "--loop-join") o.loop_join_mm = std::atof(val.c_str());
+    else if (arg == "--outline-keepout") o.outline_keepout = std::atoi(val.c_str());
+    else if (arg == "--outline-spacing") o.outline_spacing_mm = std::atof(val.c_str());
+    else if (arg == "--materials") materials_path = val;
+    else return usage(argv[0]);
+  }
+  if (o.seeds < 1) return usage(argv[0]);
+  try {
+    if (!match_stl.empty()) {
+      const topopt::TriangleMesh m = topopt::read_stl_file(match_stl).mesh;
+      double v = 0.0;
+      for (const auto& t : m.triangles) {
+        const topopt::Vec3& a = m.vertices[static_cast<std::size_t>(t[0])];
+        const topopt::Vec3& b = m.vertices[static_cast<std::size_t>(t[1])];
+        const topopt::Vec3& c = m.vertices[static_cast<std::size_t>(t[2])];
+        v += a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x);
+      }
+      o.match_volume_mm3 = std::fabs(v) / 6.0;
+      std::printf("grow: matching the solid volume of %s: %.0f mm^3\n", match_stl.c_str(), o.match_volume_mm3);
+    }
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::GrowJobResult r = topopt::grow_job(job, dirname_of(job_path), out_dir, materials, o);
+    bool all = true;
+    for (const topopt::GrowSample& s : r.samples) {
+      std::printf("grow: seed %d: %s (%d of %d islands), volume %.0f mm^3 -> %s\n", s.seed,
+                  s.all_joined ? "all joined" : "NOT ALL JOINED", s.joined, s.islands, s.volume_mm3,
+                  s.stl.c_str());
+      all = all && s.all_joined;
+    }
+    std::printf("grow: summary %s\n", r.summary_path.c_str());
+    return all ? 0 : 3;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: grow: %s\n", e.what());
+    return 1;
+  }
+}
+
 int run_preflight(int argc, char** argv, const std::string& materials_default) {
   if (argc < 3) return usage(argv[0]);
   const std::string job_path = argv[2];
@@ -795,6 +861,8 @@ int main(int argc, char** argv) {
   // 2026-08-03-preflight-feasibility-and-divergence).
   if (argc >= 2 && std::string(argv[1]) == "preflight")
     return run_preflight(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
+  if (argc >= 2 && std::string(argv[1]) == "grow")  // the grown-branches sample (grow.hpp)
+    return run_grow(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,

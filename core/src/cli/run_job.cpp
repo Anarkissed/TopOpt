@@ -1,4 +1,5 @@
 #include "topopt/job.hpp"
+#include "topopt/grow.hpp"  // the grown-branches sample (to_grow.inc)
 #include "topopt/lattice_file_strength.hpp"  // Install 3 (V4)
 #include "topopt/lattice_layout_frame.hpp"   // brief E2: the Organic check, a frame of beams
 #include "topopt/gate_diagnosis_eval.hpp"     // diagnose_gate, for the check's diagnosis
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <deque>
+#include <random>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -14821,5 +14823,7 @@ namespace {
 }  // namespace
 
 #include "to_run.inc"  // TO rebuild stage 0: moved unchanged
+
+#include "to_grow.inc"  // the grown-branches sample (grow.hpp; his request 12-01)
 
 }  // namespace topopt
