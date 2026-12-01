@@ -376,14 +376,18 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - The other shape families stay.
 - Until you say yes, nothing changes.
 
-**What I need from you.**
-1. A yes to this design. After that, the work goes in this order:
-   - the core part, with the switch off proven to change nothing;
-   - a trial on the test beam;
-   - your v4 stand, with pictures of the preview beside the real file at a few slider positions, and the real strength of each;
-   - the slider in the app (#362).
-2. How far the slider should go. My proposal is up to about 50 % heavier than the 1.5 shape.
-3. For real: choice 1, choice 2, or both. My suggestion is both, with choice 1 first.
+**Your answers (12-01).**
+- **"For real":** both, thickening first. Your word: "agreed".
+- **Versions 2 and 3:** replaced by the slider. Your words: "that's the idea!"
+- **How far the slider goes:** you asked whether 150 % would be too much. It is not too much. I read it as up to 150 % heavier, so 2.5 times the weight of the 1.5 shape. (If you meant 1.5 times the weight, that is my +50 %, and it works too.)
+  - Near the top, holes close and the body grows into a near-solid block. It stops where your design space and keep-out areas end. On your v4 stand that block is heavier than your drawn stand (87.6 g printed). The preview simply shows it.
+  - The extra layer gets thick there, more than about 10 mm on your stand. TOSurface has to widen one limit for that, a small change.
+  - So the slider goes from the 1.5 shape up to 2.5 times its weight, or until the design space is full, whichever comes first.
+- **Next:** the work goes in this order:
+  - the core part, with the switch off proven to change nothing;
+  - a trial on the test beam;
+  - your v4 stand, with pictures of the preview beside the real file at a few positions, and the real strength of each;
+  - the slider in the app (#362).
 
 #### Technical
 
@@ -406,7 +410,8 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
   - Trilinear on a 0.99 mm lattice, so preview vertices can differ from the exact field; not measured.
   - 1 thread on the Mac; the iPad is not measured (#362).
   - The trim at drawn faces in the preview is approximate.
-  - Whether the one-off includes the re-distance for an even layer (raw shift = t/|grad phi|, 0.44-1.09 t on this stand) is for TOSurface to confirm. The re-fit clamps at 6 voxels, about 12 mm at 64.
+  - Whether the one-off includes the re-distance for an even layer (raw shift = t/|grad phi|, 0.44-1.09 t on this stand) is for TOSurface to confirm.
+  - The re-fit clamps at 6 voxels, about 12 mm at 64. His range (to 2.5x the 1.5 shape's mass, or the design space full) needs a wider clamp, or a clamp set from the design box's largest inscribed distance.
 - These are TOSurface's files (`plsm.cpp`, `level_surface*`): I describe the change and TOSurface makes it.
 
 **For real, choice 1 (thicken).**
@@ -450,7 +455,8 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - Autodesk help, "Explore outcomes in the Outcome View" (Fusion Generative Design): an iterations bar, with the properties updated to the chosen iteration. It does not say how the iterations are made, and it is not a thickener.
 
 **Owed before code.**
-- His yes, his range and his choice of "for real".
+- Given 12-01: his yes, "for real" = both with thickening first, versions 2-3 replaced, and his range (+150 % mass, read as 2.5x; or until the space is full).
+- TOReview's order of work and file split.
 - The iPad preview time (#362).
 - The preview-against-file distance (in the trial).
 
