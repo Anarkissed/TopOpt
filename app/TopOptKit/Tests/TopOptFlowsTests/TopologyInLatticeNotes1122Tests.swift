@@ -412,16 +412,12 @@ final class TopologyInLatticeNotes1122Tests: XCTestCase {
             h.pump(1)
             XCTAssertTrue(designHandles(h).isEmpty)
 
-            // a row picks its shape (Settings › Allow growth here)
-            try h.tap("setupChip", "\(what): the Settings chip", settle: 1)
-            h.scrollIntoPanel("designRowPick-\(rows.run)", panel: "settingsPanel")
+            // a row picks its shape (★ RE-PINNED, TO Settings page: the Selections panel's DESIGN BOXES, his 11-30 ~03:20)
             try h.tap("designRowPick-\(rows.run)", "\(what): the run's box's row", settle: 1)
             XCTAssertEqual(v.pickedDesignRow, rows.run)
             assertSix(designHandles(h), "designHandle-\(rows.run)-", "\(what): ★ the run's box")
-            h.scrollIntoPanel("designRowPick-\(rows.neg)", panel: "settingsPanel")
             try h.tap("designRowPick-\(rows.neg)", "\(what): the Negative box's row", settle: 1)
             assertSix(designHandles(h), "designHandle-\(rows.neg)-", "\(what): ★ the Negative box's, only")
-            try h.tap("setupChip", "\(what): the Settings chip, folded", settle: 1)
 
             // a tap into nothing lets go
             try viewerTap(h, p, "\(what): empty space") { o, d, s in

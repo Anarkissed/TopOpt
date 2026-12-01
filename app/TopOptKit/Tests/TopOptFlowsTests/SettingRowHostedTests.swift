@@ -21,7 +21,10 @@ final class SettingRowHostedTests: XCTestCase {
             p.lattice.flexible = nil
             let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: size, test: self)
             h.pump(3)
-            let info = try h.probe("info-safetyMargin", "\(size): ★ Safety margin's (i), a 44 pt target", minHit: 44)
+            // ★ RE-PINNED (TO Settings page, his 11-30: "remove it from the Selections folder"): the row is on Topology's Setup
+            // page, its (i) beside its name and its value at the row's right (the same menu)
+            try h.tap("capsuleSetup", "\(size): the Setup page", settle: 1.5)
+            let info = try h.probe("toSettingsInfo-safetyMargin", "\(size): ★ Safety margin's (i), a 44 pt target", minHit: 44)
             let value = try h.onScreen("safetyMargin", "\(size): its value")
             XCTAssertEqual(info.midY, value.midY, accuracy: 2, "\(size): the (i) on the row's line")
             let offered = try h.pickFromMenu("safetyMargin", "Everyday", what: "\(size): Safety margin")
@@ -31,7 +34,7 @@ final class SettingRowHostedTests: XCTestCase {
             // ★ RE-PINNED (notes29, his 11-25: every (i) opens the front-and-centre notification, "Tap anywhere to
             // continue"): the (i) raises the centred notification (it opened a popover beside it)
             AppPopups.shared.current = nil
-            try h.tap("info-safetyMargin", "\(size): the (i)")
+            try h.tap("toSettingsInfo-safetyMargin", "\(size): the (i)")
             XCTAssertEqual(AppPopups.shared.current?.info, true, "\(size): ★ the (i) opens the centred notification")
             XCTAssertFalse(AppPopups.shared.current?.text.isEmpty ?? true, "\(size): its words")
             XCTAssertNil(NSApp.windows.first { $0 !== h.window && $0.isVisible && $0.className.contains("Popover") },

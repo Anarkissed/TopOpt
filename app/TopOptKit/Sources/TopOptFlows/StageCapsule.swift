@@ -34,6 +34,56 @@
 import SwiftUI
 import TopOptDesign
 
+/// ★★ HIS APP-WIDE LAW (11-30 ~02:50): "it is ALWAYS "{name} | Setup | Results | Edit faces" across ALL stages, no matter
+/// where you come from. It can NEVER NOT BE THAT ORDER, understood? This is APP WIDE". The order lives HERE, once: a
+/// stage says which of its pages is which `Slot` (its own tab, its settings, its results); the law says which capsule
+/// segment each slot is (`page(_:)`) and the words each segment shows (`titles(name:)`); StageCapsule draws the segments
+/// in order and the ✂ last. Topology and Lattice take theirs from here; Flexible keeps its own capsule for now (his 11-30:
+/// "Leave flexible alone").
+public enum StageTabLaw {
+    public static let setup = "Setup"
+    public static let results = "Results"
+    public static let editFaces = TopologyStageMenu.scissorsLabel
+
+    /// A stage page's place in the law: {name}, Setup, Results.
+    public enum Slot: Equatable, Sendable, CaseIterable { case stage, setup, results }
+
+    /// The capsule segment the law gives a slot.
+    public static func page(_ slot: Slot) -> StageCapsule.Page {
+        switch slot {
+        case .stage: return controlSetupFirst ? .secondary : .primary
+        case .setup: return controlSetupFirst ? .primary : .secondary
+        case .results: return .tertiary
+        }
+    }
+
+    /// The slot a capsule segment holds.
+    public static func slot(_ page: StageCapsule.Page) -> Slot {
+        Slot.allCases.first { self.page($0) == page } ?? .stage
+    }
+
+    /// The capsule's three pages' words, in the law's order.
+    public static func titles(name: String) -> (primary: String, secondary: String, tertiary: String) {
+        func word(_ p: StageCapsule.Page) -> String {
+            switch slot(p) {
+            case .stage: return name
+            case .setup: return setup
+            case .results: return results
+            }
+        }
+        return (word(.primary), word(.secondary), word(.tertiary))
+    }
+
+    /// The whole row as the capsule draws it, the ✂ last.
+    public static func row(name: String) -> [String] {
+        let t = titles(name: name)
+        return [t.primary, t.secondary, t.tertiary, editFaces]
+    }
+
+    /// RED CONTROL (tests): notes30's mistake, Setup first (releases 22-26 on the Lattice stage).
+    nonisolated(unsafe) public static var controlSetupFirst = false
+}
+
 /// The capsule's numbers (copied from FlexibleChromeLayout at b472880b, unchanged).
 public enum StageCapsuleLayout {
     /// Under the name row.
@@ -246,13 +296,19 @@ public struct StageCapsule: View {
         .accessibilityIdentifier("\(idPrefix)-capsule-menu")
     }
 
+    /// ★ TO Settings page: the notice dot belongs to the Results page — the tertiary when the capsule has one.
+    private var noticeOnSecondary: Bool { tertiaryTitle == nil }
+
+    private var noticeDotView: some View {
+        Circle().fill(DS.Color.accent.color).frame(width: 6, height: 6)
+            .accessibilityLabel("New results on the \(noticeOnSecondary ? secondaryTitle : tertiaryTitle ?? "") page")
+            .accessibilityIdentifier("\(idPrefix)-capsule-notice-dot")
+            .allowsHitTesting(false)
+    }
+
     @ViewBuilder private var dots: some View {
         HStack(spacing: 3) {
-            if noticeDot {
-                Circle().fill(DS.Color.accent.color).frame(width: 6, height: 6)
-                    .accessibilityLabel("New results on the \(secondaryTitle) page")
-                    .accessibilityIdentifier("\(idPrefix)-capsule-notice-dot")
-            }
+            if noticeDot, noticeOnSecondary { noticeDotView }
             if fixDot {
                 Circle().fill(DS.Color.warning.color).frame(width: 6, height: 6)
                     .accessibilityLabel("A fix waits on the \(secondaryTitle) page")
@@ -292,6 +348,8 @@ public struct StageCapsule: View {
                     .overlay(Capsule().strokeBorder(lit ? DS.Color.accentDeepEdge.color : Color.clear, lineWidth: 1)))
                 .overlay(alignment: .topTrailing) {
                     if target == .secondary { dots.offset(x: -5, y: 6) }
+                    // ★ TO Settings page (the law): Results is the tertiary page now, so "new results" sits on it
+                    if target == .tertiary, noticeDot { noticeDotView.offset(x: -5, y: 6) }
                 }
                 .frame(height: StageCapsuleLayout.capsuleHeight)
                 .contentShape(Rectangle())

@@ -1,0 +1,473 @@
+// TOSettingsPage — Topology's Setup page (track "TO Settings page", release 28; his go 2026-11-30).
+//
+// The plan is docs/design/to-settings-page/plan.md (b9's tree); its later sections win: "FINAL, his 11-30 ~03:10 rulings",
+// then "The design box moves to the Selections panel". In short:
+//   * Topology's capsule reads Optimize | Setup | Results | ✂ (StageTabLaw): this page is Setup, the settings tab;
+//   * the rows are his list, in his order: "Quality, Plastic (minimize or strengthen), Generative, Safety margin, Plate,
+//     Calm surface" (TopologySetupRow.setupPage). They left the bottom-right Settings panel; the panel's other rows and its
+//     button are untouched;
+//   * each row draws THE PANEL'S OWN CONTROL (`control`, WorkspacePlaceholder.topologySettingsValue), so a value can never
+//     differ between the two; a grey line of at most 5 words under it and an (i) beside its name (TOSettingsHelp);
+//   * "What these words mean" at the very top (as OrganicGlossaryLink on the Lattice page);
+//   * the Lattice Cells page's chrome (LatticeSetupWizard.latticePage: the panel on the left — portrait: on top — the sample
+//     filling the rest) WITHOUT the part / group folder tabs and WITHOUT the One cell / In the part view switch (his words:
+//     "make sure not to bring in the "part" and "group" folder tab thing ... It's completely unnecessary here");
+//   * the sample is a shelf bracket (tools/to-settings-sample/) as the ENGINE made it for each setting's value ("Definitely
+//     real engine runs"), from the pool's manifest (TOSettingsSample); a change swaps the picture with no animation (his
+//     "Live preview = no animation, just swap"). Until the pool has run, the manifest is the PLACEHOLDER one: the plain bracket.
+
+import SwiftUI
+import simd
+import TopOptDesign
+
+// MARK: - the words
+
+/// Each row's grey line (at most 5 words, his 11-20 rule) and its (i), and the words' breakdown behind the top link.
+public enum TOSettingsHelp {
+    public struct Entry: Equatable, Sendable {
+        public let grey: String
+        public let info: String
+    }
+
+    public static let entries: [TopologySetupRow: Entry] = [
+        .quality: .init(
+            grey: "More detail takes longer",
+            info: "Fast, Balanced or Fine: how finely the part is divided while it is designed. Fine catches thinner members "
+                + "and takes several times longer."),
+        .minimizePlastic: .init(
+            grey: "Lighter part, or stronger part",
+            info: "Minimize: the lightest part that holds your loads. Strengthen: keeps your part's weight and makes it "
+                + "stronger. Strengthen runs on your Mac."),
+        .generative: .init(
+            grey: "Searches many shapes, keeps lightest",
+            info: "Only with Strengthen. Tries many versions and keeps the lightest one that meets your safety margin. "
+                + "Takes longer; runs on your Mac."),
+        .safetyMargin: .init(
+            grey: "How much stronger than needed",
+            info: "200 % means the part holds twice your loads before it breaks. Higher gives thicker members. 150 % is the "
+                + "least. Printing's weaker layers and infill are already counted."),
+        .plate: .init(
+            grey: "Which side sits down",
+            info: "Which way is up on the printer bed. It decides the layer direction, which decides the printed strength."),
+        .calmSurface: .init(
+            grey: "Smooths small surface bumps",
+            info: CalmSurface.info),
+    ]
+
+    /// RED CONTROL (tests): the plan's first drafts' long lines (the (i)'s first sentence under the row).
+    nonisolated(unsafe) static var controlLongGreyLines = false
+    /// RED CONTROL (tests): a row drawn with no (i).
+    nonisolated(unsafe) static var controlNoInfo: TopologySetupRow? = nil
+
+    public static func entry(_ row: TopologySetupRow) -> Entry? {
+        guard let e = entries[row] else { return nil }
+        let info = controlNoInfo == row ? "" : e.info
+        guard controlLongGreyLines else { return Entry(grey: e.grey, info: info) }
+        return Entry(grey: e.info.components(separatedBy: ". ").first ?? e.info, info: info)
+    }
+
+    /// ★ his 11-29: "include a little breakdown of what the words mean like how we do in the Lattice settings at the very
+    /// top, too" — behind one short link (his 11-20: never open by default).
+    public static let glossaryLink = OrganicSettingsHelp.glossaryLink
+    public static let glossaryTitle = OrganicSettingsHelp.glossaryTitle
+    public static let glossary = [
+        "Version: one result of a run. A run gives you one or more versions to compare.",
+        "Minimize: the run makes the lightest part that still holds your loads.",
+        "Strengthen: the run keeps your part's weight and moves the plastic to where the loads need it.",
+        "Generative: with Strengthen, the run tries many shapes and keeps the lightest that meets your safety margin.",
+        "Safety margin: how many times your load the part is built to hold. 200 % holds twice your load.",
+        "Protect: faces that come out exactly as you drew them. Protect skin: how deep under those faces stays as drawn.",
+        "Grow here: a box or cylinder the part may grow into. Keep empty: a space the part stays out of.",
+        "Plate: the side of the part that sits on the printer bed.",
+        "Infill: the pattern inside a printed part. Less infill prints lighter and weaker; the strength numbers count it.",
+        "Quality: how finely the part is divided while it is designed. Finer catches thinner members and takes longer.",
+        "Calm surface: smooths small bumps on the designed surface.",
+    ].joined(separator: "\n\n")
+}
+
+/// "What these words mean" (the Lattice page's link, OrganicGlossaryLink, with this page's words).
+struct TOSettingsGlossaryLink: View {
+    var body: some View {
+        Button { AppPopups.shared.help(TOSettingsHelp.glossaryTitle, TOSettingsHelp.glossary) } label: {
+            Text(TOSettingsHelp.glossaryLink).font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(DS.Color.accent.color)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(DSParts.publish("toSettingsGlossary"))
+        .accessibilityIdentifier("to-settings-glossary")
+    }
+}
+
+// MARK: - the pool (the engine's pictures)
+
+/// The pool's manifest (written by tools/to-settings-sample/make_pool.py) and the picture a row's value shows.
+///
+/// The pool runs the bracket once per value, ONE setting changed at a time from the defaults; a value the pool has not run
+/// (a typed margin of 270 %, say) shows the nearest pooled run and the caption names the value shown.
+public struct TOSettingsSample: Equatable, Sendable {
+    public struct Picture: Codable, Equatable, Sendable {
+        public let setting: String
+        public let value: String
+        public var number: Double? = nil
+        /// The mesh file beside the manifest (TOSM: see `TOSettingsSample.readMesh`).
+        public let mesh: String
+        /// The printer bed drawn under this side ("z-", "x-" …), for Plate's pictures; nil: no bed.
+        public var bed: String? = nil
+    }
+    public struct Manifest: Codable, Equatable, Sendable {
+        public var format: Int
+        /// ★ THE PLACEHOLDER: true until the pool has run (the plain bracket, no engine run). Never said on screen.
+        public var placeholder: Bool
+        /// The engine the pool ran on (`topopt-cli --version`'s fingerprint); nil on the placeholder.
+        public var engine: String? = nil
+        public var defaults: [String: String]
+        public var pictures: [Picture]
+    }
+
+    /// What the page asks for: a row's setting and its value now.
+    public struct Ask: Equatable, Sendable {
+        public let setting: String
+        public let value: String
+        public var number: Double? = nil
+        public init(setting: String, value: String, number: Double? = nil) {
+            self.setting = setting; self.value = value; self.number = number
+        }
+        public static let defaults = Ask(setting: "default", value: "")
+    }
+
+    public let manifest: Manifest
+
+    public init(manifest: Manifest) { self.manifest = manifest }
+
+    /// The picture for an ask: the setting's pooled value (the nearest number when it has one), else the default run.
+    public func picture(for ask: Ask) -> Picture? {
+        let base = manifest.pictures.first { $0.setting == "default" }
+        let same = manifest.pictures.filter { $0.setting == ask.setting && $0.value == ask.value }
+        if let n = ask.number {
+            var near = same.filter { $0.number != nil }
+            // the default run stands for the setting's default number (Safety margin's 150 %)
+            if let base, let d = manifest.defaults[ask.setting].flatMap(Double.init) {
+                near.append(Picture(setting: ask.setting, value: ask.value, number: d, mesh: base.mesh, bed: base.bed))
+            }
+            if let best = near.min(by: { abs(($0.number ?? 0) - n) < abs(($1.number ?? 0) - n) }) { return best }
+        }
+        return same.first ?? base
+    }
+
+    /// The caption over the picture: the row's name and the value shown (at most 5 words); "Shown at …" when the pool's
+    /// nearest differs from the row's value. The placeholder says "Sample bracket".
+    public func caption(for ask: Ask, title: String, words: String) -> String {
+        guard !manifest.placeholder else { return TOSettingsSample.placeholderCaption }
+        guard let n = ask.number, let p = picture(for: ask), let pn = p.number, abs(pn - n) > 1e-9 else {
+            return ask.setting == "default" ? TOSettingsSample.defaultCaption : "\(title) \u{00B7} \(words)"
+        }
+        return "Shown at \(TOSettingsSample.numberWords(ask.setting, pn))"
+    }
+
+    public static let placeholderCaption = "Sample bracket"
+    public static let defaultCaption = "Sample bracket"
+
+    static func numberWords(_ setting: String, _ n: Double) -> String {
+        setting == "safety_margin" ? String(format: "%.0f %%", n * 100) : String(format: "%.0f %%", n)
+    }
+
+    // MARK: the shipped pool
+
+    /// The pool shipped in the app (Sources/TopOptFlows/TOSettingsSample/).
+    static var folder: URL? { Bundle.module.url(forResource: "TOSettingsSample", withExtension: nil) }
+
+    /// The shipped manifest, read once; nil when unreadable.
+    static let shipped: TOSettingsSample? = {
+        guard let url = folder?.appendingPathComponent("manifest.json"), let data = try? Data(contentsOf: url),
+              let m = try? JSONDecoder().decode(Manifest.self, from: data) else { return nil }
+        return TOSettingsSample(manifest: m)
+    }()
+
+    // MARK: TOSM, the pool's mesh file
+
+    /// "TOSM" · u32 version (1) · u32 vertex count · u32 triangle count · f32 xyz per vertex · u32 three per triangle,
+    /// little-endian (make_pool.py writes it: welded and thinned, a few hundred KB a picture).
+    static func readMesh(_ data: Data) -> (positions: [Float], indices: [Int32])? {
+        guard data.count >= 16, data.prefix(4) == Data("TOSM".utf8) else { return nil }
+        func u32(_ o: Int) -> UInt32 { data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt32.self) }.littleEndian }
+        guard u32(4) == 1 else { return nil }
+        let nv = Int(u32(8)), nt = Int(u32(12))
+        guard nv > 0, nt > 0, data.count == 16 + nv * 12 + nt * 12 else { return nil }
+        var pos = [Float](repeating: 0, count: nv * 3)
+        var idx = [Int32](repeating: 0, count: nt * 3)
+        data.withUnsafeBytes { raw in
+            for i in 0..<(nv * 3) { pos[i] = Float(bitPattern: raw.loadUnaligned(fromByteOffset: 16 + i * 4, as: UInt32.self).littleEndian) }
+            let o = 16 + nv * 12
+            for i in 0..<(nt * 3) { idx[i] = Int32(bitPattern: raw.loadUnaligned(fromByteOffset: o + i * 4, as: UInt32.self).littleEndian) }
+        }
+        guard idx.allSatisfy({ $0 >= 0 && Int($0) < nv }) else { return nil }
+        return (pos, idx)
+    }
+
+    /// Turn the part so `side` ("x-", "y+", …) faces down, and lay a thin bed under it (Plate's pictures).
+    static func withBed(_ positions: [Float], _ indices: [Int32], side: String) -> (positions: [Float], indices: [Int32]) {
+        guard side.count == 2, let axis = ["x": 0, "y": 1, "z": 2][String(side.prefix(1))] else { return (positions, indices) }
+        let sign: Float = side.last == "+" ? 1 : -1
+        // a quarter turn that takes the side's outward normal to −z
+        func turn(_ p: SIMD3<Float>) -> SIMD3<Float> {
+            switch (axis, sign) {
+            case (0, -1): return SIMD3(-p.z, p.y, p.x)
+            case (0, 1): return SIMD3(p.z, p.y, -p.x)
+            case (1, -1): return SIMD3(p.x, -p.z, p.y)
+            case (1, 1): return SIMD3(p.x, p.z, -p.y)
+            case (2, 1): return SIMD3(p.x, -p.y, -p.z)
+            default: return p
+            }
+        }
+        var out = [Float](); out.reserveCapacity(positions.count + 24)
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for i in stride(from: 0, to: positions.count - 2, by: 3) {
+            let q = turn(SIMD3(positions[i], positions[i + 1], positions[i + 2]))
+            out += [q.x, q.y, q.z]; lo = simd_min(lo, q); hi = simd_max(hi, q)
+        }
+        let span = hi - lo, pad = Swift.max(span.x, span.y) * 0.15, t = Swift.max(0.5, Swift.max(span.x, span.y) * 0.03)
+        let b0 = SIMD3<Float>(lo.x - pad, lo.y - pad, lo.z - t), b1 = SIMD3<Float>(hi.x + pad, hi.y + pad, lo.z)
+        let base = Int32(out.count / 3)
+        for k in 0..<8 {
+            let c = SIMD3<Float>(k & 1 == 0 ? b0.x : b1.x, k & 2 == 0 ? b0.y : b1.y, k & 4 == 0 ? b0.z : b1.z)
+            out += [c.x, c.y, c.z]
+        }
+        let box: [Int32] = [0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5]
+        return (out, indices + box.map { $0 + base })
+    }
+
+    /// The bracket is Z-up (as core runs it, the wall at y = 0, the arm along +y); the viewer is Y-up and its first view looks
+    /// from +x, +y, +z (OrbitCamera's 45° / 30°). Up stays up and the arm's side faces the camera, so the space under the arm,
+    /// where the engine grows, is in view: (x, y, z) → (−x, z, y), a proper turn.
+    static func facingTheCamera(_ p: [Float]) -> [Float] {
+        var out = p
+        for i in stride(from: 0, to: p.count - 2, by: 3) {
+            out[i] = -p[i]; out[i + 1] = p[i + 2]; out[i + 2] = p[i + 1]
+        }
+        return out
+    }
+
+    /// The picture's image, rendered once per mesh and bed (MeshThumbnail, the Library's renderer) and kept.
+    @MainActor static func image(_ p: Picture) -> CGImage? {
+        let key = p.mesh + "|" + (p.bed ?? "")
+        if let hit = images[key] { return hit }
+        guard let url = folder?.appendingPathComponent(p.mesh), let data = try? Data(contentsOf: url),
+              var m = readMesh(data) else { return nil }
+        if let bed = p.bed { m = withBed(m.positions, m.indices, side: bed) }
+        let mesh = ViewerMesh(vertices: facingTheCamera(m.positions), indices: m.indices, faceIDs: [])
+        let img = MeshThumbnail.cgImage(for: mesh, size: 720, transparent: true)
+        images[key] = img
+        return img
+    }
+    @MainActor private static var images: [String: CGImage] = [:]
+}
+
+/// The sample: the pool's picture for the row last changed, swapped in one frame (no animation, no progress), with its
+/// caption. It fills the page beside (portrait: under) the panel.
+struct TOSettingsSampleView: View {
+    let ask: TOSettingsSample.Ask
+    let title: String
+    let words: String
+
+    var body: some View {
+        let pool = TOSettingsSample.shipped
+        let picture = pool?.picture(for: ask)
+        VStack(spacing: DS.Space.m) {
+            if let picture, let img = TOSettingsSample.image(picture) {
+                Image(decorative: img, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: 720, maxHeight: 720)
+                    .id(picture.mesh + "|" + (picture.bed ?? ""))
+            } else {
+                Spacer(minLength: 0)
+            }
+            if let pool {
+                Text(pool.caption(for: ask, title: title, words: words))
+                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.textSecondary.color)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("to-settings-sample-caption")
+            }
+        }
+        .transaction { $0.animation = nil }   // ★ his "no animation, just swap"
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DSParts.publish("toSettingsSample"))
+        .accessibilityIdentifier("to-settings-sample")
+    }
+}
+
+// MARK: - the page
+
+struct TOSettingsPage: View {
+    /// The rows shown (TopologySetupRow.page(strengthen:)).
+    let rows: [TopologySetupRow]
+    /// THE PANEL'S OWN CONTROL for a row (WorkspacePlaceholder.topologySettingsValue).
+    let control: (TopologySetupRow) -> AnyView
+    /// What the panel draws under a row (Plate's picture, Calm surface's Manual fields, a custom Safety margin), or nil.
+    let drawer: (TopologySetupRow) -> AnyView?
+    /// The sample's ask and its caption's words (the row last changed and its value).
+    let ask: TOSettingsSample.Ask
+    let askTitle: String
+    let askWords: String
+    let reset: () -> Void
+
+    @State private var panelOpen = true
+    @State private var panelHeight: CGFloat = 0
+    @State private var resetAsk = false
+
+    static let panelTitle = "Settings"   // plan.md "The page": the header reads "Settings"
+    static var panelWidth: CGFloat { PageChrome.widePanelWidth }
+
+    /// RED CONTROL (tests): the Lattice page's chrome copied whole — its part / group folder tabs and its view switch.
+    nonisolated(unsafe) static var controlLatticeChrome = false
+    /// RED CONTROL (tests): the page draws its own copy of each value instead of the panel's control.
+    nonisolated(unsafe) static var controlOwnCopies = false
+
+    /// Test hook: the rows the PANEL'S control function drew, while a test records (FlexibleSaid.recording).
+    nonisolated(unsafe) static var drawnByPanelControl: Set<TopologySetupRow> = []
+    static func noteControl(_ row: TopologySetupRow) { if FlexibleSaid.recording { drawnByPanelControl.insert(row) } }
+
+    var body: some View {
+        GeometryReader { geo in
+            let portrait = geo.size.width < geo.size.height
+            let band = Swift.max(DSParts.headerHeight, geo.size.height - PageChrome.panelTop - PageChrome.panelBottom)
+            ZStack {
+                TOSettingsSampleView(ask: ask, title: askTitle, words: askWords)
+                    .padding(.top, portrait ? PageChrome.panelTop + panelHeight + DS.Space.l : PageChrome.panelTop)
+                    .padding(.leading, portrait ? PageChrome.edge : PageChrome.edge + Self.panelWidth + DS.Space.l)
+                    .padding(.trailing, PageChrome.edge).padding(.bottom, PageChrome.panelBottom)
+                if Self.controlLatticeChrome {
+                    Color.clear.frame(width: 44, height: 44).background(CornerPairStyle.publish("latticeViewSwitch"))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, PageChrome.panelTop)
+                }
+                panel(hug: portrait)
+                    .frame(height: portrait ? nil : band)
+                    .frame(maxHeight: portrait ? Swift.min(band, geo.size.height * 0.62) : nil, alignment: .top)
+                    .padding(.leading, PageChrome.edge).padding(.top, PageChrome.panelTop)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("to-settings-page")
+    }
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: panelOpen ? DSParts.panelRadius : DSParts.headerHeight / 2, style: .continuous)
+    }
+
+    /// The Lattice page's panel (latticePanel): header, then the rows, scrolling; no folder tabs beside them.
+    private func panel(hug: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            if panelOpen {
+                Group {
+                    if hug { FlexibleHugHeight { rowsScroll } } else { rowsScroll.frame(maxHeight: .infinity) }
+                }
+                .overlay(alignment: .top) { Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1) }
+            }
+        }
+        .frame(width: Self.panelWidth, alignment: .leading)
+        .frame(maxHeight: panelOpen && !hug ? .infinity : nil, alignment: .top)
+        .background(CornerPairStyle.publish("toSettingsPanel"))
+        .background(shape.fill(DS.Surface.panel.color))
+        .overlay(shape.strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
+        .clipShape(shape)
+        .dsShadow(DS.Shadow.panel)
+        .background(GeometryReader { g in
+            Color.clear.onAppear { panelHeight = g.size.height }.onChange(of: g.size.height) { panelHeight = $0 }
+        })
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    /// Chevron + "Settings" (design-system §4.3: nothing else). A tap folds it to this line.
+    private var header: some View {
+        Button { withAnimation(DS.Motion.sheetIn) { panelOpen.toggle() } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(DS.Color.textSecondary.color)
+                    .rotationEffect(.degrees(panelOpen ? 0 : -90))
+                    .frame(width: 18)
+                Text(Self.panelTitle).font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: DSParts.headerHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("to-settings-header")
+    }
+
+    private var rowsScroll: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if Self.controlLatticeChrome {
+                DSFolderTabs([DSFolderTabs.Tab(id: "part", title: "Part")], selected: "part", key: "lattice-page-tab",
+                             pick: { _ in })
+            }
+            ScrollView(.vertical, showsIndicators: true) {
+                VStack(alignment: .leading, spacing: DS.Space.m) {
+                    topRow
+                    ForEach(rows, id: \.self) { row($0) }
+                }
+                .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// "What these words mean" at the very top (his 11-29), and Reset all at the right (the Lattice page's, asked in place).
+    private var topRow: some View {
+        HStack(spacing: DS.Space.s) {
+            TOSettingsGlossaryLink()
+                .opacity(resetAsk ? 0 : 1).allowsHitTesting(!resetAsk)
+            Spacer(minLength: 0)
+            Button { resetAsk = true } label: {
+                Text(FlexibleSettingsExit.resetButton)
+                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
+                    .padding(.horizontal, 6).frame(height: 30)
+                    .frame(minWidth: FlexibleTargets.least, minHeight: FlexibleTargets.least)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .modifier(FlexibleConfirmInPlace(asking: resetAsk, question: FlexibleSettingsExit.resetAsk,
+                                             destructive: FlexibleSettingsExit.resetConfirm, keep: FlexibleSettingsExit.resetCancel,
+                                             confirmKey: "toSettingsResetConfirm", keepKey: "toSettingsResetCancel",
+                                             questionID: "to-settings-reset-ask",
+                                             confirm: { resetAsk = false; reset() },
+                                             cancel: { resetAsk = false }))
+            .accessibilityIdentifier("to-settings-reset-all")
+        }
+    }
+
+    /// One row: its name and (i), the panel's own control at the right (44 pt); its grey line under it; then what the panel
+    /// draws under it.
+    private func row(_ r: TopologySetupRow) -> some View {
+        let e = TOSettingsHelp.entry(r)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: DS.Space.s) {
+                HStack(spacing: 0) {
+                    Text(r.title).dsStyle(DS.TypeScale.caption).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.85)
+                        .fixedSize()
+                    if let e, !e.info.isEmpty {
+                        AppInfoButton(title: r.title, text: e.info, label: "About \(r.title)", id: "to-settings-info-\(r.rawValue)")
+                            .background(DSParts.publish("toSettingsInfo-\(r.rawValue)"))
+                    }
+                }
+                Spacer(minLength: DS.Space.s)
+                if Self.controlOwnCopies { Text(r.title).dsStyle(DS.TypeScale.caption) } else { control(r) }
+            }
+            .frame(minHeight: 44)
+            if let e {
+                let _ = LatticeCaptions.record(e.grey)   // the grey lines drawn, while a test records
+                Text(e.grey).font(.system(size: 11.5)).foregroundStyle(DS.Color.textTertiary.color)
+                    .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(DSParts.publish("toSettingsGrey-\(r.rawValue)"))
+                    .accessibilityIdentifier("to-settings-grey-\(r.rawValue)")
+            }
+            if let d = drawer(r) { d.padding(.top, DS.Space.s) }
+        }
+        .background(DSParts.publish("toSettingsRow-\(r.rawValue)"))
+        .accessibilityIdentifier("to-settings-row-\(r.rawValue)")
+    }
+}

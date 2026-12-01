@@ -206,7 +206,7 @@ final class B10SweepHostedTests: XCTestCase {
             try h.tap("capsuleResults", "\(size): Results", settle: 2)
             fills = B10AccentCensus.fills(h)
             XCTAssertLessThanOrEqual(fills.count, 1, "\(size): ★ U5 on Results: \(fills.map { B10AccentCensus.named($0, h) })")
-            try h.tap("capsuleSetup", "\(size): back to Setup", settle: 1.5)
+            try h.tap("capsuleOptimize", "\(size): back to Optimize", settle: 1.5)   // ★ RE-PINNED (TO Settings page): the Selections are "Optimize"
             try h.tap("capsuleScissors", "\(size): Cut", settle: 2)
             // Cut: Done is the one (§3: "Editing faces · Discard · Done"); the rail's armed tool wears the accent as its
             // selected state (the mockup's `.rail button.on`, §4.2's "selected (accent fill)") — a state, not a second primary

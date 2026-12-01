@@ -141,14 +141,15 @@ public enum LatticeStageMenu {
 public enum LatticeStagePage: String, Equatable, Sendable, CaseIterable {
     case cells, regions   // pages; the capsule's order is `capsuleOrder`: Lattice, then Setup
 
-    public var title: String { self == .cells ? "Setup" : "Lattice" }   // ★ notes30: Setup = the settings, Lattice = the lattice
+    public var title: String { self == .cells ? StageTabLaw.setup : "Lattice" }   // ★ notes30: Setup = the settings, Lattice = the lattice
 
     /// The lit page: Cells while the settings are up, else Regions (the laid lattice).
     public static func current(cellsUp: Bool) -> LatticeStagePage { cellsUp ? .cells : .regions }
 
-    /// The capsule's two segments in order: Lattice (the laid lattice), then Setup (the settings). ★ notes31.
+    /// The capsule's two segments in order: Lattice (the laid lattice), then Setup (the settings). ★ notes31; ★ TO Settings
+    /// page: the order is the app-wide law's (StageTabLaw: {name} | Setup | Results | ✂).
     public static var capsuleOrder: (primary: LatticeStagePage, secondary: LatticeStagePage) {
-        controlSetupFirst ? (.cells, .regions) : (.regions, .cells)
+        controlSetupFirst || StageTabLaw.page(.setup) == .primary ? (.cells, .regions) : (.regions, .cells)
     }
     /// The words its segment shows: its own title, over what it opens.
     public var capsuleTitle: String { title }

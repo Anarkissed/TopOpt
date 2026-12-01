@@ -70,10 +70,12 @@ final class PanelOverflowHostedTests: XCTestCase {
                 let list = try h.onScreen("selectionsList", "\(size) +\(extra): ★ the whole Selections panel")
                 let top = try XCTUnwrap(h.frames.all["capsule"]).maxY
                 XCTAssertGreaterThanOrEqual(list.minY, top + 12 - 0.5, "\(size): the panel starts 12 pt under the stage row")
-                _ = try h.probe("safetyMargin", "\(size) +\(extra): ★ Safety margin, pinned", minHit: 24)
+                // ★ RE-PINNED (TO Settings page, his 11-30): the pinned footer ends with "+ Add design box" (the Safety margin
+                // moved to Topology's Setup page)
+                _ = try h.probe("addDesignBox", "\(size) +\(extra): ★ + Add design box, pinned", minHit: 24)
                 _ = try h.onScreen("addLoadScenario", "\(size) +\(extra): ★ + Add a load scenario, pinned")
-                let m = try h.onScreen("safetyMargin", "Safety margin")
-                XCTAssertTrue(list.contains(CGPoint(x: m.midX, y: m.midY)), "\(size) +\(extra): ★ Safety margin inside its panel")
+                let m = try h.onScreen("addDesignBox", "+ Add design box")
+                XCTAssertTrue(list.contains(CGPoint(x: m.midX, y: m.midY)), "\(size) +\(extra): ★ + Add design box inside its panel")
                 XCTAssertLessThanOrEqual(list.maxY, size.height - PageChrome.panelBottom + 0.5, "\(size) +\(extra): the panel ends above the hint band")
             }
         }

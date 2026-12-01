@@ -107,8 +107,13 @@ final class LatticeCornerHostedTests: XCTestCase {
             try h.tap("setupChip", "Settings ⌄", settle: 1)
             let panel = try h.onScreen("settingsPanel", "prism \(prism): ★ the Settings panel")
             XCTAssertEqual(panel.width, DSParts.panelWidth, accuracy: 0.5, "★ §4.19: 348 pt")
-            for row in ["quality", "plate", "gravity", "compute", "units", "minimizePlastic", "printParameters", "material"] {
+            // ★ RE-PINNED (TO Settings page, his 11-30 ~03:10): Quality, Plate and Plastic moved off the Settings panel (it is
+            // one panel, the Lattice stage's too) to Topology's Setup page
+            for row in ["gravity", "compute", "units", "printParameters", "material"] {
                 XCTAssertNotNil(h.frames.all["settingsRow-\(row)"], "prism \(prism): ★ the \(row) row")
+            }
+            for row in ["quality", "plate", "minimizePlastic"] {
+                XCTAssertNil(h.frames.all["settingsRow-\(row)"], "prism \(prism): ★ \(row) is on Topology's Setup page")
             }
             XCTAssertNil(h.frames.all["settingsRow-designBox"], "★ Allow growth here is Topology's (the Lattice stage has zones)")
             let top = try XCTUnwrap(h.frames.all["latticeFixLine"] ?? h.frames.all["latticeButton"])

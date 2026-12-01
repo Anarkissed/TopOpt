@@ -19,34 +19,61 @@ import TopOptKit
 
 // MARK: - the pages (T2)
 
-/// Topology's two pages. Setup is always open to him; Results is hidden until the project has results (B8).
+/// Topology's pages. ★ TO Settings page (his 11-30 ~03:10, the app-wide law `StageTabLaw`): the capsule reads
+/// Optimize | Setup | Results | ✂. Optimize is today's Selections page (it was "Setup" until release 28: "Let's put
+/// "Optimize" for now"); Setup is the new settings page (TOSettingsPage); Results is hidden until the project has results (B8).
 /// ★ B4 (ledger note 15, Q2 "Automatic, no page"): the Smooth page is gone — core finishes every result (E1), and what
 /// Results shows, exports and checks is that one finished shape.
 public enum TopologyPage: String, Equatable, Sendable, CaseIterable {
-    case setup, results
+    case optimize, setup, results
+
+    /// The stage's own tab ({name} in the law).
+    public static let stageTabTitle = "Optimize"
 
     public var title: String {
         switch self {
-        case .setup: return "Setup"
-        case .results: return "Results"
+        case .optimize: return Self.stageTabTitle
+        case .setup: return StageTabLaw.setup
+        case .results: return StageTabLaw.results
         }
     }
 
-    /// Which page is up: Results while it is open.
-    public static func current(resultsOpen: Bool, hasResults: Bool) -> TopologyPage {
-        resultsOpen && hasResults ? .results : .setup
+    /// Which page is up: Results while it is open; else the settings page while it is open; else Optimize.
+    public static func current(resultsOpen: Bool, hasResults: Bool, setupOpen: Bool = false) -> TopologyPage {
+        resultsOpen && hasResults ? .results : setupOpen ? .setup : .optimize
     }
 
-    /// Results needs a run's results; Setup never greys.
-    public static func enabled(_ p: TopologyPage, hasResults: Bool) -> Bool { p == .setup || hasResults }
+    /// Results needs a run's results; Optimize and Setup never grey.
+    public static func enabled(_ p: TopologyPage, hasResults: Bool) -> Bool { p != .results || hasResults }
 
     /// ★ B8 (his answer 2026-10-24): Results is HIDDEN while the project has no results — not greyed. It appears when a run
     /// lands, or on reopening a project that has results.
-    public static func shown(hasResults: Bool) -> [TopologyPage] { hasResults ? [.setup, .results] : [.setup] }
+    public static func shown(hasResults: Bool) -> [TopologyPage] { hasResults ? [.optimize, .setup, .results] : [.optimize, .setup] }
 
-    /// The capsule's segments to hide (Results = secondary). The greyed ✂ is not a page: it stays.
+    /// The capsule's segments to hide (Results = tertiary, by the law). The greyed ✂ is not a page: it stays.
     public static func hiddenSegments(hasResults: Bool) -> Set<StageCapsule.Page> {
-        hasResults ? [.tertiary] : [.secondary, .tertiary]
+        hasResults ? [] : [.tertiary]
+    }
+
+    /// This page's place in the law ({name}, Setup, Results).
+    public var slot: StageTabLaw.Slot {
+        switch self {
+        case .optimize: return .stage
+        case .setup: return .setup
+        case .results: return .results
+        }
+    }
+
+    /// The capsule segment this page lights, by the law.
+    public var capsulePage: StageCapsule.Page { StageTabLaw.page(slot) }
+
+    /// The page a capsule segment opens, by the law.
+    public static func of(_ segment: StageCapsule.Page) -> TopologyPage {
+        switch StageTabLaw.slot(segment) {
+        case .stage: return .optimize
+        case .setup: return .setup
+        case .results: return .results
+        }
     }
 }
 
@@ -171,7 +198,7 @@ extension WorkspaceStage {
 /// iPad | Mac, Units, Minimize plastic, Protect skin, Design box, Print parameters). CAD surfaces (an EXPORT setting, STEP only)
 /// is a row too — it decides the run's output, so it is not a view icon.
 public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
-    case quality, plate, gravity, compute, units, minimizePlastic, generative, calmSurface, protectSkin, cadFaces, designBox, printParameters, material
+    case quality, plate, gravity, compute, units, minimizePlastic, generative, safetyMargin, calmSurface, protectSkin, cadFaces, designBox, printParameters, material
 
     public var title: String {
         switch self {
@@ -182,6 +209,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .units: return "Units"
         case .minimizePlastic: return "Plastic"
         case .generative: return "Generative"   // ★ release 26 (his 11-29): under Plastic, only with Strengthen
+        case .safetyMargin: return "Safety margin"   // ★ TO Settings page (his 11-30): it left the Selections footer
         case .calmSurface: return "Calm surface"   // ★ release 27 item 2 (calm-surface.md): Off / Manual
         case .protectSkin: return "Protect skin"
         case .cadFaces: return "CAD surfaces"
@@ -191,14 +219,19 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         }
     }
 
-    /// The rows shown. The chip column's own rules carry over: Protect skin only once a face is protected (handoff 124), CAD
-    /// surfaces only on a STEP part, the Design box only where the stage draws it. ★ Release 26 (his 11-29: "It is hidden
-    /// until "Strengthen" is selected, and then you can select "Generative""): Generative only with Strengthen.
+    /// The Settings panel's rows. The chip column's own rules carry over: Protect skin only once a face is protected (handoff
+    /// 124), CAD surfaces only on a STEP part. ★ TO Settings page (his 11-30 ~03:10: "Topology Setup settings: Quality,
+    /// Plastic (minimize or strengthen), Generative, Safety margin, Plate, Calm surface"): those rows moved OFF the panel to
+    /// Topology's Setup page (`setupPage`), and Allow growth here moved to the Selections panel's DESIGN BOXES (his 11-30
+    /// ~03:20). The panel keeps Gravity, Runs on, Units, Protect skin, Print parameters and Material; its button is untouched.
+    /// Under the red control the panel is release 27's: Generative only with Strengthen, the Design box where it is drawn.
     public static func visible(protectCount: Int, isStep: Bool, designBoxDrawn: Bool,
                                strengthen: Bool = false) -> [TopologySetupRow] {
         allCases.filter {
+            if leftThePanel.contains($0) { return false }
             switch $0 {
             case .generative: return strengthen
+            case .safetyMargin: return false   // never a panel row (release 27 kept it in the Selections footer)
             case .protectSkin: return protectCount > 0
             // ★ HIDDEN (his ruling 2026-10-26 23:44): Protect exports holes and flat faces exact now; the run always
             // sends project_cad_faces = true (AppModel), so there is nothing left to switch.
@@ -207,6 +240,20 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
             default: return true
             }
         }
+    }
+
+    /// ★ TO Settings page: Topology's Setup page's rows, in his order (11-30 ~03:10). "We are likely going to add more
+    /// settings as we test": a row joins by its place here.
+    public static let setupPage: [TopologySetupRow] = [.quality, .minimizePlastic, .generative, .safetyMargin, .plate, .calmSurface]
+
+    /// The rows the Settings panel no longer draws: the Setup page's, and Allow growth here (the Selections panel's DESIGN
+    /// BOXES now). RED CONTROL (tests): `controlPanelKeepsPageRows`, the panel as release 27 drew it.
+    static var leftThePanel: Set<TopologySetupRow> { controlPanelKeepsPageRows ? [] : Set(setupPage).union([.designBox]) }
+    nonisolated(unsafe) static var controlPanelKeepsPageRows = false
+
+    /// The Setup page's rows shown: Generative only with Strengthen (release 26, his 11-29), as it was on the panel.
+    public static func page(strengthen: Bool) -> [TopologySetupRow] {
+        setupPage.filter { $0 != .generative || strengthen }
     }
 }
 
