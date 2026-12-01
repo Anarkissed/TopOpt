@@ -454,6 +454,68 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - Wang, F., Lazarov, B.S., Sigmund, O. (2011), "On projection methods, convergence and robust formulations in topology optimization", Struct. Multidisc. Optim. 43:767-784, doi 10.1007/s00158-010-0602-y. Eroded, intermediate and dilated designs come from one field by a threshold shift. Read from the abstract and later citations; the full text is paywalled.
 - Autodesk help, "Explore outcomes in the Outcome View" (Fusion Generative Design): an iterations bar, with the properties updated to the chosen iteration. It does not say how the iterations are made, and it is not a thickener.
 
+#### Interface spec (TOReview 12-01 05:03Z: written now, NOT coded until release 27 has shipped and the voxeliser fix is placed)
+
+The three owners start from this on the same day. Names are proposals; each owner may rename in their own files, and the spec is updated to match. Range: both readings stay open until he says which. The top is a parameter, `top_mass_factor` 1.5 or 2.5, and the slider always stops when the design space is full. Nothing is built for one reading.
+
+**A. TOSurface (`level_surface*`, `plsm.cpp`).**
+```cpp
+struct SurfaceOffsetCache;   // offset-free: re-distanced design phi (even layer), solid side, void side;
+                             // float, trilinear on the 0.99 mm (at 64) lattice; clamp from max_offset_mm
+bool build_surface_offset_cache(/* the same inputs as function_surface_mesh_regions */,
+                                double max_offset_mm, SurfaceOffsetCache* out, std::string* why);
+TriangleMesh surface_offset_preview(const SurfaceOffsetCache&, double offset_mm,
+                                    FunctionSurfaceReport* rep);  // neck floor + loose pieces; approx. trim
+TriangleMesh surface_offset_exact(const SurfaceOffsetCache&, double offset_mm, const TriangleMesh& part,
+                                  std::string* why, FunctionSurfaceReport* rep);  // + exact cut, file-ready
+std::vector<double> surface_offset_volumes(const SurfaceOffsetCache&, const std::vector<double>& offsets_mm);
+bool write_surface_offset_cache(const SurfaceOffsetCache&, const std::string& path);   // for the app
+bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out);
+```
+- `offset_mm = 0` through `surface_offset_exact` gives the same bytes as `function_surface_mesh_regions` with the same inputs.
+- `max_offset_mm` comes from the design box: the largest inscribed distance, so "the space is full" is reachable. This is the wider clamp.
+- `surface_offset_volumes` is cheap, with no mesh. It builds the slider's offset-to-grams scale.
+
+**B. #362 (`job.*`, `run_job.cpp`, `bridge.cpp`, the app).**
+- For real, choice 1: a new mode, `"mode": "thicken_variant"`.
+  - Request keys:
+    - `"variant": {"design": "design.bin", "index" | "volume_fraction" | "fingerprint"}`, as `lattice_variant` does today;
+    - `"alpha": "variant_NNN_alpha.f64"`;
+    - `"thicken": {"offset_mm": t}`;
+    - plus the run's own job keys (loads, keeps, Keep clears, material, print settings).
+  - Response: `out/thicken.stl` and `out/thicken_report.json` (keys in C).
+- For real, choice 2: `"mode": "minimize_plastic"` with Generative on and `"reoptimise": {"seed_alpha": "variant_NNN_alpha.f64", "seed_variant": {...as above}, "target_mass_grams": g}`. One level only, seeded from the picked shape. The normal run outputs come back.
+- Fetch: per version, `variant_NNN_offset.cache` (written by the run, about 5 MB at 64), or alpha + `.meta` if the app builds the cache itself. #362 picks after timing the iPad.
+- UI: the slider shows the preview and the weight while dragging. Strength appears only from a choice-1 or choice-2 result.
+
+**C. Me (core, outside A and B).**
+- With `TOPOPT_GEN_SLIDER` on, Generative makes level 1.5 only, per shape. With it off, nothing changes.
+- The run writes the cache per shipped version, through A.
+- `report.json` → `strengthen.versions[]`, per version: `"slider": {"cache": "variant_NNN_offset.cache", "alpha": "variant_NNN_alpha.f64", "top_mass_factor": 1.5 | 2.5, "space_full_mass_grams": g, "scale": [[offset_mm, grams], ...]}`.
+- The `thicken_variant` path: `surface_offset_exact`, then `recheck_file`, then `thicken_report.json`. Keys:
+  - `offset_mm`, `mass_grams` (printed), `solid_grams`, `verified_margin`;
+  - `status` (`verified` | `refused`), `note`;
+  - `keep_clear_voxels`, `specks`, `anchors_attached`;
+  - `mesh_s`, `check_s`, `file`.
+- The `reoptimise` path: a Generative level run at the volume fraction that gives `target_mass_grams`. Report keys: `target_mass_grams`, `achieved_mass_grams`, `verified_margin`, `file`, `seed`.
+
+**D. The marks, tolerances fixed now (full build, `TOPOPT_REQUIRE_DEPS=ON`, 0 "no Manifold" lines in every log).**
+- **M0 Same bytes with the switch off.** The beam, the tiny job, and the tiny job plus one keep box. Every stl, f64, bin and csv must be byte-equal.
+- **M0b Offset 0.** `surface_offset_exact(…, 0)` must be byte-equal to today's export, on the same three jobs.
+- **M1 Preview against the file.** At offsets 0, +1 mm, +3 mm and the top, the two-sided distance:
+  - away from the drawn faces: rms ≤ 0.25 mm and max ≤ 1.0 mm (one preview cell at 64);
+  - within 2 mm of a drawn face: max ≤ 2.0 mm.
+- **M2 The 1.5 body stays inside.** On the check's voxel grid, voxels solid in the 1.5 file but empty in a step: at most 0.1 % of the 1.5 file's solid voxels.
+- **M3 Keep-clears.** `keep_clear_voxels` = 0 for every step. No tolerance.
+- **M4 Faces untouched.** Sample points on every drawn face lie within 0.05 mm of the step's mesh.
+- **M5 Mass.** Strictly rising with the offset. At offset 0, within 0.5 % of the 1.5 file's mass.
+- **M6 Even layer.** Free surface only, excluding places where bodies merged or holes closed: median layer thickness within 10 % of t; 90 % of points within 25 % of t.
+- **M7 Strength only from checks.** Every margin in `thicken_report.json` and `slider` comes from `recheck_file`. A unit test fails if a step carries a margin without a check.
+- **M8 Range stop.** The scale stops at `top_mass_factor` × the 1.5 mass, or at `space_full_mass_grams` (≥ 99 % of the ceiling's mass), whichever comes first. Tested on the beam with both factors.
+- **M9 Re-optimise.** `achieved_mass_grams` within 5 % of `target_mass_grams`. The margin comes from the check. No material outside the design box or inside keep-outs.
+- **Recorded, not pass/fail:** preview s, exact s, check s and cache build s per step, plus the iPad preview time (#362).
+- **Trial order:** the beam, then his v4 stand on build_full, with pictures of the preview beside the file at a few positions.
+
 **Owed before code.**
 - Given 12-01: his yes, "for real" = both with thickening first, versions 2-3 replaced, and his range (+150 % mass, read as 2.5x; or until the space is full).
 - TOReview's order of work and file split.
