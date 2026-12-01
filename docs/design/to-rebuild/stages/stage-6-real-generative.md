@@ -379,10 +379,7 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 **Your answers (12-01).**
 - **"For real":** both, thickening first. Your word: "agreed".
 - **Versions 2 and 3:** replaced by the slider. Your words: "that's the idea!"
-- **How far the slider goes:** you asked whether 150 % would be too much. It is not too much. I read it as up to 150 % heavier, so 2.5 times the weight of the 1.5 shape. (If you meant 1.5 times the weight, that is my +50 %, and it works too.)
-  - Near the top, holes close and the body grows into a near-solid block. It stops where your design space and keep-out areas end. On your v4 stand that block is heavier than your drawn stand (87.6 g printed). The preview simply shows it.
-  - The extra layer gets thick there, more than about 10 mm on your stand. TOSurface has to widen one limit for that, a small change.
-  - So the slider goes from the 1.5 shape up to 2.5 times its weight, or until the design space is full, whichever comes first.
+- **How far the slider goes:** up to 1.5 times the weight of the 1.5 shape (+50 %), or until the design space is full, whichever comes first. Your words (12-01), asked "2.5 times or 1.5 times?": "1.5 times".
 - **Next:** the work goes in this order:
   - the core part, with the switch off proven to change nothing;
   - a trial on the test beam;
@@ -456,7 +453,7 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 
 #### Interface spec (TOReview 12-01 05:03Z: written now, NOT coded until release 27 has shipped and the voxeliser fix is placed)
 
-The three owners start from this on the same day. Names are proposals; each owner may rename in their own files, and the spec is updated to match. Range: both readings stay open until he says which. The top is a parameter, `top_mass_factor` 1.5 or 2.5, and the slider always stops when the design space is full. Nothing is built for one reading.
+The three owners start from this on the same day. Names are proposals; each owner may rename in their own files, and the spec is updated to match. Range: his answer (12-01) is "1.5 times", so `top_mass_factor` = 1.5. It stays a parameter, and the slider always stops when the design space is full.
 
 **A. TOSurface (`level_surface*`, `plsm.cpp`).**
 ```cpp
@@ -491,7 +488,7 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
 **C. Me (core, outside A and B).**
 - With `TOPOPT_GEN_SLIDER` on, Generative makes level 1.5 only, per shape. With it off, nothing changes.
 - The run writes the cache per shipped version, through A.
-- `report.json` → `strengthen.versions[]`, per version: `"slider": {"cache": "variant_NNN_offset.cache", "alpha": "variant_NNN_alpha.f64", "top_mass_factor": 1.5 | 2.5, "space_full_mass_grams": g, "scale": [[offset_mm, grams], ...]}`.
+- `report.json` → `strengthen.versions[]`, per version: `"slider": {"cache": "variant_NNN_offset.cache", "alpha": "variant_NNN_alpha.f64", "top_mass_factor": 1.5, "space_full_mass_grams": g, "scale": [[offset_mm, grams], ...]}`.
 - The `thicken_variant` path: `surface_offset_exact`, then `recheck_file`, then `thicken_report.json`. Keys:
   - `offset_mm`, `mass_grams` (printed), `solid_grams`, `verified_margin`;
   - `status` (`verified` | `refused`), `note`;
@@ -511,13 +508,13 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
 - **M5 Mass.** Strictly rising with the offset. At offset 0, within 0.5 % of the 1.5 file's mass.
 - **M6 Even layer.** Free surface only, excluding places where bodies merged or holes closed: median layer thickness within 10 % of t; 90 % of points within 25 % of t.
 - **M7 Strength only from checks.** Every margin in `thicken_report.json` and `slider` comes from `recheck_file`. A unit test fails if a step carries a margin without a check.
-- **M8 Range stop.** The scale stops at `top_mass_factor` × the 1.5 mass, or at `space_full_mass_grams` (≥ 99 % of the ceiling's mass), whichever comes first. Tested on the beam with both factors.
+- **M8 Range stop.** The scale stops at `top_mass_factor` × the 1.5 mass, or at `space_full_mass_grams` (≥ 99 % of the ceiling's mass), whichever comes first. Tested on the beam at 1.5, and at 2.5 to exercise the space-full stop.
 - **M9 Re-optimise.** `achieved_mass_grams` within 5 % of `target_mass_grams`. The margin comes from the check. No material outside the design box or inside keep-outs.
 - **Recorded, not pass/fail:** preview s, exact s, check s and cache build s per step, plus the iPad preview time (#362).
 - **Trial order:** the beam, then his v4 stand on build_full, with pictures of the preview beside the file at a few positions.
 
 **Owed before code.**
-- Given 12-01: his yes, "for real" = both with thickening first, versions 2-3 replaced, and his range (+150 % mass, read as 2.5x; or until the space is full).
+- Given 12-01: his yes, "for real" = both with thickening first, versions 2-3 replaced, and his range: 1.5x the 1.5 shape's mass, or until the space is full.
 - TOReview's order of work and file split.
 - The iPad preview time (#362).
 - The preview-against-file distance (in the trial).
