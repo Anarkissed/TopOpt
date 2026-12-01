@@ -176,6 +176,12 @@ add_executable(test_to_load_point tests/unit/test_to_load_point.cpp)
 target_link_libraries(test_to_load_point PRIVATE topopt)
 add_test(NAME to_load_point COMMAND test_to_load_point)
 
+# The bracing trial (his yes 12-01): a stiff block bonded to a beam's side against the hand
+# numbers, the iteration counts, and the switch inert when off (stiff_insert.hpp).
+add_executable(test_to_bond_insert tests/unit/test_to_bond_insert.cpp)
+target_link_libraries(test_to_bond_insert PRIVATE topopt)
+add_test(NAME to_bond_insert COMMAND test_to_bond_insert)
+
 # Stage 1, M6 (LatticeReview for TOReview): on the strength grid, the protected skin against the lattice cubes, the
 # switch off and `face` (jobs A and B as test_to_stage1_lattice_check makes them). Prints the counts, pins nothing.
 #   ctest -C Long -R to_stage1_lattice_masks

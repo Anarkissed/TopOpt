@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "topopt/observability.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial
 
 #include "../fea/fea_matfree.hpp"  // SolverSettingsScope (E-01)
 
@@ -356,6 +357,30 @@ SimpCompliance simp_compliance(const VoxelGrid& grid, const SimpParams& params,
                              std::pow(rho, params.penalty - 1.0) *
                              params.youngs_modulus * q;
       }
+  // THE BRACING TRIAL's insert (stiff_insert.hpp): the matrix-free solve carried
+  // its voxels (Empty in this grid) at the insert's modulus, so their energy is
+  // part of f.u. No sensitivity: no design variable lives there.
+  if (stiff_insert().on && LM == nullptr &&
+      solver_kind == SolverKind::MultigridCG_Matfree) {
+    const std::vector<char> ins = stiff_insert_mask(grid);
+    for (int k = 0; k < grid.nz && !ins.empty(); ++k)
+      for (int j = 0; j < grid.ny; ++j)
+        for (int i = 0; i < grid.nx; ++i) {
+          if (!ins[grid.index(i, j, k)]) continue;
+          const std::array<int, 8> en = fea_element_nodes(grid, i, j, k);
+          std::array<double, 24> ue;
+          for (int a = 0; a < 8; ++a)
+            for (int comp = 0; comp < 3; ++comp)
+              ue[static_cast<std::size_t>(3 * a + comp)] = out.solution.at(en[a], comp);
+          double q = 0.0;
+          for (int r = 0; r < 24; ++r) {
+            double kr = 0.0;
+            for (int c = 0; c < 24; ++c) kr += Kunit(r, c) * ue[static_cast<std::size_t>(c)];
+            q += ue[static_cast<std::size_t>(r)] * kr;
+          }
+          compliance += stiff_insert().youngs_mpa * q;
+        }
+  }
   out.compliance = compliance;
   out.t_sensitivity_ms = steady_clock_ms() - t_sens0;
   return out;

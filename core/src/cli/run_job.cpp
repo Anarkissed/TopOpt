@@ -1,4 +1,5 @@
 #include "topopt/job.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial (to_run.inc)
 #include "topopt/lattice_file_strength.hpp"  // Install 3 (V4)
 #include "topopt/lattice_layout_frame.hpp"   // brief E2: the Organic check, a frame of beams
 #include "topopt/gate_diagnosis_eval.hpp"     // diagnose_gate, for the check's diagnosis
@@ -20,6 +21,7 @@
 #include <cassert>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>

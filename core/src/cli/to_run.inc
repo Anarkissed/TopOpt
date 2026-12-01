@@ -74,6 +74,38 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
     throw JobError("material \"" + job.material +
                    "\" is not in the material library");
   const Material& material = mat_it->second;
+  // THE BRACING TRIAL (stiff_insert.hpp; his yes 12-01 "Go for the quick trial of
+  // the bracing!", TOReview's ruling 03:31Z). OFF unless TOPOPT_BOND_KEEPOUT names
+  // a keep_outs box: "0" bonds keep_outs[0] as aluminium 6063-T5 (68,900 MPa),
+  // "0:<MPa>" at another modulus. Unset = nothing set, every solve as before.
+  {
+    StiffInsert ins;  // off
+    const char* bk = std::getenv("TOPOPT_BOND_KEEPOUT");
+    if (bk != nullptr && *bk != '\0') {
+      char* end = nullptr;
+      const long idx = std::strtol(bk, &end, 10);
+      double mpa = kAluminium6063T5Mpa;
+      if (end != nullptr && *end == ':') mpa = std::strtod(end + 1, &end);
+      if (end == bk || end == nullptr || *end != '\0' || idx < 0 ||
+          idx >= static_cast<long>(job.keep_out_boxes.size()) || !std::isfinite(mpa) ||
+          !(mpa > 0.0))
+        throw JobError(std::string("TOPOPT_BOND_KEEPOUT=") + bk +
+                       ": give the index of one of the job's keep_outs boxes (0 to " +
+                       std::to_string(static_cast<long>(job.keep_out_boxes.size()) - 1) +
+                       "), optionally \":<modulus in MPa>\"");
+      const JobBox& b = job.keep_out_boxes[static_cast<std::size_t>(idx)];
+      ins.on = true;
+      ins.keep_out_index = static_cast<int>(idx);
+      ins.lo = b.min;
+      ins.hi = b.max;
+      ins.youngs_mpa = mpa;
+      std::fprintf(stderr, "[insert] TOPOPT_BOND_KEEPOUT: keep_outs[%ld] (%.3f %.3f %.3f) to "
+                           "(%.3f %.3f %.3f) mm bonded at %.0f MPa (bracing trial; the part "
+                           "alone is weighed, exported and judged)\n",
+                   idx, b.min.x, b.min.y, b.min.z, b.max.x, b.max.y, b.max.z, mpa);
+    }
+    set_stiff_insert(ins);
+  }
 #ifndef TOPOPT_HAVE_3MF
   if (job.output.mesh_format == "3mf")
     throw JobError(

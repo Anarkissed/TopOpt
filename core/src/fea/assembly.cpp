@@ -7,6 +7,7 @@
 // (see core/CMakeLists.txt), the same way the STEP importer is gated on OCCT.
 
 #include "topopt/fea.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial
 
 #include <algorithm>
 #include <cmath>
@@ -566,6 +567,16 @@ FeaSolution fea_solve_cg(const VoxelGrid& grid,
                          const std::vector<NodalLoad>& loads, double tolerance,
                          int max_iterations, CgInfo* info,
                          const FeaSolution* initial_guess) {
+  // THE BRACING TRIAL's bonded insert (stiff_insert.hpp; off = nothing): the
+  // stress adjoint solves here, so the insert is added here too.
+  if (stiff_insert().on) {
+    VoxelGrid g2;
+    std::vector<double> e2;
+    std::vector<char> a2;
+    if (stiff_insert_copy(grid, &youngs_per_voxel, 1.0, nullptr, g2, e2, a2) > 0)
+      return fea_solve_cg(g2, e2, poisson, bcs, loads, tolerance, max_iterations, info,
+                          initial_guess);
+  }
   // youngs_modulus arg is unused on the graded path (each solid voxel supplies
   // its own modulus); pass 1.0 so hex8_stiffness builds the unit-modulus element.
   ReducedSystem s = assemble_reduced(grid, 1.0, poisson, bcs, loads,

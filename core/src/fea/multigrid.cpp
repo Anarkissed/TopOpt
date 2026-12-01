@@ -52,6 +52,7 @@
 #include <vector>
 
 #include "topopt/coarsen.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial
 
 #include <Eigen/Dense>
 #include <Eigen/IterativeLinearSolvers>
@@ -2738,9 +2739,13 @@ IslandScan scan_islands(const VoxelGrid& grid, const std::vector<double>& ey,
   };
   double emax = 0.0, emin = 0.0;
   bool any = false;
+  // The bracing trial's insert (stiff_insert.hpp) never sets the plastic's solid
+  // threshold: its voxels count as present and solid, but not toward emax/emin.
+  const bool insert_on = stiff_insert().on;
   for (std::size_t e = 0; e < nv; ++e) {
     if (!present(e)) continue;
     ++R.elements;
+    if (insert_on && ey[e] >= stiff_insert().youngs_mpa) continue;
     if (!any || ey[e] > emax) emax = ey[e];
     if (!any || ey[e] < emin) emin = ey[e];
     any = true;
@@ -2993,6 +2998,32 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
   // build, the HIERARCHY build (the expensive part the 127 latch exists to skip),
   // the V-cycle loop and the Jacobi fallback are timed separately, because a
   // solve's `iterations` count describes only the last of those.
+  // THE BONDED STIFF INSERT (the bracing trial, stiff_insert.hpp; off unless the
+  // CLI set it from TOPOPT_BOND_KEEPOUT): this solve's Empty voxels inside the box
+  // become elements at the insert's modulus, bonded to the part through shared
+  // nodes, and the solve is made on that copy. The node numbering is unchanged
+  // (the grid's dimensions are), so the BCs, loads, warm guess and the returned
+  // field mean what they meant. The copy has no Empty voxel left in the box, so
+  // the call below takes this branch no further. Not for a lattice solve.
+  if (stiff_insert().on && lattice == nullptr) {
+    VoxelGrid g2;
+    std::vector<double> e2;
+    std::vector<char> a2;
+    const std::size_t n =
+        stiff_insert_copy(grid, elem_youngs, youngs_modulus, active_mask, g2, e2, a2);
+    if (n > 0) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        std::fprintf(stderr, "[insert] keep_outs[%d] bonded at %.0f MPa (bracing trial): %zu "
+                             "voxels in the first solve's grid\n",
+                     stiff_insert().keep_out_index, stiff_insert().youngs_mpa, n);
+      }
+      return solve_mgcg_matfree(g2, 1.0, poisson, bcs, loads, tolerance, max_iterations,
+                                info, &e2, active_mask != nullptr ? &a2 : nullptr, nullptr,
+                                initial_guess);
+    }
+  }
   const double t_entry = fea_detail::mf_steady_ms();
   const long long mv_entry = fea_matvec_count();
   {  // observation only: did THIS solve run with the island drop permitted?

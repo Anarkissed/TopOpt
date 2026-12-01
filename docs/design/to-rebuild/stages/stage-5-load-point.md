@@ -160,3 +160,60 @@ Compare the final weights.
   - the existing contact passes;
   - the strength check on the same operator.
   - About one to two weeks with tests. Run time: a few solves per design step instead of one, so measure before promising.
+
+## The bracing trial: the switch (built 12-01; his yes "Go for the quick trial of the bracing!", TOReview's ruling 03:31Z)
+
+Only the quick trial is approved. The rigid body is NOT.
+
+**The switch.** `TOPOPT_BOND_KEEPOUT=<i>` or `<i>:<MPa>`. Off by default; unset means every solve is as before.
+- **What it does:** keep_outs[i] is filled, for the mechanics only, with a solid bonded to the part. Every Empty voxel of a solve's grid whose centre lies in the box becomes an element at the insert's modulus, joined to the part through shared nodes.
+- **Which box in the trial:** keep_outs[0], the 2040 box. keep_outs[1] (x -6.74 to 7.89, y 12.39 to 17.51, z 60 to 77) stays a keep-out.
+- **The modulus:** 68,900 MPa, aluminium 6063-T5, the usual alloy of 2040 extrusions. This is the Aluminum Association typical value, from the Aerospace Metals datasheet "Aluminum 6063 T5" and Wikipedia's "6063 aluminium alloy". The insert takes the part's Poisson ratio (PA12 0.39; aluminium is 0.33), since a solve has one.
+- **Where it acts:** at the three solver entries every solve of a run passes through:
+  - `solve_mgcg_matfree` (multigrid.cpp line 3001): the optimisation, the strength reading and the print-file check;
+  - `solve_cg_matfree_impl` (matfree.cpp line 1289): the Generative stress reading;
+  - the graded `fea_solve_cg` (assembly.cpp line 570): the stress adjoint.
+  - Each works on a copy of the grid and moduli with the insert voxels made solid. The node numbering is unchanged, and the copy has no Empty voxel left in the box, so it is never applied twice. Lattice solves are not covered (the trial has none).
+- **The rest of the code** (`core/include/topopt/stiff_insert.hpp`, set in `to_run.inc` line 77 from the job's own box, in the model frame, which the solve also uses):
+  - the loose-piece census leaves the insert out of its solid threshold (multigrid.cpp line 2744);
+  - the compliance counts the insert's energy, so it stays f·u, with no sensitivity there (to_solve.cpp line 360).
+
+**How the run treats the box, apart from the solve.**
+- **No grams.** Grams come from the design density and the exported mesh. The insert is not part of the design.
+- **No strength verdict of its own.** The verdict judges only the caller's grid voxels with density > 0.5, and the insert voxels are Empty there, so the part is never judged by aluminium.
+- **The bonded edge is reported, not hidden.** The part voxels that touch the insert stay in the verdict, and each strength reading prints `[insert] bonded edge: N part voxels touch the insert, their peak X MPa; the rest of the part Y MPa (both judged)` (analyze.cpp line 530).
+- **Seen as void:** self-weight, the export, the Generative surface and the load-path check all see the box as empty. So a design joined only through the box fails the load-path check, which is the conservative side.
+- **Bore air:** the box's y range starts 1.3 mm inside the plate (y -9.8 against the plate face at -8.5). The bores' air in that slice is filled, much like the bolt shanks that are really there.
+
+**Marks** (TOReview's, fixed 03:31Z; the beam predictions were stated in `core/tests/unit/test_to_bond_insert.cpp` before its first run).
+
+**Same bytes with the switch off.** **PASS.** Against 2134008b, on the demo L-bracket and the two-face cube:
+- design.bin, fields.bin, loadcase.json, report.json, the STLs and alpha.f64 match byte for byte;
+- iterations.csv, alpha.meta and build_orientation.json match once their clock fields are removed;
+- the demo's 3MF bodies match, and the files differ only in lib3mf's random UUIDs;
+- no `[insert]` line is printed.
+
+**The beam.** PA12, 64 × 4 × 8 mm, held at one end, 10 N at the tip. Aluminium is 4 mm beside it.
+- **(a) Block along the whole side, held with the beam, load on the plastic strip's end: MISSED.** Ratio 0.02401 against a stated 0.022695 within 3 %: off by +5.78 %.
+  - **Cause:** the hand formula assumes the load acts on the whole joined section; (a) put it on the strip only, so it enters the aluminium through shear near the tip. That local give weighs heavily against a deflection 42 times smaller than the bare beam's.
+  - **(a'), written AFTER seeing (a):** the same, loaded over the whole end. Ratio 0.02300, off by +1.33 %, inside the same 3 %. The committed test checks (a') and reports (a).
+- **(b) Block over the middle half, held by nothing:** ratio 0.6599. **PASS:** inside the stated bracket [0.6030, 0.8129] and near its low end, as stated.
+  - The low end is full composite action over the block (EI × 44.06 there).
+  - The high end is no action within one beam height of each block end.
+  - The block takes its share through shear near its ends.
+- **Convergence:** CG iterations to 1e-10 were bare 19, (a) 20, (b) 22, all on multigrid and all converged. The 43× insert barely moves it.
+- **Also checked:**
+  - the compliance with the insert on equals f·u (20.8495066 both);
+  - the insert voxels carry no sensitivity;
+  - an insert that is on but has no Empty voxel in the grid leaves the solve bit for bit;
+  - with the switch off the mask is empty;
+  - test_to_load_point, test_matfree, test_to_failure_notice, test_bearing, test_scenario_weights and test_mg_safe_retry pass;
+  - a smoke run with the switch on (a keep-out beside the cube, bonded) completes in 109 s, and the insert and bonded-edge lines print.
+
+**The two stand runs (planned; under the lock when TOReview says).**
+- **The job:** `agent-scratch/togenerative/standholes/run64_half/job.json`, read in place, as TOGenerative ran it: `TOPOPT_GENERATIVE=on`, `--threads 1`, every other `TOPOPT_*` unset, detail 64.
+- **Arm A:** the job as it is.
+- **Arm B:** the same with `TOPOPT_BOND_KEEPOUT=0`. Both arms carry his hand-split loads, so B differs from A only by the bonded box.
+- **The build:** this branch plus the voxeliser fix e38d3b73, merged locally for the runs and not pushed. Both arms use the same binary.
+- **The check before B:** A must reproduce TOGenerative's v1 80.0 g at 3.32, v2 86.8 g at 3.72 and v3 95.8 g at 3.88; if it does not, stop and report.
+- **To be reported:** grams, margins, where the plastic went, and pictures of A and B from the same camera (front, and through the holes).

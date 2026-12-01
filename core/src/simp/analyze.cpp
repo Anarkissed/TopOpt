@@ -1,4 +1,5 @@
 #include "topopt/analyze.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial
 
 #include <algorithm>
 #include <array>
@@ -526,6 +527,39 @@ FixedDesignAnalysis analyze_fixed_design(
           effective_material += 1.0;
         }
       }
+  // THE BRACING TRIAL (stiff_insert.hpp): the part voxels that touch the bonded
+  // insert carry the bond's edge peak. They stay IN the verdict above (the part is
+  // judged as it is); this line reports them apart so the peak is seen, not hidden.
+  if (stiff_insert().on) {
+    const std::vector<char> ins = stiff_insert_mask(grid);
+    if (!ins.empty()) {
+      std::size_t touching = 0;
+      double edge_vm = 0.0, rest_vm = 0.0;
+      for (int k = 0; k < grid.nz; ++k)
+        for (int j = 0; j < grid.ny; ++j)
+          for (int i = 0; i < grid.nx; ++i) {
+            const std::size_t idx = grid.index(i, j, k);
+            if (!grid.solid(i, j, k) || !(density[idx] > kIso)) continue;
+            const double vm = out.von_mises_field[idx];
+            const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k},
+                                  {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+            bool edge = false;
+            for (const auto& q : nb)
+              if (q[0] >= 0 && q[0] < grid.nx && q[1] >= 0 && q[1] < grid.ny && q[2] >= 0 &&
+                  q[2] < grid.nz && ins[grid.index(q[0], q[1], q[2])])
+                edge = true;
+            if (edge) {
+              ++touching;
+              edge_vm = std::max(edge_vm, vm);
+            } else {
+              rest_vm = std::max(rest_vm, vm);
+            }
+          }
+      std::fprintf(stderr, "[insert] bonded edge: %zu part voxels touch the insert, their peak "
+                           "%.3f MPa; the rest of the part %.3f MPa (both judged)\n",
+                   touching, edge_vm, rest_vm);
+    }
+  }
   // TO rebuild stage 2 (ledger A-02): the stress that decides is read over the
   // material's length, not at one voxel. The one-voxel peak is kept beside it.
   // The wall-aware maximum (what production's gate reads) is read the same way.

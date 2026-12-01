@@ -28,6 +28,7 @@
 // must not reimplement them.
 
 #include "topopt/fea.hpp"
+#include "topopt/stiff_insert.hpp"  // the bracing trial
 
 #include <algorithm>
 #include <array>
@@ -1285,6 +1286,17 @@ FeaSolution solve_cg_matfree_impl(const VoxelGrid& grid, double youngs_modulus,
                                   const std::vector<double>* elem_youngs,
                                   const FeaSolution* initial_guess,
                                   const std::vector<char>* active_mask) {
+  // THE BRACING TRIAL's bonded insert (stiff_insert.hpp; off = nothing): the
+  // Generative stress reading solves here, so the insert is added here too.
+  if (stiff_insert().on) {
+    VoxelGrid g2;
+    std::vector<double> e2;
+    std::vector<char> a2;
+    if (stiff_insert_copy(grid, elem_youngs, youngs_modulus, active_mask, g2, e2, a2) > 0)
+      return solve_cg_matfree_impl(g2, 1.0, poisson, bcs, loads, tolerance, max_iterations,
+                                   info, &e2, initial_guess,
+                                   active_mask != nullptr ? &a2 : nullptr);
+  }
   // Per-solve phase timing (task 2026-08-02-iteration-phase-timing). The
   // reduced-system build is a real phase of the solve — on this stateless path
   // it is paid on EVERY call — so it is timed separately from the recurrence.
