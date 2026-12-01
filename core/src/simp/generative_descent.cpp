@@ -21,6 +21,7 @@ void reset_window(DescentState& s) {
   s.window.clear();
   s.hold_readings.clear();
   s.hold_best = -1.0;
+  s.hold_best_uncapped = -1.0;
   s.hold_iterations = 0;
   s.recent.clear();
 }
@@ -133,6 +134,7 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   if (s.phase == DescentPhase::Done || s.phase == DescentPhase::Refused) return true;
   ++s.iterations;
   s.headroom = descent_headroom(s, r);
+  const double uncapped = s.headroom;
   if (r.below_floor) {  // never met: held just under 1, a weak reading
     if (s.headroom >= 1.0) ++s.floor_misses;
     s.headroom = std::min(s.headroom, std::nextafter(1.0, 0.0));
@@ -165,6 +167,7 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
     s.hold_best = s.headroom;
     s.best_now = true;
   }
+  s.hold_best_uncapped = std::max(s.hold_best_uncapped, uncapped);
   if (!settled(s, o)) return false;
   s.headroom = s.hold_best;
 
@@ -184,6 +187,7 @@ bool descent_step(DescentState& s, const DescentOptions& o, const DescentReading
   }
   if (s.raises < o.max_raises) {
     ++s.raises;
+    if (s.hold_best_uncapped >= 1.0) ++s.floor_raises;  // met the level before the floor capped it
     const double typical = median(s.hold_readings);
     raise_target(s, o, 1.0 / std::max(typical, 1e-12) - 1.0);
     return false;

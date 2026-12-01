@@ -149,7 +149,11 @@ int main() {
     const PlsmRunResult pr = plsm_optimize(g, P, bcs, loads, b2, mask, p);
     const double m = margin_of(pr.optimization.physical_density);
     std::printf("  bracket run %d: volume fraction %.4f -> margin %.4f\n", run + 1, vf, m);
-    if (m >= o.target_margin) {
+    // Floor-checked like for like (reviewer 2026-11-30 21:15Z, section 6): a fraction passes
+    // only when its design meets the level AND holds the 2-voxel floor.
+    const bool floor_ok = generative_floor_holds(g, pr.optimization.physical_density);
+    if (!floor_ok) std::printf("  bracket run %d: under the 2-voxel floor, not a pass\n", run + 1);
+    if (m >= o.target_margin && floor_ok) {
       hi = vf;
       if (vf < pass_vf) {
         pass_vf = vf;

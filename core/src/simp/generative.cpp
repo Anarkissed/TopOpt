@@ -60,7 +60,7 @@ double seconds_since(std::chrono::steady_clock::time_point t0) {
 // outer layer and passes only members of 3 voxels or more.
 constexpr int kGenerativeMinMemberVoxels = 2;
 
-static bool generative_floor_holds(const VoxelGrid& g, const std::vector<double>& fill) {
+bool generative_floor_holds(const VoxelGrid& g, const std::vector<double>& fill) {
   const int b = kGenerativeMinMemberVoxels;
   const std::size_t n = g.voxel_count();
   std::vector<char> printed(n, 0), keep(n, 0), reached(n, 0);
@@ -208,8 +208,15 @@ struct GenerativeFallback::State {
     const double ended_volume = !kept_fill.empty() ? kept_volume : last_volume;
     const std::vector<double>& ended_fill = !kept_fill.empty() ? kept_fill : last_fill;
     const double ended_margin = desc.certified;  // before a lighter design replaces it
-    // FLOOR-LIMITED: refused after strong-enough iterates fell under the floor.
-    const bool floor_bound = desc.phase == DescentPhase::Refused && desc.floor_misses > 0;
+    // FLOOR-LIMITED (section 6, release 28): strong-enough iterates fell under the floor and
+    // either (a) the descent was refused, or (b) it ended done and every raise it made was a
+    // floor raise, with the shipped margin over the band (checked below, once it is known).
+    // A done descent that raised for strength (any other raise, or a file-check raise) stays
+    // accepted.
+    const bool floor_refused = desc.phase == DescentPhase::Refused && desc.floor_misses > 0;
+    const bool floor_raised = desc.phase == DescentPhase::Done && desc.floor_misses > 0 &&
+                              desc.raises > 0 && desc.raises == desc.floor_raises &&
+                              desc.certify_raises == 0;
     const int met = descent_ship_lightest(
         desc, [&](const DescentCandidate& c) { return hooks.certify(c.fill); }, ended_volume);
     GenerativeVersion v;
@@ -237,6 +244,8 @@ struct GenerativeFallback::State {
     // compliance), not to this one; none are kept until it can ship the hook's.
     v.alpha.clear();
     if (!v.accepted) v.reason = desc.reason;
+    const bool floor_bound =
+        floor_refused || (floor_raised && v.certified_margin > o.descent.band * desc.level);
     if (floor_bound && v.accepted) {
       v.floor_limited = true;
       char why[260];
@@ -249,17 +258,44 @@ struct GenerativeFallback::State {
       v.reason = why;
       v.stop_reason = why;
     }
+    // NO HEAVIER after a floor-limited level (section 6, part 2): a lighter level that
+    // cannot go below it, refused or heavier, ships that level's design, never a heavier one.
+    bool same_as_before = false;
+    if (!result.versions.empty() && result.versions.back().floor_limited &&
+        (!v.accepted || v.volume_fraction > result.versions.back().volume_fraction + 1e-12)) {
+      const GenerativeVersion& top = result.versions.back();
+      v.fill = top.fill;
+      v.certified_margin = top.certified_margin;
+      v.volume_fraction = top.volume_fraction;
+      v.accepted = true;
+      v.floor_limited = true;
+      char why[260];
+      std::snprintf(why, sizeof why,
+                    "thinnest member: the same design as level %.4g (%.1f %% of the space, "
+                    "certified %.3g); this level could not go lighter with every member at least "
+                    "%d voxels thick",
+                    top.level, 100.0 * v.volume_fraction, v.certified_margin,
+                    kGenerativeMinMemberVoxels);
+      v.reason = why;
+      v.stop_reason = why;
+      same_as_before = true;
+    }
     if (o.max_movement_mm > 0.0) hooks.movement(v.fill, &v.movement_mm);
     // The hand-on: the loop holds the shipped design only when the level ended
-    // done on its hold's kept design.
-    const bool loop_holds_it = loop_alive && v.accepted && met < 0 && !kept_fill.empty();
+    // done on its hold's kept design. After a floor-limited level the next one starts as
+    // after an accepted one (section 6): handed on when the loop holds the shipped design,
+    // else restarted from it; never from a lighter iterate that broke the floor. A level
+    // that ships the level before's design restarts from it (the loop holds its own).
+    const bool loop_holds_it =
+        loop_alive && v.accepted && !same_as_before && met < 0 && !kept_fill.empty();
     if (v.accepted) {
       char name[64];
       std::snprintf(name, sizeof name, "level %.4g", levels[k]);
       from = name;
       shipped_fill = v.fill;
-      shipped_fraction = met >= 0 ? desc.met[static_cast<std::size_t>(met)].volume
-                                  : !kept_fill.empty() ? kept_volume : last_volume;
+      if (!same_as_before)
+        shipped_fraction = met >= 0 ? desc.met[static_cast<std::size_t>(met)].volume
+                                    : !kept_fill.empty() ? kept_volume : last_volume;
     }
     if (v.accepted && !v.floor_limited && desc.target <= o.descent.min_target + 1e-12) {
       v.at_smallest_volume = true;
@@ -270,7 +306,9 @@ struct GenerativeFallback::State {
       v.stop_reason = why;
       v.reason = why;
     }
-    const bool limited = v.floor_limited || v.at_smallest_volume;
+    // Only the smallest volume ends the search (section 6, part 2): the floor is a property
+    // of the path, so a lighter level may still get under it with every member thick enough.
+    const bool limited = v.at_smallest_volume;
     result.versions.push_back(std::move(v));
     run_closed_level = true;
     level_iterations = 0;

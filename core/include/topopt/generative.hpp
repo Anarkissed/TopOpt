@@ -122,8 +122,9 @@ struct GenerativeVersion {
   double ended_volume_fraction = 0.0;
   // FLOOR-LIMITED (TOReview 2026-11-29): the level could not reach its target with
   // every member at least 2 voxels thick, so it ships its lightest design that met
-  // it with them; `reason` says "thinnest member". Every lighter level after it
-  // ships the same design, also floor-limited, with no further run.
+  // it with them; `reason` says "thinnest member". Section 6 (release 28): the next
+  // level runs from this design; if it cannot go lighter, it ships this design ("the
+  // same design as level X"), also floor-limited, never a heavier one.
   bool floor_limited = false;
   // HELD AT THE SMALLEST VOLUME (TOReview 2026-11-29): the level reached the
   // smallest volume the search may hold with strength to spare; every lighter
@@ -145,6 +146,11 @@ GenerativeResult generative_levels(const VoxelGrid& grid, const SimpParams& para
                                    const SimpOptions& base, const DesignMask& mask,
                                    const PlsmOptions& plsm, const GenerativeOptions& o,
                                    const std::vector<double>& start = {});
+
+// THE FLOOR (TOReview 2026-11-29): every printed Load voxel reaches a Fixture voxel through
+// members at least 2 voxels thick. Exposed for the comparison bracket in the levels test,
+// which is floor-checked like for like (reviewer 2026-11-30 21:15Z).
+bool generative_floor_holds(const VoxelGrid& g, const std::vector<double>& fill);
 
 // The fallback as the constraint hook of ONE run of the loop that someone else
 // sets up: the job path's coarse run through minimize_plastic (which forwards

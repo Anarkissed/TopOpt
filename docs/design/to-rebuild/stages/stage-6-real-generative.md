@@ -310,7 +310,7 @@ All read in place from `~/dev/TopOpt/agent-scratch/toreview/opt24/` and `baselin
   - today's version 1 (120 g, 1.68);
   - Generative versions 1 (93 g, 1.55) and 2 (177 g, 1.83).
 
-### 6. Release 27 (smooth surfaces on): the floor-bound labelling fix (DESIGN ONLY, for release 28; not coded until the reviewer has read it)
+### 6. Release 27 (smooth surfaces on): the floor-bound labelling fix (for release 28: approved by the reviewer 12-01 08:12Z, coded 12-01)
 
 TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c with `TOPOPT_SURFACE` unset: it fails 4 checks; with the switch off it passes. The level rules are unchanged; the B-spline loop's iterates on the 16x6x6 beam break the 2-voxel floor from 69 % of the space down (from 42 % with the switch off).
 
@@ -345,6 +345,14 @@ TOReview 2026-11-30 20:02Z, item 4. Found by `test_to_stage6_levels` on 7169607c
 - The at-smallest-volume copy is unchanged, so his older stand (all three levels at 2 %) runs exactly as today.
 - Files: `generative_descent.cpp`/`.hpp` (the counter) and `generative.cpp` (`close_level`). No file outside stage 6.
 - The mark before anything ships: same bytes with the switch off (the beam and the tiny job), and the three level checks with it on.
+
+**Coded 12-01 (reviewer 08:12Z), with the bracket fixes and the Keep-clear reason; marks on the full build (Manifold yes, 0 "no Manifold" lines):**
+- Same bytes with every switch off, old build (e49f5f1c code) against new: the tiny job and the tiny job with a Keep box, 0 differences in the STL, f64, bin and csv files; no new report keys.
+- `test_to_stage6_descent` PASS, with 2 new checks (a floor raise counts; a raise for strength does not).
+- `test_to_stage6_levels`, smooth surfaces off: PASS. On: the three level checks pass as predicted: 2.0 and 1.75 floor-limited at 62.2 % (1.75's 2 tightenings are floor raises), 1.5 floor-limited at 59.7 %, run from 1.75's design.
+- The comparison still FAILS on. Today's bracket, now floor-checked, passes at 58.4 % (its 52.5 % breaks the floor), so level 1.5 is 1.3 points of share heavier than it.
+- One change from the text above: after a floor-limited level, the next one is handed on when the loop holds the shipped design, exactly as after an accepted level. A first build that always restarted left level 1.5 refused at 63.2 % and shipping 62.2 %.
+- Generative on the tiny job: v1 2.60 g, the same design as v2 before, is now 2.24 g; v2 2.60 g and v3 2.72 g unchanged.
 
 ### 7. The thickness slider (his idea and his design, 11-30 / 12-01; PLAN ONLY, no code until he says yes)
 

@@ -739,7 +739,20 @@ static void emit_strengthen(std::string& out, const StrengthenReport& sr) {
                     ", \"speck_volume_mm3\": " + num_json(t.speck_volume_mm3) +
                     ", \"keep_clear_voxels\": " + std::to_string(t.keep_clear_voxels) +
                     ", \"anchors_attached\": " + (t.anchors_attached ? "true" : "false") +
-                    ", \"rejection_reason\": " + str_json(t.rejection_reason) + "}";
+                    ", \"rejection_reason\": " + str_json(t.rejection_reason) +
+                    // Release 28: the FILE's refusal, said where it happened (a Keep clear
+                    // refusal read 0 voxels and no reason here); only when there is one.
+                    (t.file_keep_clear_voxels > 0
+                         ? ", \"file_keep_clear_voxels\": " +
+                               std::to_string(t.file_keep_clear_voxels)
+                         : std::string()) +
+                    (t.finish_reason.empty()
+                         ? std::string()
+                         : ", \"finish_reason\": " + str_json(t.finish_reason)) +
+                    (t.unheld_reason.empty()
+                         ? std::string()
+                         : ", \"unheld_reason\": " + str_json(t.unheld_reason)) +
+                    "}";
              }
              return a;
            }() +

@@ -273,6 +273,38 @@ int main() {
           "a level above 0.95 x the ceiling is refused before any run; the next is open");
   }
 
+  // FLOOR RAISES (section 6, release 28): a raise whose hold met the level only before the
+  // floor capped it is a floor raise; a raise for strength is not.
+  {
+    DescentOptions fo;
+    fo.max_hold_iterations = 3;
+    auto feed = [&](DescentState& s, double margin, bool thin, int n) {
+      for (int i = 0; i < n; ++i) {
+        DescentReading rd;
+        rd.margin = margin;
+        rd.compliance = 1.0 + 0.1 * i;  // never settles: each hold ends at 3 readings
+        rd.volume = s.target;
+        rd.below_floor = thin;
+        descent_step(s, fo, rd);
+      }
+    };
+    DescentState a = descent_start(1.0, 0.5);
+    feed(a, 1.02, true, 3);   // strong enough, under the floor: a floor raise
+    feed(a, 1.01, false, 3);  // then met with members thick enough: done
+    std::printf("        floor only: %s, raises %d, floor raises %d\n",
+                a.phase == DescentPhase::Done ? "done" : "not done", a.raises, a.floor_raises);
+    check(a.phase == DescentPhase::Done && a.raises == 1 && a.floor_raises == 1,
+          "a raise whose hold met the level only under the floor is a floor raise");
+    DescentState b2 = descent_start(1.0, 0.5);
+    feed(b2, 1.02, true, 3);  // a floor raise
+    feed(b2, 0.90, false, 3); // too weak: a raise for strength
+    feed(b2, 1.01, false, 3); // done
+    std::printf("        floor then strength: %s, raises %d, floor raises %d\n",
+                b2.phase == DescentPhase::Done ? "done" : "not done", b2.raises, b2.floor_raises);
+    check(b2.phase == DescentPhase::Done && b2.raises == 2 && b2.floor_raises == 1,
+          "a raise for strength is not a floor raise");
+  }
+
   std::printf("%s (%d failed)\n", g_fail ? "FAIL" : "PASS", g_fail);
   return g_fail ? 1 : 0;
 }

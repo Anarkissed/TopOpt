@@ -27,6 +27,9 @@ struct StrengthenAttemptReport {
   int specks = 0;                  // loose specks dropped from the export
   double speck_volume_mm3 = 0.0;
   long long keep_clear_voxels = 0; // exported voxels inside a Keep Clear
+  // The FILE's own Keep clear count (recheck_file), which can refuse an attempt whose
+  // design count above is 0. Written to the report only when above 0 (release 28).
+  long long file_keep_clear_voxels = 0;
   bool anchors_attached = true;    // item 47
   std::string rejection_reason;    // the variant's own ("" = accepted in loop)
   // LOAD SCENARIOS (ruling 2026-10-26 12:46): the first scenario whose load has no

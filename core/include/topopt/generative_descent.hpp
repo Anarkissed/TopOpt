@@ -40,7 +40,8 @@
 //           never counts as met: its headroom is held just under 1, so it neither
 //           drives the descent on nor is kept, and a hold of such iterates raises.
 //           A refusal after any strong-enough iterate fell under the floor says
-//           "thinnest member".
+//           "thinnest member". A raise whose hold met the level only before the
+//           floor capped it is a FLOOR RAISE (`floor_raises`).
 // The next level carries on from where this one ended (descent_next_level).
 
 #include <functional>
@@ -104,12 +105,17 @@ struct DescentState {
   int raises = 0;
   int certify_raises = 0;
   int floor_misses = 0;          // iterates that read strong enough but were under the floor
+  // FLOOR RAISES (section 6, release 28): raises whose hold had a reading that met the level
+  // before the floor capped it (`hold_best_uncapped` >= 1). A DONE level built only on them
+  // is floor-bound, not accepted for strength.
+  int floor_raises = 0;
   int iterations = 0;
   int hold_iterations = 0;
   std::vector<double> window;    // the hold's compliance values since the last change
   std::vector<double> recent;    // the descent's last readings
   std::vector<double> hold_readings;  // the hold's readings, for the raise's median
   double hold_best = -1.0;       // the hold's largest r so far
+  double hold_best_uncapped = -1.0;  // the same before the floor cap
   bool best_now = false;         // this reading is the hold's strongest so far: keep its design
   std::vector<DescentCandidate> met;  // the level's met designs, lightest first
   int met_slot = -1;             // >= 0: copy this iterate's design into met[met_slot].fill

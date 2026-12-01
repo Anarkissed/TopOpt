@@ -72,6 +72,11 @@ struct StrengthenRepair {
   bool stop = false;
   bool from_passing = false;
   bool today = false;                // a refusal that is not a strength miss was seen
+  // NOT MONOTONE (reviewer 2026-12-01 08:12Z): a check inside the bracket read against the
+  // order of the fractions (a thinner pass stronger than the last pass, or a heavier miss
+  // weaker than the last miss). The secant has nothing to aim with, so the bracket spends no
+  // more checks: the lightest passing file ships.
+  bool not_monotone = false;
 };
 inline double strengthen_repair(StrengthenRepair& s, int attempt, bool accepted,
                                 double verified, double target, double vf, bool generative,
@@ -92,16 +97,19 @@ inline double strengthen_repair(StrengthenRepair& s, int attempt, bool accepted,
   }
   if (br) {
     if (accepted) {
+      if (s.hi_vf > 0.0 && vf < s.hi_vf && verified > s.hi_m) s.not_monotone = true;
       if (s.hi_vf < 0.0 || vf < s.hi_vf) {
         s.hi_vf = vf;
         s.hi_m = verified;
         s.hi_design = design;
       }
     } else if (vf >= s.lo_vf) {
+      if (s.hi_vf > 0.0 && s.lo_m >= 0.0 && vf > s.lo_vf && verified < s.lo_m)
+        s.not_monotone = true;
       s.lo_vf = vf;
       s.lo_m = verified;
     }
-    if (attempt >= s.last_attempt || (s.hi_vf > 0.0 && s.lo_vf >= s.hi_vf)) {
+    if (attempt >= s.last_attempt || (s.hi_vf > 0.0 && s.lo_vf >= s.hi_vf) || s.not_monotone) {
       s.stop = true;
       return vf;
     }
@@ -168,6 +176,119 @@ void append_rung(MinimizePlasticResult& into, MinimizePlasticResult&& from) {
   take(into.draft_rung_probe_tightmove, from.draft_rung_probe_tightmove);
   take(into.report.variants, from.report.variants);
   take(into.report.rejected, from.report.rejected);
+}
+
+// THE ORDER (reviewer 2026-12-01 08:12Z, with the bracket only): every per-rung vector of a
+// result that is aligned with `evaluated` (the ones append_rung moves, report.variants too),
+// so two versions' lines can be swapped or one copied onto another and stay aligned.
+template <class F>
+void for_each_rung_vector(MinimizePlasticResult& r, F&& f) {
+  const std::size_t n = r.evaluated.size();
+  auto g = [&](auto& v) {
+    if (v.size() == n) f(v);
+  };
+  g(r.evaluated);
+  g(r.rung_grayscale_mnd);
+  g(r.conditional_projection_fired);
+  g(r.rung_infeasible);
+  g(r.rung_non_convergent);
+  g(r.rung_non_convergent_iteration);
+  g(r.rung_non_convergent_residual);
+  g(r.rung_non_convergent_tolerance);
+  g(r.rung_diverged);
+  g(r.rung_diverged_iteration);
+  g(r.rung_diverged_c_ratio);
+  g(r.rung_diverged_cg_ratio);
+  g(r.rung_diverged_wall_ratio);
+  g(r.rung_time_budget);
+  g(r.rung_time_budget_iteration);
+  g(r.rung_time_budget_ms);
+  g(r.rung_time_budget_elapsed_ms);
+  g(r.rung_time_budget_baseline_ms);
+  g(r.rung_time_budget_phase);
+  g(r.rung_time_budget_phase_ms);
+  g(r.draft_rung_tail_k);
+  g(r.draft_rung_c_gap);
+  g(r.draft_rung_escalated);
+  g(r.draft_rung_probe_flip);
+  g(r.draft_rung_probe_cg);
+  g(r.draft_rung_probe_tightmove);
+  g(r.report.variants);
+}
+
+// A version's design, as the report lists it (the fields a line's design sets).
+void swap_version_design(StrengthenVersionReport& a, StrengthenVersionReport& b) {
+  using std::swap;
+  swap(a.status, b.status);
+  swap(a.volume_fraction, b.volume_fraction);
+  swap(a.in_loop_margin, b.in_loop_margin);
+  swap(a.verified_margin, b.verified_margin);
+  swap(a.mass_grams, b.mass_grams);
+  swap(a.mass_fraction_of_original, b.mass_fraction_of_original);
+  swap(a.max_deflection_mm, b.max_deflection_mm);
+  swap(a.iou_with_original, b.iou_with_original);
+  swap(a.essentially_original, b.essentially_original);
+  swap(a.anchors_attached, b.anchors_attached);
+  swap(a.specks, b.specks);
+  swap(a.keep_clear_voxels, b.keep_clear_voxels);
+  swap(a.finish, b.finish);
+  swap(a.scenarios, b.scenarios);
+  swap(a.note, b.note);
+}
+void copy_version_design(StrengthenVersionReport& to, const StrengthenVersionReport& from) {
+  StrengthenVersionReport t = from;
+  swap_version_design(to, t);
+}
+
+// With the bracket on, no version ships heavier than a later one that is strong enough for
+// it. `line[q]` is version q's index in `out` (-1: no line). A heavier earlier version
+// trades designs with the lighter later one when each meets the other's target; else it
+// ships the lighter one's design ("the same design as version N"). Today's order is kept
+// whenever it already holds, so a run with the versions in order is unchanged.
+void order_versions_by_weight(StrengthenReport& sr, MinimizePlasticResult& out,
+                              const std::vector<long>& line) {
+  for (int pass = 0; pass < 8; ++pass) {
+    bool changed = false;
+    for (std::size_t j = 1; j < sr.versions.size() && j < line.size(); ++j)
+      for (std::size_t i = 0; i < j; ++i) {
+        if (line[i] < 0 || line[j] < 0) continue;
+        StrengthenVersionReport& a = sr.versions[i];
+        StrengthenVersionReport& b = sr.versions[j];
+        if (!(a.mass_grams > b.mass_grams * (1.0 + 1e-9)) || b.verified_margin < a.target_margin)
+          continue;
+        const std::size_t ia = static_cast<std::size_t>(line[i]),
+                          ib = static_cast<std::size_t>(line[j]);
+        char buf[220];
+        if (a.verified_margin >= b.target_margin) {  // each meets the other's target: trade
+          std::snprintf(buf, sizeof buf,
+                        "traded designs with version %d, so the lighter version aims lower",
+                        b.version);
+          const std::string na = buf;
+          std::snprintf(buf, sizeof buf,
+                        "traded designs with version %d, so the lighter version aims lower",
+                        a.version);
+          const std::string nb = buf;
+          swap_version_design(a, b);
+          for_each_rung_vector(out, [&](auto& v) {
+            using std::swap;
+            swap(v[ia], v[ib]);
+          });
+          a.note = a.note.empty() ? na : a.note + "; " + na;
+          b.note = b.note.empty() ? nb : b.note + "; " + nb;
+        } else {  // only the later one meets both: the earlier ships its design
+          std::snprintf(buf, sizeof buf,
+                        "the same design as version %d: lighter (%.1f g against %.1f g) and strong "
+                        "enough for this version",
+                        b.version, b.mass_grams, a.mass_grams);
+          copy_version_design(a, b);
+          for_each_rung_vector(out, [&](auto& v) { v[ia] = v[ib]; });
+          a.note = buf;
+        }
+        std::fprintf(stderr, "[order] version %d: %s\n", a.version, a.note.c_str());
+        changed = true;
+      }
+    if (!changed) return;
+  }
 }
 
 // Squared distance from p to triangle abc (closest point, Ericson's regions).
@@ -528,6 +649,7 @@ MinimizePlasticResult strengthen_versions(
       }
 
   MinimizePlasticResult out;
+  std::vector<long> version_line;  // per sr.versions entry: its line in `out` (-1: none)
   double prev_vf = 0.0, prev_verified = 0.0;
   bool prev_ok = true;  // the version before was built (version 1 builds on nothing)
   // STAGE 6, GENERATIVE (TOPOPT_GENERATIVE=on; TOReview 2026-11-29). The three
@@ -998,6 +1120,7 @@ MinimizePlasticResult strengthen_versions(
       if (!att.unheld_scenario.empty())
         att.unheld_reason = scenario_unheld_reason(att.unheld_scenario);
       att.finish_reason = file_reason(slim_mesh, a, fb);
+      att.file_keep_clear_voxels = fb.keep_clear_voxels;
       // The safe finish is tried only where finishing can change the outcome: not for a
       // detached anchor, a design-level Keep clear or the variant's own refusal.
       const bool finish_can_help =
@@ -1014,6 +1137,7 @@ MinimizePlasticResult strengthen_versions(
         satt.unheld_reason =
             sa.unheld_scenario.empty() ? "" : scenario_unheld_reason(sa.unheld_scenario);
         satt.finish_reason = file_reason(safe_mesh, sa, sfb);
+        satt.file_keep_clear_voxels = sfb.keep_clear_voxels;
         if (strengthen_attempt_accepted(satt, target, kMarginBelowRequiredReason)) {
           FinishRecheck rc;
           rc.ran = true;
@@ -1150,6 +1274,8 @@ MinimizePlasticResult strengthen_versions(
       const double over = 100.0 * (vr.verified_margin / target - 1.0);
       const char* why = rep.today ? " (a refusal that is not a strength miss: today's rule)"
                         : over <= 100.0 * kBracketBand + 1e-9 ? ""
+                        : rep.not_monotone ? " (the file check read out of order, so the "
+                                             "bracket stopped)"
                         : checks - 1 >= kBracketChecks     ? " (all 3 extra checks spent)"
                         : rep.hi_vf >= 1.0                 ? " (the whole space is used)"
                                                            : " (the bracket closed)";
@@ -1184,7 +1310,11 @@ MinimizePlasticResult strengthen_versions(
       best.report.rejected.clear();  // a version's run is one rung
       best.report.variants = {shown.report};
     }
+    const std::size_t line_at = out.evaluated.size();
     append_rung(out, std::move(best));
+    version_line.resize(sr.versions.size(), -1);
+    if (out.evaluated.size() == line_at + 1) version_line.back() = static_cast<long>(line_at);
+    if (strengthen_bracket_on(generative_on())) order_versions_by_weight(sr, out, version_line);
   }
   if (out.evaluated.empty()) out.solved_grid = domain.grid;
   out.report.material = job.material;
