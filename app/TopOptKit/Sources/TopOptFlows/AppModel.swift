@@ -399,6 +399,9 @@ public final class AppModel: ObservableObject {
         // ★ B6 (note 23b): a job carrying the lattice leaves out the Topology groups switched off in Lattice Setup
         let leftOut = latticeSpec == nil ? [] : project.latticeLeftOutGroups
         let lc = project.loadCase(leavingOut: leftOut)
+        // ★ release 28 item f: the design boxes at the run's own voxels (the part's grid at this resolution)
+        let designDomain = project.designBox.runDomain(
+            lattice: project.viewerMesh.flatMap { DesignBoxLattice(part: $0.bounds, resolution: project.quality.resolution) })
         var request = RunRequest(modelPath: file.path, material: project.material,
                           materialsPath: materialsPath, rulesPath: rulesPath,
                           resolution: project.quality.resolution,
@@ -419,8 +422,10 @@ public final class AppModel: ObservableObject {
                           wallLoops: project.printParams.wallLoops,
                           wallLineWidthOuterMM: project.printParams.wallLineWidthOuterMM,
                           wallLineWidthInnerMM: project.printParams.wallLineWidthInnerMM,
-                          designBox: project.designBox.bridgeBox,
-                          keepOutBoxes: project.designBox.bridgeKeepOuts,
+                          // ★ release 28 item f: every design box counts (DesignBoxDomain) — the ONE place both the
+                          // on-device run and the Mac's job.json read the box and its keep-outs from
+                          designBox: designDomain.box,
+                          keepOutBoxes: designDomain.keepOuts,
                           clearances: project.clearanceSpecs(),
                           faceProtections: jobProtections.faceIDs,
                           faceProtectionDepthMM: jobProtections.depthMM,

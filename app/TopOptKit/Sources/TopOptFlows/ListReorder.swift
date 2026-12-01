@@ -11,16 +11,18 @@ public enum ListReorder {
     nonisolated static let holdSeconds: Double = 0.5
     /// A list's rows' middles, by list (for a list drawn inside a view that keeps no state of its own for them).
     static var noted: [String: [UUID: CGFloat]] = [:]
+    /// The same for a list whose rows are numbered (the DESIGN BOXES rows, release 28 item f).
+    static var notedRows: [String: [Int: CGFloat]] = [:]
 
     /// Where a dragged row lands: the sibling it goes just before, from the siblings' middles (the dragged row's own left
     /// out) and the finger's height, in one space. Past the last sibling it goes just before whatever follows that sibling
     /// in `order` (the list's whole order), or to the end. `.unchanged` when it lands where it was.
-    public enum Landing: Equatable { case before(UUID?), unchanged }
+    public typealias Landing = ReorderLanding<UUID>
 
-    public static func landing(dragged: UUID, mids: [UUID: CGFloat], fingerY: CGFloat, order: [UUID]) -> Landing {
+    public static func landing<ID: Hashable>(dragged: ID, mids: [ID: CGFloat], fingerY: CGFloat, order: [ID]) -> ReorderLanding<ID> {
         let siblings = mids.filter { $0.key != dragged }.sorted { $0.value < $1.value }.map(\.key)
         let at = siblings.filter { (mids[$0] ?? 0) < fingerY }.count
-        let target: UUID?
+        let target: ID?
         if at < siblings.count {
             target = siblings[at]
         } else if let last = siblings.last, let i = order.firstIndex(of: last) {
@@ -34,24 +36,27 @@ public enum ListReorder {
     }
 }
 
+/// Where a dragged row lands (`ListReorder.landing`), for rows of any identity.
+public enum ReorderLanding<ID: Hashable>: Equatable { case before(ID?), unchanged }
+
 extension View {
     /// ★ §4: hold this row, then drag, to move it among `siblings` (their middles in `space`). `land` gets where it lands.
-    func holdToReorder(_ id: UUID, key: String, space: String, mids: @escaping () -> [UUID: CGFloat], order: @escaping () -> [UUID],
-                       land: @escaping (UUID?) -> Void) -> some View {
+    func holdToReorder<ID: Hashable>(_ id: ID, key: String, space: String, mids: @escaping () -> [ID: CGFloat],
+                                     order: @escaping () -> [ID], land: @escaping (ID?) -> Void) -> some View {
         modifier(HoldToReorder(id: id, key: key, space: space, mids: mids, order: order, land: land))
     }
 }
 
-struct HoldToReorder: ViewModifier {
-    let id: UUID
+struct HoldToReorder<ID: Hashable>: ViewModifier {
+    let id: ID
     let key: String
     let space: String
-    let mids: () -> [UUID: CGFloat]
-    let order: () -> [UUID]
-    let land: (UUID?) -> Void
+    let mids: () -> [ID: CGFloat]
+    let order: () -> [ID]
+    let land: (ID?) -> Void
     @State private var lift: CGFloat? = nil
     /// The rows' middles as the row lifted (the lifted row's own moves with it while it is dragged).
-    @State private var liftedMids: [UUID: CGFloat]? = nil
+    @State private var liftedMids: [ID: CGFloat]? = nil
 
     func body(content: Content) -> some View {
         content
@@ -75,6 +80,12 @@ struct HoldToReorder: ViewModifier {
                     })
             .background(DSParts.publish(key + "-reorders"))   // the hosted tests' mark: this row moves (a hold is not synthesised)
     }
+}
+
+/// The middles of a numbered list's rows (the DESIGN BOXES rows), in the list's own space.
+struct ReorderRowMidsKey: PreferenceKey {
+    static let defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) { value.merge(nextValue()) { $1 } }
 }
 
 /// The middles of a list's rows, by group (in the list's own space).

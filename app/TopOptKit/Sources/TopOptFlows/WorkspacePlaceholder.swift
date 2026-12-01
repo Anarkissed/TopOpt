@@ -15806,7 +15806,7 @@ extension WorkspacePlaceholder {
 
     /// Up to 6 rows: name, Box | Cylinder, Positive | Negative, its number fields, eye (view only), trash (in place + one-step
     /// Undo). Add appends a row underneath; at 6 it greys out. A row that stops short of the part or of another row says so here
-    /// and shows its gap on the model in amber. A run sends only the first Positive Box (DesignBoxModel.bridgeBox).
+    /// and shows its gap on the model in amber. Every row counts in a run (release 28 item f: DesignBoxModel.runDomain).
     private var designPrimitivesList: some View {
         let d = project.designBox
         let gaps = DesignPrimitiveGaps.find(d.primitives, part: viewerMesh?.bounds)
@@ -16045,7 +16045,7 @@ extension WorkspacePlaceholder {
 
     /// ★ TO Settings page (his 11-30 ~03:20; the plan's "The design box moves to the Selections panel"): "DESIGN BOXES N ·
     /// + Add design box" (DSPanelSection, as LATTICE ZONES), one row per box — today's B6 rows and editing (DesignBoxModel;
-    /// a run still sends the first Grow here box, DesignBoxModel.bridgeBox) — and the trash's one-step Undo.
+    /// every row counts in a run, release 28 item f: DesignBoxModel.runDomain) — and the trash's one-step Undo.
     private var designBoxesSection: some View {
         let d = project.designBox
         let gaps = DesignPrimitiveGaps.find(d.primitives, part: viewerMesh?.bounds)
@@ -16053,7 +16053,18 @@ extension WorkspacePlaceholder {
             DSPanelSection(DesignBoxesCopy.section, count: d.primitives.count, key: "designBoxesSection",
                            action: d.canAdd ? ("+ " + DesignBoxesCopy.add, { addDesignBox() }) : nil)
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(d.primitives) { row in designPrimitiveRow(row, gap: gaps.first { $0.primitiveID == row.id }) }
+                // ★ release 28 item f: hold a row, then drag it, to move it (the run is the same in any order: every row counts)
+                ForEach(d.primitives) { row in
+                    designPrimitiveRow(row, gap: gaps.first { $0.primitiveID == row.id })
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: ReorderRowMidsKey.self,
+                                                   value: [row.id: geo.frame(in: .named(Self.designBoxesSpace)).midY])
+                        })
+                        .holdToReorder(row.id, key: "designBoxRow-\(row.id)", space: Self.designBoxesSpace,
+                                       mids: { ListReorder.notedRows[Self.designBoxesSpace] ?? [:] },
+                                       order: { project.designBox.primitives.map(\.id) },
+                                       land: { project.designBox.move(row.id, before: $0) })
+                }
                 if let t = primitiveTrashed, project.canUndoTrashPrimitive(t) {
                     HStack(spacing: DS.Space.s) {
                         Text(DesignPrimitivesCopy.deletedToast(t.name)).dsStyle(DS.TypeScale.footnote)
@@ -16065,9 +16076,12 @@ extension WorkspacePlaceholder {
                 }
             }
             .padding(.leading, 22).padding(.trailing, 12).padding(.bottom, DS.Space.s)
+            .coordinateSpace(name: Self.designBoxesSpace)
+            .onPreferenceChange(ReorderRowMidsKey.self) { ListReorder.notedRows[Self.designBoxesSpace] = $0 }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+    static let designBoxesSpace = "designBoxes"
 
     /// The role word for the face chip's join button ("anchor", "load", "keep clear", "protect").
     func topologyRoleWord(_ id: UUID) -> String {

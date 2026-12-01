@@ -80,3 +80,31 @@ The scrim must cover the whole window, the bottom bar and hint line included. Fi
 Bore + chamfer group aimed -> a force vector; un-aimed bore -> along its axis, into the part; two flat opposite faces
 un-aimed -> still refused. Show it opens the scenario. Two loads on one group -> the job's force is their sum; one
 load -> job bytes unchanged. Eye sweep and reorder on each list. The pop-up's detents and the two side views.
+
+## 8. All design boxes count (release 28; his yes 2026-11-30 ~20:30 EST: "Yes, add it to release 28")
+
+### In plain words
+Every design box now counts in a run. Grow-here boxes and cylinders join into one shape; keep-empty boxes and cylinders cut
+out of it. The engine does not change: the app tells it the same two things it always did, one big box and a list of
+keep-empty boxes. A part with one grow-here box (and keep-empty boxes) runs exactly as before. The order of the rows changes
+nothing, so the DESIGN BOXES list can be reordered like every other list (hold a row, then drag it).
+
+### Technical notes (DesignBoxDomain.swift)
+- The engine (core pipeline.hpp ~247, voxelize.cpp expand_design_domain): ONE axis-aligned `design_box`, the grid it expands
+  to; any number of axis-aligned `keep_outs`, a voxel whose CENTRE lies in one is FrozenVoid; the part's voxels stay
+  FrozenSolid. No cap on the count in the job schema (job.cpp ~1256).
+- Before: only the first Positive Box (`bridgeBox`) and the Negative boxes (`bridgeKeepOuts`); further Positives and all
+  cylinders were drawn, not sent (his 10-24 "Run with just the first design box for now").
+- Now `DesignBoxModel.runDomain(lattice:)` feeds `AppModel.makeRunRequest`, the one request both the on-device run (bridge)
+  and the Mac's job.json are made from; the device display (bridge function_surface_mesh_regions) reads the same load case.
+  - Design box = the axis-aligned bounds of every Positive row, boxes and cylinders.
+  - Keep-outs = every Negative box as it is (ordered by row id, so an old project's keep-outs go out byte-identical), then
+    every voxel of the outer box that must stay empty (outside every Positive, or inside a Negative cylinder), merged greedily
+    x → y → z into boxes of whole voxels.
+  - The voxels are the run's own: the part's grid (origin = the part's bounds min, pitch = its longest extent / the run's
+    resolution, as core voxelize), extended by whole voxels as expand_design_domain extends it. A merged keep-out is a union
+    of whole voxels, so each voxel centre is half a voxel from its faces: Active exactly inside (∪ Positives) − (∪ Negatives).
+  - Deterministic and order-independent. One Positive Box with Negative boxes: today's job, byte for byte. No Positive row:
+    no design box, as today. Without a part (no grid) only the rows that need no voxels are sent.
+- Tests (DesignBoxDomainTests, each with a red control: today's send): an L of two boxes, a Positive cylinder at the pitch,
+  a Negative cylinder cutting a box, one box + negatives = today's request on his A1 pad, reordering = the same send.
