@@ -488,7 +488,7 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
   4. **`surface_offset_volumes` returns volume and free-surface area** per offset, mesh-free, inside the drawn part. I convert them to printed grams with the app's wall/infill model, because volume alone would miss M5's 0.5 % (walls).
   5. **The neck floor and loose pieces** read the offset field at each step, not today's rho-based bodies. Carrying-body labels come from the cache at voxel centres.
   6. **The preview trim** is the fourth channel, the drawn part's SDF, which closes the preview. Sharp edges are the risk for M1 near faces; measured in the trial.
-  7. **The cache file** is 4 float channels plus a header, about 7 MB at 64. The Mac's `thicken_variant` REBUILDS the cache from alpha + job, so a "for real" result never depends on a fetched cache.
+  7. **The cache file** is 4 float channels plus a header, about 7 MB at 64. The Mac's `thicken_variant` REBUILDS the cache from the double alpha + job, in doubles (about 14 MB at 64), so a "for real" result never depends on a fetched cache. The app's preview copy stays float. The exact step stays on the cache (TOSurface 12-01 08:17Z): the double alpha alone gives either a raw shift, which is uneven (0.44 to 1.09 t on the stand, so it fails M6), or an even layer that needs a true-distance query at every field evaluation (about 1.4 M per mesh at 64, unmeasured, likely tens of seconds per step). The rebuild with the distance channel is the 7-9 s one-off, not #362's 1.8 s, which was without it.
   8. **`max_offset_mm`** is the voxel EDT maximum over the design space, so "the space is full" is reachable. The one-off grows with the box; timed in the trial.
 - TOSurface's time: 2.5-3 working days for part A plus lock time, after calm E and release 27, on TOReview's start.
 
@@ -530,6 +530,7 @@ bool read_surface_offset_cache(const std::string& path, SurfaceOffsetCache* out)
 - **M1 Preview against the file.** At offsets 0, +1 mm, +3 mm and the top, the two-sided distance:
   - away from the drawn faces: rms ≤ 0.25 mm and max ≤ 1.0 mm (one preview cell at 64);
   - within 2 mm of a drawn face: max ≤ 2.0 mm.
+- **M1b The exact step against the true distance (trial only, TOSurface 12-01).** So M1 is not the cache against the cache: at 2 or 3 offsets, the exact step against a slow true-distance reference. If the max is over 0.1 mm away from merges and closed holes, the exact step moves to the double alpha plus true distance.
 - **M2 The 1.5 body stays inside.** On the check's voxel grid, voxels solid in the 1.5 file but empty in a step: at most 0.1 % of the 1.5 file's solid voxels.
 - **M3 Keep-clears.** `keep_clear_voxels` = 0 for every step. No tolerance.
 - **M4 Faces untouched.** Sample points on every drawn face lie within 0.05 mm of the step's mesh.
