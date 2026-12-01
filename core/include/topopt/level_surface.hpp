@@ -133,6 +133,9 @@ struct FunctionSurfaceReport {
   long long stamped_solid = 0, stamped_void = 0;
   int frozen_sets = 0;  // frozen bodies held by true distance (frozen_sets.hpp)
   int unpinched = 0;    // pinch-point copies moved 1 um apart (level_surface.cpp)
+  // Edges used by more than two triangles as written, found after the weld, and the fan
+  // copies split_shared_edges_as_written added for them (0 and 0 on a clean surface).
+  int shared_edges = 0, split_copies = 0;
   long long evaluations = 0, triangles = 0;
   double mesh_s = 0.0, cut_s = 0.0;
   double slope_min = 0.0, slope_median = 0.0, slope_max = 0.0;  // |grad phi| at vertices
@@ -141,6 +144,18 @@ struct FunctionSurfaceReport {
   double neck_floor_mm = 0.0, neck_s = 0.0;
   long long neck_places = 0, neck_voxels = 0;
 };
+
+// An edge used by more than two triangles AS WRITTEN (TOReview 12-01 07:14Z; TOSolver's trial
+// bt/C, version 1: a 2.4 mm edge on a drawn face's plane, four sliver triangles, both corners
+// already ONE vertex in both sheets, so the pinch step, which parts distinct float copies, had
+// nothing to move, and the file's import refused it). On a mesh welded as written, each corner
+// of such an edge is split into one vertex per fan (its triangles joined through edges used by
+// exactly two triangles at that corner) and each copy moves 1 um against its own fan's normal,
+// into its own solid. Returns the copies added (0: nothing to do, the mesh is untouched). The
+// caller welds and audits again; function_surface_mesh keeps the voxel export when anything is
+// left.
+int split_shared_edges_as_written(TriangleMesh& m);
+
 TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelGrid& sg,
                                    const TriangleMesh& part, int smooth_factor,
                                    double printed_iso, std::string* why,

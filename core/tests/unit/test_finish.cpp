@@ -22,6 +22,7 @@
 
 #include "topopt/cad_project.hpp"
 #include "topopt/finish.hpp"
+#include "topopt/level_surface.hpp"
 #include "topopt/mesh.hpp"
 #include "topopt/part.hpp"
 #include "topopt/stl.hpp"
@@ -35,6 +36,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -562,6 +564,97 @@ int main() {
               dropped == 1 && w.triangles.size() == 12,
           "(w6) the fragment goes in its own indices first: the cube, clean");
     CHECK(std::fabs(signed_volume(w) - 1.0) < 1e-12, "(w6) the cube is untouched");
+  }
+
+  // ── (w7) two solids on one edge, its corners shared ────────────────────────
+  {
+    // TOSolver's trial bt/C, version 1 (TOReview 12-01 07:14Z): an edge on a drawn face's
+    // plane carried four triangles as written, both corners ONE vertex in both sheets, so the
+    // pinch step (which parts distinct float copies) had nothing to move and the file's
+    // import refused it. Here: two unit cubes touching along the z edge at the origin, its two
+    // corners shared. split_shared_edges_as_written gives each cube its own corners, 1 um
+    // into its own solid.
+    TriangleMesh m;
+    const std::array<std::array<int, 3>, 12> cube = {{{0, 3, 2}, {0, 2, 1}, {4, 5, 6}, {4, 6, 7},
+                                                      {0, 1, 5}, {0, 5, 4}, {3, 7, 6}, {3, 6, 2},
+                                                      {0, 4, 7}, {0, 7, 3}, {1, 2, 6}, {1, 6, 5}}};
+    const std::array<Vec3, 8> unit = {{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
+                                       {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
+    for (const Vec3& p : unit) m.vertices.push_back(p);  // cube A: [0,1]^3
+    std::array<int, 8> mapB{};
+    for (int k = 0; k < 8; ++k) {  // cube B: [-1,0] x [-1,0] x [0,1]; its 2 and 6 are A's 0 and 4
+      if (k == 2) { mapB[k] = 0; continue; }
+      if (k == 6) { mapB[k] = 4; continue; }
+      mapB[k] = static_cast<int>(m.vertices.size());
+      m.vertices.push_back(Vec3{unit[k].x - 1.0, unit[k].y - 1.0, unit[k].z});
+    }
+    for (const auto& t : cube) m.triangles.push_back(t);
+    for (const auto& t : cube) m.triangles.push_back({mapB[t[0]], mapB[t[1]], mapB[t[2]]});
+    const WrittenAudit as_is = audit_as_written(m);
+    const std::string path0 = std::string(TMP_DIR) + "/finish_w7_shared.stl";
+    write_stl_file(path0, m);
+    const PartInspection read0 = inspect_part_file(path0);
+    TriangleMesh s = m;
+    const int added = split_shared_edges_as_written(s);
+    const TriangleMesh w = weld_as_written(s);
+    const WrittenAudit after = audit_as_written(w);
+    double worst = 0.0;
+    for (std::size_t v = 0; v < m.vertices.size(); ++v) {
+      const double dx = s.vertices[v].x - m.vertices[v].x, dy = s.vertices[v].y - m.vertices[v].y,
+                   dz = s.vertices[v].z - m.vertices[v].z;
+      worst = std::max(worst, std::sqrt(dx * dx + dy * dy + dz * dz));
+    }
+    for (std::size_t v = m.vertices.size(); v < s.vertices.size(); ++v) {  // the copies
+      const Vec3& c = s.vertices[v];
+      const double d0 = std::sqrt(c.x * c.x + c.y * c.y + c.z * c.z);
+      const double d1 = std::sqrt(c.x * c.x + c.y * c.y + (c.z - 1) * (c.z - 1));
+      worst = std::max(worst, std::min(d0, d1));
+    }
+    const std::string path = std::string(TMP_DIR) + "/finish_w7_split.stl";
+    write_stl_file(path, w);
+    const PartInspection read = inspect_part_file(path);
+    std::printf("[finish] (w7) two cubes on one edge: as written %d edge(s) on more than two "
+                "triangles, import %s; split %d copies, moved at most %.2g mm; welded %d, %d open, "
+                "%d point(s), %d shell(s), %d bod(ies), volume %.9f; import %s\n",
+                as_is.non_manifold_edges, read0.acceptable ? "takes it" : "refuses it", added, worst,
+                after.non_manifold_edges, after.boundary_edges, after.non_manifold_vertices,
+                after.shells, after.bodies, signed_volume(w), read.acceptable ? "takes it" : "refuses it");
+    CHECK(as_is.non_manifold_edges == 1, "(w7) the defect: one edge on four triangles as written");
+    CHECK(added == 2 && worst <= 1.0001e-3, "(w7) each shared corner gets one copy, moved 1 um at most");
+    CHECK(after.non_manifold_edges == 0 && after.boundary_edges == 0 &&
+              after.non_manifold_vertices == 0 && after.shells == 2 && after.bodies == 2 &&
+              w.triangles.size() == 24,
+          "(w7) welded as written: two clean cubes");
+    // Each moved corner sweeps at most the area of its triangles times 1 um: here 4 corners
+    // on 1 mm2 faces, so up to about 4 x 1.5 mm2 x 1e-3 mm. On a written surface the triangles
+    // at such a corner are slivers and the change is far smaller.
+    CHECK(std::fabs(signed_volume(w) - 2.0) < 6e-3, "(w7) the split moves 1 um, no more");
+    CHECK(read.acceptable, "(w7) core's import takes the split file");
+    TriangleMesh clean = m;  // a clean mesh is left alone, bit for bit
+    clean.triangles.resize(12);
+    clean.vertices.resize(8);
+    const TriangleMesh before = clean;
+    bool untouched = split_shared_edges_as_written(clean) == 0 && clean.triangles == before.triangles;
+    for (std::size_t v = 0; untouched && v < before.vertices.size(); ++v)
+      untouched = same_bits(clean.vertices[v], before.vertices[v]);
+    CHECK(untouched, "(w7) a clean mesh is untouched");
+    // Optional: a real written file (TOPOPT_W7_FILE=path), read as the import reads it, split,
+    // welded and read back. Logged only; skipped when unset.
+    if (const char* f = std::getenv("TOPOPT_W7_FILE")) {
+      TriangleMesh r = read_stl_file(f).mesh;
+      const WrittenAudit r0 = audit_as_written(r);
+      const int ra = split_shared_edges_as_written(r);
+      const TriangleMesh rw = weld_as_written(r);
+      const WrittenAudit r1 = audit_as_written(rw);
+      const std::string rp = std::string(TMP_DIR) + "/finish_w7_real.stl";
+      write_stl_file(rp, rw);
+      const PartInspection rr = inspect_part_file(rp);
+      std::printf("[finish] (w7) %s: %zu triangles; as written %d edge(s) on more than two, %d open; "
+                  "split %d copies; welded %d, %d open, %d point(s), %d shell(s); import %s\n",
+                  f, r.triangles.size(), r0.non_manifold_edges, r0.boundary_edges, ra,
+                  r1.non_manifold_edges, r1.boundary_edges, r1.non_manifold_vertices, r1.shells,
+                  rr.acceptable ? "takes it" : "refuses it");
+    }
   }
 
   // ── (w2) fragment shells; (w3) a point contact ─────────────────────────────
