@@ -267,7 +267,11 @@ SkinCount skin_count(const Outcome& o) {
 }
 // What a Skin case judges:
 //   (1) the MADE lattice, as the shipping path lays it (after the drop): no cut end open. Every type, the octet too.
-//       (The loose check is its own row.)
+//       (The loose check is its own row.) For strut cases (1) holds by construction: drop_loose_bars removes every bar
+//       with a Surface end that is not on the bed and not arrived (bars.cpp:1059-1061), and the joins after it write
+//       only Joined or Solid ends (bars.cpp:878-890). It cannot fail today; it is kept only to guard a future change
+//       to the drop. The before-the-drop line (2) is the working judgment of the skin. A made-lattice judgment that
+//       can fail (bars dropped against bars laid: Bars::dropped, Bars::cut_in_air) is on the v2 list, not here.
 //   (2) before the drop: a type passes when it leaves no more of its cut ends open than a quarter, or than the octet
 //       leaves on the same case (and five points): "as well as the octet does"; OR, by the count door, when its skin
 //       laid bars and it leaves no more cut ends open, by COUNT, than the octet does on the same case. The octet is the
@@ -634,7 +638,7 @@ int main() {
             const bool octet = ty.t == LatticeTopology::Octet;
             const bool by_count = !by_share && !octet && oct_open != g_octet_open.end() && k.skin_bars > 0 &&
                                   k.open <= oct_open->second;
-            // (1) the made lattice: no cut end open.
+            // (1) the made lattice: no cut end open. True by construction of the drop today (see above); a guard only.
             const SkinCount made = skin_count(o);
             const double share = k.cut ? static_cast<double>(k.open) / static_cast<double>(k.cut) : 0.0;
             char octet_part[48] = "";
