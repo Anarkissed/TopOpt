@@ -1,0 +1,90 @@
+{
+  "model": "bracket.stl",
+  "material": "PLA",
+  "mode": "minimize_plastic",
+  "resolution": 64,
+  "output": {
+    "report": "report.json",
+    "mesh_format": "stl",
+    "mesh_prefix": "variant",
+    "smooth_factor": 2,
+    "project_cad_faces": true
+  },
+  "plsm": {
+    "enabled": true
+  },
+  "bake_build_orientation": "off",
+  "design_box": {
+    "min": [
+      -15.0,
+      0.0,
+      0.0
+    ],
+    "max": [
+      15.0,
+      70.0,
+      70.0
+    ]
+  },
+  "keep_regions": [
+    {
+      "shape": "box",
+      "min": [
+        -15.0,
+        0.0,
+        0.0
+      ],
+      "max": [
+        15.0,
+        5.0,
+        70.0
+      ]
+    },
+    {
+      "shape": "box",
+      "min": [
+        -15.0,
+        0.0,
+        65.0
+      ],
+      "max": [
+        15.0,
+        70.0,
+        70.0
+      ]
+    }
+  ],
+  "loads": {
+    "minimize_plastic": true,
+    "layer_height_mm": 0.2,
+    "build_dir": [
+      0.0,
+      0.0,
+      1.0
+    ],
+    "anchor_face_ids": [
+      8,
+      9
+    ],
+    "groups": [
+      {
+        "face_ids": [
+          7
+        ],
+        "force": [
+          0.0,
+          0.0,
+          -100.0
+        ]
+      }
+    ],
+    "infill_percent": 20,
+    "wall_loops": 3,
+    "wall_line_width_mm": 0.45,
+    "wall_line_width_outer_mm": 0.42,
+    "top_solid_layers": 4,
+    "top_solid_mm": 0.8,
+    "bottom_solid_layers": 4,
+    "bottom_solid_mm": 0.8
+  }
+}

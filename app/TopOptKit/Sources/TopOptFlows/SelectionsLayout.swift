@@ -88,8 +88,10 @@ final class RenameInPlace: ObservableObject {
     static func scrollID(_ key: String) -> String { "rename-" + key }
 }
 
-/// The hold on a name. `field` false: the row draws the field itself (`RenameField` on the whole line).
+/// A renamable row. `field` false: the row draws the field itself (`RenameField` on the whole line).
 /// nil `rename`: the row is not renamable (nothing changes).
+/// ★ Loads and lists §4 (his go 2026-11-30, "Make sure these changes are app wide"): a TAP on the name renames now
+/// (`RenameNameTap`); the hold is the row's move (`holdToReorder`). This keeps the field and the hosted tests' mark.
 struct RenameOnHold: ViewModifier {
     let name: String
     let key: String
@@ -99,12 +101,25 @@ struct RenameOnHold: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if let rename {
             let held = content
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in RenameInPlace.shared.start(key, name: name) })
                 .background(DSParts.publish(key + "-renames"))   // the hosted tests' mark: this row renames
             if field { held.modifier(RenameField(name: name, key: key, rename: rename)) } else { held }
         } else {
             content
         }
+    }
+}
+
+/// ★ §4: a tap on a name renames it — the row's field (`RenameField`, keyed `key`) opens with the full keyboard.
+struct RenameNameTap<Label: View>: View {
+    let name: String
+    let key: String
+    @ViewBuilder let label: () -> Label
+    var body: some View {
+        Button { RenameInPlace.shared.start(key, name: name) } label: { label().contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .background(DSParts.publish(key + "-name"))   // the hosted tests tap it
+            .accessibilityLabel("Rename \(name)")
+            .accessibilityIdentifier(key + "-name")
     }
 }
 

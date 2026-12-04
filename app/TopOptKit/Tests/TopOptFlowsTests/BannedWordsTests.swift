@@ -108,6 +108,9 @@ final class BannedWordsTests: XCTestCase {
     static let otherMeaning: [String: Set<String>] = [
         // the Load paths drawer's Body: X-ray │ Stress │ Solid (an opaque body) — §3's "Never: … Solid" is a lattice face role
         "LoadFlow.swift": ["Solid"],
+        // ★ TO Settings page (his 11-30 ~03:20, his own words for the button: "hidden behind a button "add design box" at the
+        // very bottom of the "Selections" modal"): Allow growth here's add row and its section say "design box"
+        "DesignBox.swift": ["Add design box"],
     ]
     /// Never on the screen: a data key, a file name, an identifier. By file, the whole string.
     static let notScreen: [String: Set<String>] = [

@@ -107,6 +107,8 @@ final class LatticeCornerHostedTests: XCTestCase {
             try h.tap("setupChip", "Settings ⌄", settle: 1)
             let panel = try h.onScreen("settingsPanel", "prism \(prism): ★ the Settings panel")
             XCTAssertEqual(panel.width, DSParts.panelWidth, accuracy: 0.5, "★ §4.19: 348 pt")
+            // ★ RE-PINNED (release 28 fix a, 362 11-30): the Setup-page rows left the panel on Topology only (he named Topology);
+            // the Lattice stage's panel keeps release 27's rows, Quality, Plate and Plastic with them
             for row in ["quality", "plate", "gravity", "compute", "units", "minimizePlastic", "printParameters", "material"] {
                 XCTAssertNotNil(h.frames.all["settingsRow-\(row)"], "prism \(prism): ★ the \(row) row")
             }

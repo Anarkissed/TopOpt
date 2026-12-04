@@ -87,7 +87,7 @@ final class DesignPrimitivesTests: XCTestCase {
 
     // MARK: - what a run sends
 
-    func testARunSendsTheFirstPositiveBoxOnly() throws {
+    func testARunSendsEveryRow() throws {   // ★ release 28 item f (it was "the first Positive box only", his 10-24)
         let neg = DesignBoxBounds(min: SIMD3<Float>(1, 1, 1), max: SIMD3<Float>(3, 3, 3))
         let cyl = DesignBoxBounds(min: SIMD3<Float>(2, 2, 0), max: SIMD3<Float>(6, 6, 20))
         let box2 = DesignBoxBounds(min: SIMD3<Float>(-2, -2, -2), max: SIMD3<Float>(12, 12, 30))
@@ -107,9 +107,16 @@ final class DesignPrimitivesTests: XCTestCase {
         var req = try XCTUnwrap(app.makeRunRequest())
         XCTAssertEqual(req.designBox, TopOptKit.DesignBoxSpec(min: SIMD3<Double>(box2.min), max: SIMD3<Double>(box2.max)))
         XCTAssertEqual(req.keepOutBoxes, [TopOptKit.DesignBoxSpec(min: SIMD3<Double>(neg.min), max: SIMD3<Double>(neg.max))])
+        // ★ RE-PINNED (release 28 item f, his yes 11-30: every row counts): a Positive cylinder alone is the design box now —
+        // its bounds, the corners its round leaves out kept empty (DesignBoxDomainTests), after the Negative box
         p.designBox = DesignBoxModel(primitives: [Self.row(1, .box, .negative, neg), Self.row(2, .cylinder, .positive, cyl)])
         req = try XCTUnwrap(app.makeRunRequest())
-        XCTAssertNil(req.designBox)
+        XCTAssertEqual(req.designBox, TopOptKit.DesignBoxSpec(min: SIMD3<Double>(cyl.min), max: SIMD3<Double>(cyl.max)))
+        XCTAssertEqual(req.keepOutBoxes.first, TopOptKit.DesignBoxSpec(min: SIMD3<Double>(neg.min), max: SIMD3<Double>(neg.max)))
+        XCTAssertGreaterThan(req.keepOutBoxes.count, 1, "★ the cylinder's corners are kept empty")
+        XCTAssertTrue(String(decoding: try canonicalJob(app), as: UTF8.self).contains("design_box"))
+        p.designBox = DesignBoxModel(primitives: [Self.row(1, .box, .negative, neg)])
+        XCTAssertNil(try XCTUnwrap(app.makeRunRequest()).designBox, "no Positive row: no design box, as today")
         XCTAssertFalse(String(decoding: try canonicalJob(app), as: UTF8.self).contains("design_box"))
     }
 

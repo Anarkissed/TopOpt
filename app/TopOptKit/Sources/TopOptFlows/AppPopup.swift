@@ -142,6 +142,8 @@ public struct AppPopup: Equatable, Identifiable, Sendable {
 
 struct AppPopupLayer: View {
     @ObservedObject var popups = AppPopups.shared
+    /// RED CONTROL (PopupDimHostedTests): the old dim, framed to the safe area only.
+    @MainActor static var controlSafeAreaDim = false
 
     var body: some View {
         if let p = popups.current {
@@ -162,6 +164,10 @@ struct AppPopupLayer: View {
                 }
                 .frame(width: g.size.width, height: g.size.height)
             }
+            // ★ Loads and lists §3 (his iPad 2026-11-30): the dim covers the WHOLE screen, the bottom bar and its hint line
+            // too. The reader measured the safe area only, so the dim (framed to its size) stopped short of the bars the
+            // workspace draws into the bottom and top insets; the reader now takes the whole window.
+            .ignoresSafeArea(edges: Self.controlSafeAreaDim ? [] : .all)
             .transition(.opacity)
             .zIndex(100)
         }

@@ -174,7 +174,12 @@ final class Notes25FlowTests: XCTestCase {
         XCTAssertEqual(LatticeResultsTab.title, TopologyPage.results.title, "★ Topology's own word")
         XCTAssertEqual(LatticeResultsTab.hidden(hasResult: false), [.tertiary], "★ hidden, not greyed, with no result (Topology's B8)")
         XCTAssertEqual(LatticeResultsTab.hidden(hasResult: true), [])
-        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: false).contains(.secondary), true, "the rule mirrored")
+        // ★ RE-PINNED (release 28, the TO Settings page — his app-wide law "{name} | Setup | Results | Edit faces"): Topology's
+        // Results is the tertiary segment now (Optimize | Setup | Results | ✂), the Lattice stage's place for it, so the two
+        // rules are one. Was: `.contains(.secondary)` (Setup | Results | Smooth, before the law).
+        XCTAssertEqual(TopologyPage.results.capsulePage, .tertiary, "Topology's Results is the law's Results segment")
+        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: false), LatticeResultsTab.hidden(hasResult: false), "the rule mirrored")
+        XCTAssertEqual(TopologyPage.hiddenSegments(hasResults: true), LatticeResultsTab.hidden(hasResult: true), "the rule mirrored")
     }
 
     // MARK: A1 · one card for the whole chain

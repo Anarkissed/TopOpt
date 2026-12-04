@@ -388,12 +388,14 @@ public struct DSRow<Actions: View>: View {
                         .frame(width: 16)
                         .allowsHitTesting(false)
                 }
+                if let mark { markView(mark).allowsHitTesting(false) }
+                // ★ Loads and lists §4 (his go 2026-11-30, "Make sure these changes are app wide"): a tap on the name renames
+                if rename != nil {
+                    RenameNameTap(name: name, key: key) { nameText }
+                } else {
+                    nameText.allowsHitTesting(false)
+                }
                 Group {
-                    if let mark { markView(mark) }
-                    Text(name).font(.system(size: 14, weight: .medium)).foregroundStyle(DS.Color.textPrimary.color)
-                        .lineLimit(1).truncationMode(.tail)
-                        .frame(minWidth: 36, alignment: .leading)   // the mockup's rule: the tag and the value stay whole,
-                                                                    // the name shortens ("Left …  also in Group A  12 mm")
                     if let role {
                         Image(systemName: role.glyph).font(.system(size: 12, weight: .semibold)).foregroundStyle(role.colour.color)
                     }
@@ -447,12 +449,19 @@ public struct DSRow<Actions: View>: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier(key)
         .id(key)
-        .modifier(RenameOnHold(name: name, key: key, rename: rename))   // ★ his 11-22: hold the name to rename it
+        .modifier(RenameOnHold(name: name, key: key, rename: rename))   // ★ his 11-22 · ★ §4: a tap on the name renames it
         .background(GeometryReader { g in
             Color.clear
                 .preference(key: ChromeKeepOutKey.self, value: [key: g.frame(in: .global)])
                 .preference(key: DSPanelRowsKey.self, value: [key: g.frame(in: .named(DSParts.bodySpace))])
         })
+    }
+
+    private var nameText: some View {
+        Text(name).font(.system(size: 14, weight: .medium)).foregroundStyle(DS.Color.textPrimary.color)
+            .lineLimit(1).truncationMode(.tail)
+            .frame(minWidth: 36, alignment: .leading)   // the mockup's rule: the tag and the value stay whole,
+                                                        // the name shortens ("Left …  also in Group A  12 mm")
     }
 
     @ViewBuilder private func markView(_ m: DSRowMark) -> some View {

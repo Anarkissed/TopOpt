@@ -524,6 +524,10 @@ public struct WorkspacePlaceholder: View {
     @State private var showLatticeWizard = false
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
+    /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
+    @State private var showTopologySetupPage = false
+    /// ★ TO Settings page: the row he changed last on it, so the sample shows that value's run.
+    @State private var topologySetupLastRow: TopologySetupRow? = nil
 
     /// ★ WHICH STAGE THE WORKSPACE IS SHOWING (task 2026-08-14-lattice-separation
     /// §1/§2/§3). The TO page and the lattice page are the SAME page — same
@@ -745,11 +749,18 @@ public struct WorkspacePlaceholder: View {
     /// `!showLatticePage` at each site, so the third page had to remember to add
     /// itself to eight separate conditions, and it did not. ONE predicate,
     /// gating every site, is what makes a fourth page correct by default.
-    private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage }
+    private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage || topologySetupPageUp }
 
     /// ★ B2 (U1, note 16, IMG_0564 — the Cells page dropped the back row): the Cells page (today's `showLatticeWizard`) is the
     /// one full-screen page that keeps the workspace's top-left block; with any other page up the chrome is hidden as before.
-    private var cellsPageKeepsChrome: Bool { showLatticeWizard && !showLatticePage && !showFlexiblePage }
+    /// ★ TO Settings page: Topology's Setup page is the Cells page's chrome, so it keeps the block too.
+    private var cellsPageKeepsChrome: Bool { (showLatticeWizard || topologySetupPageUp) && !showLatticePage && !showFlexiblePage }
+
+    /// ★ TO Settings page: Topology's Setup page is on screen (Topology, a part, not Edit faces, not Results).
+    private var topologySetupPageUp: Bool {
+        showTopologySetupPage && stage == .topology && viewerMesh != nil && !editFaces.isEditing
+            && !flexibleMain.owns(project, stage) && !(topologyResultsPageUp)
+    }
 
     /// ★ THE STAGE IS ON AND THE QUESTION IS UNANSWERED. `nil` is "not yet asked" —
     /// deliberately not a default, so a project made before the modes existed reopens
@@ -812,6 +823,8 @@ public struct WorkspacePlaceholder: View {
     /// ★ B3 (note 5): the load whose arrow handle is being dragged, and whether its free end was the tail when the drag began
     @State private var aimDragGroup: UUID? = nil
     @State private var aimDragFromTail = true
+    /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
+    @ObservedObject private var aimPopups = AimPopups.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
@@ -1354,6 +1367,7 @@ public struct WorkspacePlaceholder: View {
                 .onTapRay(primitiveTapRay)   // ★ his iPad 10-28: a tap on a keep-clear volume picks it
                 .cutSibling(SurfaceTint.siblingShows(tool: surfaceTool))   // ★ his 11-14: the other half is tinted under Union only
                 .pieceOutline(outlineDrawing)   // ★ his 11-16/17 (Install 3): Outlines draw the faces as the app sends them
+                .loadArrows(loadArrowFaces)   // ★ Loads and lists §5: the loads' 3D arrows
                 .closesCornerDrawers(model.cornerDrawers)   // ★ his 11-22 (img 45): a tap on the 3D view closes the open drawer
                 .overlay(alignment: .bottom) {
                     if newEngineDrawn {
@@ -1472,6 +1486,9 @@ public struct WorkspacePlaceholder: View {
                 // the struts he was trying to read.
                 if visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown {   // ★ 11-22: Forces in Lattice's Topology view too
                     arrowsOverlay.ignoresSafeArea()             // D6: force arrow shafts
+                        .onAppear { pinBoreAims() }             // ★ Loads and lists §1: a bore's arrow never flips
+                        .onChange(of: project.force) { _ in pinBoreAims() }
+                        .onChange(of: project.selection.groups) { _ in pinBoreAims() }
                 }
                 // Gravity direction (round 2, item 4): the arrow is shown ONLY while gravity is
                 // being edited (the setup phase, below) — the persistent dim arrow + "down" tag are
@@ -1534,6 +1551,8 @@ public struct WorkspacePlaceholder: View {
             if showLatticeWizard, latticeSampleUp {
                 DS.Color.background.color.ignoresSafeArea().latticeID("lattice-sample-cover")
             }
+            // ★ TO Settings page: the same cover under Topology's Setup page (its sample is the bracket, never his part)
+            if topologySetupPageUp { DS.Color.background.color.ignoresSafeArea().latticeID("to-settings-cover") }
             if !fullScreenPageUp || cellsPageKeepsChrome { chrome }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
@@ -1662,6 +1681,7 @@ public struct WorkspacePlaceholder: View {
             // over the SAME live stage — the workspace chrome above is hidden while
             // it is open, so exactly one set of controls exists at a time.
             if showLatticePage { latticePageOverlay }
+            AimPopupLayer(project: project)   // ★ Loads and lists §6: the aim pop-up, centred over everything
             if latticeThinWallGlowUp || latticeThinWallPopUpOnNewEngine { latticeThinWallsPromptCard }   // ★ his 11-09: the glow's pop-up
             // ★★★ THE MODE IS ASKED BEFORE THE STAGE IS USABLE (2026-08-21). It covers
             // everything and blurs it, it has no cancel, and answering it is the only
@@ -1784,6 +1804,11 @@ public struct WorkspacePlaceholder: View {
                 .transition(.opacity)
             }
             if showLatticeWizard, stage == .lattice, viewerMesh != nil { latticeCapsuleOverlay }
+            // ★ TO Settings page (release 28): Topology's Setup page, under its capsule (Optimize | Setup | Results | ✂)
+            if topologySetupPageUp {
+                topologySetupPage.transition(.opacity)
+                topologyCapsuleOverlay
+            }
             // Round-2 L18: the ONE Selections library, mounted OVER the lattice page
             // when its Regions & faces row opens it — the SAME `selectionsPanel`
             // view over the SAME `project.selection` the TO page uses. Never a
@@ -3319,6 +3344,22 @@ public struct WorkspacePlaceholder: View {
         return len > 1e-6 ? acc / len : nil
     }
 
+    /// ★ Loads and lists §1: the normal a load's arrow reads — the job's own (a bore's outward axis included); for an aimed
+    /// group whose faces disagree, the aim's Push direction reversed, so a Push still presses in.
+    private func loadArrowNormalModel(_ g: SelectionGroup) -> SIMD3<Float>? {
+        if let n = project.loadFaceNormalModel(for: g.id) { return n }
+        if let b = project.groupBore(g) { return b.outward }
+        if let d = LoadAimMath.direction(.push, faceNormal: .zero, aim: force.aim(for: g.id), flipped: false),
+           simd_length(d) > 0.5 { return -d }
+        return groupNormalModel(g)
+    }
+
+    /// ★ Loads and lists §1: "When the arrow is first shown for such a group, store the result as its aim so it never flips."
+    private func pinBoreAims() {
+        guard force.phase == .edit else { return }
+        for g in loadGroups { project.pinBoreAim(g.id) }
+    }
+
     /// A group's centroid projected to the screen, or nil (no projection / behind).
     private func groupScreen(_ g: SelectionGroup) -> CGPoint? {
         guard let proj = projection, let cm = groupCentroidModel(g) else { return nil }
@@ -3555,10 +3596,14 @@ public struct WorkspacePlaceholder: View {
         }
 
         // ── ★ B3 (note 5): the selected load's aim handle, at its arrow's free end — the pills keep clear of it ──
-        if let mesh = viewerMesh, let g = aimHandleGroup, let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
-            elements.append(KeepOutElement(id: "aimHandle.\(g.id.uuidString)", anchor: aimHandlePoint(g, arrow),
-                                           bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
-                                           priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+        // ★ Loads and lists §5: each Push / Pull load's handle (the first keeps its key)
+        if let g = aimHandleGroup {
+            for l in project.loads(of: g) where l.kind != .gravity {
+                guard let arrow = loadArrowEnds(g, l, proj: proj) else { continue }
+                elements.append(KeepOutElement(id: "aimHandle.\(l.id)", anchor: aimHandlePoint(g, l, arrow),
+                                               bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
+                                               priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+            }
         }
 
         // ── MOVABLE (handle): the design-box / keep-out grab handles (visual + hit layer
@@ -6451,6 +6496,7 @@ public struct WorkspacePlaceholder: View {
         if dest != .topology || dest != stage {
             viewOriginal = true
         }
+        if dest != stage { showTopologySetupPage = false }   // ★ TO Settings page: a stage change leaves Topology's Setup page
         let entersLattice = dest == .lattice && stage != .lattice   // ★ notes28
         stage = dest
         latticeDisclosure.closeAll()
@@ -12497,9 +12543,22 @@ public struct WorkspacePlaceholder: View {
                     .padding(.horizontal, 14).padding(.top, 2).padding(.bottom, 12)
                     .background(DSParts.publish("latticeZonesEmpty"))
             }
-            ForEach(zones) { z in latticeZoneRow(z) }
+            // ★ Loads and lists §4: hold a zone, then drag it, to move it (the Lattice list's own order, saved)
+            ForEach(zones) { z in
+                latticeZoneRow(z)
+                    .background(GeometryReader { geo in
+                        Color.clear.preference(key: ReorderMidsKey.self, value: [z.id: geo.frame(in: .named(Self.zonesSpace)).midY])
+                    })
+                    .holdToReorder(z.id, key: "latticeZone-\(z.id.uuidString)", space: Self.zonesSpace,
+                                   mids: { ListReorder.noted[Self.zonesSpace] ?? [:] },
+                                   order: { project.latticeList.groups.map(\.id) },
+                                   land: { b in var l = project.latticeList; l.moveGroup(z.id, before: b); project.latticeList = l })
+            }
         }
+        .coordinateSpace(name: Self.zonesSpace)
+        .onPreferenceChange(ReorderMidsKey.self) { ListReorder.noted[Self.zonesSpace] = $0 }
     }
+    static let zonesSpace = "latticeZones"
 
     /// One zone (§4.4, a row like a group's): its swatch, "Zone 1", its size, eye, trash; picked (N3), its size as number
     /// fields, [Box │ Cylinder] and [Lattice │ No lattice] — and its shape's handles on the part (the primitive's own knob).
@@ -13539,7 +13598,9 @@ public struct WorkspacePlaceholder: View {
     }
 
     /// ★ PINNED under Topology's list, never scrolled away: the last-anchor refusal, "+ Add a load scenario" and its (i),
-    /// then the safety margin (reviewer 2026-10-26 13:22 + 13:12).
+    /// then (★ TO Settings page, his 11-30 ~03:20) "+ Add design box" at the very bottom, where "Start from" is on the Lattice
+    /// stage. The Safety margin that sat last (reviewer 2026-10-26 13:12) moved to Topology's Setup page (his 11-30: "Yes,
+    /// but then remove it from the Selections folder").
     var selectionsFooter: AnyView? {
         guard scenariosApply else { return nil }
         return AnyView(VStack(alignment: .leading, spacing: 0) {
@@ -13548,9 +13609,43 @@ public struct WorkspacePlaceholder: View {
                     .padding(.horizontal, DS.Space.l).padding(.top, DS.Space.xs)
             }
             addScenarioRow   // ★ notes29: its (i) opens the centred notification (it opened the words under the row)
-            // the picker shows only once the core that reads it ships (its key named): a picker that changes nothing is a lie
-            if SafetyMargin.jobKey != nil { safetyMarginRow }
+            // RED CONTROL only: release 27's footer, the Safety margin last
+            if Self.controlMarginInFooter, SafetyMargin.jobKey != nil { safetyMarginRow }
+            if visible.designBox { addDesignBoxRow }
         })
+    }
+
+    /// RED CONTROL (tests): the Selections footer as release 27 drew it, the Safety margin pinned last.
+    nonisolated(unsafe) static var controlMarginInFooter = false
+
+    /// ★ TO Settings page (his 11-30 ~03:20: "hidden behind a button "add design box" at the very bottom of the
+    /// "Selections" modal"): the first tap adds a box (today's DesignBoxModel.add) and the DESIGN BOXES section shows,
+    /// attached under the groups (`designBoxesSection`).
+    private var addDesignBoxRow: some View {
+        let d = project.designBox
+        return HStack(spacing: DS.Space.s) {
+            Button { addDesignBox() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "plus")
+                    Text(DesignBoxesCopy.add).dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
+                }
+                .frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).foregroundStyle(DS.Color.accent.color)
+            .disabled(!d.canAdd || viewerMesh == nil)
+            .opacity(d.canAdd ? 1 : 0.4)
+            .background(DSParts.publish("addDesignBox"))
+            .accessibilityIdentifier("add-design-box")
+            AppInfoButton(title: TopologySetupRow.designBox.title, text: DesignBoxesCopy.info, label: "About design boxes")
+            Spacer()
+        }
+        .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.s)
+    }
+
+    /// Add one design box round the part (today's B6 add; at 6 it greys out).
+    private func addDesignBox() {
+        guard let mesh = viewerMesh, project.designBox.add(around: mesh.bounds) != nil else { return }
+        primitiveTrashed = nil
     }
 
     /// A scenario's folder row: tap to open it; ⋯ renames it (and removes any but Scenario 1); the open one offers Add Anchor.
@@ -13672,37 +13767,55 @@ public struct WorkspacePlaceholder: View {
     }
 
     /// ★ THE SAFETY MARGIN, once per project (ruling 2026-10-26 13:12): one line, a menu of three presets and Custom…
+    /// ★ TO Settings page: it lives on Topology's Setup page now (`safetyMarginControl` + `safetyCustomField`, the same menu and
+    /// number); this footer row is release 27's, drawn under the red control only.
     private var safetyMarginRow: some View {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             // ★ B2 (round 1, §4.21): the setting row — Safety margin  Light use · 150 % ⌄ (i)
             SettingRow(key: "safetyMargin", id: "safety-margin", label: "Safety margin",
                        value: SafetyMargin.label(for: force.safetyMarginValue), info: SafetyMargin.info,
-                       infoLabel: "About the safety margin") {
-                ForEach(SafetyMargin.presets, id: \.value) { p in
-                    Button(p.label) { force.setSafetyMargin(p.value); safetyCustomDraft = nil }
-                }
-                Button(SafetyMargin.customLabel) {
-                    safetyCustomDraft = String(format: "%.0f", force.safetyMarginValue * 100)
-                }
-            }
-            if safetyCustomDraft != nil {
-                // ★ B2 (U11, U15): Custom… is a number field whose pad opens at once; Done or a tap elsewhere keeps it, and
-                // under 150 % keeps 150 % ("Kept 150 % (150 % and up)", the app-map's "Custom… (150 % and up)")
-                HStack(spacing: DS.Space.s) {
-                    NumberField(key: "safety-custom", title: "Safety margin",
-                                spec: FlexNumberSpec(value: (force.safetyMarginValue * 100).rounded(), unit: "%", step: 25,
-                                                     range: SafetyMargin.minimum * 100 ... 1000, decimals: 0),
-                                padRange: NumberRange(SafetyMargin.minimum * 100, nil),
-                                open: Binding(get: { safetyCustomPadOpen },
-                                              set: { safetyCustomPadOpen = $0; if !$0 { safetyCustomDraft = nil } })) { v in
-                        force.setSafetyMargin(v / 100)
-                    }
-                    Text("of your load").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textSecondary.color)
-                }
-                .onAppear { safetyCustomPadOpen = true }
-            }
+                       infoLabel: "About the safety margin") { safetyMarginItems }
+            if safetyCustomDraft != nil { safetyCustomField }
         }
         .padding(.horizontal, DS.Space.l).padding(.bottom, DS.Space.m)
+    }
+
+    /// The Safety margin's menu: the three presets and Custom….
+    @ViewBuilder private var safetyMarginItems: some View {
+        ForEach(SafetyMargin.presets, id: \.value) { p in
+            Button(p.label) { force.setSafetyMargin(p.value); safetyCustomDraft = nil }
+        }
+        Button(SafetyMargin.customLabel) {
+            safetyCustomDraft = String(format: "%.0f", force.safetyMarginValue * 100)
+        }
+    }
+
+    /// ★ TO Settings page: the Safety margin's value and its menu, as a Settings row's value box (§4.4) on the Setup page.
+    /// Its frame keeps the footer row's key ("safetyMargin").
+    private var safetyMarginControl: some View {
+        Menu { safetyMarginItems } label: {
+            DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu)
+        }
+        .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .background(NumberPad.published("safetyMargin"))
+        .accessibilityIdentifier("safety-margin")
+    }
+
+    /// ★ B2 (U11, U15): Custom… is a number field whose pad opens at once; Done or a tap elsewhere keeps it, and under 150 %
+    /// keeps 150 % ("Kept 150 % (150 % and up)", the app-map's "Custom… (150 % and up)").
+    private var safetyCustomField: some View {
+        HStack(spacing: DS.Space.s) {
+            NumberField(key: "safety-custom", title: "Safety margin",
+                        spec: FlexNumberSpec(value: (force.safetyMarginValue * 100).rounded(), unit: "%", step: 25,
+                                             range: SafetyMargin.minimum * 100 ... 1000, decimals: 0),
+                        padRange: NumberRange(SafetyMargin.minimum * 100, nil),
+                        open: Binding(get: { safetyCustomPadOpen },
+                                      set: { safetyCustomPadOpen = $0; if !$0 { safetyCustomDraft = nil } })) { v in
+                force.setSafetyMargin(v / 100)
+            }
+            Text("of your load").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textSecondary.color)
+        }
+        .onAppear { safetyCustomPadOpen = true }
     }
 
     /// "+ Add a load scenario" and its (i).
@@ -13744,6 +13857,9 @@ public struct WorkspacePlaceholder: View {
         }.allowsHitTesting(false))
         .accessibilityLabel(hidden ? "Show \(name)" : "Hide \(name) (it still counts in the run)")
         .accessibilityIdentifier("piece-eye-\(g.id.uuidString)-\(key)")
+        .eyeSweep("piece-eye-\(g.id.uuidString)-\(key)", hidden: hidden) {   // ★ Loads and lists §4: in its list's sweep
+            if hiddenPieces.contains(ref) { hiddenPieces.remove(ref) } else { hiddenPieces.insert(ref) }
+        }
     }
 
     /// One piece's delete. Undoable from the header like every edit.
@@ -14050,30 +14166,65 @@ public struct WorkspacePlaceholder: View {
 
     /// A load's arrow endpoints on screen: tip at the application point when the
     /// force presses into the face, else tail at it (D6). Nil if it can't project.
+    /// ★ Loads and lists §5: the group's first load's 3D arrow, its tail and tip on screen (the weight pill rides its tail).
+    /// Nil if it can't project.
     private func loadArrowGeometry(_ g: SelectionGroup, mesh: ViewerMesh,
                                    proj: CameraProjection) -> (tail: CGPoint, tip: CGPoint)? {
-        guard let cm = groupCentroidModel(g), let nm = groupNormalModel(g) else { return nil }
-        let worldN = simd_normalize(settleQuat.act(nm))
-        // ★ B3 (note 5): Push / Pull point where he aimed them (no aim: today's −n / +n); Gravity as before
-        let dir = force.aimedDirection(g.id, faceNormal: nm).map { simd_normalize(settleQuat.act($0)) }
-            ?? ForceModel.directionVector(force.kind(for: g.id).loadDirection ?? .gravity, groupNormal: worldN)
-        let base = settledWorld(cm)
-        let step = max(mesh.bounds.radius, 1e-3) * 0.35
-        guard let pBase = proj.project(base), let pStep = proj.project(base + dir * step) else { return nil }
-        var ux = pStep.x - pBase.x, uy = pStep.y - pBase.y
-        let mag = max(1e-3, hypot(ux, uy)); ux /= mag; uy /= mag
-        let len: CGFloat = 74
-        let into = ForceModel.arrowTipAtApplicationPoint(direction: dir, faceNormal: worldN)
-        let tail = into ? CGPoint(x: pBase.x - ux * len, y: pBase.y - uy * len) : pBase
-        let tip  = into ? pBase : CGPoint(x: pBase.x + ux * len, y: pBase.y + uy * len)
+        guard let first = project.loads(of: g).first else { return nil }
+        return loadArrowEnds(g, first, proj: proj)
+    }
+
+    /// ★ §5: one load's 3D arrow, its tail and tip on screen.
+    private func loadArrowEnds(_ g: SelectionGroup, _ l: GroupLoad, proj: CameraProjection) -> (tail: CGPoint, tip: CGPoint)? {
+        guard let a = loadArrow3D(g, l), let tail = proj.project(settledWorld(a.tail)),
+              let tip = proj.project(settledWorld(a.tip)) else { return nil }
         return (tail, tip)
     }
 
+    /// ★ §5: one load's 3D arrow (model frame).
+    private func loadArrow3D(_ g: SelectionGroup, _ l: GroupLoad) -> LoadArrow3D? {
+        guard let mesh = viewerMesh, let anchor = project.loadAnchorModel(g), let a = project.loadArrowDirection(g, l) else { return nil }
+        let arrow = LoadArrow3D(anchor: anchor, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
+                                length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
+        return projection.map { onScreenLength(arrow, $0) } ?? arrow
+    }
+
+    /// ★ §5: sized to the part, but never longer on screen than the flat arrow it replaces (zoomed in, its free end and its
+    /// handle stay by the faces, on the screen).
+    static let arrowMaxPoints: CGFloat = 74
+    private func onScreenLength(_ a: LoadArrow3D, _ proj: CameraProjection) -> LoadArrow3D {
+        guard let p0 = proj.project(settledWorld(a.anchor)),
+              let p1 = proj.project(settledWorld(a.anchor + a.direction * a.length)) else { return a }
+        let s = hypot(p1.x - p0.x, p1.y - p0.y)
+        guard s > Self.arrowMaxPoints else { return a }
+        var b = a
+        b.length = a.length * Float(Self.arrowMaxPoints / s)
+        return b
+    }
+
+    /// ★ Loads and lists §5 (his "make it 3D"): the shown loads' 3D arrows for the scene, lit and culled for the camera it is
+    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn.
+    private var loadArrowFaces: (faces: [Float]?, key: Int) {
+        guard !Self.controlFlatArrows, visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown,
+              force.phase == .edit, let proj = projection else { return (nil, 0) }
+        let groups = loadGroups.filter { SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }
+        let arrows = project.loadArrows3D(groups).map { onScreenLength($0.arrow, proj) }
+        guard let first = arrows.first, let p = proj.project(settledWorld(first.anchor)),
+              let ray = proj.ray(throughViewPoint: p) else { return (nil, 0) }
+        let toCamera = settleQuat.inverse.act(-ray.dir)
+        let faces = LoadArrow3D.faces(arrows, toCamera: toCamera)
+        return faces.isEmpty ? (nil, 0) : (faces, faces.hashValue == 0 ? 1 : faces.hashValue)
+    }
+
+    /// RED CONTROL (LoadArrow3DTests): the flat 2D shafts drawn over the scene, as before.
+    @MainActor static var controlFlatArrows = false
+
     /// Every load group's arrow shaft, projected into the stage (tapered, group
     /// colour). The tappable weight pill at each tail lives in `loadOverlays`.
+    /// ★ Loads and lists §5: the arrows are 3D, in the scene (`loadArrowFaces`); this flat layer draws only the red control's.
     private var arrowsOverlay: some View {
         Canvas { ctx, _ in
-            guard let mesh = viewerMesh, let proj = projection, force.phase == .edit else { return }
+            guard Self.controlFlatArrows, let mesh = viewerMesh, let proj = projection, force.phase == .edit else { return }
             for g in loadGroups where SelectionArrowRule.groupShows(g.id, selectedGroup: selection.activeGroupID) {   // ★ his iPad 10-26 (2)
                 if let geo = loadArrowGeometry(g, mesh: mesh, proj: proj) {
                     drawArrow(ctx, from: geo.tail, to: geo.tip, color: g.color.color)
@@ -14157,9 +14308,18 @@ public struct WorkspacePlaceholder: View {
                     }
                     // ★ B3: the Forces view hides the weight pills (the pending chip stays — it is how a face gets a role)
                     // ★ B3 (note 5): the selected Push / Pull load's round handle, at its arrow's free end: drag it to aim
-                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup, let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {   // ★ 11-22: Lattice's Topology view too
-                        aimHandle(g, arrow: arrow, proj: proj)
+                    // ★ Loads and lists §5: one handle per Push / Pull load, at its 3D arrow's free end; a "+" beside the first adds a load
+                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup {   // ★ 11-22: Lattice's Topology view too
+                        ForEach(project.loads(of: g).filter { $0.kind != .gravity }) { l in
+                            if let arrow = loadArrowEnds(g, l, proj: proj) { aimHandle(g, l, arrow: arrow, proj: proj) }
+                        }
+                        if let first = project.loads(of: g).first, let a = loadArrow3D(g, first),
+                           let free = proj.project(settledWorld(a.freeEnd)) {
+                            addLoadOnArrow(g, at: free)
+                        }
                     }
+                    // ★ Loads and lists §6: after the aim pop-up's Done, the load's arrow wears the rotate-only gizmo
+                    loadAimGizmo(proj)
                     ForEach((!topologyViewUp || topoForcesShown ? loadGroups : []).filter {
                         SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }) { g in   // ★ his iPad 10-26 (2)(4)
                         if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
@@ -14264,7 +14424,7 @@ public struct WorkspacePlaceholder: View {
         let dir = force.kind(for: g.id).loadDirection ?? .gravity
         return HStack(spacing: DS.Space.xxs) {
             ForEach(LoadDirection.allCases, id: \.self) { d in
-                Button { force.setDirection(g.id, d) } label: {
+                Button { setLoadKind(g, d) } label: {   // ★ Loads and lists §6: made Push or Pull, the aim pop-up opens
                     Text(d.title)
                         .dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                         .foregroundStyle((d == dir ? DS.Color.textPrimary : DS.Color.textSecondary).color)
@@ -14867,10 +15027,25 @@ extension WorkspacePlaceholder {
 
     /// The page the capsule lights.
     private var topologyPage: TopologyPage {
-        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0)
+        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0, setupOpen: showTopologySetupPage)
     }
 
-    /// ● Topology ⌄ | Setup | Results | ✂ — where the lattice and surface stages put their back button.
+    /// ★ TO Settings page: a capsule segment's page — Optimize (the Selections, today's page), Setup (the settings page) or
+    /// Results. Each leaves the others.
+    private func openTopologyPage(_ p: TopologyPage) {
+        switch p {
+        case .optimize: showTopologySetupPage = false; viewOriginal = true
+        case .setup:
+            viewOriginal = true
+            model.cornerDrawers.close()
+            topologySetupLastRow = nil   // the sample opens on the default run
+            showTopologySetupPage = true
+        case .results: showTopologySetupPage = false; viewOriginal = false
+        }
+    }
+
+    /// ● Topology ⌄ | Optimize | Setup | Results | ✂ (★ TO Settings page: the app-wide law, StageTabLaw) — where the lattice
+    /// and surface stages put their back button.
     @ViewBuilder var topologyCapsuleOverlay: some View {
         let has = acceptedVariantCount > 0
         let gate = LatticeEntryButtonGate.compute(gravitySet: force.gravityIsSet,
@@ -14881,19 +15056,15 @@ extension WorkspacePlaceholder {
                               detail: r.detail, enabled: r.enabled, checked: r.checked,
                               action: r.target == .lattice ? .lattice : r.target == .editFaces ? .editFaces : .none)
         }
-        let page: StageCapsule.Page = {
-            switch topologyPage {
-            case .setup: return .primary
-            case .results: return .secondary
-            }
-        }()
+        let law = StageTabLaw.titles(name: TopologyPage.stageTabTitle)   // ★ the app-wide law: {name} | Setup | Results | ✂
         StageCapsule(project: project, title: WorkspaceStage.topology.title, accent: DS.Color.accent.color,
-                     primaryTitle: TopologyPage.setup.title, secondaryTitle: TopologyPage.results.title, idPrefix: "topology",
-                     page: page,
-                     go: { goToStage($0) },
-                     primary: { viewOriginal = true },
-                     secondary: { viewOriginal = false },
+                     primaryTitle: law.primary, secondaryTitle: law.secondary, idPrefix: "topology",
+                     page: topologyPage.capsulePage,
+                     go: { showTopologySetupPage = false; goToStage($0) },
+                     primary: { openTopologyPage(TopologyPage.of(.primary)) },
+                     secondary: { openTopologyPage(TopologyPage.of(.secondary)) },
                      about: {},
+                     tertiaryTitle: law.tertiary, tertiary: { openTopologyPage(TopologyPage.of(.tertiary)) },
                      greyed: TopologyPage.hiddenSegments(hasResults: has),
                      noticeDot: topoNotice.dot,
                      menuRows: rows,
@@ -14943,6 +15114,7 @@ extension WorkspacePlaceholder {
         case .topology(let page):
             if stage != .topology { goToStage(.topology) }
             viewOriginal = page != .results
+            showTopologySetupPage = page == .setup   // ★ TO Settings page: back to the Setup page when it was up
         case .lattice(let page):
             if stage != .lattice { goToStage(.lattice) }
             if page == .cells { showLatticeWizard = true }
@@ -15270,6 +15442,8 @@ extension WorkspacePlaceholder {
             selectionsCollapsed = false
             model.toast = "Tap a face, then choose Anchor or Load"
         case .noDirection(let g, _), .emptyPiece(let g), .lostFaces(let g, _):   // ★ decision 12: taps now add to that group
+            // ★ Loads and lists §2: open the group's scenario first, so the group it picks is on screen
+            if let s = force.scenarioToShow(g) { force.openScenario(s) }
             selectionsCollapsed = false; selection.setActive(g)
         case let .scenarioGap(s, _, gap):
             // ★ T5: switch its anchors back on, or open the scenario that lacks one (its folder says how to add it)
@@ -15345,7 +15519,8 @@ extension WorkspacePlaceholder {
     private var topologySetupRows: some View {
         let rows = TopologySetupRow.visible(protectCount: force.explicitProtectCount(in: selection.groups),
                                             isStep: isStepPart, designBoxDrawn: visible.designBox,
-                                            strengthen: !project.minimizePlastic)   // ★ release 26: Generative with Strengthen
+                                            strengthen: !project.minimizePlastic,   // ★ release 26: Generative with Strengthen
+                                            topologyStage: stage == .topology)   // ★ release 28: the Lattice stage keeps its rows
         // ★ LOOK PER SCREEN (T3): the rows of §4.3's panel (DSPanel draws the header: the chevron and "Settings")
         return VStack(alignment: .leading, spacing: DS.Space.s) {
             ForEach(rows, id: \.self) { row in
@@ -15361,12 +15536,7 @@ extension WorkspacePlaceholder {
                         topologySettingsValue(row)
                     }
                     .frame(minHeight: 44)
-                    switch row {
-                    case .plate where showBuildOrientation: buildOrientationDrawer
-                    case .calmSurface where project.calmSurface.manual: calmSurfaceDrawer   // ★ release 27 item 2
-                    case .designBox: designPrimitivesList   // ★ B6: the list, always (not only while the gizmo is up)
-                    default: EmptyView()
-                    }
+                    if let d = topologySetupDrawer(row) { d }   // ★ TO Settings page: one drawer function, the page's too
                 }
                 .dsPanelRow("settingsRow-\(row.rawValue)")   // ★ B3: SettingsPanelHostedTests; T3: the cue counts it
                 .accessibilityIdentifier("topology-setup-row-\(row.rawValue)")
@@ -15375,6 +15545,75 @@ extension WorkspacePlaceholder {
         }
         .padding(.horizontal, 14).padding(.vertical, DS.Space.xs)
         .animation(DS.Motion.emphasized, value: showBuildOrientation)
+    }
+
+    /// What the Settings panel — and Topology's Setup page, the same function — draws under a row: Plate's picture, Calm
+    /// surface's Manual fields (release 27 item 2), a custom Safety margin's number, the design-box list (B6; the panel's under
+    /// the red control only: Allow growth here is the Selections panel's DESIGN BOXES now).
+    private func topologySetupDrawer(_ row: TopologySetupRow) -> AnyView? {
+        switch row {
+        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
+        case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
+        case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
+        case .designBox: return AnyView(designPrimitivesList)
+        default: return nil
+        }
+    }
+
+    // MARK: ★ TO Settings page (release 28) — Topology's Setup page
+
+    /// Topology's Setup page (TOSettingsPage): his six rows, each through the panel's own control and drawer.
+    private var topologySetupPage: some View {
+        let ask = topologySetupAsk
+        return TOSettingsPage(rows: TopologySetupRow.page(strengthen: !project.minimizePlastic),
+                              control: { AnyView(topologySettingsValue($0)) },
+                              drawer: { topologySetupDrawer($0) },
+                              ask: ask.ask, askTitle: ask.title, askWords: ask.words,
+                              reset: { resetTopologySetup() })
+            // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
+            .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
+            .onChange(of: project.minimizePlastic) { _ in topologySetupLastRow = .minimizePlastic }
+            .onChange(of: project.generative) { _ in topologySetupLastRow = .generative }
+            .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
+            .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
+            .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
+    }
+
+    /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
+    private var topologySetupAsk: (ask: TOSettingsSample.Ask, title: String, words: String) {
+        guard let row = topologySetupLastRow else { return (.defaults, "", "") }
+        switch row {
+        case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
+        case .minimizePlastic:
+            let m = project.minimizePlastic
+            return (.init(setting: "plastic", value: m ? "minimize" : "strengthen"), row.title, m ? "Minimize" : "Strengthen")
+        case .generative:
+            let on = project.generative
+            return (.init(setting: "generative", value: on ? "on" : "off"), row.title, on ? "On" : "Off")
+        case .safetyMargin:
+            let v = force.safetyMarginValue
+            return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
+        case .plate:
+            let placed = project.buildOrientation.isInferredFromGravity
+            return (.init(setting: "plate", value: placed ? "as_placed" : "chosen_face"), row.title,
+                    PrintOrientationWords.plateValue(project.buildOrientation))
+        // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
+        case .calmSurface: return (.defaults, "", "")
+        default: return (.defaults, "", "")
+        }
+    }
+
+    /// Reset all (asked in place on the page): his six settings back to a new part's — Fast, Minimize, Generative off, the
+    /// Safety margin every new part starts with (Library ⋯ › Settings), as placed, Calm surface Off.
+    private func resetTopologySetup() {
+        project.quality = .fast
+        project.minimizePlastic = true
+        project.generative = false
+        force.setSafetyMargin(appSettings.safetyMargin)
+        safetyCustomDraft = nil
+        project.buildOrientation.plateUp = nil
+        project.calmSurface = CalmSurface()
+        topologySetupLastRow = nil
     }
 
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
@@ -15417,7 +15656,9 @@ extension WorkspacePlaceholder {
     /// ★ LOOK PER SCREEN (his ruling 11-04, mockup #corner-settings): each Settings row's value as §4.4's value box — the
     /// same actions as the chips other stages still draw (they move over with their own screen's rebuild).
     @ViewBuilder private func topologySettingsValue(_ row: TopologySetupRow) -> some View {
+        let _ = TOSettingsPage.noteControl(row)   // ★ TO Settings page: the page draws THIS function's control (tests)
         switch row {
+        case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
             Menu {
                 ForEach(RunQuality.allCases, id: \.self) { q in
@@ -15518,6 +15759,7 @@ extension WorkspacePlaceholder {
         case .generative:   // ★ release 26: the same switch as the Settings panel's row
             DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
         case .calmSurface: calmSurfaceSegments   // ★ release 27: the same segments as the Settings panel's row
+        case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the same menu as the Setup page's row
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact
             HStack(spacing: 0) {
                 faceProtectDepthChip
@@ -15564,7 +15806,7 @@ extension WorkspacePlaceholder {
 
     /// Up to 6 rows: name, Box | Cylinder, Positive | Negative, its number fields, eye (view only), trash (in place + one-step
     /// Undo). Add appends a row underneath; at 6 it greys out. A row that stops short of the part or of another row says so here
-    /// and shows its gap on the model in amber. A run sends only the first Positive Box (DesignBoxModel.bridgeBox).
+    /// and shows its gap on the model in amber. Every row counts in a run (release 28 item f: DesignBoxModel.runDomain).
     private var designPrimitivesList: some View {
         let d = project.designBox
         let gaps = DesignPrimitiveGaps.find(d.primitives, part: viewerMesh?.bounds)
@@ -15600,6 +15842,7 @@ extension WorkspacePlaceholder {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .eyeSweepList()   // ★ Loads and lists §4: its eyes sweep (the Selections list's column when it sits in one)
     }
 
     private func primitiveColor(_ s: DesignPrimitiveSign) -> Color { s == .positive ? Self.designGreen : Self.keepOutRed }
@@ -15632,12 +15875,11 @@ extension WorkspacePlaceholder {
                 .background(DSParts.publish(picked ? "designRowPicked-\(id)" : "designRowPick-\(id)"))
                 .accessibilityLabel(picked ? "\(row.name), its handles shown" : "Show \(row.name)'s handles")
                 .accessibilityAddTraits(picked ? .isSelected : [])
+                // ★ TO Settings page (the plan: "one row per box (name, size, eye, trash)"): its size on the line
+                Text(DesignBoxesCopy.sizeWords(row)).dsStyle(DS.TypeScale.footnote)
+                    .foregroundStyle(DS.Color.textTertiary.color).lineLimit(1).fixedSize()
+                    .accessibilityIdentifier("topology-primitive-size-\(id)")
                 Spacer(minLength: DS.Space.s)
-                Picker("Shape", selection: Binding(get: { row.shape }, set: { project.designBox.setShape(id, $0) })) {
-                    ForEach(DesignPrimitiveShape.allCases, id: \.self) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).frame(width: 150)
-                .accessibilityIdentifier("topology-primitive-shape-\(id)")
                 Button {
                     project.designBox.setShown(id, !row.isShown)
                     if row.isShown { model.toast = DesignPrimitivesCopy.hiddenToast(row.name) }
@@ -15648,6 +15890,9 @@ extension WorkspacePlaceholder {
                 .buttonStyle(.plain)
                 .accessibilityLabel(row.isShown ? "Hide \(row.name)" : "Show \(row.name)")
                 .accessibilityIdentifier("topology-primitive-eye-\(id)")
+                .eyeSweep("designRowEye-\(id)", hidden: !row.isShown) {   // ★ Loads and lists §4: press an eye and drag
+                    project.designBox.setShown(id, !(project.designBox.primitives.first { $0.id == row.id }?.isShown ?? true))
+                }
                 Button { primitiveDeleteAsk = id } label: {
                     Image(systemName: "trash").font(.system(size: 14, weight: .medium))
                         .foregroundStyle(DS.Color.textSecondary.color).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -15665,6 +15910,37 @@ extension WorkspacePlaceholder {
                                          },
                                          cancel: { primitiveDeleteAsk = nil }))
             }
+            // ★ TO Settings page: a picked row opens today's B6 editing — Box | Cylinder, Grow here | Keep empty, its numbers
+            // (its handles are on the part)
+            if picked || Self.controlBoxRowsAlwaysOpen { designPrimitiveEditing(row) }
+            if let gap {
+                // ★ A primitive that stops short is PLAINLY visible: named here, its gap amber on the model
+                Label(DesignPrimitivesCopy.gapNote(mm: gap.mm, of: gapReferenceName(gap.reference)),
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.05))
+                    .accessibilityIdentifier("topology-primitive-gap-\(id)")
+            }
+        }
+        .padding(.vertical, DS.Space.xs)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(primitiveColor(row.sign)).frame(width: 3).offset(x: -DS.Space.s)
+        }
+        .accessibilityIdentifier("topology-primitive-row-\(id)")
+    }
+
+    /// Release 27's design-box rows showed their editing at all times (the Settings panel's list).
+    nonisolated(unsafe) static var controlBoxRowsAlwaysOpen = false
+
+    /// Today's B6 editing of one design box: Box | Cylinder, Grow here | Keep empty and its meaning, its number fields.
+    @ViewBuilder private func designPrimitiveEditing(_ row: DesignPrimitive) -> some View {
+        let id = row.id
+        VStack(alignment: .leading, spacing: DS.Space.xs) {
+            Picker("Shape", selection: Binding(get: { row.shape }, set: { project.designBox.setShape(id, $0) })) {
+                ForEach(DesignPrimitiveShape.allCases, id: \.self) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.segmented).frame(width: 150)
+            .accessibilityIdentifier("topology-primitive-shape-\(id)")
             Picker("Kind", selection: Binding(get: { row.sign }, set: { project.designBox.setSign(id, $0) })) {
                 ForEach(DesignPrimitiveSign.allCases, id: \.self) { Text($0.title).tag($0) }
             }
@@ -15688,20 +15964,7 @@ extension WorkspacePlaceholder {
                 }
                 Text("mm").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textTertiary.color)
             }
-            if let gap {
-                // ★ A primitive that stops short is PLAINLY visible: named here, its gap amber on the model
-                Label(DesignPrimitivesCopy.gapNote(mm: gap.mm, of: gapReferenceName(gap.reference)),
-                      systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(red: 0.95, green: 0.62, blue: 0.05))
-                    .accessibilityIdentifier("topology-primitive-gap-\(id)")
-            }
         }
-        .padding(.vertical, DS.Space.xs)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(primitiveColor(row.sign)).frame(width: 3).offset(x: -DS.Space.s)
-        }
-        .accessibilityIdentifier("topology-primitive-row-\(id)")
     }
 
     /// ★ B2 (U11, U15): a size is a number field — tap → the app's pad (never the system keyboard), drag → steps of 0.5 mm.
@@ -15744,13 +16007,13 @@ extension WorkspacePlaceholder {
                            toggleEye: { toggleTopologyEye($0) },
                            ask: TopologySelectionsCopy.deleteAsk)
                 .scenarioHooks(folders: scenarioFolders, loose: scenarioLooseGroups, lineAccessory: { scenarioLineSwitch($0) }, footer: selectionsFooter)   // ★ load scenarios (reviewer 2026-10-26 13:22)
+                // ★ TO Settings page (his 11-30 ~03:20, "like the "Zones" in the lattice stage: Just below the Selections
+                // modal but attached"): DESIGN BOXES, attached under the groups as LATTICE ZONES is — once there is a box
+                .latticeSections(tail: scenariosApply && visible.designBox && !project.designBox.primitives.isEmpty
+                                    ? AnyView(designBoxesSection) : nil,
+                                 isOpen: { topologyGroupOpen($0) }, toggleOpen: { toggleTopologyGroupOpen($0) })
                 .openAndResize(isOpen: { topologyGroupOpen($0) },
-                               toggleOpen: { id in
-                                   if topologyGroupOpen(id) {
-                                       openGroups.remove(id)
-                                       if selection.activeGroupID == id { closedWhilePicked.insert(id) }
-                                   } else { closedWhilePicked.remove(id); openGroups.insert(id) }
-                               },
+                               toggleOpen: { toggleTopologyGroupOpen($0) },
                                height: $selectionsHeight,
                                pickedStaysOpen: false)   // ★ his ask 11-13 (as Lattice): the chevron closes a picked group, which stays picked
                 .onChange(of: selection.activeGroupID) { id in closedWhilePicked = closedWhilePicked.filter { $0 == id } }   // ★ his iPad 2026-10-26: open buttons, resizable
@@ -15772,6 +16035,54 @@ extension WorkspacePlaceholder {
         }
     }
 
+    /// A group line's open/close button on Topology (his iPad 2026-10-26; his ask 11-13: a picked group closes and stays picked).
+    private func toggleTopologyGroupOpen(_ id: UUID) {
+        if topologyGroupOpen(id) {
+            openGroups.remove(id)
+            if selection.activeGroupID == id { closedWhilePicked.insert(id) }
+        } else { closedWhilePicked.remove(id); openGroups.insert(id) }
+    }
+
+    /// ★ TO Settings page (his 11-30 ~03:20; the plan's "The design box moves to the Selections panel"): "DESIGN BOXES N ·
+    /// + Add design box" (DSPanelSection, as LATTICE ZONES), one row per box — today's B6 rows and editing (DesignBoxModel;
+    /// every row counts in a run, release 28 item f: DesignBoxModel.runDomain) — and the trash's one-step Undo.
+    private var designBoxesSection: some View {
+        let d = project.designBox
+        let gaps = DesignPrimitiveGaps.find(d.primitives, part: viewerMesh?.bounds)
+        return VStack(alignment: .leading, spacing: 0) {
+            DSPanelSection(DesignBoxesCopy.section, count: d.primitives.count, key: "designBoxesSection",
+                           action: d.canAdd ? ("+ " + DesignBoxesCopy.add, { addDesignBox() }) : nil)
+            VStack(alignment: .leading, spacing: 0) {
+                // ★ release 28 item f: hold a row, then drag it, to move it (the run is the same in any order: every row counts)
+                ForEach(d.primitives) { row in
+                    designPrimitiveRow(row, gap: gaps.first { $0.primitiveID == row.id })
+                        .background(GeometryReader { geo in
+                            Color.clear.preference(key: ReorderRowMidsKey.self,
+                                                   value: [row.id: geo.frame(in: .named(Self.designBoxesSpace)).midY])
+                        })
+                        .holdToReorder(row.id, key: "designBoxRow-\(row.id)", space: Self.designBoxesSpace,
+                                       mids: { ListReorder.notedRows[Self.designBoxesSpace] ?? [:] },
+                                       order: { project.designBox.primitives.map(\.id) },
+                                       land: { project.designBox.move(row.id, before: $0) })
+                }
+                if let t = primitiveTrashed, project.canUndoTrashPrimitive(t) {
+                    HStack(spacing: DS.Space.s) {
+                        Text(DesignPrimitivesCopy.deletedToast(t.name)).dsStyle(DS.TypeScale.footnote)
+                            .foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
+                        CornerPairStyle.small(DesignPrimitivesCopy.undo, id: "topology-primitive-undo") {
+                            project.undoTrashPrimitive(t); primitiveTrashed = nil
+                        }
+                    }
+                }
+            }
+            .padding(.leading, 22).padding(.trailing, 12).padding(.bottom, DS.Space.s)
+            .coordinateSpace(name: Self.designBoxesSpace)
+            .onPreferenceChange(ReorderRowMidsKey.self) { ListReorder.notedRows[Self.designBoxesSpace] = $0 }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    static let designBoxesSpace = "designBoxes"
+
     /// The role word for the face chip's join button ("anchor", "load", "keep clear", "protect").
     func topologyRoleWord(_ id: UUID) -> String {
         let k = force.kind(for: id)
@@ -15792,7 +16103,12 @@ extension WorkspacePlaceholder {
         VStack(alignment: .leading, spacing: DS.Space.xs) {
             autoKeepClearRow(g)   // ★ first, right under the group's line, where he looks (not under its primitives)
             groupRow(g, inList: true)   // (its Keep clear's idle pieces: a warning glyph beside the toggle, his 11-22)
-            if force.kind(for: g.id).isLoad { loadRows(g) }   // ★ B3 (note 5): Kind, Weight, Direction
+            if force.kind(for: g.id).isLoad {
+                loadRows(g)   // ★ B3 (note 5): Kind, Weight, Direction
+                // ★ Loads and lists §7: each further load's own rows, and "Add a load"
+                ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id),
+                              aim: { openAim(g, load: $0) })   // ★ §6: its "Aim", and made Push or Pull
+            }
             // ★ his ask 2026-10-26 + his iPad 14:13: every face its own card, picked one at a time, with its own eye and trash
             VStack(spacing: PieceRowPick.spacing) {
                 ForEach(g.faces, id: \.self) { f in
@@ -15820,7 +16136,7 @@ extension WorkspacePlaceholder {
                 Spacer(minLength: DS.Space.s)
                 HStack(spacing: 2) {
                     ForEach(LoadDirection.allCases, id: \.self) { d in
-                        Button { force.setDirection(g.id, d) } label: {
+                        Button { setLoadKind(g, d) } label: {   // ★ Loads and lists §6: made Push or Pull, the aim pop-up opens
                             Text(d.title).dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                                 .foregroundStyle((d == k ? DS.Color.textPrimary : DS.Color.textSecondary).color)
                                 .padding(.horizontal, DS.Space.m).frame(minHeight: 44)
@@ -15851,7 +16167,7 @@ extension WorkspacePlaceholder {
                     Text(LoadAimCopy.title).dsStyle(DS.TypeScale.caption).fontWeight(.bold).foregroundStyle(DS.Color.textTertiary.color)
                     Text(LoadAimCopy.followsGravity).dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textTertiary.color)
                     Spacer(minLength: DS.Space.s)
-                    Button { force.setDirection(g.id, .push) } label: {
+                    Button { setLoadKind(g, .push) } label: {   // ★ Loads and lists §6: the aim pop-up opens
                         Text(LoadAimCopy.choosePush).dsStyle(DS.TypeScale.caption).fontWeight(.semibold)
                             .foregroundStyle(DS.Color.accent.color).frame(minHeight: 44).contentShape(Rectangle())
                     }
@@ -15867,6 +16183,7 @@ extension WorkspacePlaceholder {
                     Button(choices[0]) { force.setAim(g.id, nil); aimPickGroup = nil }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { force.setAim(g.id, .axis(i)); aimPickGroup = nil } }
                     Button(LoadAimCopy.pick) { aimPickGroup = g.id; model.toast = LoadAimCopy.pickHint }
+                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil) }   // ★ Loads and lists §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { force.aimIsFlipped(g.id) },
                                                                     set: { force.setFlipped(g.id, $0) }))
@@ -15912,59 +16229,167 @@ extension WorkspacePlaceholder {
     }
 
     /// The load's Push direction with no aim (−n, its faces' mean normal), in the model frame.
-    private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { groupNormalModel(g).map { -$0 } }
+    private func loadPushBase(_ g: SelectionGroup) -> SIMD3<Float>? { loadArrowNormalModel(g).map { -$0 } }
 
     /// ★ B3 (note 5): the load whose arrow carries the aim handle — the selected group, a Push or a Pull.
+    /// ★ Loads and lists §6: a load's Kind set — made Push or Pull (from Gravity), the aim pop-up opens for it.
+    private func setLoadKind(_ g: SelectionGroup, _ d: LoadDirection) {
+        let was = force.kind(for: g.id).loadDirection
+        force.setDirection(g.id, d)
+        if d != .gravity, was == .gravity { openAim(g, load: nil) }
+    }
+
+    /// ★ §6: the aim pop-up for one of the group's loads (nil: the first).
+    private func openAim(_ g: SelectionGroup, load: UUID?) {
+        guard let l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+        aimPopups.show(l)
+    }
+
+    /// ★ Loads and lists §7: any of its loads a Push or a Pull.
     private var aimHandleGroup: SelectionGroup? {
-        guard force.phase == .edit, let g = activeGroup, let k = force.kind(for: g.id).loadDirection, k != .gravity,
+        guard force.phase == .edit, let g = activeGroup, project.loads(of: g).contains(where: { $0.kind != .gravity }),
               loadGroups.contains(where: { $0.id == g.id }), project.groupView.canEdit(g.id) else { return nil }
         return g
     }
     static let aimHandleTouch = CGSize(width: 44, height: 44)
-    /// The arrow's free end: its tail when the tip presses into the face, else its tip.
-    private func aimHandleIsTail(_ g: SelectionGroup) -> Bool {
-        guard let nm = groupNormalModel(g), let d = force.aimedDirection(g.id, faceNormal: nm) else { return true }
-        return ForceModel.arrowTipAtApplicationPoint(direction: d, faceNormal: nm)
+    /// The load's free end on screen: its tail when the tip presses into the face, else its tip.
+    private func aimHandlePoint(_ g: SelectionGroup, _ l: GroupLoad, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
+        (loadArrow3D(g, l)?.tipAtAnchor ?? true) ? arrow.tail : arrow.tip
     }
-    private func aimHandlePoint(_ g: SelectionGroup, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
-        aimHandleIsTail(g) ? arrow.tail : arrow.tip
-    }
+    /// The published frame of a load's handle: the first load's keeps the group's key.
+    static func aimHandleKey(_ l: GroupLoad) -> String { "aimHandle-" + l.id }
 
-    /// The handle: a 20 pt ring in the group's colour on a 44 pt target. A drag aims the arrow in the plane facing the camera,
-    /// stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
-    @ViewBuilder private func aimHandle(_ g: SelectionGroup, arrow: (tail: CGPoint, tip: CGPoint), proj: CameraProjection) -> some View {
-        let at = aimHandlePoint(g, arrow)
-        Circle().fill(DS.Surface.panel.color)
-            .overlay(Circle().strokeBorder(g.color.color, lineWidth: 3))
-            .frame(width: 20, height: 20)
+    /// ★ Loads and lists §5 (his "the exact handle found on every other primitive for consistency"): the primitives' round
+    /// handle (`DragHandle`'s look, ⟲) at the 3D arrow's free end, a 44 pt target. A drag aims the arrow in the plane facing
+    /// the camera, stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
+    @ViewBuilder private func aimHandle(_ g: SelectionGroup, _ l: GroupLoad, arrow: (tail: CGPoint, tip: CGPoint),
+                                       proj: CameraProjection) -> some View {
+        let at = aimHandlePoint(g, l, arrow)
+        Image(systemName: "arrow.triangle.2.circlepath")
+            .font(.system(size: 16, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
+            .frame(width: DragHandle.size, height: DragHandle.size)
+            .background(Circle().fill(DS.Color.accent.color).overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 2)))
+            .dsShadow(DS.Shadow.panel)
             .frame(width: Self.aimHandleTouch.width, height: Self.aimHandleTouch.height)
             .contentShape(Circle())
             .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.loadOverlaySpace))
                 .onChanged { v in
-                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = aimHandleIsTail(g) }
-                    aimLoad(g, finger: v.location, proj: proj)
+                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = loadArrow3D(g, l)?.tipAtAnchor ?? true }
+                    aimLoad(g, l, finger: v.location, proj: proj)
                 }
                 .onEnded { _ in aimDragGroup = nil })
             .background(GeometryReader { geo in
-                Color.clear.preference(key: ChromeKeepOutKey.self, value: ["aimHandle-\(g.id.uuidString)": geo.frame(in: .global)])
+                Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.aimHandleKey(l): geo.frame(in: .global)])
             }.allowsHitTesting(false))
             .accessibilityLabel("Aim \(g.name)")
-            .accessibilityIdentifier("aim-handle-\(g.id.uuidString)")
+            .accessibilityIdentifier("aim-handle-" + l.id)
             .position(at)   // last: the hit area and the published frame are the 44 pt ring's, never the stage's (orbit stays free)
     }
 
+    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — beside the first load's free end.
+    private func addLoadOnArrow(_ g: SelectionGroup, at free: CGPoint) -> some View {
+        Button { force.addExtraLoad(g.id) } label: {
+            Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(g.color.color, lineWidth: 2)))
+                .frame(width: 44, height: 44).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ChromeKeepOutKey.self, value: ["loadAddOnArrow-\(g.id.uuidString)": geo.frame(in: .global)])
+        }.allowsHitTesting(false))
+        .accessibilityLabel(ExtraLoadCopy.add)
+        .accessibilityIdentifier("load-add-on-arrow-\(g.id.uuidString)")
+        .position(x: free.x + 48, y: free.y)
+    }
+
     /// ★ B3 (note 5): the handle under the finger → the load's aim (the force's world direction, back into the stored Push sense).
-    func aimLoad(_ g: SelectionGroup, finger: CGPoint, proj: CameraProjection) {
-        guard let cm = groupCentroidModel(g), let nm = groupNormalModel(g), let k = force.kind(for: g.id).loadDirection,
-              k != .gravity,
-              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(cm), into: aimDragFromTail, projection: proj)
+    /// ★ §7: any of the group's loads.
+    func aimLoad(_ g: SelectionGroup, _ l: GroupLoad, finger: CGPoint, proj: CameraProjection) {
+        guard l.kind != .gravity, let now = project.currentLoad(l), let anchor = project.loadAnchorModel(g),
+              let nm = project.loadArrowNormal(g, aim: now.aim),
+              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(anchor), into: aimDragFromTail, projection: proj)
         else { return }
         var push = settleQuat.inverse.act(world)
-        if k == .pull { push = -push }
-        if force.aimIsFlipped(g.id) { push = -push }
-        force.setAim(g.id, LoadAimMath.stepped(push, base: -nm))
+        if now.kind == .pull { push = -push }
+        if now.flipped { push = -push }
+        let aim = LoadAimMath.stepped(push, base: -nm)
+        if let id = now.load { force.setExtraAim(g.id, id, aim) } else { force.setAim(g.id, aim) }
     }
     static let loadOverlaySpace = "loadOverlays"
+
+    /// ★ Loads and lists §6: after the aim pop-up's Done, the load's 3D arrow wears the positioning gizmo — rotate only (his
+    /// "this time with the positioning gizmo"): its rotation ribbons turn the arrow about its anchor; a grab elsewhere orbits.
+    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection) -> some View {
+        #if canImport(MetalKit)
+        if let l = aimPopups.gizmo, let now = project.currentLoad(l), now.kind != .gravity, selection.activeGroupID == l.group,
+           let g = selection.groups.first(where: { $0.id == l.group }), let a = loadArrow3D(g, now),
+           let center = proj.project(settledWorld(a.anchor)) {
+            let box = Self.gizmoBoxSize
+            ZStack(alignment: .topLeading) {
+                TransformGizmoMetalView(camera: cameraModel, settle: gizmoSettleMatrix, activeId: gizmoActiveId)
+                    .frame(width: box, height: box)
+                    .allowsHitTesting(false)
+                    .position(center)
+                Color.clear
+                    .frame(width: box, height: box)
+                    .contentShape(Rectangle())
+                    .gesture(loadAimGizmoGesture(proj, load: now, anchor: a.anchor, boxCenter: center, boxSize: box))
+                    .position(center)
+                CornerPairStyle.small(AimPopupCopy.done, id: "load-aim-gizmo-done") { aimPopups.gizmo = nil }
+                    .background(CornerPairStyle.publish("loadAimGizmoDone"))
+                    .position(x: center.x, y: center.y - box / 2 - 4)
+            }
+            .background(CornerPairStyle.publish("loadAimGizmo"))
+        }
+        #else
+        EmptyView()
+        #endif
+    }
+
+    /// The gizmo's one gesture: a ribbon grabbed turns the load's direction about the ribbon's axis through its anchor; a grab
+    /// on anything else (rotate only) or on empty space orbits the camera.
+    private func loadAimGizmoGesture(_ proj: CameraProjection, load l: GroupLoad, anchor: SIMD3<Float>,
+                                     boxCenter: CGPoint, boxSize: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace))
+            .onChanged { v in
+                if gizmoDrag == nil && !gizmoBoxOrbiting && gizmoBoxDragLast == nil {
+                    let local = CGPoint(x: v.startLocation.x - (boxCenter.x - boxSize / 2), y: v.startLocation.y - (boxCenter.y - boxSize / 2))
+                    if let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
+                       case .rotate = hit, let ray = modelRay(proj, at: v.location),
+                       let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
+                       let dir = project.loadArrowDirection(g, now)?.dir {
+                        gizmoActiveId = gizmoActiveIdValue(hit)
+                        gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
+                                                        startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
+                                                        grab: ray, viewDir: ray.dir)
+                        gizmoRotTickStep = 0
+                        ClearanceHaptics.grab()
+                    } else {
+                        gizmoBoxOrbiting = true
+                    }
+                    gizmoBoxDragLast = v.location
+                }
+                if gizmoBoxOrbiting {
+                    let last = gizmoBoxDragLast ?? v.startLocation
+                    cameraModel.orbit(dx: Float(v.location.x - last.x), dy: Float(v.location.y - last.y))
+                    gizmoBoxDragLast = v.location
+                    return
+                }
+                guard let drag = gizmoDrag, let ray = modelRay(proj, at: v.location), let now = project.currentLoad(l) else { return }
+                let out = drag.resolve(currentRay: ray)
+                project.setLoadAim(now, force: SIMD3<Float>(out.axis))
+                let deg = acos(min(1, abs(simd_dot(PrimitiveGizmo.unit(drag.startAxis), PrimitiveGizmo.unit(out.axis))))) * 180 / .pi
+                let step = Int(deg / 15)
+                if step != gizmoRotTickStep { if step > gizmoRotTickStep { ClearanceHaptics.detent() }; gizmoRotTickStep = step }
+            }
+            .onEnded { _ in
+                let wasDragging = gizmoDrag != nil
+                gizmoDrag = nil; gizmoBoxOrbiting = false; gizmoBoxDragLast = nil; gizmoActiveId = -1
+                if wasDragging { ClearanceHaptics.release() }
+            }
+    }
+
 
     /// ★ B3 (note 5): "Pick on the part" — the tap's point aims the waiting load (from its centre toward the point). True: taken.
     private func takeAimPick(at point: SIMD3<Float>?) -> Bool {

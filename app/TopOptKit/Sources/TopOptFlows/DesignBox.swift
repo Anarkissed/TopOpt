@@ -88,10 +88,10 @@ public struct DesignBoxBounds: Equatable, Sendable, Codable {
 // Cylinder (diameter, height, axis), Positive ("allow mass to grow here") or Negative ("no mass here"), with a view-only eye
 // and a trash (in place + one-step Undo). Every row is drawn on the model in its colour with today's handles.
 //
-// ★ WHAT A RUN SENDS (his answer, 2026-10-24: "Run with just the first design box for now"): the FIRST POSITIVE BOX row is
-// today's single design box, sent exactly as today's job carries it (`bridgeBox`); every NEGATIVE BOX row goes out as today's
-// keep-outs (`bridgeKeepOuts`, which core already takes). Cylinders and further Positive boxes are NOT sent until core takes
-// the list. Front end first: no core change, no card in the UI.
+// ★ WHAT A RUN SENDS — release 28 item f (his yes 11-30, "Yes, add it to release 28"; it replaces his 10-24 "Run with just
+// the first design box for now"): EVERY row counts. Grow-here rows combine, keep-empty rows cut out of them, as the engine's one
+// design box and its keep-outs (`runDomain`, DesignBoxDomain.swift). One Positive Box with Negative boxes sends exactly what
+// `bridgeBox` + `bridgeKeepOuts` sent before. No core change.
 
 /// A design primitive's shape.
 public enum DesignPrimitiveShape: String, Equatable, Sendable, Codable, CaseIterable {
@@ -420,7 +420,8 @@ public struct DesignBoxModel: Equatable, Sendable {
     // MARK: - bridge conversion (model space → the core's DesignBox, mm)
 
     /// ★ The design box as the bridge spec: the FIRST POSITIVE BOX row (shown or hidden — the eye is view-only), or nil when
-    /// the list holds none → the run passes NO box. What `AppModel.makeRunRequest` hands `minimizePlasticLoadCase`.
+    /// the list holds none → the run passes NO box. ★ Release 28 item f: a run reads `runDomain` (every row); this is what it
+    /// sent before, and still sends for one Positive Box with Negative boxes (DesignBoxDomainTests hold the two equal).
     public var bridgeBox: TopOptKit.DesignBoxSpec? {
         guard let b = box else { return nil }
         return TopOptKit.DesignBoxSpec(min: SIMD3<Double>(b.min), max: SIMD3<Double>(b.max))
@@ -428,8 +429,7 @@ public struct DesignBoxModel: Equatable, Sendable {
 
     /// ★ Every NEGATIVE BOX row, in list order, while a design box exists: exactly today's keep-outs, which core already
     /// takes. A Negative box is drawn as "no mass here", so it must be sent as one: a run never silently sends something other
-    /// than what is drawn, and an old project's keep-outs go out byte-identical. Cylinders and Positive boxes after the first
-    /// are not sent until core takes the list (his answer 2026-10-24: "Run with just the first design box for now").
+    /// than what is drawn, and an old project's keep-outs go out byte-identical. (Release 28 item f: a run reads `runDomain`.)
     public var bridgeKeepOuts: [TopOptKit.DesignBoxSpec] {
         guard box != nil else { return [] }
         return primitives.filter { $0.sign == .negative && $0.shape == .box }.map {
@@ -562,6 +562,24 @@ public enum DesignPrimitivesCopy {
     }
     /// The eye is view-only.
     public static func hiddenToast(_ name: String) -> String { "\(name) hidden from view only." }
+}
+
+/// ★ TO Settings page (his 11-30 ~03:20, with a picture of the Lattice stage's zones): Allow growth here left the Settings
+/// panel for the Selections panel — "hidden behind a button "add design box" at the very bottom of the "Selections" modal".
+/// His words name it: the button and the section (DESIGN BOXES) say "design box"; the (i) says what it is.
+public enum DesignBoxesCopy {
+    public static let add = "Add design box"
+    public static let section = "Design boxes"
+    public static let info = "Boxes and cylinders where the part may grow (Grow here) or must stay empty (Keep empty). Up to "
+        + "\(DesignBoxModel.maxPrimitives). Tap one to change it; its handles show on the part."
+    /// A row's size on its line: "40 × 30 × 20 mm", a cylinder "⌀ 12 × 30 mm".
+    public static func sizeWords(_ p: DesignPrimitive) -> String {
+        func n(_ v: Float) -> String { v >= 10 || v.rounded() == v ? String(format: "%.0f", v) : String(format: "%.1f", v) }
+        switch p.shape {
+        case .box: return "\(n(p.length)) \u{00D7} \(n(p.width)) \u{00D7} \(n(p.height)) mm"
+        case .cylinder: return "\u{2300} \(n(p.diameter)) \u{00D7} \(n(p.height)) mm"
+        }
+    }
 }
 
 /// What the model draws of the list: the shown rows (each by shape and sign) and the gaps of the shown rows that stop short.
