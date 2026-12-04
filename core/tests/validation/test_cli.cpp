@@ -243,12 +243,19 @@ int main() {
   CHECK(run.pipeline.evaluated.size() == 3, "all three ladder rungs evaluated");
   CHECK(!run.pipeline.stopped_on_margin,
         "accept-all: the margin stop never triggered");
-  CHECK(run.pipeline.report.variants.size() == 3,
-        "report holds exactly 3 variants");
+  // RELEASE 27 (reviewer 2026-12-01 09:12Z): the vf 0.30 rung's finished file is the
+  // upright wall alone, the mounting plate gone and nothing at the fixture holes: an
+  // unheld body. Its re-check cannot solve and the rung is REFUSED; that refusal is the
+  // true answer (the old voxeliser's phantom columns fused the pieces and a floating
+  // solve read as "no stress"). Exactly the 0.70 and 0.50 rungs are accepted.
+  CHECK(run.pipeline.report.variants.size() == 2,
+        "report holds exactly the 2 accepted variants (vf 0.30 is refused: not held)");
   const double expected_vf[3] = {0.7, 0.5, 0.3};
   for (std::size_t i = 0; i < run.pipeline.evaluated.size() && i < 3; ++i) {
     const topopt::MinimizePlasticVariant& ev = run.pipeline.evaluated[i];
-    CHECK(ev.accepted, "every rung is accepted");
+    CHECK(ev.accepted == (i < 2),
+          "vf 0.70 and 0.50 are accepted; vf 0.30 (an unheld wall) is refused");
+    if (i >= 2) continue;  // a refused rung carries no certified numbers to check
     CHECK(std::fabs(ev.report.volume_fraction - expected_vf[i]) <= 0.01,
           "achieved volume fraction within 0.01 of its request");
     CHECK(ev.report.margin.worst_case > job.margin_stop,
@@ -295,7 +302,7 @@ int main() {
         "M5.2b min_feature fields present in the report");
 
   // --- Exported meshes: one per accepted variant, re-importable, V3-holding ---
-  CHECK(run.mesh_paths.size() == 3, "one exported mesh per accepted variant");
+  CHECK(run.mesh_paths.size() == 2, "one exported mesh per accepted variant");
   const char* expected_names[3] = {"variant_070.", "variant_050.",
                                    "variant_030."};
   for (std::size_t i = 0; i < run.mesh_paths.size() && i < 3; ++i) {
@@ -378,7 +385,7 @@ int main() {
     CHECK(!report2.empty(), "CLI run wrote report.json");
     CHECK(report2 == report_on_disk,
           "two CLI runs produce byte-identical report.json (determinism)");
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < 2; ++i) {
       std::ifstream mesh_in(out2 + "/" + expected_names[i] + mesh_ext,
                             std::ios::binary);
       CHECK(mesh_in.good(), "CLI run wrote each variant mesh");
