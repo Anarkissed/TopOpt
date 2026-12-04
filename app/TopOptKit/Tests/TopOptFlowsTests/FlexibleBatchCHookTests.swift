@@ -65,7 +65,13 @@ final class FlexibleBatchCHookTests: XCTestCase {
         XCTAssertTrue(ws.contains("setLatticeProbe(at: model, world: world,"))
         XCTAssertTrue(ws.contains("!(showStrutPreview && strutScene != nil) {\n                    stressLegend"))
         XCTAssertTrue(ws.contains("latticeLayer: latticeLayerIsDrawn"))
-        XCTAssertTrue(ws.contains("private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage }"))   // ★ RE-PINNED (UI-Notes B4, plan.md §B4: "The Smooth page is deleted"; core finishes every result, E1), #362's OK 00:47Z
+        // ★ RE-PINNED (UI-Notes B4, plan.md §B4: "The Smooth page is deleted"; core finishes every result, E1), #362's OK 00:47Z
+        // ★ RE-PINNED (release 28, the TO Settings page — his 11-30 rulings: Topology reads Optimize | Setup | Results | ✂):
+        // Topology's Setup page is a full-screen page too (`topologySetupPageUp`: Topology only, never while Flexible owns the
+        // stage, so every Flexible hook here hides exactly as before). Was: `… || showFlexiblePage }`.
+        XCTAssertTrue(ws.contains("private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage || topologySetupPageUp }"))
+        XCTAssertTrue(ws.contains("&& !flexibleMain.owns(project, stage) && !(topologyResultsPageUp)"),
+                      "the Topology Setup page is never up while Flexible owns the stage")
         XCTAssertTrue(ws.contains("\n                else if viewerMesh != nil, visible.wireframe, !visible.surfaceEditing {\n                    viewModeToggles"))
     }
 
