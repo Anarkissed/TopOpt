@@ -1,0 +1,420 @@
+# Release d28f54244275 - 2026-11-29: release (25) - claude/organic-1 30464802, one worker swap (069c13cbf23c -> d28f54244275)
+# Commits:
+#   800f6373 TO stage 1 (ahead of its build): the drawn-face loader wired into the load setup behind one switch
+#   b473dc6b TO stage 1 (ahead of its build): the stop rule watches the design's own stress (P-15), switch in one header
+#   c8867b99 TO stage 1 (ahead of its build): a version's file is checked before the version is shown (R-07)
+#   21885156 TO stage 2 (ahead of its build): stress read over a fixed size; test E on one physical plate with three more readings; where the work stands
+#   81c0086e TO stage 1 (ahead of its build): report says how the part as drawn stands when no version passes (A-05)
+#   2b40bcf4 TO test E: multigrid solve and four smaller resolutions (the Jacobi solve took 700 s and did not converge at the finest)
+#   d7f02871 TO workplan: helpers branch from 2b40bcf4; stage 1's plsm and minimize_plastic hunks are in the branch point; prompts as files (docs only)
+#   ca16f7c8 TO test K: the same job twice with an unrelated solve between, compared byte for byte (measuring only until first run)
+#   e704ba16 TO stage 0: slicer pictures of today's parts skipped by the maintainer (docs only)
+#   be77631b TO stage 1: the pad and protected faces also handed on as geometry (frozen_sets), for stage 3's true-distance surfaces (P-04); empty on today's path
+#   65f16a9e TO tests E and K: first numbers recorded; test K shows where two runs first differ and keeps them (docs and one test)
+#   a3421828 TO workplan: stage 2 owes the member-width guard a true-width reading (case from #362) (docs only)
+#   f2b18bbd TO stage 5: a core test solving the bridge's way on a soft graded field (green before any solver change)
+#   df815aa5 TO test K passes on today's path: same job twice gives the same shape; 3MF ids and wall-clock times blanked, gate under ctest -C Long
+#   883e7e77 TO stage 5: move simp_compliance, simp_scenarios_compliance and effective_design_mask into core/src/simp/to_solve.cpp, unchanged
+#   7f6c9aaa TO stage 1: the simple-job path's fixture faces go through the same stage switch (it tagged the old way, so the switch did nothing there)
+#   3ed70347 TO stage 5 step 1: why a solve takes about 1,500 iterations (stage file, measured on dumped solves)
+#   b0251ccf TO workplan: test K with the stage 1 switch on (passes; lightest demo version refused, not yet explained) (docs only)
+#   fed5f6a8 TO workplan: the refused demo version on the drawn-face path explained (17 pieces, fallback hits its cap) (docs only)
+#   7555ad8c TO stage 5: the plan (six brief items, with a plain-English overview), the cases the fix is held to, the side hustle's process
+#   26245283 TO stage 5, B-05: stable smoothers behind TOPOPT_SOLVER (per-level Jacobi F/lambda, 4th-kind Chebyshev degree K)
+#   c24f80f9 TO workplan: #362's sheet-law tables noted as stage 8 input, pending the reviewer's ruling on the grip cells (docs only)
+#   8f34e6fe TO stage 5: research table, TOP3D-XL (2025) read in full; Amir 2014 has a free copy
+#   89af53d1 TO test E, second half: thick ring under pressure on its curved inner face, loaded through the drawn-face loader (measuring only; not yet built or run)
+#   49f28890 TO stage 5, B-05: stall rule for the stable smoothers waits 1,000 cycles, then 2x per 500 (was 2x per 250); E-01 design in the stage file
+#   f2fd6e29 TO stage 1: running report file with the as-drawn tables and #362's lines; ring test's first numbers; material length from published values; by-stage depth function for the bridge
+#   bd694442 TO stage 2: proposal for discussion (what was measured, what the research says, three steps, questions for the maintainer) (docs only)
+#   ea8ca439 TO stage 1: the lattice region mask follows the mm depth through the same function as the protection (bar R5 stays structural), behind the switch; LatticeReview's three jobs recorded
+#   18d6f1ba TO stage 1: before/after lattice check test on LatticeReview's three jobs (not yet run); a depth of zero or less floors at one voxel on the mm path, as the voxel path does
+#   6b16ef69 TO stage 1: the sideways lip counted (it exists on today's path too); stage 2: the maintainer's three decisions recorded
+#   956766db TO stage 2: weight is printed grams at his infill, never solid unless infill is 100 % (maintainer's decision) (docs only)
+#   b4079b37 TO stage 2 (ahead of its build): published material lengths as a core table, half applied per the maintainer's rule; unused until the stage's switch
+#   2fd04162 plsm: non_convergent_iteration is the CG count (not the design step); record the tolerance the failed solve ran at (TOReview/TOSolver)
+#   047b5ab3 TO: the refusal line prints the tolerance the failed solve really ran at (with TOSurface's counter fix, cherry-picked); work queue added to the workplan
+#   35216f3c TO stage 2 research: a second printed-ABS source gives a far shorter length (0.46 mm fitted against 4.1 mm); table takes the lowest; nine materials have no published value
+#   e72541eb TO stage 1: the lip through the region path equals the face path, count for count; work queue updated
+#   e76d9783 TO workplan: why floating pieces stay in the solve on self-weight jobs (the connection rule counts any load as an anchor); queue updated (docs only)
+#   fbdd4cf4 TO stage 2 (ahead of its build): printed grams at the user's walls and infill (printed_mass), with its test; unused until the stage's switch
+#   7d96efa8 TO stage 2 research: CNC Kitchen's tests read; lowest published length per material (maintainer's decision) (docs only)
+#   9de1f567 TO stage 5: E-01 phase 1 built and tested in scratch, phase 2 caller list; the connection-rule proposal for the reviewer (TOReview)
+#   0a9abb8d TO stage 2: across layers the reading length is a fifth of the in-plane one (maintainer's decision)
+#   6db3d926 TO stage 5: stage report skeleton
+#   4148b2d3 TO stage 5: name the FlexibleBatchM* tests for #362's gate
+#   d6047d2b TO stage 1: the original stand optimised both ways (2.40 / 86.6 g today, 2.68 / 88.0 g from the drawn faces) (docs only)
+#   5d5ec9c7 TO stage 1: the stand's longer run is machine load (same solves, +2 % cycles) (docs only)
+#   e3a699d0 TO stage 1: the lattice strength check off against face on jobs A to C (laid lattice identical; margins up 9 to 24 %, the control included)
+#   d7d53f5a TO stage 5: the brief's levers answered by name (measured, or not done yet with what is missing)
+#   1d4e2b94 TO stage 5: the side hustle's plan draft (plain English, findings, keep / rewrite / throw out, ship and stop), awaiting the maintainer's approval
+#   7173c540 TO stage 1: the control explained (today clamps a voxel-thick slab and loads the sides); a face is held corner to corner; jobs B and C on a larger box; weave compared on its bar list
+#   9805dfce TO workplan: paused at 94 % weekly usage; where the lead stopped and how to resume (docs only)
+#   e93dc741 TO stage 5: where I stopped (weekly usage at 95 %), the resume order
+#   6ee89639 TO workplan: resumed (maintainer resets the limit himself) (docs only)
+#   05f33677 TO stage 1: bolt-bearing springs take the drawn face's area with the switch on; job B remade on the grid with a chamfered loaded face and a region three cells deep (not yet rebuilt)
+#   ecc3ebbb TO stage 1: jobs B and C on the chamfered box (126 cells credited; lattice identical; margins up 32 to 54 %)
+#   1df05f7d TO stage 2 (ahead of its gate, behind TOPOPT_STRENGTH, default = today): cut voxels solved at their real stiffness; the deciding stress read over the material's length
+#   7bc608ba TO stage 2: a typed stress reading size (the engineers' control) through TOPOPT_STRESS_READING_MM for the measuring runs
+#   a49fd8da TO stage 1: on the face path a glued anchor holds the drawn face's own nodes (it still clamped whole voxels in a job; LatticeReview's catch); earlier face numbers marked for re-measuring
+#   52c4d894 TO workplan: queue updated (face numbers being re-made; PA12 has no published length) (docs only)
+#   9b96226f TO stage 2: the wall-aware maximum (what the production gate reads) is read over the size too
+#   421a3924 TO stage 1: jobs A to C re-made with the corrected clamp (docs only)
+#   12da6841 TO stage 2: the strength check reports printed grams at the job's walls and infill when the switch is on (solid figure kept beside it)
+#   4030b5ba TO stage 2: what is written so far and what is not (docs only)
+#   570d6530 TO stage 1, M6 (LatticeReview for TOReview): the protected skin against the lattice cubes on the strength grid
+#   13d15f03 TO stage 1: LatticeReview's final statement on the lattice strength check recorded; its mask test taken (docs + cherry-pick)
+#   96a8dd2e TO stage 1: the as-drawn table re-made with the corrected clamp; the two lattice tests owed at the flip (docs only)
+#   62f19709 TO stage 1: Stand v4 row of the re-made as-drawn table (docs only)
+#   6b70f3a3 TO stage 2: the reading size is set after the load case replaces the options (the first sweeps read one voxel because it was wiped)
+#   e74b4c08 TO stage 1: bolt-bearing anchors both ways (today reads 0.04 on Base at res 64; from the drawn face 0.50) (docs only)
+#   372d2057 TO workplan: the history rewrite and the old-to-new commit ids (docs only)
+#   78084190 Merge TOReview's tip (claude/topopt-review-rebuild-3c317f, 05f33677) into stage 5: to_rebuild_tests.cmake keeps both sides
+#   74e90f30 TO stage 5: For #362, the exact replacement lines for the bridge's Posture and core_solve (E-01), and why run_job's isolation stays until phase 2b
+#   3b312aeb TO stage 5: current state (pause lifted; no push until the PDF question is ruled; queue order)
+#   e20ef02a TO stage 5: the history rewrite recorded (PDFs out, the branch rebuilt and force-pushed with the maintainer's OK)
+#   b957a2d6 TO stage 2: the reviewer's ruling and its conditions; real stiffness only together with a reading size, a plain line where no length is published
+#   01d1e055 TO stage 2: his parts as drawn read over 1.2 and 2.4 mm (raises margins 10 to 40 %; not yet steady across resolutions) (docs only)
+#   93eee4a5 TO stage 5: E-01 phase 2b written as a ruling request for the reviewer (a run's own solver state; which bytes move and why)
+#   04a0b5e8 TO tests E: the reviewer's bar as a matrix (cut-voxel stiffness against reading size; never more than 5 % low)
+#   a88b5c8a TO stage 2: the across-layer term is what still climbs with resolution (docs only)
+#   138e7148 TO stage 2: the reviewer's bar measured on both textbook cases (one pair passes: stiffness E x fill^2 read at one voxel; any reading over a length reads under the peak) (docs only)
+#   0610cc2a TO stage 2: across layers the reading size is the same as in the plane (maintainer's decision; the fifth is withdrawn)
+#   880bc430 TO stage 2 (ahead): the across-layer tension per voxel, so it can be read over a size (not yet wired into the strength check; awaits the reviewer's ruling on the bar)
+#   68ac5bb8 TO stage 5: side hustle, the switch written ahead in scratch (not in the tree) with its test
+#   70f7668c TO stage 2: what a reading over a size should give on the exact textbook solutions; real stiffness over 1.8 mm is within 5.5 % of it (docs + one script)
+#   2abad46d TO stage 1: where LatticeReview's interim guard lives, for the stage report (docs only)
+#   b7a74c09 TO stage 2: printed grams where his grams are really computed (the finished file's solid grams times the re-check's printed share), behind the switch
+#   95411b2a TO stage 2: the lattice check test also runs each job with the stage 2 switch on and requires it untouched (reviewer's condition b)
+#   16f0a5f0 TO stage 2: member widths measured for the grams when the wall-aware gate is off (the printed share was always 1); first optimised runs recorded
+#   612156dc TO stage 2: the untouched check compares numbers to six digits (the Organic frame solve is not bit-repeatable)
+#   833697ae TO stage 2: condition (b) measured (the switch leaves the lattice check untouched on A and B; C differs only in the tenth digit, the frame solve's own noise) (docs only)
+#   a685e2fc TO stage 2: printed grams verified on a run (85.4 g of 90.6 g solid at 50 % infill and six walls) (docs only)
+#   208138af TO workplan: the work queue rewritten (docs only)
+#   26b8b784 TO stage 2: the drawn part's printed and solid grams in the report (so a saving can be read against the real thing), behind the switch
+#   77ad312c TO stage 2: the real saving on the stand is 13.5 % where the solid figure says 22 % (docs only)
+#   e3348716 TO stage 2, condition (e): an Organic job loaded on the weave and a gyroid sheet job added to the lattice check table (skipped where the base cannot make them)
+#   a83475b5 TO stage 2, condition (e): the switch reaches no lattice strength value on four strut jobs; the sheet job cannot be made on this base
+#   aa4175cc TO stage 1: the stage report drafted (three lock runs still owed) (docs only)
+#   6bfb8151 TO stage 1: load scenarios hold the drawn face's own nodes on the face path, like a plain job (so the voxel path can go for them too); not yet run
+#   9615e5f2 TO stage 1: the two scenario tests pass with the switch off and on (docs only)
+#   8560e618 TO stage 1: why the scenario test makes one version fewer with the switch on (the smallest growth rung is refused: an anchored piece is left detached) (docs only)
+#   16eef56a TO stage 1: the lost scenario version is the pad depth (3 mm against today's three voxel layers), not the clamp (docs only)
+#   d7d31378 TO workplan: the scale question and the ideas it raised, recorded as in discussion (docs only)
+#   e508d3eb TO workplan: the pad is automatic (wall-line widths with a cap), a typed depth gets a plain notice (maintainer's decision) (docs only)
+#   7ebf26fd TO workplan: the pad is a share of the local thickness, floor two line widths, in effect no ceiling (maintainer's decision) (docs only)
+#   6a9e09f7 TO stage 1 (ahead): the thickness of material behind a face, measured and tested (what an automatic pad will follow; not yet used)
+#   b95b75ce TO stage 1: why the bearings' load-over-it-wins test is not carried to the face path (docs only)
+#   d5d0f491 TO stage 1: the automatic pad as a measuring arm (square root of the thickness behind the face, two-line floor; TOPOPT_PAD_MM=auto[:strength]); the default stays a fixed 3 mm
+#   28b95d3c TO stage 1: the automatic pad's first numbers on the small scenario part (every version forms between about 3.2 and 3.8 mm on a 10 mm block) (docs only)
+#   b1cf86f2 TO stage 1: the stand cannot inform the pad (three quarters frozen; six settings give one identical version); the pad is measured on Base, Pressing and PillowBlock instead (docs only)
+#   ef1164db TO stage 1: Base, Pressing and PillowBlock make no version as reduction runs (too weak as drawn), so the pad is measured on Top Motor Mount; A-05's first real run (docs only)
+#   047ec24d TO stage 1: the pad on screen, a proposal in his words and under his help-text rule (docs only)
+#   1e8848b3 TO workplan: his decisions on the pad's shape, the too-small pop-up, automatic resolution, and Auto against Manual (docs only)
+#   d99c4eed TO: a made sample part (an L-bracket with a filled corner) and its job, as a tool, for the measurements his parts cannot give
+#   ae438e73 TO stage 1: a picture of the made sample bracket (docs only)
+#   b9f53d5b TO stage 5: E-01 phase 1 (one settings value, per-run solver state), S-05 (sensitivity terms on all cores), B-06 B3 (reduced-system element product)
+#   3eecfe9d Merge TOReview's tip (origin/claude/topopt-review-rebuild-3c317f, ae438e73) into stage 5; to_rebuild_tests.cmake keeps both sides
+#   901a9f6f TO workplan: the two-size check and the spring anchor parked to the v2 list (maintainer's word) (docs only)
+#   10bad866 TO workplan: the night's queue (his approvals; questions held until morning) (docs only)
+#   e52442e1 TO stage 2: printed grams by a shell model (walls and skins by distance from the surface), within 3 % of Bambu Studio on the sample bracket; the first model read 12 % low
+#   b7c9fe1b TO: two more made sample parts (a beam held at both ends; a hook loaded off its stem) in the sample tool (B2)
+#   32bc28fd TO workplan: three made sample parts; the Top Motor Mount pad sweep stopped (machine in heavy swap) (docs only)
+#   aaf67e1d TO stage 5: overnight state; the connection rule and E-01 phase 2b written ahead in scratch for the reviewer (2b in TOSolver's files only), switch=auto (docs only)
+#   816d3bf6 TO stage 2 (A6): tests E judge a reading over a size against its own true value; unit checks for the across-layer tension field
+#   2179dc7a TO workplan: A6 done (docs only)
+#   6dd4d9ab TO stage 5: E-01 phase 2, the run carries its solver settings as ONE value (solver-settings lines only)
+#   fd0ca92d TO stage 2 research (B6): published toughness for PA12 (filament-printed 0.13 mm, sintered 0.6 to 1.0 mm); under a voxel for his parts (docs only)
+#   3584f160 TO (A4): too small for the nozzle, the core side: the rule, the report value, the nozzle that would fit or resin
+#   5b40fb2e TO stage 5: E-01 phase 2 same-bytes check passed against TOReview's tip; tests list and the FP32 Chebyshev measurement plan (docs only)
+#   f79c038e Merge TOSolver's stage 5 (claude/topopt-stage-5-faster-solves-8df866, 5b40fb2e) into the TO rebuild branch: the solve functions in to_solve.cpp, one solver-settings value and a per-run solver state, the sensitivity terms on all
+#   c2ec552f TO workplan: TOSolver's stage 5 merged (docs only)
+#   fabb6464 TO (A5): the automatic-resolution rule (one voxel per line width, capped and floored), with what it gives at several part sizes; not wired
+#   a43cc38c TO stage 5: the caller change the connection rule needs, as exact signatures (FeaBodyLoadScope; masked_self_weight_voxel_force) (docs only)
+#   1df9306a TO stage 5: decision rules for the smoother and the switch point, written before the data (docs only)
+#   68b88795 TO stage 1 (A3): the report carries the pad each fixed or loaded face got (thickness behind it, depth, automatic or typed)
+#   070b5d55 TO: a small tool that draws print files from two sides; the three made sample parts as drawn (docs only)
+#   bbf86db8 TO workplan: B4 started (the combined trial build, in a scratch clone only) (docs only)
+#   4bf7c027 TO workplan: the stage 1 lock runs started 06:24; the suite waits for #362's builder to go first (docs only)
+#   c35b9ddf TO stage 1: the made sample bracket optimised (carved from 226 g to 99 g; the thin fixed tab comes away and is bridged back at a 3 mm pad), with a picture
+#   abdf68e6 TO stage 1: on the sample bracket the thin fixed tab is a spare support and comes away at a true 3 mm pad (bridged back); the question behind the pad (docs + picture)
+#   a4ffac42 TO workplan: the lock hold runs to about 09:30 (Top Motor Mount is slow on the shared Mac); B5 queued behind the suite (docs only)
+#   c0edba86 TO stage 1: the too-small check reads a part thicker than the measure's reach as thick (it used to skip those voxels, so a part thick everywhere would have read as 0 mm and been flagged)
+#   f9789a75 TO stage 1: the too-small check measures with the outside of the grid as air (a 4 mm bracket lying against its bounding box read as thick and was never flagged)
+#   2e9aac2e TO stage 2: the bar against the reading's own true value, measured in a build (docs only)
+#   1825c18c TO stage 1: the too-small notice run in a build on a shrunken sample bracket (flagged at 4 % size, silent at 8 %) (docs only)
+#   5fc7f882 TO workplan: what finished beside the lock run by 08:05 (docs only)
+#   76479ad2 Organic strength check repeats bit for bit: the pin (RED on this commit)
+#   df961636 TO stage 1: the too-small measure moved into part_scale.hpp with a test (thin plate flagged, 5 mm cube not, a part beyond the measure's reach never; the automatic-resolution rule too)
+#   77c32c36 Organic frame solve repeats bit for bit: solved by Eigen's LDLT, not Accelerate's
+#   c9512e42 TO workplan: the Organic frame solve repeats exactly on LatticeReview's tip; put my tests back to exact bytes when it reaches my base (docs only)
+#   a0e683c2 TO stage 2: the stand's printed grams re-made with the shell model (80.3 g against 92.4 g as drawn: 13.1 % really saved) (docs only)
+#   d7cba862 TO stage 1: the two full-resolution runs recorded (the stand 2.41 -> 2.60 at the same run time; Top Motor Mount does not move); the stage report as sent (docs only)
+#   eb7c620b TO workplan: the stage 1 report sent; the lock is free (docs only)
+#   7534e1fd TO stage 1: today's path refuses the sample beam at res 64 with nothing loaded; the bracket with everything on in the trial build (heavier, lightest version refused) (docs only)
+#   177d1ca9 TO workplan: the automatic pad at strength 1.0 is too deep on thick faces; two lower strengths running (docs only)
+#   94eb09b5 TO stage 1: the sample beam with everything on (four versions where today's path refuses the job), with a picture (docs only)
+#   185e70c1 TO stage 1: the extra weight with everything on is the automatic pad at strength 1.0, not the smooth surface (docs only)
+#   25c00f21 TO workplan: 09:30 state (docs only)
+#   9029b3b0 TO stage 1 (A2): the bracket with the pad three ways; the automatic pad at 0.2 matches or beats a fixed 3 mm, at 1.0 it costs 7 to 16 g (docs + picture)
+#   d5c853c9 TO stage 1: the sample beam runs from the drawn faces where today's path refuses it (three versions); the hook today's way (docs only)
+#   458ff5d9 TO stage 2: a seen case for 'one judge' (the summary prints the raw margin beside a verdict taken on the knocked-down one) (docs only)
+#   8c44e43f TO stage 1: on the sample beam one fixed end comes away at the lighter versions and the existing rule refuses them; the morning question narrowed (docs only)
+#   ece11820 TO stage 1 (A2): the bracket at automatic pad strength 0.4 (2 to 6 g heavier than 0.2, no gain) (docs only)
+#   95b6b0b4 TO research: ways to keep every fixed face joined to the part (connectivity rules, fail-safe load cases, a cheap roll-back), for the morning question (docs only)
+#   39cf7d06 TO stage 1 (A2): the beam with the pad three ways; automatic at 0.2 is the only setting that gives all four versions (docs + picture)
+#   db8e2948 TO workplan: the pad recommendation drafted for the morning (strength 0.2; the hook still to come) (docs only)
+#   b8330f51 TO: the sample beam's versions are balanced in weight but not mirrored (measured; a note for the optimiser's stage) (docs only)
+#   d3bf382f TO workplan: the fixed-face question is already the plan's stage 4 (ledger V-04); the morning item says so (docs only)
+#   f9031c0a TO stage 1 (A3, prepared): the automatic pad's strength is one constant (0.2, as measured) and its default one flag, OFF until the maintainer's yes; unset TOPOPT_PAD_MM stays the fixed 3 mm
+#   3b45037b TO stage 1: the automatic pad's rule as one shared function with test lines on the sample parts' numbers (0 failures)
+#   c0509389 TO stage 1, the maintainer's rulings of 2026-11-26: the automatic pad at 0.2 is the default on the drawn-face path; a solid wall is one line (two lines is the lattice's rule), so room for a cut is three line widths and the pad'
+#   d5fe50c8 TO: the maintainer's answers of 2026-11-26 recorded; PA6 desk research (no good printed value yet) (docs only)
+#   e943406a TO workplan: the automatic-pad re-checks queued behind the suite (docs only)
+#   6ba2391c TO: the sample hook with everything on in the trial build: three versions, then the design comes apart and the job dies on the solver's time limit (docs only)
+#   befcf31f TO stage 5: the switch measured on the reference dumps (cycles), round 1 of 3 (a refused algebraic level no longer restarts), the hook case queued (docs only)
+#   109e53ad Merge TOReview's tip into stage 5 (before the push, as asked)
+#   dcd88bb4 TO stage 5: THE CONNECTION RULE, support-only form (the reviewer's ruling 11-26): held = reaches a support; a loose piece's weight leaves with it; an applied load on a loose piece refuses at once
+#   93fe361b TO workplan: after the crash: the memory rules, the reviewer's three rulings (stage 1 flip approved with the automatic pad; stage 2's reference; the connection rule), what is owed and in what order (docs only)
+#   be000797 Merge TOSolver's connection rule (claude/topopt-stage-5-faster-solves-8df866, dcd88bb4) into the TO rebuild branch: the solve side, inert until a caller holds the scope
+#   96bec257 TO stage 5, the connection rule's caller side behind TOPOPT_CONNECTION=support (the per-voxel weight, the run-long scopes; the refusal of a single version still owed); the weight question answered (deliberate); flip item 2(d): 
+#   6ba69bbd TO stage 2: the third shape for the reviewer's ruling: an elliptical hole (a / b = 2, Inglis peak 5 x) at four resolutions, judging E x fill^2 at one voxel on a shape it was not found on (written, syntax-checked; run queued)
+#   d3a04e72 TO stage 1, flip item 2(c): Top Motor Mount at the automatic pad is unmoved against the fixed 3 mm (docs only)
+#   ba13db7e TO stage 5: FeaLoadUnheld is a SolverNonConvergence (iterations 0) so every optimiser refuses the rung, not the run; a refusal counter and the last refusal's size for the caller (TOReview 11-26)
+#   04c87365 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   f446a40a Merge TOSolver's ba13db7e (an unheld load is caught as a refused rung; a counter says which) into the TO rebuild branch
+#   0d1f8da7 TO stage 5, the connection rule's caller side finished: a version whose design leaves a loaded piece with no path to a mount is refused with that reason, and the ladder goes on (behind TOPOPT_CONNECTION=support; syntax-checked,
+#   31c8154e TO stage 2: the ellipse test on a plate ten long semi-axes wide (the wider plate's solves did not converge at three of four resolutions) and a failed solve says so
+#   d5a32ae7 TO stage 2: the plate's 3.6 mm miss found on the exact field (the ball cannot be centred on the hole's edge); the fix tried there; the ruling recorded (docs + the probe script)
+#   c76f294b TO: the third shape measured (E x fill^2 at one voxel misses on the ellipse; today's reading misses too, -13.9 %); the connection rule run on the hook (the broken version refused in words in minutes) (docs only)
+#   0a1d4286 TO stage 2, the reviewer's item 3: a size is read with the ball free to sit on the part's edge (the stress of the voxels the surface cuts is recorded and averaged); behind TOPOPT_STRENGTH=size; the two strength tests read it (s
+#   5f2b2fae TO stage 2: the edge-of-part reading measured with the solve in two forms; form A (committed) holds the bar on the plate from 1.8 voxels across; form B dropped (docs only)
+#   21b54e3a TO stage 2, the reviewer's items 2, 4 and 6: the switch point measured on both shapes (inside the bar from 1.5 voxels across; set at 1.75); a size under it keeps today's solve and reading whole; the analysis says which form it 
+#   0cd653d6 TO stage 2, the reviewer's item 6: a job says which form of the strength reading it used (a [strength] line and the report's strength_reading); the workplan's state at 16:50 (written; build and run in progress)
+#   c08e662c TO stage 2: the readout run in a job (today's form chosen and said for PLA at a 1.56 mm voxel; printed grams shown) (docs only)
+#   341ae5c7 TO stage 2: the bracket read over a size in a job (the same designs, margins about 25 % higher on three versions; the lightest is decided by something else) (docs only)
+#   f3a86bf7 TO stage 2: the number he is shown comes from the file re-check on all-or-nothing voxels (10 to 27 % low on the plate today; the stage's form does not reach it); what it needs (docs only)
+#   ca7264f7 TO stage 2: the two judges side by side on today's runs (they agree on his parts, and differ by up to 2.3 times on the lightest carved versions) (docs only)
+#   da992e42 TO workplan: TOSurface's stage 3 branch read ahead of its report (one conflict, the 0.01 mm import mesh, its open items) (docs only)
+#   ebf373e0 TO stage 2: unit checks for the switch point (1.75 voxels) and the edge-of-part reading (0 failures)
+#   fa49cee2 TO stage 2, written ahead for 'one judge': each voxel's fill of a finished file (file_fill.hpp) with its test; not wired into any job
+#   a87cc397 TO stage 5: B-05 decided by the rule written before the data: jacobi:1.6 (tie with cheb:2 on wall, fewer fine applies); today's smoother off the shipped cycle on 43 of 44 solves (docs only)
+#   15ae22a4 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   76326e7e TO plan and rules: a solid part's smallest wall is one line (the maintainer, 2026-11-26); two lines stays the lattice's rule (docs only)
+#   c140cb49 TO stage 2: the across-layer check read over the same size, with a textbook test (inside the bar at 19 of 20 points; 5.4 % low at 2.0 voxels across on the coarsest grid); behind TOPOPT_STRENGTH=size
+#   f7287eca TO stage 2: where it stands, at the top of the stage file, with a plain-words overview (docs only)
+#   0f386217 TO stage 2: the across-layer reading in a job (the bracket's lightest version 3.66 -> 3.98; the heavier two unmoved) (docs only)
+#   cfe7cd61 TO: the hand-over list for #362 brought up to date (pads, too small, the unheld-load reason, the strength reading, the print settings wanted in the job) (docs only)
+#   a53944fb TO stage 5: B-05 ruled: cheb:2 is the default (robustness on a tie under 1 %), jacobi:1.6 measured beside it (docs only)
+#   43ecf07e Merge TOReview's tip into stage 5 (before the push, as asked)
+#   b7701a95 TO stage 2: the reviewer's ruling of 2026-11-27 00:22Z recorded (one judge first, behind TOPOPT_RECHECK=fill; the two known limits stated; the step-back) (docs only)
+#   5392695a TO stage 2: a 15 mm part where PLA's own size switches the averaged reading on (margins 33 to 41 % higher; said as it is) (docs only)
+#   2557d220 TO stage 2, ONE JUDGE behind TOPOPT_RECHECK=fill[:k]: the re-check of a finished file analyses each voxel's fill of the file (builds; job runs in progress); the textbook evidence test for that path (written, syntax-checked)
+#   61796746 TO workplan: the 20:30 state (one judge running; the step-back handed to TOSurface) (docs only)
+#   426d6d90 TO stage 2, one judge: the thick ring added to the evidence test (plate, ellipse and ring through the file's fills against the certificate)
+#   e5bacadc TO stage 5: test_to_solver_shapes, the stage-5 smoother on made-up shapes beyond his parts (block, hole, thin bracket, dilute design, a loaded piece cut loose)
+#   0a6e08b1 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   bb69d5f1 TO stage 2, one judge in a job: the bracket's shown margins at k = 2 and 4 (the lightest 3.66 -> 2.16 against the certificate's 1.80; no slower, +6 % memory) (docs only)
+#   872863aa TO stage 2, one judge: the bracket at k = 8 (the heavier versions settle to about 1 %; the lightest wanders, 2.16 -> 2.29) (docs only)
+#   dd5f69d9 TO stage 2, one judge: the evidence test's first run (today's re-check reads the peak 16 to 47 % under the certificate on textbook shapes; k = 8 matched its own sampling, a slip, reference now 32 x 32 and k = 16 added)
+#   847bc48e TO stage 2, one judge: the file's fills counted one layer of voxels at a time (memory nx * ny * k^3 bytes whatever the height); its test passes with the same numbers
+#   2ed86d34 TO stage 2: why the one-voxel form is jumpy in the fill (E x fill^3 and the half-full threshold), read from the code (docs only)
+#   f51a573c TO: one judge, where it is; my memory guard stopped a run as ruled (docs only)
+#   ba717042 TO stage 2, one judge: the bracket at k = 16 (three versions settle at k = 8 by the ruled test; the lightest wanders within 6 %; memory flat with the layer-by-layer fill) (docs only)
+#   652700aa TO stage 5: items 4 and 5 decided by the measurements under the lock: single precision deleted (-12 % with cheb:2, under the 15 % bar); the element product keeps B3, the grid stencil stays out (docs only)
+#   54fce169 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   46d8b133 TO stage 2, one judge: evidence (a) against a finer reference, 7 of 12 rows (within about 2.5 % from k = 8; today's re-check 14 to 44 % under; the ruled 1 % is not met by the one-voxel form) (docs only)
+#   e826135f TO stage 5 item 4: single precision DELETED (with the stage-5 smoother it saves 12 % of solve wall, under the 15 % bar); mixed-precision lines only; merges at the stage 5 close-out (TOReview 11-26)
+#   474d6c94 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   b8836924 TO stage 5: the algebraic level's memory at res 128 / 192 (all under 2 GB; the flat-CSR rewrite not needed); Stand v4 refused by coarsening control, round-2 candidate (docs only)
+#   a5909567 TO stage 2, one judge: evidence (a), all 12 rows (k = 8 within 2.5 % everywhere; k = 16 has one row at -11.3 %); the test runs one shape at a time and carries size-form rows (--only size)
+#   50d305b6 TO stage 2, one judge: the size form through the file's fills meets both ruled tests at k = 8 on the round hole (within 0.5 %) (docs only)
+#   f11b95d7 TO stage 2, one judge: the size form through the file's fills on both plate shapes (16 rows: within 0.5 % at k = 8; k = 4 is not enough) (docs only)
+#   357ff43c TO workplan: the 22:50 state (the whole suite has the lock; three lock jobs queued behind it) (docs only)
+#   8393de11 TO workplan: the whole suite in progress; two aborts traced to reference files missing from my scratch copy, both pass with them present (docs only)
+#   8c847ea8 TO workplan: the suite at 184 of 226; three aborts explained, two failures open (lattice_region_grading, scenario_weights) and asked of #362 (docs only)
+#   8ceb3299 TO workplan: scenario_weights fails on my branch with every switch unset (green on the release's core); bisect running; the last good commit so far is 11-26 03:26 (docs only)
+#   0adf5eec TO workplan: the whole suite done (221 of 226); scenario_weights bisected to the merge of TOSolver's stage 5 (the unset path is not today's bytes on a scenario job); B6 running (docs only)
+#   8c5c36c3 TO stage 1, flip item 2(a), first half: the lattice check at the automatic pad gives the 3 mm numbers to the digit; the same-job-twice gate passes there too (docs only)
+#   b8587cc0 TO workplan: B6's 3 mm lattice check was spoiled by my own hand run colliding with it; it re-runs alone when B6 ends (docs only)
+#   2ccc0670 TO stage 1, flip item 2(a) complete: the lattice check at 3 mm and at the automatic pad is identical to every digit; the same-job-twice gate passes at both (docs only)
+#   584549d2 TO workplan: a plain-words summary kept ready for the maintainer (docs only)
+#   e2dfb424 TO plan: 'finish fast, then keep going finer' added (the maintainer, 2026-11-27); his word on the printed check for small PLA parts recorded (docs only)
+#   4807471f TO workplan: my guard stopped a lock run with 54 % of memory free (asked the reviewer about the swapouts clause); where the scenario regression lies (docs only)
+#   e98b10a3 TO stage 5: S-05 WITHDRAWN, the serial sensitivity loop restored: the parallel loop changed a scenario job's bytes (test_scenario_weights (c), bisected by TOReview)
+#   7d74c917 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   d1806e76 TO stage 5: S-05 withdrawn (why, and the same-bytes rule it leaves); the refused list (docs only)
+#   7ec1f2d7 TO stage 5: S-05 WITHDRAWN, the serial sensitivity loop restored: the parallel loop changed a scenario job's bytes (test_scenario_weights (c), bisected by TOReview)
+#   5a1b6f97 TO workplan: the scenario regression fixed (TOSolver's S-05 withdrawn, cherry-picked as 7ec1f2d7); scenario_weights passes on the tip with the base's numbers (docs only)
+#   26fe5482 TO stage 2, one judge: k = 8 is the default (ruled); the textbook rows at k = 8 pinned as a gated test (ctest -C Long); the reviewer's ruling of 06:34Z recorded, the thin-member condition owed next
+#   cc4bfad4 TO stage 2, the reviewer's condition: the THIN-MEMBER RULE. In the size form the reading over a size gets its own real-stiffness solve; a voxel whose member is thinner than twice the size keeps today's solve and one-voxel readi
+#   be97b7a6 TO stage 2: the thin-member rule's beam test (written, syntax-checked; build and run in progress); the bracket at full resolution with the switch on (today's strength form, printed grams 20 / 33 / 44 % saved)
+#   24ed24aa TO stage 2: the thin-member rule run on a beam in bending (falls back at 0.5 and 1 x the size, as ruled; my width measure fixed); four uncomfortable findings recorded (the size reading 11 % low at 2 x on a flat face; edge voxel
+#   2524ca83 TO stage 2: finding 1 tested on the beam: with the ball centred on the surface's nodes the size reading is -4.9 % at 2 x the size and -1.7 % at 4 x (voxel-centred: -11.2 and -4.7); a measuring arm in the test only
+#   727c099b TO stage 2: the known limit stated (today's reading on a thin bending member: 0.33 to 0.68 of the surface stress; ledger A-06, carried to stage 4); the reviewer's ruling of 07:38Z; the stand at full resolution (the strength num
+#   2032d564 TO stage 5: the report's plain-English state and the first two reference rows (docs only)
+#   45d66c62 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   7634c0e7 TO stage 2: the ball also centred on the part's surface nodes, and convex corners joined to their member for the thin-member test, in the engine (behind TOPOPT_STRENGTH=size); on the bending beam -4.9 % at 2 x the size and -1.7
+#   87c03861 TO stage 2: the textbook tests' switch-point tables read with the engine's combined reading (voxel centres and surface nodes); syntax-checked, runs in progress
+#   e46fd526 TO workplan: the 03:10 state (docs only)
+#   1a3800cc TO workplan: #362's job keys for the top and bottom solid layers; what my branch owes for them (docs only)
+#   6c3c3f9f TO workplan: a proposed form for scenario_weights check (c), parked for the reviewer (docs only)
+#   eb126ecf TO stage 2: the surface-node ball only where the surface lies on voxel boundaries (counted everywhere it read the curved shapes 10 to 68 % high); all four tests again on one build: the switch point stands, the flat-face miss is
+#   8e04c059 TO stage 2: the 15 mm part restated under the thin-member rule (+26 % on three versions, +42 % on the lightest, where it was +33 to +41 %); unit checks for the surface-node ball (0 failures)
+#   178d4a3e TO stage 2: 'where it stands' rewritten as the stage report's opening (what is measured and in the code, the stated limits, what is owed) (docs only)
+#   a7e8523b TO stage 2: the dated rulings and the maintainer's words restored to the stage file (my rewrite of the opening had dropped them) (docs only)
+#   c4d5e24a TO stage 5: the refused rung's reason takes the optimiser's own word when it steps back (SimpOptimizeResult::stop_cause_load_unheld; TOSurface's catch); syntax-checked
+#   29190086 TO stage 5: the certification solve's refusal reason judged from a counter snapshot taken just before it (closes the gap left by the step-back); syntax-checked
+#   1c0ca1c9 TO workplan: the tip builds whole and its quick tests pass (docs only)
+#   b892ab75 TO stage 2: ONE JUDGE REFUSES EVERY VERSION of Top Motor Mount (1.65 -> 1.07 to 1.00): evidence (b) fails; why (the one-voxel form on the drawn faces' cut voxels); A-06 measured at 2 to 16 voxels through
+#   27163921 TO stage 2: one judge on the original stand: shown 2.597 -> 2.444 (-5.9 %)
+#   278ca433 TO stage 2: where Top Motor Mount's peak sits with one judge on: an inside corner, not a bolt hole; the whole part reads 24 % higher (the cut skin at E x fill^3); picture
+#   3af5e17e TO stage 2: the cut skin on a thin bending member (new measuring test): one judge as built reads the peak within -12..+16 %, all-or-nothing up to 43 % LOW; corrects 'the cruder judge is nearer'
+#   84821624 TO stage 2: ring and beam side by side under four treatments of the cut voxels; no law holds both (the loaded cut face against the free one)
+#   08489813 lattice_region_grading §7: the whole-part load search at 40 N (was 35 N), out of date since the full octet's strut law
+#   6d38a3ce TO stage 2: stress carried to the true surface on the cut-skin beam (measuring arm): with real stiffness on cut voxels it is within 4 % from 8 voxels through, -13 % at 4
+#   9b2249a0 TO stage 2: the true-surface carry on the thick ring (measuring arm): real stiffness + a straight line reads -8.6 to -0.3 %, closing as the grid refines
+#   0e64d4df TO workplan: the morning of 11-27: one judge on his parts, the cut-skin findings, what is parked (docs only)
+#   2639f280 TO stage 2: the sample hook, re-check off: shown margin 10 to 46 % above the loop's certificate on a carved part
+#   4c313b6c TO stage 2: the hook's finished files with one judge on reproduce the loop's certificate to about 1 % (today's re-check shows 10 to 46 % more)
+#   7c082ce5 TO workplan: B7 stopped; a fault in my lock scripts (the trap released the lock but did not end the script) and the rule that fixes it (docs only)
+#   725cd1a9 TO workplan: the whole suite on the tip queued for the lock (docs only)
+#   143c01d5 TO stage 5: the single-precision removal's three leftovers (TOReview's pre-review)
+#   f6c4ffd4 Merge TOReview's tip into stage 5 (before the push, as asked)
+#   d5b36f30 TO workplan: the lock order agreed with #362 (SA1 before my next hold); both helper branches pre-reviewed (docs only)
+#   82dae236 TO stage 2: the opening says where one judge stands (added, nothing rewritten) (docs only)
+#   760a24b9 TO stage 2: the true-surface carry at a tight radius (elliptical hole): the candidate reads 19 to 37 % LOW there; a resolution limit, not a law to tune
+#   298d84b0 TO ledger: A-07 (two judges and the cut-voxel law) and A-08 (stress raisers under about 3 voxels of radius), proposed entries awaiting the reviewer (docs only)
+#   3debe792 TO workplan: the whole core suite passes on the tip, 227 of 227 (docs only)
+#   03d3e52f TO workplan: scratch cleaned (27 GB free); the print-setting keys asked of #362 (docs only)
+#   a585bb1e TO stage 2: printed grams read the user's top and bottom skins (#362's notes30 job keys taken as its core-only patch; options -> KnockdownSpec -> both printed-grams calls); unset = as before to every digit
+#   638e24f1 TO workplan: the suite queued again with the skins change (docs only)
+#   fb710cd9 TO research: reading stress at the true surface on a voxel grid (desk research; sources marked read / abstract / memory) (docs only)
+#   3aff7c5b TO workplan: the lock order corrected (the 5-minute wait is the releaser's only); B9 running (docs only)
+#   754d5aee TO workplan: the ruling on one judge and where each item stands; the suite passes with the skins change, 227 of 227 (docs only)
+#   d35f628c TO stage 2: the reviewer's ruling on one judge (word for word); the interim TOPOPT_SHOWN=lower (the shown margin never above the loop's certificate; unset = today's bytes); scenario_weights check (c) as ruled; A-06 to A-08 stat
+#   41b83778 TO stage 2, the real fix, candidate one: stress_carried_to_surface (real stiffness, the surface normal found from the fills, each face of an edge on its own normal) and its rows in four tests; meets the bar on the beam and ring
+#   76c96338 Organic strength C1: the break check on the printed shape (organic_break_check), not yet wired
+#   0f1ab4b3 TO stage 2, the real fix, candidate two (linear patch recovery with equilibrium and zero traction): reads LOWER than candidate one on every stress raiser; rows in four tests
+#   3c0e647f TO workplan: B9 done (suite and same-job-twice pass); the real fix's two candidates so far (docs only)
+#   fa448e4b TO workplan: the interim's flip evidence queued behind the helpers (docs only)
+#   7f74b332 TO stage 2, the real fix: the quadratic patch is no better (the carry stays the best reading; -9 % beside a hole of 6 voxels); the plate's larger radii behind --large (those solves did not converge)
+#   0cfaa6b3 Organic strength C1: review fixes
+#   72d5cb78 Organic strength C2: the break check wired into the Organic file-strength path
+#   31620d4f Organic strength C3: the posts step (CUT 1b) and the break check's thread count
+#   9ac275ee TO stage 2: the carry's own error beside a hole on the exact field (the straight line passes 5 % from 8 to 12 voxels of radius; A + B/r^2 from 4 to 7); workplan (docs only)
+#   18ae1d98 Organic strength C2: review fixes
+#   86bc4592 TO workplan: the maintainer's word: PLA for now, PA6 coupons when the rig is ready; the papers folder (docs only)
+#   97b0d87a TO workplan: the plain-words state for the maintainer brought up to 14:10 (docs only)
+#   81d4b584 TO stage 2, the real fix: the curvature-shaped carry (concave only, median curvature, tight under 2.5 voxels): the held-out plate inside 5 % from 4 voxels of radius; the LOADED bore reads 14 to 24 % high (the solve behind a loa
+#   0c715226 TO research: the twelve fetched papers read in full: what each says, with numbers, and what it means for stage 2 (docs only; the papers stay out of the repo)
+#   94bc689d TO workplan: stage 3's interim report (test P fails; the stage stays open); the papers read (docs only)
+#   97cf8bfd TO stage 2, the real fix: the curved carry on free surfaces only (a Load-tagged surface keeps the straight line); the reading to put to the reviewer and its table: the bar met from 4 voxels of radius / 8 through on all four sha
+#   cfbc4ab4 TO stage 2: the size form's ball against the theory's point and line readings on the exact hole field: on the safe side by 7 to 58 %; a ball of 2 L matches the Point Method (docs only)
+#   91f13772 TO workplan: the maintainer's questions on more voxels where needed (nested regular grids), recorded as discussed, not decided (docs only)
+#   ae2f2c7b Organic strength C3: a widened post is classed by its drawn box; the posts step's floor is two lines
+#   64edf596 TO stage 2: the reviewer's ruling on item 3, word for word, and the order of work (docs only)
+#   bcd1d54e TO workplan: the graded-voxels desk research delivered (research only; nothing built) (docs only)
+#   5dec407d TO stage 2, A1: TOPOPT_STRENGTH=surface: the surface reading inside analyze_fixed_design wherever Size falls back to the one-voxel reading; resolved limits 4 of radius / 8 through; the ring's loaded bore pinned as a test
+#   671cf617 TO workplan: graded voxels, step 0 measured: the small bracket is 20 % more flexible at double resolution; the same file is 21 % lighter as a finer voxel model (docs only)
+#   ff294a9d TO research (side piece): the fourteen fetched papers on adding local refinement around the unchanged solver, read; what they say and what they do not (docs only)
+#   53314fd9 TO stage 2: TOPOPT_STRENGTH=surface reaches a command-line run (three CLI conditions); unset = the same bytes; equals size where the ball applies
+#   7623e2cc TO side piece: the two-way fine-box loop as a measuring test beside the unchanged solver (to_zoom_two_way, Long only): reproduces the whole-fine model to 0.01-0.1 %; repairs a thin neck the coarse grid makes 60 % too stiff
+#   fdb5600e Organic strength C3: test-only inputs for the SPARSE split (the study's voxels, a given print)
+#   c53c1c80 TO side piece: the two-way fine-box prototype on real part shapes (--part): hot spots within about 1 % of the whole-fine model, 2.5 to 3.5 x faster on the small bracket; on Top Motor Mount only the one-way zoom was measured
+#   0e98e4ba TO side piece: the fine-box prototype on the extrusion stand: the part is 35 % too stiff as a whole at 64 voxels and boxes do not repair that; the whole part at 128 solves in 39 s (docs only)
+#   28a79b44 TO stage 2, B: section-force stress on thin members reads 1.000 at 2 to 16 voxels through, bending and tension (a determinate beam, the true section given); what it does not yet prove
+#   fd5e92fc TO stage 2, A2: the code study and the design for the drawn faces' fills in the loop (docs only)
+#   c7dd53c3 TO stage 2, A2: the drawn faces' fills in the loop's probe and certificate under TOPOPT_STRENGTH=surface (a stress view; mass and files stay on the design's own density); unset = the same bytes
+#   76f37af5 TO stage 2: the reviewer's measurements 1 and 2: six-voxel-thick plates agree with the two-voxel ones; a real inside fillet of 6 voxels reads 8.3 % under the 4x reference (misses the bar)
+#   ad354440 Organic strength C4: partial-volume voxels and the fine gate (mark 7 not yet met)
+#   0a4b2383 Organic strength C5: the steady mode takes a voxel size and the binary rule (test-side only)
+#   e296b470 Organic strength C6: the remake mode (every post at two lines) and the drawn post box in the steady mode (test-side only)
+#   f4141d58 Organic strength C7: the load-path rule (a number only when every load path is resolved)
+#   fa0e8801 TO stage 2: the reviewer's ruling of 11-28 02:21Z, word for word, and the order of work (docs only)
+#   7e4f5d5e TO stage 2: the inside fillet at 8 and 12 voxels: -3.5 % at 8 (settled reference), -6.8 % at 12 (still misses): the carry lacks the bending gradient
+#   3ed21689 Organic strength C7: the load-path rule's joint test (RED: a short thin joint is not caught)
+#   69fb3dca TO stage 4: the stage file: plain-words overview, the six rules today and what the stage does, the gate, the order of work (4a now, 4b after stages 3 and 5) (docs only)
+#   a05f489c TO: stopped at 99 % usage; resume note. Stage 2: the bending-gradient carry (shapes 2 and 3, print-only rows) is noisier and no better: stage 2 closes on the reduced basis
+#   5b16cd25 Organic strength C8: the force through each not-resolved region (the joint test green)
+#   a60f39bf Organic strength C8: the rule by cores (slivers, thin members, connectors); the bracket still not proven
+#   d5c9c94c Organic strength C8: local regions (member voxels by FAR, contact on the samples; the rind never joins a region)
+#   76ded9eb Materials: PA6 (his filament, Polymaker Fiberon PA6-CF20), shaped like PA12
+#   4d988da8 TO stage 4a, piece 1: TOPOPT_STAGE4=wall: a solid part's smallest wall is one line (his ruling of 11-26); every thin spot fixed, none left, on the sample bracket; unset = the same bytes
+#   18ea27ed Merge TOReview's TO rebuild stage 1 core + stage 2 behind its switches (a05f489c) into release 24
+#   b1534cf3 Organic strength C9: flared post ends in the posts step (CUT 1, by his word)
+#   5a9ae000 Organic strength C9 (test only): the limits mode (core's Auto Sweep limits, to lay a piece at the app's Grown defaults)
+#   e3d47869 TO stage 4a, piece 2: the optimiser's update with m constraints (plsm_mma_update_m; m = 1 delegates to today's function, the same bits); test to_stage4_mma on textbook problems
+#   bec5a197 TO rebuild stage 1+2, the app/bridge side ("For #362"): drawn-face tagging, loads.pad_mm, the report's true-loads keys
+#   58ecf128 TO stage 4a, piece 3: TOPOPT_STAGE4=pocket: sealed pockets told per solid version (report block + one line), the lattice refusal in plain words; unit test to_stage4_pocket; not yet run in a real job
+#   48d69c65 TrueLoadsReport: read the no-path refusal from rejected_variants only
+#   7b558588 Merge claude/notes30-true-loads 48d69c65 (builder TF1): TO rebuild stage 1's hand-over to the app, every switch at today's default
+#   568cc0ce Tests (face forms for release 25): the depth tie's §0a in its drawn-face form; the turned box's weakest strut printed
+#   3641a690 TO stage 5 item 6: the before/after table on all eight reference parts (docs only)
+#   00b33e98 Merge remote-tracking branch 'origin/claude/topopt-review-rebuild-3c317f' into claude/topopt-stage-5-faster-solves-8df866
+#   d5332918 TO stage 5 close-out: Chebyshev degree 2 is the default smoother; the TOPOPT_SOLVER switch deleted
+#   2a022a35 Organic strength C10: review fixes (the independent review of C9, items 3, 6a, 6b, 7-14)
+#   f65c036c TO stage 4a, piece 4 as a notice: TOPOPT_STAGE4=member names the thinnest member in voxels through and the resolution that would resolve it; the reviewer's ruling and his decision on sealed pockets recorded
+#   c7448f99 Merge organic-1 7b558588 (release 24 + #362's stage 1 hand-over: bridge, run_job's two sites, loads.pad_mm, the app's reading of the new report keys) into the TO rebuild branch
+#   397f5674 Organic strength C10 G1: every meeting of two bodies is measured (the review's finding 1: a short neck fell in no measure)
+#   3d71b186 TO: the job's manual pad (loads.pad_mm) read where TOPOPT_PAD_MM is; stage 4a: section-force stress holds the bar on a statically indeterminate case (within 0.4 % at 2.5 voxels through, the section from the model's own fills)
+#   268f1275 TO stage 4a, piece 5 (first half): load_path_check, a standalone per-iteration check that every load reaches an anchor (the existing rule: 26 neighbours); test to_stage4_load_path
+#   08375b20 TO stage 4b: the overhang rule as standalone functions (overhang_measure matches today's count; overhang_filter, Langelaar's layer filter along the grid's z); test to_stage4_overhang
+#   c863716e TO stage 2: the closing report, DRAFT (plain words + the technical record on the reviewer's five points); the cells that wait on the final evidence runs marked PENDING (docs only)
+#   4a83068b Organic strength C11: the smoothing ball's radius is 0.3 mm (the lead's ruling on G2)
+#   af3c5fdf TO stage 5 levers: the coarse warm start measured on four parts with cheb:2: no fewer rounds per solve, stays off (docs only)
+#   608057f2 Merge remote-tracking branch 'origin/claude/topopt-review-rebuild-3c317f' into claude/topopt-stage-5-faster-solves-8df866
+#   87ff93dc TO stage 5 side piece: the low-memory solve sized on LatticeReview's five Organic pieces: 3.6x faster, a quarter less memory; awaits his decision (docs only)
+#   0fa12f4d Organic strength C11 (test only): first breaks at several smoothing radii from one solve (mark 6)
+#   48a3c39d Organic strength C12: smoothing radius 0.45 mm and a pass allowance of 1.5 (the lead's ruling)
+#   80a51f90 Merge origin/claude/organic-break-check into organic-1 (union of job.json keys)
+#   d8f55bd7 Organic strength A1 (app): show the break check verdict, stop showing rod-check numbers as the answer
+#   721b4d9c Organic strength A1 (worker): keep the break check cache across jobs
+#   d3a8f391 TO stage 2: the closing report filled from b11 (five parts, test K, lattice A to D, all passed); only the whole suite on the flipped tip stays PENDING (suite) (docs only)
+#   0eda6797 TO stage 2 switch-on: with the environment unset the core runs TOPOPT_FACE_LOADS=face, TOPOPT_STRENGTH=size, TOPOPT_SHOWN=lower
+#   3bba51ef TO stage 5 side hustle: the per-solve switch timed under the lock on 40 reference solves and the five test shapes: auto 938 s -> 128 s, the 6 failing solves fixed, but 3 cases slower (Stand v4 solve 2 +19 %, dilute +38 %, one +
+#   cf2e047c Merge claude/organic-a1-app 721b4d9c (builder A1): the Organic strength check, cut 1
+#   db8e33a1 plsm: the same bytes at every thread count (reviewer 11-28 19:07Z, for release 25): the fraction volume sums fixed 1,024-cell chunks in order, and the sensitivity scatter runs on one thread; unconditional
+#   ffc9b1f8 TO stage 4a: find thin members (member_find.hpp: EDT thickness, curve thinning, runs, cut at the thinnest point) and section_force_stress, the cut-skin arm's maths moved into a shared function; test to_stage4_members
+#   5497b2ea TO stage 4a: section-force stress on a slanted cut (faces rebuilt in each partly filled voxel, PLIC with smoothed Youngs normals; the extreme fibre from the outer voxel layer as an area) and on a curved member (member_cut: circ
+#   ef2bab7e TO stage 4a: the finder's own cut plane on slanted and curved members: directions from least-squares lines (tangent over ~2 thicknesses, corners from lines over one thickness each side, cut normal over +/- max(6, 3 t)), redunda
+#   f0efe5c6 TO stage 4a: to_member_find_part, a look tool (not run by ctest): find_members on a real part's STL (read_stl_file, voxelize at a chosen voxel size capped on the long side, fills by file_fill_fractions sub 4), written as JSON (
+#   c25870da TO plan: stage 8 (optimise WITH lattice) moved to v2 by the maintainer, 2026-11-28; stage 9 then depends on stages 6 and 7 (docs only)
+#   63c46c09 TO stage 4a: the member finder tells RODS from PLATES and drops noise: each thin solid voxel is classed BULK (chord across its least-spread direction at the limit or more), PLATE (a flat disc 6 thicknesses across fits around it
+#   79d58699 plsm: the stage 6 constraint hook (stage-6-generative.md 4.7, TOReview 11-28): PlsmHookInput / PlsmHookOutput and PlsmOptions::constraint_hook, called once per iteration after the state solve and the volume sum; each dg_dfill p
+#   46d80a31 TO stage 6: the switch TOPOPT_GENERATIVE (generative_on(); unset = today's bytes; nothing reads it yet)
+#   354a1792 plsm: under a volume-minimising stage 6 hook (TOReview 11-28 21:07Z): (A) the volume offset shifts on iteration 1 only; (B) PlsmHookOutput::feasible, and the lightest feasible iterate ships (rho, occ, alpha at evaluation), else
+#   289fa81f plsm, stage 6 hook (TOReview 11-28 21:43Z / 21:59Z): the compliance-plateau stop is off under a volume-minimising hook; PlsmRunResult::hook_diag, one record per iteration with hook constraints (lambda, y, obj_scale, dual iterat
+#   3765f4d2 TO stage 5 side hustle: switch round 3 of 3 timed under the lock on 40 reference solves and the five test shapes: auto 889 s -> 129 s, the 6 failing solves fixed, no solve or shape slower (worst +2.6 %, a solve that does not sw
+#   5ada3405 tests after the stage 2 switch-on: five tests that pin the old voxel loads name TOPOPT_FACE_LOADS=voxel; smooth_recert's force re-sized for face loads
+#   adf8eef6 loadcase, bearing face path: springs only on the bore's surface (the `bearing` fault, 2026-11-28)
+#   db0473a8 algebraic_coarsen (TOReview's file, their OK 11-29 04:04Z): a stalled chain may end on a bottom up to kAlgBottomCap = 2 x kMgCoarseDofCap (12,000 DOFs) instead of the whole hierarchy being refused; the only caller that relies o
+#   ceb14fc3 TO stage 5, section 4: the per-solve coarse-grid switch, on for every solve (his yes 11-28: "Yes, land it"). From cycle 20, checked every 10 cycles: when the predicted cycles left (log(tol/best)/log(rho), rho the fastest contra
+#   d920265b test_bearing (d), the reviewer's ruling of 2026-11-29 04:04Z: under the defaults the margin's 64 -> 96 change is judged at the size form's 10 % bar (6.65 %); the same check also runs under TOPOPT_STRENGTH=today at its 5 % bar (
+#   68b13d1b Lattice grading section 7: pinned to the refusal under drawn-face loads (the reviewer's ruling C); old pass kept with the switches off
+#   fb5d6314 Lattice grading section 7: drawn-face block sets its switch itself; the law answer's second job is checked against its band (the independent look's items 1 and 2)
+#   5dc767ad analyze, face loads: a loaded node with no material in the file (the v4 stand as a strengthen job, 2026-11-29: 'load applied to a void DOF' ended the job). Up to 5 % of a group's force moves to the group's nearest loaded node w
+#   768ec47b Merge origin/claude/to-release-25 5dc767ad (TOReview): TO rebuild stage 1 flip + the void-load fix, for release 25
+#   77cf3d5c Merge origin/claude/lattice-face-forms fb5d6314 (LatticeReview): test_lattice_region_grading section 7 pinned per load mode, for release 25
+#   1d1d48a9 test_lattice_depth_tie: drop the voxel pin; §0a now checks the face form (release 25)
+#   f913b956 run_job: carry loads.pad_mm into the load case (release 25)
+#   30464802 Merge ceb14fc3 (TOSolver): TO stage 5, the per-solve coarse-grid switch (his yes 11-28), without stage 6, for release 25
+#   b069d58c Release (25): the Organic strength check (cut 1), drawn-face loads and strength by size on by default, a faster solver
+# Gates (this tree):
+#   13:42 his uncommitted files (left alone): app/TopOpt-Info.plist app/TopOpt.xcodeproj/project.pbxproj app/TopOpt.xcodeproj/xcshareddata/xcschemes/TopOpt.xcscheme 
+#   13:43 preflight job: /Users/nadim/.topopt-worker/ca45fc5ca5574e34 (his newest optimisation job the installed worker passes; read only)
+#   13:43 merged organic-1 as b069d58c (local, not pushed); app + core + tools == its; fingerprint d28f54244275
+#   ==> Manifold: /Users/nadim/dev/TopOpt/TopOpt/.vcpkg/installed-manifold (KEEP regions exported exactly)
+#   ==> building macOS slice (Eigen + OCCT, arm64)
+#   ==> building iOS simulator slice (Eigen + OCCT + lib3mf, arm64)
+#   ==> building iOS device slice (Eigen + OCCT + lib3mf, arm64)
+#   13:46 build_core green: topopt_vendored_core_d28f54244275 + the Install 3 entry points + lay_organic_preview and Session::sweep_limits in every slice and arch
+#   13:47 worker CLI built: topopt-cli: core d28f54244275 (dirty=false), built Nov 29 2026 13:47:20; 3 data paths, all under the release worktree
+#   14:56 failed under load: organic_break_check; once more, alone
+#   14:56 FAILED: core suites again (see ctest_again.log)
+#   17:39 pushed b069d58c
+#   17:39 worker script changed: installed, the old one kept as /Users/nadim/dev/TopOpt/agent-scratch/organic1/fast25/x/topopt_worker.py.installed-before-release15
+#   17:39 restarting the worker server (PID 2601; /health said "fingerprint": "d28f54244275") while idle, so it runs the new script
+#   17:39 worker swapped: /health "fingerprint": "d28f54244275"; data paths under the release worktree; preflight again OK; old CLI kept as build-fix/topopt-cli.069c13cbf23c-replaced-20261129
+#   17:39 route, demand, strength_job, organic cut 2 and chain tests vs the INSTALLED script, job_stage and orientation_recheck: ALL PASS
+#   17:39 the app_release scripts now expect d28f54244275

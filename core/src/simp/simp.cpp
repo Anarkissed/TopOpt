@@ -29,6 +29,11 @@
 
 namespace topopt {
 
+// REAL BOLTS: the optimizer re-reads the bearing contact set every this many
+// iterations (the reviewer's brief of 2026-10-25 20:10: "every N iterations, not every
+// step"); the certification then settles it fully (analyze.cpp).
+constexpr int kContactEvery = 10;
+
 namespace {
 
 void validate_params(const SimpParams& p) {
@@ -550,281 +555,6 @@ long long active_domain_escape_count(const VoxelGrid& grid,
         density[e] > thresh)
       ++escapes;
   return escapes;
-}
-
-// Penalized-solve counter (task 2026-08-02-iteration-phase-timing). Bumped on
-// EVERY simp_compliance call — trajectory, certification and recovery alike —
-// so "how many FEA solves did this design iteration run?" is a subtraction of
-// two samples rather than a reading of the call graph. Not atomic, for the same
-// reason as the matvec counter: one production run drives its solves from one
-// thread, and the instrument must not tax what it measures.
-namespace {
-long long g_simp_compliance_calls = 0;
-}  // namespace
-
-long long simp_compliance_call_count() { return g_simp_compliance_calls; }
-
-SimpCompliance simp_compliance(const VoxelGrid& grid, const SimpParams& params,
-                               const std::vector<double>& density,
-                               const std::vector<DirichletBC>& bcs,
-                               const std::vector<NodalLoad>& loads,
-                               double tolerance, int max_iterations,
-                               const FeaSolution* initial_guess,
-                               PenalizedSolver* solver,
-                               SolverKind solver_kind,
-                               const std::vector<char>* active_mask) {
-  ++g_simp_compliance_calls;
-  validate_params(params);
-  if (density.size() != grid.voxel_count())
-    throw std::invalid_argument(
-        "simp_compliance: density vector size != voxel_count");
-  if (active_mask != nullptr) {
-    if (active_mask->size() != grid.voxel_count())
-      throw std::invalid_argument(
-          "simp_compliance: active_mask size != voxel_count");
-    if (solver_kind != SolverKind::MultigridCG_Matfree)
-      throw std::invalid_argument(
-          "simp_compliance: active_mask requires SolverKind::MultigridCG_Matfree "
-          "(the active domain is a matrix-free-operator feature)");
-  }
-  // MULTISCALE LATTICE MATERIAL (task multiscale-lattice-to). Null model = the
-  // whole existing world, byte-for-byte: not one branch below is taken.
-  const LatticeMaterialModel* const LM = params.lattice_material;
-  if (LM != nullptr && params.lattice_region != nullptr &&
-      params.lattice_region->size() != grid.voxel_count())
-    throw std::invalid_argument(
-        "simp_compliance: lattice_region size != voxel_count");
-  // Task 2026-08-13-lattice-as-a-material: the relative-density override. Null on
-  // every path that has not opted in, so `LR == nullptr` below is the whole
-  // pre-existing world.
-  const std::vector<double>* const LR = params.lattice_relative_density;
-  if (LR != nullptr && LM == nullptr)
-    throw std::invalid_argument(
-        "simp_compliance: lattice_relative_density is set but lattice_material "
-        "is null — there is no material law for it to be a density of");
-  if (LR != nullptr && LR->size() != grid.voxel_count())
-    throw std::invalid_argument(
-        "simp_compliance: lattice_relative_density size != voxel_count");
-
-  // Split this call into LINEAR SOLVE and SENSITIVITY SWEEP (task 2026-08-02-
-  // iteration-phase-timing). The per-voxel modulus fill below is charged to the
-  // solve — it exists only to feed it — so the two spans partition the call.
-  const double t_solve0 = steady_clock_ms();
-
-  // Per-voxel penalized Young's modulus E(rho_e) for the graded FEA solve. Empty
-  // voxels contribute no element, so their entry is ignored by fea_solve_cg; we
-  // still fill it (0) to keep the vector grid-indexed.
-  std::vector<double> elem_youngs(grid.voxel_count(), 0.0);
-  // MULTISCALE: the per-voxel cubic tensor of the latticed voxels. Left empty on
-  // the classic path so nothing downstream can read it.
-  std::vector<char> lat_mask;
-  std::vector<double> lat_c11, lat_c12, lat_c44;
-  if (LM != nullptr) {
-    lat_mask.assign(grid.voxel_count(), 0);
-    lat_c11.assign(grid.voxel_count(), 0.0);
-    lat_c12.assign(grid.voxel_count(), 0.0);
-    lat_c44.assign(grid.voxel_count(), 0.0);
-  }
-  for (int k = 0; k < grid.nz; ++k)
-    for (int j = 0; j < grid.ny; ++j)
-      for (int i = 0; i < grid.nx; ++i) {
-        if (!grid.solid(i, j, k)) continue;
-        const std::size_t e = grid.index(i, j, k);
-        const double rho = clamp_density(params, density[e]);
-        // MULTISCALE: a voxel the run will lattice carries the MEASURED
-        // homogenized cubic tensor at its own density; every other voxel keeps
-        // rho^p * E0 exactly as before. This is the whole formulation change —
-        // the optimizer now steers on the stiffness the printed lattice will
-        // have, so it has no incentive to starve a member below the
-        // cells-per-member floor.
-        if (LM != nullptr &&
-            (params.lattice_region == nullptr || (*params.lattice_region)[e])) {
-          // The relative density the tensor is evaluated at. Normally the design
-          // density; a declared frozen region overrides it per voxel (see
-          // SimpParams::lattice_relative_density), because there the design
-          // density is the ENVELOPE occupancy (1.0) and the lattice's own
-          // relative density is a separate number.
-          const double lat_rho =
-              (LR != nullptr && (*LR)[e] >= 0.0) ? (*LR)[e] : rho;
-          const CubicTensor C = LM->value(lat_rho);
-          lat_mask[e] = 1;
-          lat_c11[e] = C.C11;
-          lat_c12[e] = C.C12;
-          lat_c44[e] = C.C44;
-          continue;  // youngs_per_voxel is IGNORED for a latticed voxel
-        }
-        elem_youngs[e] = std::pow(rho, params.penalty) * params.youngs_modulus;
-      }
-
-  SimpCompliance out;
-  if (LM != nullptr) {
-    // The COMPOSITE isotropic-or-cubic system (fea.hpp): a masked voxel is
-    // hex8_stiffness_cubic(C11, C12, C44), every other solid voxel is the
-    // identical graded isotropic element it has always been. Same DOF count —
-    // the lattice is a softer, anisotropic MATERIAL on the same macro element,
-    // which is exactly what the homogenization buys.
-    //
-    // ROUTE. MultigridCG_Matfree takes the matrix-free accelerator stack
-    // directly (PR 257's armed route: multigrid + GenEO deflation + Krylov
-    // recycling on the exact three-block operator), and is the only kind that
-    // can carry an active-domain mask. Everything else goes to
-    // fea_solve_cg_lattice, which itself routes to the same matrix-free path
-    // when production has armed kProductionMatfreeCubicLattice and to the
-    // assembled Jacobi-CG otherwise. The cached PenalizedSolver fast path does
-    // not apply: it rescales ONE isotropic operator, and a composite system has
-    // three independent per-voxel coefficients, so there is nothing to rescale.
-    if (solver_kind == SolverKind::MultigridCG_Matfree) {
-      out.solution = fea_solve_cg_lattice_matfree(
-          grid, elem_youngs, lat_mask, lat_c11, lat_c12, lat_c44, params.poisson,
-          bcs, loads, tolerance, max_iterations, &out.cg, active_mask);
-    } else {
-      out.solution = fea_solve_cg_lattice(grid, elem_youngs, lat_mask, lat_c11,
-                                          lat_c12, lat_c44, params.poisson, bcs,
-                                          loads, tolerance, max_iterations,
-                                          &out.cg);
-    }
-  } else if (solver_kind == SolverKind::MultigridCG_Matfree) {
-    // Matrix-free multigrid (handoff 078 + design-box on-device fix): the
-    // memory-lean path — the assembled fine K (which OOMs on the design box) is
-    // never built. Solves the identical system to the same tolerance; stateless,
-    // so the cached PenalizedSolver / warm start are bypassed. out.cg.used_multigrid
-    // reports whether MG ran or it fell back to the matrix-free Jacobi-CG.
-    // ACTIVE DOMAIN: `active_mask` (may be null) restricts which solid voxels
-    // contribute an element. Everything downstream of mf_build_elems — void
-    // gate, kept-DOF numbering, Jacobi diagonal, hierarchy, V-cycle — is
-    // unchanged code running exactly on the surviving system.
-    // WARM START (task 2026-08-10-plsm-production, S3): `initial_guess` used to
-    // stop here — the comment above still says "the cached PenalizedSolver /
-    // warm start are bypassed", and for the PenalizedSolver it remains true. It
-    // is now FORWARDED, and it is null on every path that has not opted in:
-    // SimpOptions::matfree_warm_start gates the two trajectory call sites, and
-    // the final compliance solve and every certification solve pass nullptr
-    // unconditionally. So a default run reaches this line with
-    // initial_guess == nullptr and is byte-for-byte what it was.
-    out.solution = fea_solve_mgcg_matfree(grid, elem_youngs, params.poisson, bcs,
-                                          loads, tolerance, max_iterations,
-                                          &out.cg, active_mask, initial_guess);
-  } else if (solver_kind == SolverKind::MultigridCG) {
-    // Opt-in accelerator (handoff 073): the geometric-multigrid-preconditioned
-    // CG solves the identical system to the same tolerance. It is stateless, so
-    // the cached PenalizedSolver fast path and warm start are bypassed;
-    // out.cg.used_multigrid reports whether MG ran or it fell back to Jacobi-CG.
-    out.solution = fea_solve_mgcg(grid, elem_youngs, params.poisson, bcs, loads,
-                                  tolerance, max_iterations, &out.cg);
-  } else if (solver != nullptr && solver->usable()) {
-    // Cached fast path: rescale the pre-reduced operator + internal warm start.
-    out.solution =
-        solver->solve(elem_youngs, tolerance, max_iterations, &out.cg);
-  } else {
-    out.solution = fea_solve_cg(grid, elem_youngs, params.poisson, bcs, loads,
-                                tolerance, max_iterations, &out.cg,
-                                initial_guess);
-  }
-
-  const double t_sens0 = steady_clock_ms();
-  out.t_solve_ms = t_sens0 - t_solve0;
-
-  // Compliance c = sum_e E(rho_e) * (u_e^T K_unit u_e) and the self-adjoint
-  // sensitivity dc/drho_e = -p * rho_e^(p-1) * E0 * (u_e^T K_unit u_e). K_unit is
-  // the unit-modulus element (the isotropic Hex8 is exactly linear in E), so the
-  // element stiffness at modulus E is E * K_unit and its strain energy density
-  // per unit modulus is q_e = u_e^T K_unit u_e.
-  const Hex8Stiffness Kunit = hex8_stiffness(1.0, params.poisson, grid.spacing);
-  // MULTISCALE: the three FIXED reference blocks of the exact cubic decomposition
-  // Ke = C11*K_A + C12*K_B + C44*K_C (PR 252, worst rel err 8.5e-16). Built once
-  // per call, only when a lattice material is in play. Because Ke is exactly
-  // LINEAR in (C11, C12, C44), a latticed element's strain energy and its
-  // sensitivity both fall out of three scalars per element:
-  //     q_A = u^T K_A u,  q_B = u^T K_B u,  q_C = u^T K_C u
-  //     c_e     =  C11*q_A + C12*q_B + C44*q_C
-  //     dc/drho = -(dC11*q_A + dC12*q_B + dC44*q_C)
-  // — the same self-adjoint identity as the isotropic branch, with the scalar
-  // (E, dE/drho) pair replaced by the triplets (C, dC/drho). No approximation
-  // enters: the model's dC/drho is analytic (verified against central differences
-  // to 9.6e-9 by the probe and again by test_lattice_material_model here).
-  Hex8Stiffness KA, KB, KC;
-  if (LM != nullptr) hex8_cubic_blocks(grid.spacing, KA, KB, KC);
-  out.dcompliance.assign(grid.voxel_count(), 0.0);
-  double compliance = 0.0;
-  for (int k = 0; k < grid.nz; ++k)
-    for (int j = 0; j < grid.ny; ++j)
-      for (int i = 0; i < grid.nx; ++i) {
-        if (!grid.solid(i, j, k)) continue;
-        const std::size_t e = grid.index(i, j, k);
-        // ACTIVE DOMAIN: an element the solve did not assemble is not part of
-        // the system that was solved, so it contributes NO energy and NO
-        // sensitivity. The compliance stays exactly f^T u = u^T K u for the K
-        // that ran — including a fringe out-of-band element (whose nodes DO
-        // carry displacement, being shared with in-band elements) would add
-        // energy from a stiffness the solve never had. Zeroing the sensitivity
-        // is also what makes the growth invariant true: an out-of-band voxel
-        // sees dc/drho = 0 and the updater drives it to the density floor, so
-        // it cannot grow before the band grows to admit it.
-        if (active_mask != nullptr && (*active_mask)[e] == 0) continue;
-        const std::array<int, 8> en = fea_element_nodes(grid, i, j, k);
-        std::array<double, 24> ue;
-        for (int a = 0; a < 8; ++a)
-          for (int comp = 0; comp < 3; ++comp)
-            ue[static_cast<std::size_t>(3 * a + comp)] =
-                out.solution.at(en[a], comp);
-
-        const double rho = clamp_density(params, density[e]);
-
-        // MULTISCALE: a latticed element's energy and sensitivity from the three
-        // reference-block quadratic forms. Its density enters ONLY through
-        // C(rho) and dC/drho — there is no rho^p anywhere on this branch, which
-        // is the entire point: intermediate density is a REAL, printable,
-        // measured material here, not a penalised fiction.
-        if (!lat_mask.empty() && lat_mask[e] != 0) {
-          double qA = 0.0, qB = 0.0, qC = 0.0;
-          for (int r = 0; r < 24; ++r) {
-            double ka = 0.0, kb = 0.0, kc = 0.0;
-            for (int c = 0; c < 24; ++c) {
-              const double uc = ue[static_cast<std::size_t>(c)];
-              ka += KA(r, c) * uc;
-              kb += KB(r, c) * uc;
-              kc += KC(r, c) * uc;
-            }
-            const double ur = ue[static_cast<std::size_t>(r)];
-            qA += ur * ka;
-            qB += ur * kb;
-            qC += ur * kc;
-          }
-          // THE SAME relative density the tensor was BUILT at, by the same rule —
-          // written once here and once in the fill loop above rather than cached,
-          // because a cached triplet and a re-derived derivative that disagreed
-          // about which rho they belong to is exactly the defect that would not
-          // show up in the compliance and would silently poison the gradient.
-          const double lat_rho =
-              (LR != nullptr && (*LR)[e] >= 0.0) ? (*LR)[e] : rho;
-          double Cv[3], Cd[3];
-          LM->eval(lat_rho, Cv, Cd);
-          compliance += Cv[0] * qA + Cv[1] * qB + Cv[2] * qC;
-          // dc/d(lat_rho). On the multiscale path lat_rho IS the design density
-          // and this is dc/d(design density), unchanged. On an overridden voxel it
-          // is the derivative with respect to the LATTICE relative density — what
-          // Mode 2 chains through d rho / d beta, and what no density updater ever
-          // reads because an overridden voxel is frozen.
-          out.dcompliance[e] = -(Cd[0] * qA + Cd[1] * qB + Cd[2] * qC);
-          continue;
-        }
-
-        // q_e = u_e^T K_unit u_e (>= 0).
-        double q = 0.0;
-        for (int r = 0; r < 24; ++r) {
-          double kr = 0.0;
-          for (int c = 0; c < 24; ++c) kr += Kunit(r, c) * ue[static_cast<std::size_t>(c)];
-          q += ue[static_cast<std::size_t>(r)] * kr;
-        }
-
-        compliance += std::pow(rho, params.penalty) * params.youngs_modulus * q;
-        out.dcompliance[e] = -params.penalty *
-                             std::pow(rho, params.penalty - 1.0) *
-                             params.youngs_modulus * q;
-      }
-  out.compliance = compliance;
-  out.t_sensitivity_ms = steady_clock_ms() - t_sens0;
-  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -1797,6 +1527,10 @@ const FeaSolution* matfree_trajectory_guess(const SimpOptions& options,
   return warm.u.empty() ? nullptr : &warm;
 }
 
+}  // namespace
+
+namespace {
+
 // One TRAJECTORY penalized solve under the active domain. Returns the solve and
 // writes the active element fraction actually assembled (1.0 whenever the full
 // domain ran, so the observability column means the same thing on every run).
@@ -1886,6 +1620,10 @@ SimpCompliance active_domain_solve(ActiveDomainRun& ad, const VoxelGrid& grid,
     // restricted solve; a throw latches below and prev_mask is never read again.
     ad.prev_mask = mask;
     return c;
+  } catch (const SolverStopped&) {
+    // The safety net fired (#362, core-loose-pieces): a stopped solve is a bug report,
+    // never something to retry on the full domain.
+    throw;
   } catch (const std::exception& ex) {
     ad.latched = true;
     ad.latch_iteration = iteration;
@@ -2122,6 +1860,14 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
   // very ~2 GB / ~7 GB-transient matrix that OOMs on the design box. Constructing
   // it under MultigridCG_Matfree would reintroduce the crash the matrix-free path
   // exists to avoid, so skip it entirely for both multigrid kinds.
+  // REAL BOLTS (bearing anchors): the contact set this run solves with, updated from
+  // the field every kContactEvery iterations, not every step (the certification
+  // then settles it fully). Glued anchors: `live_bcs` IS `bcs`.
+  std::vector<DirichletBC> contact_bcs;
+  const bool bearing = has_contact_springs(bcs);
+  ScenarioSolveState scenario_state;  // LOAD SCENARIOS; untouched when there are none
+  if (bearing) contact_bcs = bcs;
+  const std::vector<DirichletBC>& live_bcs = bearing ? contact_bcs : bcs;
   std::unique_ptr<PenalizedSolver> solver;
   if (options.solver == SolverKind::JacobiCG)
     solver = std::make_unique<PenalizedSolver>(grid, params.poisson, bcs, loads);
@@ -2224,8 +1970,14 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
       try {
         ScopedSolveDeadline deadline(iter_budget_ms > 0.0 ? sp.t0 + iter_budget_ms
                                                           : 0.0);
-        c = active_domain_solve(
-            active_domain, grid, traj_params, xphys, bcs, loads, traj_tol,
+        // LOAD SCENARIOS: every scenario, each warm-started, the smooth max governs
+        // (the full domain: the active domain is a single-load-case optimisation).
+        c = !options.scenarios.empty()
+                ? simp_scenarios_compliance(grid, traj_params, xphys, options.scenarios,
+                                            traj_tol, options.cg_max_iterations,
+                                            options.solver, scenario_state, true)
+                : active_domain_solve(
+            active_domain, grid, traj_params, xphys, live_bcs, loads, traj_tol,
             options.cg_max_iterations,
             // MATRIX-FREE WARM START (task 2026-08-10-plsm-production, S3):
             // OPT-IN. The guess has always been held and passed; until this task
@@ -2268,6 +2020,8 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
         break;
       }
       if (!use_solver) warm = c.solution;
+      if (bearing && (result.iterations + 1) % kContactEvery == 0)
+        (void)contact_update(contact_bcs, c.solution.u);
       if (!c.cg.converged) {
         // Some solver paths REPORT non-convergence via cg.converged rather than
         // throwing; treat it identically to the throw above (same honest end).
@@ -2564,8 +2318,19 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
     // catch does not loosen the tolerance or retry — it records the failure and lets
     // the caller reject the rung.
     try {
-      const SimpCompliance fc = simp_compliance(
-          grid, params, result.physical_density, bcs, loads, options.cg_tolerance,
+      // CERTIFIED: this is the compliance the run reports for the field it
+      // ships, so the solver's floating-speck drop (multigrid safe retry, arm
+      // G) is forbidden here whatever simp_compliance permits for trajectory
+      // solves — the specks are solved at their true modulus.
+      FeaIslandDropForbid no_island_drop;
+      const SimpCompliance fc =
+          !options.scenarios.empty()
+              ? simp_scenarios_compliance(grid, params, result.physical_density,
+                                          options.scenarios, options.cg_tolerance,
+                                          options.cg_max_iterations, options.solver,
+                                          scenario_state, false)
+              : simp_compliance(
+          grid, params, result.physical_density, live_bcs, loads, options.cg_tolerance,
           options.cg_max_iterations, nullptr, use_solver ? solver.get() : nullptr,
           options.solver);
       result.compliance = fc.compliance;
@@ -2593,44 +2358,6 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
 
 // ---------------------------------------------------------------------------
 // Passive regions: mask-aware SIMP optimization (ROADMAP M3.7).
-
-// The effective mask actually optimized: the caller's mask with every Load and
-// Fixture voxel forced to FrozenSolid (M1.6 tags are implicitly "keep-in", so
-// the §7 V3 retention gate is structural). Empty voxels are left as-is (ignored).
-//
-
-// Declared in simp.hpp as `effective_design_mask` (task 2026-08-04-protect-freeze-
-// vs-solidity) so the lattice receipt can name the SAME frozen set the loop held,
-// rather than re-deriving one beside it. The body is unchanged.
-//
-// PUBLIC since task 2026-08-03-preflight-feasibility-and-divergence: the
-// pre-flight load-path check must walk the SAME "may this voxel hold material?"
-// set the optimizer works on, and a second, similar rule could refuse a job this
-// one would have solved. See simp.hpp.
-DesignMask effective_design_mask(const VoxelGrid& grid, const DesignMask& mask) {
-  if (mask.size() != grid.voxel_count())
-    throw std::invalid_argument(
-        "effective_design_mask: mask size != grid.voxel_count()");
-  DesignMask eff = mask;
-  for (int k = 0; k < grid.nz; ++k)
-    for (int j = 0; j < grid.ny; ++j)
-      for (int i = 0; i < grid.nx; ++i) {
-        const VoxelTag t = grid.tag(i, j, k);
-        if (t == VoxelTag::Empty) {
-          // Empty voxels are never design variables — their caller-supplied
-          // mask entry is ignored (voxel.hpp). Normalizing them to FrozenVoid
-          // here keeps them out of the Active-voxel budget: on a part that
-          // does not fill its bounding grid (e.g. an imported model), an
-          // Empty-counting budget makes volume_fraction * n_active exceed the
-          // reachable volume, so the OC bisection saturates and every rung
-          // collapses to the same all-solid design.
-          eff[grid.index(i, j, k)] = MaskValue::FrozenVoid;
-        } else if (t == VoxelTag::Load || t == VoxelTag::Fixture) {
-          eff[grid.index(i, j, k)] = MaskValue::FrozenSolid;
-        }
-      }
-  return eff;
-}
 
 namespace {
 
@@ -3126,6 +2853,14 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
   // the multigrid kinds (which bypass it) must not construct it. This is the
   // mask-aware MMA optimizer the design-box run uses, so the gate is what keeps
   // the on-device design-box path matrix-free (no assembled fine K).
+  // REAL BOLTS (bearing anchors): the contact set this run solves with, updated from
+  // the field every kContactEvery iterations, not every step (the certification
+  // then settles it fully). Glued anchors: `live_bcs` IS `bcs`.
+  std::vector<DirichletBC> contact_bcs;
+  const bool bearing = has_contact_springs(bcs);
+  ScenarioSolveState scenario_state;  // LOAD SCENARIOS; untouched when there are none
+  if (bearing) contact_bcs = bcs;
+  const std::vector<DirichletBC>& live_bcs = bearing ? contact_bcs : bcs;
   std::unique_ptr<PenalizedSolver> solver;
   if (options.solver == SolverKind::JacobiCG)
     solver =
@@ -3248,8 +2983,14 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
       try {
         ScopedSolveDeadline deadline(iter_budget_ms > 0.0 ? sp.t0 + iter_budget_ms
                                                           : 0.0);
-        c = active_domain_solve(
-            active_domain, analysis, traj_params, xphys, bcs, loads, traj_tol,
+        // LOAD SCENARIOS: every scenario, each warm-started, the smooth max governs
+        // (the full domain: the active domain is a single-load-case optimisation).
+        c = !options.scenarios.empty()
+                ? simp_scenarios_compliance(analysis, traj_params, xphys, options.scenarios,
+                                            traj_tol, options.cg_max_iterations,
+                                            options.solver, scenario_state, true)
+                : active_domain_solve(
+            active_domain, analysis, traj_params, xphys, live_bcs, loads, traj_tol,
             options.cg_max_iterations,
             // MATRIX-FREE WARM START (task 2026-08-10-plsm-production, S3):
             // OPT-IN. The guess has always been held and passed; until this task
@@ -3283,6 +3024,8 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
         break;
       }
       if (!use_solver) warm = c.solution;
+      if (bearing && (result.iterations + 1) % kContactEvery == 0)
+        (void)contact_update(contact_bcs, c.solution.u);
       if (!c.cg.converged) {
         result.non_convergent = true;
         result.non_convergent_iteration = c.cg.iterations;
@@ -3662,8 +3405,17 @@ SimpOptimizeResult simp_optimize(const VoxelGrid& grid, const SimpParams& params
       // SEMDOT: the SAME linear law the trajectory ran with, so the reported
       // compliance is the compliance of the design under the physics that
       // produced it (semdot_law is the identity when the mode is off).
-      const SimpCompliance fc = simp_compliance(
-          analysis, semdot_law(params, options), result.physical_density, bcs,
+      // CERTIFIED: no floating-speck drop (arm G) here; see the unconstrained
+      // overload.
+      FeaIslandDropForbid no_island_drop;
+      const SimpCompliance fc =
+          !options.scenarios.empty()
+              ? simp_scenarios_compliance(analysis, semdot_law(params, options),
+                                          result.physical_density, options.scenarios,
+                                          options.cg_tolerance, options.cg_max_iterations,
+                                          options.solver, scenario_state, false)
+              : simp_compliance(
+          analysis, semdot_law(params, options), result.physical_density, live_bcs,
           loads, options.cg_tolerance, options.cg_max_iterations, nullptr,
           use_solver ? solver.get() : nullptr, options.solver);
       result.compliance = fc.compliance;

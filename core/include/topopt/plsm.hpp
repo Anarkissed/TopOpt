@@ -92,6 +92,11 @@ enum class PlsmSensWeight { Continuum, Discrete };
 // direction or a knockdown posture is.
 struct PlsmMarginProbe {
   double margin = 0.0;        // the worst-case margin, as certified
+  // TO rebuild stage 1 (ledger P-15): the same margin read WITHOUT the voxels a
+  // load or an anchor sits on. Those voxels are frozen, so when one of them sets
+  // the certified margin it never moves and the stop rule sees a plateau from the
+  // first probe. 0 = not supplied: the rule watches `margin`, as before.
+  double design_margin = 0.0;
   bool load_path_ok = false;  // ★ a severed design measures ~zero stress and
                               //   therefore an enormous, meaningless margin
   bool non_convergent = false;  // the certification solve did not converge
@@ -120,6 +125,43 @@ struct PlsmKnots {
 // grid. See the frontier in the task handoff's S2 for what it was chosen from
 // and what the three columns cost at each point.
 PlsmKnots plsm_knots_for_grid(const VoxelGrid& grid);
+
+// ── STAGE 6: THE CONSTRAINT HOOK (stage-6-generative.md 4.7, TOReview 11-28) ──
+// Called once per design iteration, after the state solve and the volume sum and
+// before the sensitivities. Empty (the default) = today's loop, the same bytes.
+struct PlsmHookInput {
+  int iteration = 0;                          // the loop's `it`, 1-based
+  const VoxelGrid* grid = nullptr;            // the solve grid
+  const SimpParams* params = nullptr;         // as solved
+  const std::vector<double>* fill = nullptr;  // `rho`: the very field the state solve used
+  const std::vector<double>* alpha = nullptr;  // the RBF coefficients that made fill
+  const DesignMask* mask = nullptr;           // the EFFECTIVE mask the volume sum reads
+  // one entry per load case: each scenario when there are scenarios, else one
+  std::vector<const FeaSolution*> u;          // the scenario's warm field, or the solve's
+  std::vector<const std::vector<DirichletBC>*> bcs;
+  std::vector<const std::vector<NodalLoad>*> loads;
+  double volume = 0.0;                        // active_sum, the loop's own measure
+  double volume_target = 0.0;                 // target_volume
+  double compliance = 0.0;                    // the solve's compliance
+};
+struct PlsmHookOutput {
+  bool minimise_volume = false;  // true: the objective is the volume (its sensitivity is
+                                 // dv) and the loop's own volume constraint is dropped
+  std::vector<double> g;         // m constraint values, feasible <= 0, each scaled to about 1
+  // m vectors, one value per voxel of `fill`: d g_i / d fill_v (a derivative with respect
+  // to the fill, like the volume's weight 1, so it is projected as dv is, unflipped).
+  std::vector<std::vector<double>> dg_dfill;
+  bool stop = false;             // this level has converged
+  std::string stop_reason;       // copied to PlsmRunResult::stop_reason when `stop`
+  // With minimise_volume: this iterate meets the hook's own constraints. The
+  // lightest such iterate is the one that ships (plsm.cpp).
+  bool feasible = false;
+  // > 0: the volume the loop holds from this iteration on, in its own units (active_sum:
+  // the summed fill of the active voxels; today's is volume_fraction x n_active). With
+  // minimise_volume false this is today's stiffness loop with a target the hook lowers.
+  double target_volume = 0.0;
+};
+using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
 
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
@@ -241,7 +283,11 @@ struct PlsmOptions {
   // threshold, none of which an optimiser should learn about. Null (the default
   // when nothing attaches one) leaves the historical compliance-plateau rule in
   // place, so this whole block is inert unless a caller opts in.
-  std::function<PlsmMarginProbe(const std::vector<double>& density)> margin_probe;
+  // `warm` (may be null): the iteration's own solution for this density, a starting
+  // iterate for the probe's solve. Passed only with TOPOPT_SURFACE on and no load
+  // scenarios (TOReview's ruling 11-28, test P); null keeps the cold probe.
+  std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
+      margin_probe;
 
   // ★ THE CADENCE, AND ITS COST. A probe is ONE tight cold certification solve.
   // On his part that is about the cost of an iteration, so probing every
@@ -288,6 +334,27 @@ struct PlsmOptions {
   bool warm_start = true;            // reuse the previous iterate's displacement
 
   int threads = 0;  // 0 = hardware concurrency
+
+  // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
+  PlsmConstraintHook constraint_hook;
+
+  // TO rebuild stage 3: the print profile's line width, for a knot spacing stated
+  // in line widths (ledger P-03). 0 = not supplied (0.45 mm is assumed).
+  double line_width_mm = 0.0;
+
+  // ── CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ──────────────
+  // The objective becomes ln C + calm_weight * S (ln V + calm_weight * S when the
+  // stage 6 hook minimises the volume): S is the skin within calm_length_mm of the
+  // surface as a share of the target volume (plsm_calm_skin), so a lump that adds
+  // skin and no stiffness is flattened. 0 = not computed at all: the same bytes.
+  // calm_length_mm 0 = the knot spacing in mm. TOPOPT_CALM=<w> in the environment
+  // sets the weight, for the measuring sweep.
+  double calm_weight = 0.0;
+  double calm_length_mm = 0.0;
+  // AUTO (EXPERIMENTAL, the maintainer 11-29): w and a per-voxel bump size chosen from
+  // the run itself (calm-auto-research.md section 6); calm_weight is then ignored.
+  // TOPOPT_CALM=auto in the environment does the same.
+  bool calm_auto = false;
 };
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
@@ -332,6 +399,22 @@ PlsmFrozenBoolean plsm_build_frozen_boolean(const VoxelGrid& grid,
 // asserts it before its first solve and names the offending voxel count if it
 // ever fails.
 double plsm_frozen_floor_occupancy(const PlsmFrozenBoolean& fb, double eta_voxels);
+
+// ── CALM SURFACE: THE SKIN MEASURE (stages/calm-surface.md) ─────────────────
+// S = (l / vstar) * the sum, over voxels with in[v] != 0, of delta_eps(d_v), where
+// d_v = phi_v / |grad phi_v| (central differences in mm: distance-normalised, so a
+// steeper phi with the same zero set gives the same S) and the cosine delta is
+// delta_eps(d) = (1 + cos(pi d / eps)) / (2 eps) for |d| < eps, else 0. l, eps and
+// phi in mm, vstar in voxels (the target volume), so S is dimensionless: about the
+// share of the target volume lying within l of the surface. A voxel on the grid's
+// edge (a missing neighbour) does not count. When dS_dphi is given it receives
+// dS/dphi_v (size n), accumulated in a fixed serial order: the same bytes at any
+// thread count. `weight` (size n), when given, multiplies voxel v's term (Auto's
+// r*(v) / r*); a voxel of weight 0 does not count.
+double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
+                      const std::vector<unsigned char>& in, double l, double vstar,
+                      double eps, std::vector<double>* dS_dphi,
+                      const std::vector<double>* weight = nullptr);
 
 // ── the run ────────────────────────────────────────────────────────────────
 
@@ -421,6 +504,56 @@ struct PlsmRunResult {
   int best_iteration = 0;
   double total_solve_wall_s = 0.0;
   double total_wall_s = 0.0;
+
+  // Stage 6 DIAGNOSTIC (TOReview 11-28 21:59Z): one record per iteration in which the
+  // constraint hook returned constraints; empty otherwise (no hook = no record).
+  struct HookDiag {
+    int iteration = 0;
+    bool delegated = false;          // m = 1 went to plsm_mma_update (no lambda / y)
+    std::vector<double> lambda, y;   // per constraint: [g0 when kept, then the hook's]
+    double obj_scale = 0.0;          // max |objective gradient|; lambda * this = true multiplier
+    int dual_iters = 0;
+    double dual_proj_grad = 0.0;
+    double move = 0.0;               // the move limit passed (fraction of the coefficient range)
+    double asym_span_min = 0.0, asym_span_max = 0.0;  // min / max of upp - low after the step
+    std::vector<double> dg_max;      // per constraint: max |d g / d coefficient| after the scatter
+    double dobj_max = 0.0;           // the same for the objective's gradient (dv or dc)
+    bool converged = true;           // PlsmMmaMInfo::converged (false: a stage hit its cap)
+  };
+  std::vector<HookDiag> hook_diag;
+
+  // ── ★ THE RE-FIT, RECORDED (ledger P-11) ──────────────────────────────────
+  // How many re-fits ran and how far the worst one moved the surface (max and RMS
+  // over the ACTIVE cells the surface passes near, |dphi| / |grad phi|).
+  int refits = 0;
+  double refit_move_max_mm = 0.0;
+  double refit_move_rms_mm = 0.0;
+  double refit_move_p90_mm = 0.0;
+
+  // The calm-surface term as used (both 0 when it is off) and its skin measure S on
+  // the first and the last iteration it was computed.
+  double calm_weight = 0.0;
+  double calm_length_mm = 0.0;
+  double calm_skin_first = 0.0;
+  double calm_skin_last = 0.0;
+  // Auto (experimental): what it chose. calm_weight above is its last w; r* the bump
+  // size, rmin the smallest r*(v) on a member (thin members are capped at 0.1 x their
+  // thickness), beta and eta the smoothed readings; resolution_limited when r* hit the
+  // knot spacing (smaller bumps need a finer grid).
+  bool calm_auto = false;
+  double calm_auto_rstar_mm = 0.0;
+  double calm_auto_rmin_mm = 0.0;
+  double calm_auto_beta = 0.0;
+  double calm_auto_eta = 0.0;
+  bool calm_auto_resolution_limited = false;
+  // The end-of-run check (logged runs only): the tightest inside rounding on the
+  // optimised surface (1st and 5th percentiles of -1/H, mm) and the knot-scale ripple (mm).
+  double calm_check_inside_p1_mm = 0.0;
+  double calm_check_inside_p5_mm = 0.0;
+  double calm_check_ripple_mm = 0.0;
+  // the first iteration whose iterate may ship with the calm term on (the full weight has
+  // acted for 5 updates); 0 if it never did, and then the stop reason ends "+calm-not-reached"
+  int calm_ship_from = 0;
 };
 
 // Optimise `alpha` under the volume constraint of `options.volume_fraction` over

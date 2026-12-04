@@ -33,9 +33,11 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cmath>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <limits>
 #include <mutex>
@@ -120,68 +122,6 @@ inline void apply_one_element(const MfElem& el, const double* KeCM,
     axpy24(res, ul[c], &KeCM[static_cast<std::size_t>(c) * kDof]);
   for (int r = 0; r < kDof; ++r)
     y[static_cast<std::size_t>(el.edof[r])] += el.factor * res[r];
-}
-
-// --- SINGLE-PRECISION apply kernel (mixed-precision V-cycle, handoff 092) ------
-//
-// The FP32 twin of axpy24/apply_one_element, used ONLY inside the mixed-precision
-// multigrid V-cycle (the preconditioner). The outer CG — residual, dot products,
-// x/r/p, the convergence test — stays FP64 and drives the FP64 kernel above; this
-// float kernel never touches the correctness-defining residual. Halving the bytes
-// moved per element (24 float loads/stores vs 24 double) is the bandwidth win the
-// task targets: the apply is memory-bound on x/y, and Ke stays in L1 either way.
-//
-// DETERMINISM is preserved exactly as in the FP64 kernel: the 8-colour partition
-// still guarantees each node is written by exactly one element per colour, so a
-// node's (<=8) contributions accumulate in strict colour order independent of
-// thread count; within an element the terms sum in ascending-c order. Float add is
-// non-associative, but the ORDER is fixed, so the result is bit-identical for 1 vs
-// N threads and run-to-run. Plain mul+add (never FMA), matching axpy24, so no lane
-// depends on the compiler's fp-contraction setting.
-inline void axpy24_f32(float* acc, float w, const float* col) {
-#if defined(__ARM_NEON)
-  const float32x4_t wv = vdupq_n_f32(w);
-  for (int r = 0; r < kDof; r += 4) {
-    float32x4_t a = vld1q_f32(acc + r);
-    a = vaddq_f32(a, vmulq_f32(wv, vld1q_f32(col + r)));  // mul+add, no FMA
-    vst1q_f32(acc + r, a);
-  }
-#elif defined(__SSE2__)
-  const __m128 wv = _mm_set1_ps(w);
-  for (int r = 0; r < kDof; r += 4) {
-    __m128 a = _mm_loadu_ps(acc + r);
-    a = _mm_add_ps(a, _mm_mul_ps(wv, _mm_loadu_ps(col + r)));  // mul+add, no FMA
-    _mm_storeu_ps(acc + r, a);
-  }
-#else
-  for (int r = 0; r < kDof; ++r) acc[r] += w * col[r];
-#endif
-}
-
-// Column-major FLOAT copy of the reference block: KeCM[c*24+r] = float(Ke[r][c]).
-// The reference Ke is a geometric constant (576 doubles); rounding it to float once
-// per apply is negligible and keeps the hot loop reading contiguous float columns.
-inline void build_ke_colmajor_f32(const Hex8Stiffness& Ke, float* KeCM) {
-  for (int r = 0; r < kDof; ++r)
-    for (int c = 0; c < kDof; ++c)
-      KeCM[static_cast<std::size_t>(c) * kDof + r] =
-          static_cast<float>(Ke.k[static_cast<std::size_t>(r) * kDof + c]);
-}
-
-inline void apply_one_element_f32(const MfElem& el, const float* KeCM,
-                                  const std::vector<float>& x,
-                                  std::vector<float>& y) {
-  alignas(16) float ul[kDof];
-  alignas(16) float res[kDof];
-  for (int r = 0; r < kDof; ++r) {
-    ul[r] = x[static_cast<std::size_t>(el.edof[r])];
-    res[r] = 0.0f;
-  }
-  for (int c = 0; c < kDof; ++c)
-    axpy24_f32(res, ul[c], &KeCM[static_cast<std::size_t>(c) * kDof]);
-  const float f = static_cast<float>(el.factor);
-  for (int r = 0; r < kDof; ++r)
-    y[static_cast<std::size_t>(el.edof[r])] += f * res[r];
 }
 
 // Apply the COMBINED cubic block to ONE element (multiscale production wiring —
@@ -332,6 +272,11 @@ inline void parallel_ranges(int begin, int end, int nthreads,
 }  // namespace
 
 int mf_set_thread_count(int n) { return g_mf_threads.exchange(n); }
+// The SETTING as stored (0 = all hardware threads), for fea_current_solver_settings.
+int mf_thread_count_setting() {
+  if (const SolverSettings* o = mf_settings_override()) return o->matfree_threads;
+  return g_mf_threads.load();
+}
 
 void mf_parallel_ranges(int begin, int end, int min_per_thread,
                         const std::function<void(int, int)>& body) {
@@ -354,20 +299,8 @@ bool mf_set_galerkin_block_cache(bool enable) {
   return g_mf_galerkin_block_cache.exchange(enable);
 }
 bool mf_galerkin_block_cache_enabled() {
+  if (const SolverSettings* o = mf_settings_override()) return o->galerkin_block_cache;
   return g_mf_galerkin_block_cache.load();
-}
-
-// Mixed-precision V-cycle toggle (handoff 092). Opt-in, DEFAULT OFF: the FP64
-// matrix-free multigrid path is what runs — byte-identical, 078 parity intact —
-// unless a caller asks for the single-precision V-cycle.
-namespace {
-std::atomic<bool> g_mf_mixed_precision{false};
-}
-bool mf_set_mixed_precision(bool enable) {
-  return g_mf_mixed_precision.exchange(enable);
-}
-bool mf_mixed_precision_enabled() {
-  return g_mf_mixed_precision.load();
 }
 
 // Matrix-free cubic-lattice routing toggle (multiscale production wiring).
@@ -379,7 +312,10 @@ std::atomic<bool> g_mf_cubic_lattice{false};
 bool mf_set_cubic_lattice(bool enable) {
   return g_mf_cubic_lattice.exchange(enable);
 }
-bool mf_cubic_lattice_enabled() { return g_mf_cubic_lattice.load(); }
+bool mf_cubic_lattice_enabled() {
+  if (const SolverSettings* o = mf_settings_override()) return o->cubic_lattice;
+  return g_mf_cubic_lattice.load();
+}
 
 // External additive preconditioner hook (matrix-free GenEO two-level, phase 2).
 // DEFAULT EMPTY => byte-identical: mf_cg_solve never enters the hook branch. Guarded
@@ -404,8 +340,22 @@ bool mf_precond_hook_installed() {
   return g_mf_precond_hook_installed.load();
 }
 
+// E-01: the per-solve SolverSettings, on the solving thread only (the worker
+// pool never reads a switch: every caller reads mf_thread_count() and passes
+// the count down).
+namespace {
+thread_local const SolverSettings* g_settings_override = nullptr;
+}
+const SolverSettings* mf_settings_override() { return g_settings_override; }
+SolverSettingsScope::SolverSettingsScope(const SolverSettings& s)
+    : prev_(g_settings_override) {
+  g_settings_override = &s;
+}
+SolverSettingsScope::~SolverSettingsScope() { g_settings_override = prev_; }
+
 int mf_thread_count() {
-  int n = g_mf_threads.load();
+  const SolverSettings* o = mf_settings_override();
+  int n = o != nullptr ? o->matfree_threads : g_mf_threads.load();
   if (n <= 0) {
     n = static_cast<int>(std::thread::hardware_concurrency());
     if (n <= 0) n = 1;
@@ -582,6 +532,44 @@ void mf_apply_cubic_add(const std::vector<MfCubElem>& elems,
   }
 }
 
+// B-06: y = K x in the REDUCED system through `g2r` (global DOF -> kept id, the
+// spare slot ng for a fixed or void DOF). Same element order, colours, threading
+// and per-element arithmetic as mf_apply_full, so every kept y entry receives the
+// same terms in the same order: bit-identical to the full-length path, for any
+// thread count. x and y are ng+1 long; x[ng] must be 0; y[ng] collects the
+// discarded fixed-DOF terms.
+void mf_apply_reduced(const std::vector<MfElem>& elems,
+                      const std::vector<int>& color_offsets, const Hex8Stiffness& Ke,
+                      const std::vector<int>& g2r, const std::vector<double>& x,
+                      std::vector<double>& y) {
+  std::fill(y.begin(), y.end(), 0.0);
+  alignas(16) double KeCM[static_cast<std::size_t>(kDof) * kDof];
+  build_ke_colmajor(Ke, KeCM);
+  const int nthreads = mf_thread_count();
+  const std::function<void(int, int)> body = [&](int lo, int hi) {
+    alignas(16) double ul[kDof];
+    alignas(16) double res[kDof];
+    int q[kDof];
+    for (int i = lo; i < hi; ++i) {
+      const MfElem& el = elems[static_cast<std::size_t>(i)];
+      for (int r = 0; r < kDof; ++r) {
+        q[r] = g2r[static_cast<std::size_t>(el.edof[r])];
+        ul[r] = x[static_cast<std::size_t>(q[r])];
+        res[r] = 0.0;
+      }
+      for (int c = 0; c < kDof; ++c)
+        axpy24(res, ul[c], &KeCM[static_cast<std::size_t>(c) * kDof]);
+      for (int r = 0; r < kDof; ++r)
+        y[static_cast<std::size_t>(q[r])] += el.factor * res[r];
+    }
+  };
+  for (int color = 0; color < kNumColors; ++color) {
+    const int b = color_offsets[static_cast<std::size_t>(color)];
+    const int e = color_offsets[static_cast<std::size_t>(color) + 1];
+    parallel_ranges(b, e, nthreads, body);
+  }
+}
+
 // Process-global operator-apply counter (task 2026-08-02-iteration-phase-
 // timing). Defined here, beside the ONE apply every matrix-free caller routes
 // through, so no caller can add work the counter misses. Plain long long, not
@@ -594,6 +582,13 @@ long long g_mf_matvecs = 0;
 
 void MatfreeReduced::apply_kgg_raw(const double* xg, double* yg) const {
   ++g_mf_matvecs;
+  if (!g2r.empty()) {  // B-06: the reduced-system apply (see MatfreeReduced::g2r)
+    std::copy(xg, xg + ng, xr.begin());
+    xr[static_cast<std::size_t>(ng)] = 0.0;
+    mf_apply_reduced(elems, color_offsets, Ke, g2r, xr, yr);
+    std::copy(yr.begin(), yr.begin() + ng, yg);
+    return;
+  }
   std::fill(xfull.begin(), xfull.end(), 0.0);
   for (int k = 0; k < ng; ++k)
     xfull[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])] =
@@ -601,66 +596,124 @@ void MatfreeReduced::apply_kgg_raw(const double* xg, double* yg) const {
   mf_apply_full(elems, color_offsets, Ke, xfull, yfull);
   if (has_cubic)
     mf_apply_cubic_add(cub_elems, cub_color_offsets, KA, KB, KC, xfull, yfull);
+  if (!springs.empty()) mf_apply_springs(springs, xfull.data(), yfull.data());
   // yg is fully overwritten (every kept DOF is written), so no pre-zero needed.
   for (int k = 0; k < ng; ++k)
     yg[static_cast<std::size_t>(k)] =
         yfull[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])];
 }
 
-// Single-precision twin of mf_apply_full: y = K x over the full stiffness, FP32,
-// colour by colour in the SAME fixed order 0..7 with the SAME race-free threading,
-// so it is bit-identical for any thread count (see axpy24_f32). Used only by the
-// mixed-precision V-cycle.
-void mf_apply_full_f32(const std::vector<MfElem>& elems,
-                       const std::vector<int>& color_offsets,
-                       const Hex8Stiffness& Ke, const std::vector<float>& x,
-                       std::vector<float>& y) {
-  std::fill(y.begin(), y.end(), 0.0f);
-  alignas(16) float KeCM[static_cast<std::size_t>(kDof) * kDof];
-  build_ke_colmajor_f32(Ke, KeCM);
-  const int nthreads = mf_thread_count();
-  const std::function<void(int, int)> body = [&](int lo, int hi) {
-    for (int i = lo; i < hi; ++i)
-      apply_one_element_f32(elems[static_cast<std::size_t>(i)], KeCM, x, y);
-  };
-  for (int color = 0; color < kNumColors; ++color) {
-    const int b = color_offsets[static_cast<std::size_t>(color)];
-    const int e = color_offsets[static_cast<std::size_t>(color) + 1];
-    parallel_ranges(b, e, nthreads, body);
-  }
-}
-
-// Raw FP32 reduced matvec yg[0..ng) = K_gg xg[0..ng), driven off contiguous float
-// storage with NO marshalling copies (the mixed-precision V-cycle reuses the
-// caller's float buffers across iterations). Full-length float scratch is sized
-// lazily on first use, so the FP64 path pays nothing for it.
-void MatfreeReduced::apply_kgg_raw_f32(const float* xg, float* yg) const {
-  // Tripwire: the FP32 kernel carries no cubic pass. solve_mgcg_matfree guards
-  // the mixed-precision V-cycle off on cubic systems, so this is unreachable in
-  // production; a future caller wiring FP32 onto a cubic operator must extend
-  // the kernel, not silently drop the cubic terms.
-  if (has_cubic)
-    throw std::logic_error(
-        "MatfreeReduced::apply_kgg_raw_f32: FP32 apply has no cubic pass");
-  ++g_mf_matvecs;  // the FP32 V-cycle apply is real operator work too
-  if (xfull_f.size() != static_cast<std::size_t>(ndof)) {
-    xfull_f.assign(static_cast<std::size_t>(ndof), 0.0f);
-    yfull_f.assign(static_cast<std::size_t>(ndof), 0.0f);
-  }
-  std::fill(xfull_f.begin(), xfull_f.end(), 0.0f);
-  for (int k = 0; k < ng; ++k)
-    xfull_f[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])] =
-        xg[static_cast<std::size_t>(k)];
-  mf_apply_full_f32(elems, color_offsets, Ke, xfull_f, yfull_f);
-  for (int k = 0; k < ng; ++k)
-    yg[static_cast<std::size_t>(k)] =
-        yfull_f[static_cast<std::size_t>(kept_global[static_cast<std::size_t>(k)])];
-}
 
 void MatfreeReduced::apply_kgg(const std::vector<double>& xg,
                                std::vector<double>& yg) const {
   yg.resize(static_cast<std::size_t>(ng));
   apply_kgg_raw(xg.data(), yg.data());
+}
+
+// TO stage 5, section 7 (the failure notice): the place of the last failed
+// matrix-free solve. Set only where a solve gives up; cleared as every solve's
+// reduced system is built (mf_build_reduced, below) and when taken.
+thread_local FailurePlace g_failure_place;
+
+// The area a failed solve's remaining error sits in: the residual of the iterate
+// it gave up on, summed per node (squared); the nodes in its top 1 % joined into
+// 26-connected clusters; the box (one voxel of margin, inside the grid) of the
+// cluster holding the most of it. On a part held weakly in one area, that is the
+// area: a near-free motion there is what the iteration cannot settle, and the
+// residual it leaves sits where that motion is resisted.
+FailurePlace mf_stall_place_from_residual(const VoxelGrid& grid,
+                                          const MatfreeReduced& m,
+                                          const double* r) {
+  FailurePlace p;
+  const int ng = m.ng;
+  if (ng <= 0 || r == nullptr ||
+      static_cast<int>(m.kept_global.size()) < ng)
+    return p;
+  const std::size_t nnx = static_cast<std::size_t>(grid.nx) + 1;
+  const std::size_t nny = static_cast<std::size_t>(grid.ny) + 1;
+  const std::size_t nnz = static_cast<std::size_t>(grid.nz) + 1;
+  const std::size_t nn = nnx * nny * nnz;
+  std::vector<double> rn(nn, 0.0);
+  for (int k = 0; k < ng; ++k) {
+    const std::size_t node =
+        static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)]) / 3;
+    const double v = r[k];
+    if (node < nn && std::isfinite(v)) rn[node] += v * v;
+  }
+  std::vector<double> vals;
+  for (const double v : rn)
+    if (v > 0.0) vals.push_back(v);
+  if (vals.empty()) return p;
+  const std::size_t q = vals.size() - 1 - vals.size() / 100;  // the 99th percentile
+  std::nth_element(vals.begin(), vals.begin() + static_cast<std::ptrdiff_t>(q),
+                   vals.end());
+  const double thr = vals[q];
+  auto hot = [&](std::size_t n) { return rn[n] > 0.0 && rn[n] >= thr; };
+  std::vector<char> seen(nn, 0);
+  std::vector<std::size_t> queue;
+  double best = -1.0;
+  long long blo[3] = {0, 0, 0}, bhi[3] = {0, 0, 0};
+  for (std::size_t s0 = 0; s0 < nn; ++s0) {
+    if (seen[s0] || !hot(s0)) continue;
+    seen[s0] = 1;
+    queue.assign(1, s0);
+    double sum = 0.0;
+    long long lo[3] = {LLONG_MAX, LLONG_MAX, LLONG_MAX}, hi[3] = {-1, -1, -1};
+    for (std::size_t qi = 0; qi < queue.size(); ++qi) {
+      const std::size_t n = queue[qi];
+      const long long c[3] = {static_cast<long long>(n % nnx),
+                              static_cast<long long>((n / nnx) % nny),
+                              static_cast<long long>(n / (nnx * nny))};
+      sum += rn[n];
+      for (int d = 0; d < 3; ++d) {
+        lo[d] = std::min(lo[d], c[d]);
+        hi[d] = std::max(hi[d], c[d]);
+      }
+      for (long long dz = -1; dz <= 1; ++dz)
+        for (long long dy = -1; dy <= 1; ++dy)
+          for (long long dx = -1; dx <= 1; ++dx) {
+            const long long a = c[0] + dx, b = c[1] + dy, cc = c[2] + dz;
+            if (a < 0 || b < 0 || cc < 0 || a >= static_cast<long long>(nnx) ||
+                b >= static_cast<long long>(nny) || cc >= static_cast<long long>(nnz))
+              continue;
+            const std::size_t f = (static_cast<std::size_t>(cc) * nny +
+                                   static_cast<std::size_t>(b)) * nnx +
+                                  static_cast<std::size_t>(a);
+            if (!seen[f] && hot(f)) {
+              seen[f] = 1;
+              queue.push_back(f);
+            }
+          }
+    }
+    if (sum > best) {
+      best = sum;
+      for (int d = 0; d < 3; ++d) { blo[d] = lo[d]; bhi[d] = hi[d]; }
+    }
+  }
+  const double o[3] = {grid.origin.x, grid.origin.y, grid.origin.z};
+  const long long nmax[3] = {grid.nx, grid.ny, grid.nz};
+  for (int d = 0; d < 3; ++d) {
+    p.lo[d] = o[d] + static_cast<double>(std::max(0LL, blo[d] - 1)) * grid.spacing;
+    p.hi[d] = o[d] + static_cast<double>(std::min(nmax[d], bhi[d] + 1)) * grid.spacing;
+  }
+  p.has_box = true;
+  return p;
+}
+
+// The same, from the iterate x (ng long): r = rg - K x, one apply. The matvec
+// counter is put back, so a failed solve's records read as they did before.
+FailurePlace mf_stall_place(const VoxelGrid& grid, const MatfreeReduced& m,
+                            const double* x) {
+  const int ng = m.ng;
+  if (ng <= 0 || x == nullptr || static_cast<int>(m.rg.size()) < ng) return {};
+  std::vector<double> r(static_cast<std::size_t>(ng));
+  const long long mv = g_mf_matvecs;
+  m.apply_kgg_raw(x, r.data());
+  g_mf_matvecs = mv;
+  for (int k = 0; k < ng; ++k)
+    r[static_cast<std::size_t>(k)] =
+        m.rg[static_cast<std::size_t>(k)] - r[static_cast<std::size_t>(k)];
+  return mf_stall_place_from_residual(grid, m, r.data());
 }
 
 // Build the matrix-free reduced system. Mirrors assemble_reduced + the M3.1 gate
@@ -675,6 +728,7 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
                                 const char* who, CgInfo* info,
                                 const std::vector<char>* active_mask,
                                 const MfLatticeArrays* lattice) {
+  g_failure_place = FailurePlace{};  // TO stage 5, section 7: a new solve
   const int num_nodes = fea_node_count(grid);
   const int ndof = 3 * num_nodes;
 
@@ -710,14 +764,12 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
     m.elems =
         mf_build_elems(grid, elem_youngs, who, &m.color_offsets, active_mask);
   }
-  m.xfull.assign(static_cast<std::size_t>(ndof), 0.0);
-  m.yfull.assign(static_cast<std::size_t>(ndof), 0.0);
-
   // Dirichlet BCs -> fixed mask + prescribed field up (validate indices).
   std::vector<char> fixed(static_cast<std::size_t>(ndof), 0);
   m.up.assign(static_cast<std::size_t>(ndof), 0.0);
   bool nonzero_bc = false;
   for (const DirichletBC& bc : bcs) {
+    if (bc.spring > 0.0) continue;  // a bearing spring, resolved below (REAL BOLTS)
     if (bc.node < 0 || bc.node >= num_nodes || bc.component < 0 ||
         bc.component > 2)
       throw std::invalid_argument(std::string(who) + ": BC index out of range");
@@ -779,6 +831,28 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
           el.a * m.KA(r, r) + el.b * m.KB(r, r) + el.c * m.KC(r, r);
     }
 
+  // REAL BOLTS — the bearing springs, and their stiffness into the diagonal.
+  for (const DirichletBC& bc : bcs) {
+    if (!(bc.spring > 0.0)) continue;
+    if (bc.node < 0 || bc.node >= num_nodes)
+      throw std::invalid_argument(std::string(who) + ": spring node out of range");
+    if (bc.released) continue;  // the node is held by nothing
+    MfSpring sp;
+    sp.node = bc.node;
+    sp.k = bc.spring;
+    sp.kt = bc.spring_tangent;
+    sp.n[0] = bc.normal.x;
+    sp.n[1] = bc.normal.y;
+    sp.n[2] = bc.normal.z;
+    m.springs.push_back(sp);
+  }
+  for (const MfSpring& sp : m.springs) {
+    double S[9];
+    mf_spring_block(sp, S);
+    for (int a = 0; a < 3; ++a)
+      diagfull[3 * static_cast<std::size_t>(sp.node) + a] += S[4 * a];
+  }
+
   // Under-constrained: every free DOF void (no stiffness anywhere).
   if (nf > 0) {
     bool any = false;
@@ -786,9 +860,13 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
       if (touched[static_cast<std::size_t>(fr)]) { any = true; break; }
     if (!any) {
       if (info) { info->converged = false; info->iterations = 0; info->residual = 0.0; }
-      throw std::runtime_error(
+      const std::string msg =
           std::string(who) +
-          ": singular system (no stiffness — every free DOF is void)");
+          ": singular system (no stiffness — every free DOF is void)";
+      FailurePlace place;
+      place.load_and_anchors = true;
+      failure_note("no_material", msg, place);  // TO stage 5, section 7
+      throw std::runtime_error(msg);
     }
   }
 
@@ -822,6 +900,18 @@ MatfreeReduced mf_build_reduced(const VoxelGrid& grid, double youngs_modulus,
     m.kept_global.push_back(d);
   }
   m.ng = static_cast<int>(m.kept_global.size());
+  // B-06: the reduced-system apply when the operator is plain isotropic; the
+  // full-length scratch only when cubic elements or springs need it.
+  if (!m.has_cubic && m.springs.empty()) {
+    m.g2r.assign(static_cast<std::size_t>(ndof), m.ng);
+    for (int k = 0; k < m.ng; ++k)
+      m.g2r[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)])] = k;
+    m.xr.assign(static_cast<std::size_t>(m.ng) + 1, 0.0);
+    m.yr.assign(static_cast<std::size_t>(m.ng) + 1, 0.0);
+  } else {
+    m.xfull.assign(static_cast<std::size_t>(ndof), 0.0);
+    m.yfull.assign(static_cast<std::size_t>(ndof), 0.0);
+  }
   m.rg.assign(static_cast<std::size_t>(m.ng), 0.0);
   m.invdiag.assign(static_cast<std::size_t>(m.ng), 0.0);
   for (int k = 0; k < m.ng; ++k) {
@@ -857,6 +947,43 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
   const int maxIters = (max_iterations > 0) ? max_iterations : 2 * n;
   // Snapshot the armed deadline once for the whole solve (0 = disarmed).
   const double deadline = fea_detail::mf_solve_deadline();
+  // THE SAFETY NET (fea.hpp SolverStopped): a backstop on this solve's own
+  // SOLVING time. Always armed; it reads a clock every kSafetyNetPollIters
+  // iterations and changes no arithmetic, so a solve that never trips it is
+  // bit-identical. Two kinds of wall time never count against it:
+  //   * GenEO's setup (solve-begin, basis build / refresh): the deadline moves
+  //     forward by each setup span, so a long build — or one that gives up at
+  //     the deadline, or is refused — leaves plain CG going with the budget it
+  //     had (review 2026-10-26, R1);
+  //   * a pause: a gap between two polls longer than mf_pause_gap_ms (30 s;
+  //     16 iterations never take that long) is the worker's SIGSTOP, not work,
+  //     and moves the deadline forward by the gap (R2).
+  const double net_ms = fea_detail::mf_safety_net_ms();
+  const double net_t0 = mf_steady_ms();
+  double net_deadline = net_ms > 0.0 ? net_t0 + net_ms : 0.0;
+  double net_last_poll = net_t0;
+  double net_credit_ms = 0.0;  // setup + pauses, not counted
+  // ... and the deadline, visible to the setups called below (GenEO stands a
+  // build down at it), restored on every exit, throws included.
+  struct NetDeadlineScope {
+    double prev;
+    explicit NetDeadlineScope(double d) : prev(fea_detail::mf_safety_net_deadline()) {
+      fea_detail::mf_safety_net_deadline() = d;
+    }
+    ~NetDeadlineScope() { fea_detail::mf_safety_net_deadline() = prev; }
+  } net_scope(net_deadline);
+  // Run one GenEO setup step with its wall time credited back to the net.
+  auto net_uncounted = [&](auto&& fn) {
+    const double t0 = mf_steady_ms();
+    fn();
+    if (net_deadline > 0.0) {
+      const double now = mf_steady_ms();
+      net_deadline += now - t0;
+      net_credit_ms += now - t0;
+      net_last_poll = now;
+      fea_detail::mf_safety_net_deadline() = net_deadline;
+    }
+  };
 
   // External additive preconditioner (matrix-free GenEO two-level, phase 2). Snapshot
   // the installed hook once for the whole solve; when none is installed (the default)
@@ -909,13 +1036,15 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
   bool geneo_pending = false;
   int geneo_engage_at = -1;
   if (ctx != nullptr && geneo_enabled()) {
-    span(t_geneo_setup, [&] { geneo_solve_begin(m, *ctx); });
+    net_uncounted([&] { span(t_geneo_setup, [&] { geneo_solve_begin(m, *ctx); }); });
     geneo_engage_at = geneo_engage_threshold();
     // A threshold of zero (the standing-preconditioner harness posture, or a
     // held basis whose cost model prices engagement at nothing) engages before
     // the first iteration, exactly as the pre-gate lifecycle did.
     if (geneo_engage_at == 0)
-      span(t_geneo_setup, [&] { geneo_active = geneo_engage_now(m, *ctx, 0); });
+      net_uncounted([&] {
+        span(t_geneo_setup, [&] { geneo_active = geneo_engage_now(m, *ctx, 0); });
+      });
     geneo_pending = !geneo_active && geneo_engage_at >= 0;
   }
 
@@ -999,6 +1128,41 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
           "requested tolerance (the iteration blew its time budget)",
           i, error_out);
     }
+    // Every kSafetyNetPollIters iterations (a clock read is nothing next to
+    // one fine apply), so the net overshoots its limit by a few iterations at
+    // most.
+    if ((i % kSafetyNetPollIters) == 0 && i > 0 && net_deadline > 0.0) {
+      const double now = mf_steady_ms();
+      const double gap = now - net_last_poll;
+      if (gap > fea_detail::mf_pause_gap_ms()) {  // a pause, not work
+        net_deadline += gap;
+        net_credit_ms += gap;
+        fea_detail::mf_safety_net_deadline() = net_deadline;
+      }
+      net_last_poll = now;
+      if (now >= net_deadline) {
+        error_out = std::sqrt(residualNorm2 / rhsNorm2);
+        iters_out = i;
+        converged_out = false;
+        write_times();
+        const double solving = (now - net_t0) - net_credit_ms;
+        char buf[240];
+        std::snprintf(buf, sizeof buf,
+                      "the matrix-free Jacobi-CG ran %d iterations in %.0f s of "
+                      "solving (%.0f s of GenEO setup and pauses not counted), past "
+                      "its %.0f s time limit, at rel res %.3e",
+                      i, solving / 1000.0, net_credit_ms / 1000.0, net_ms / 1000.0,
+                      error_out);
+        SolverStopped stop(buf, i, error_out, solving);
+        if (ctx != nullptr && ctx->grid != nullptr)  // TO stage 5, section 7
+          stop.place = mf_stall_place_from_residual(*ctx->grid, m, residual.data());
+        g_failure_place = stop.place;
+        throw stop;
+      }
+    }
+    if (fea_detail::mf_test_pause_at() > 0 && i == fea_detail::mf_test_pause_at())  // TEST ONLY
+      std::this_thread::sleep_for(std::chrono::microseconds(
+          static_cast<long long>(1000.0 * fea_detail::mf_test_pause_ms())));
     m.apply_kgg(p, tmp);  // tmp = K p
     // Hand CG's own direction and its ALREADY-computed operator image to the
     // recycler's decimating sample. No extra matvec; no-op off a harvest solve.
@@ -1027,7 +1191,16 @@ void mf_cg_solve(const MatfreeReduced& m, double tolerance, int max_iterations,
     if (geneo_pending && i + 1 >= geneo_engage_at) {
       geneo_pending = false;
       bool built = false;
-      span(t_geneo_setup, [&] { built = geneo_engage_now(m, *ctx, i + 1); });
+      // Its setup never counts against the safety net; a build that gives up
+      // (at the deadline, or refused) returns false and plain CG continues.
+      net_uncounted([&] {
+        span(t_geneo_setup, [&] {
+          if (fea_detail::mf_test_geneo_setup_sleep_ms() > 0.0)  // TEST ONLY
+            std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long long>(
+                1000.0 * fea_detail::mf_test_geneo_setup_sleep_ms())));
+          built = geneo_engage_now(m, *ctx, i + 1);
+        });
+      });
       if (built) {
         geneo_active = true;
         for (int q = 0; q < n; ++q)
@@ -1144,7 +1317,12 @@ FeaSolution solve_cg_matfree_impl(const VoxelGrid& grid, double youngs_modulus,
     pc.youngs_modulus = youngs_modulus;
     pc.poisson = poisson;
     fea_detail::MfCgTimes tm;
-    fea_detail::mf_cg_solve(m, tolerance, max_iterations, x, diag.iterations,
+    // The iteration cap: the caller's, else min(2 ng, kFallbackIterCap) (the
+    // safety net's backstop count; reaching it is a SolverNonConvergence).
+    const int cg_cap = max_iterations > 0
+                           ? max_iterations
+                           : std::min(2 * m.ng, fea_detail::kFallbackIterCap);
+    fea_detail::mf_cg_solve(m, tolerance, cg_cap, x, diag.iterations,
                             diag.residual, diag.converged, &rec, &pc, &tm);
     diag.recycle_dim = rec.dim;
     diag.recycle_setup_matvecs = rec.setup_matvecs;
@@ -1156,11 +1334,15 @@ FeaSolution solve_cg_matfree_impl(const VoxelGrid& grid, double youngs_modulus,
     diag.t_total_ms = fea_detail::mf_steady_ms() - t_entry;
     diag.matvecs = fea_matvec_count() - mv_entry;
     if (info) *info = diag;
-    if (!diag.converged)
-      throw SolverNonConvergence(
+    if (!diag.converged) {
+      SolverNonConvergence nc(
           "fea_solve_cg_matfree: CG did not reach the requested tolerance "
           "within max_iterations",
           diag.iterations, diag.residual);
+      nc.place = fea_detail::mf_stall_place(grid, m, x.data());  // TO stage 5, section 7
+      fea_detail::g_failure_place = nc.place;
+      throw nc;
+    }
     for (int k = 0; k < m.ng; ++k)
       u[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)])] =
           x[static_cast<std::size_t>(k)];
@@ -1257,10 +1439,6 @@ bool fea_set_matfree_galerkin_block_cache(bool enable) {
   return fea_detail::mf_set_galerkin_block_cache(enable);
 }
 
-bool fea_set_matfree_mixed_precision(bool enable) {
-  return fea_detail::mf_set_mixed_precision(enable);
-}
-
 // THE SOLVE DEADLINE (task 2026-08-03-preflight-feasibility-and-divergence,
 // guard 3). Disarmed by default; see fea.hpp for the contract and the honest
 // determinism statement.
@@ -1347,8 +1525,13 @@ int fea_matfree_thread_count() { return fea_detail::mf_thread_count(); }
 bool fea_matfree_galerkin_block_cache_enabled() {
   return fea_detail::mf_galerkin_block_cache_enabled();
 }
-bool fea_matfree_mixed_precision_enabled() {
-  return fea_detail::mf_mixed_precision_enabled();
+
+// TO stage 5, section 7: hand the last failed solve's place to the caller that
+// refuses the version it ended, and clear it.
+FailurePlace fea_take_failure_place() {
+  FailurePlace p = fea_detail::g_failure_place;
+  fea_detail::g_failure_place = FailurePlace{};
+  return p;
 }
 
 FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid, double youngs_modulus,
@@ -1373,6 +1556,70 @@ FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid,
   return solve_cg_matfree_impl(grid, 1.0, poisson, bcs, loads, tolerance,
                                max_iterations, info, &youngs_per_voxel,
                                initial_guess, active_mask);
+}
+
+FeaSolution fea_solve_cg_matfree(const VoxelGrid& grid,
+                                 const std::vector<double>& youngs_per_voxel,
+                                 double poisson,
+                                 const std::vector<DirichletBC>& bcs,
+                                 const std::vector<NodalLoad>& loads,
+                                 double tolerance, int max_iterations,
+                                 CgInfo* info, const FeaSolution* initial_guess,
+                                 const std::vector<char>* active_mask,
+                                 const SolverSettings& settings,
+                                 SolverRunState* run) {
+  const fea_detail::SolverSettingsScope scope(settings);
+  const fea_detail::RunStateScope run_scope(run);
+  return solve_cg_matfree_impl(grid, 1.0, poisson, bcs, loads, tolerance,
+                               max_iterations, info, &youngs_per_voxel,
+                               initial_guess, active_mask);
+}
+
+// E-01: the run state's parts, one per module.
+struct SolverRunState::Impl {
+  fea_detail::MgRunState* mg = fea_detail::mg_new_run_state();
+  fea_detail::RcRunState* rc = fea_detail::rc_new_run_state();
+  fea_detail::GeneoRunState* geneo = fea_detail::geneo_new_run_state();
+  ~Impl() {
+    fea_detail::mg_delete_run_state(mg);
+    fea_detail::rc_delete_run_state(rc);
+    fea_detail::geneo_delete_run_state(geneo);
+  }
+};
+SolverRunState::SolverRunState() : impl_(new Impl()) {}
+SolverRunState::~SolverRunState() = default;
+
+fea_detail::RunStateScope::RunStateScope(SolverRunState* run) {
+  if (run == nullptr || run->impl() == nullptr) return;
+  on_ = true;
+  SolverRunState::Impl* r = run->impl();
+  mg_ = mg_set_run_override(r->mg);
+  rc_ = rc_set_run_override(r->rc);
+  geneo_ = geneo_set_run_override(r->geneo);
+}
+fea_detail::RunStateScope::~RunStateScope() {
+  if (!on_) return;
+  mg_set_run_override(mg_);
+  rc_set_run_override(rc_);
+  geneo_set_run_override(geneo_);
+}
+
+SolverSettings fea_current_solver_settings() {
+  SolverSettings s;
+  s.matfree_threads = fea_detail::mf_thread_count_setting();
+  s.galerkin_block_cache = fea_detail::mf_galerkin_block_cache_enabled();
+  s.cubic_lattice = fea_detail::mf_cubic_lattice_enabled();
+  s.geneo_twolevel = fea_detail::geneo_enabled();
+  s.krylov_recycling = fea_detail::rc_enabled();
+  s.krylov_recycle_dim = fea_detail::rc_dim();
+  s.krylov_recycle_cycle = fea_detail::rc_cycle();
+  s.krylov_recycle_wrap_multigrid = fea_detail::rc_wrap_multigrid();
+  s.mg_safe_retry = fea_matfree_mg_safe_retry_enabled();
+  s.mg_rearm_period = fea_matfree_mg_rearm_period();
+  s.mg_parity_pad_mode = fea_mg_parity_pad_mode();
+  s.mg_algebraic_level1 = fea_mg_algebraic_level1_enabled();
+  s.mg_coarse_switch = fea_mg_coarse_switch_enabled();
+  return s;
 }
 
 }  // namespace topopt

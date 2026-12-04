@@ -6,10 +6,15 @@
 // simp_optimize / simp_compliance (Eigen), so it is gated on Eigen in CMake
 // alongside simp.cpp.
 
+#include "topopt/to_stage_switch.hpp"  // TO rebuild stage 1
 #include "topopt/pipeline.hpp"
+#include "topopt/part_scale.hpp"  // TO rebuild stage 4 "member"
 #include "topopt/plsm.hpp"
 
+#include <optional>
 #include <algorithm>
+#include <cstdint>
+#include <cstdlib>
 #include <array>
 #include <cassert>
 #include <chrono>
@@ -19,6 +24,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <cstdio>
 #include <utility>
 #include <vector>
 
@@ -71,7 +77,8 @@ FloorOccupancy measure_floor_occupancy(const VoxelGrid& grid,
   // member here", never a second one.
   constexpr int kThicknessCapVoxels = 32;
   const std::vector<double> width_mm =
-      local_member_thickness_mm(grid, density, iso, kThicknessCapVoxels);
+      lattice_member_width_mm(grid, density, iso, kThicknessCapVoxels,
+                              floor_cells * cell_mm, cell_mm);  // the law's (rulings 11-09)
   if (want_histogram) out.histogram.assign(11, 0);
   double min_cells = std::numeric_limits<double>::infinity();
   for (std::size_t e = 0; e < density.size(); ++e) {
@@ -142,7 +149,462 @@ std::vector<NodalLoad> masked_self_weight_loads(const VoxelGrid& grid,
   return self_weight_loads(weighed, density, gravity, direction);
 }
 
+// The SAME weight as masked_self_weight_loads, said per voxel (the connection
+// rule's caller change, TO rebuild stage 5): force[e] = gravity x density x voxel
+// volume on every voxel that function weighs (solid by tag, not FrozenVoid), else
+// 0. The solve is handed this (FeaBodyLoadScope) so that a loose piece's own
+// weight can leave the solve with it; it only ever subtracts it. THE ONE RULE:
+// the two functions weigh exactly the same voxels.
+std::vector<double> masked_self_weight_voxel_force(const VoxelGrid& grid,
+                                                   const DesignMask& mask,
+                                                   double density, double gravity) {
+  if (mask.size() != grid.voxel_count())
+    throw std::invalid_argument(
+        "masked_self_weight_voxel_force: mask size != grid.voxel_count()");
+  const double per_voxel = gravity * density * grid.voxel_volume();
+  std::vector<double> force(grid.voxel_count(), 0.0);
+  for (int k = 0; k < grid.nz; ++k)
+    for (int j = 0; j < grid.ny; ++j)
+      for (int i = 0; i < grid.nx; ++i) {
+        const std::size_t idx = grid.index(i, j, k);
+        if (grid.solid(i, j, k) && mask[idx] != MaskValue::FrozenVoid) force[idx] = per_voxel;
+      }
+  return force;
+}
+
+// CORE LIST item 42 B — THE BRIDGE HOLDS ITSELF (the reviewer's values of 2026-10-25
+// 07:05). Each piece a bridge joined hangs from that bridge ALONE: every other printed
+// voxel is clamped (the rest of the design taken as rigid; the piece's own anchors are
+// not used), and the piece carries three times its own weight plus a tenth of the real
+// load's resultant, across the bridge's axis. The bridge's own margin is read on its
+// voxels with the certification's knockdown. One solve per round; a bridge under
+// margin_stop is thickened one voxel layer, at most three times; one that still fails
+// is LIFTED (its voxels restored), so the belt and item 47 judge the split as before.
+// One receipt per bridge; `bridge.voxels` follows what is printed at the end.
+std::vector<BridgeHoldReport> hold_bridges(
+    const VoxelGrid& G, std::vector<double>& rho, double iso, BridgeResult& bridge,
+    const std::vector<char>& allowed, const std::vector<NodalLoad>& real_loads,
+    double weight_per_voxel, const Vec3& gravity_dir, const SimpParams& params,
+    const Material& material, const Vec3& build_dir, const SimpOptions& opt,
+    double margin_stop, const KnockdownSpec& knockdown, double part_solid) {
+  constexpr int kMaxThickenings = 3;
+  constexpr double kNoStress = 1e6;  // the margin of a bridge the hold load does not stress
+  const std::size_t nb = bridge.laid.size();
+  std::vector<BridgeHoldReport> out(nb);
+  if (nb == 0) return out;
+  Vec3 F{0.0, 0.0, 0.0};
+  for (const NodalLoad& l : real_loads)
+    (l.component == 0 ? F.x : l.component == 1 ? F.y : F.z) += l.value;
+  const double f_mag = std::sqrt(F.x * F.x + F.y * F.y + F.z * F.z);
+  const Vec3 gd = normalized(gravity_dir);
+  const Vec3 bn = normalized(build_dir);
+  std::vector<double> margin(nb, 0.0);
+  for (int round = 0;; ++round) {
+    std::vector<char> hangs(G.voxel_count(), 0);
+    for (const LaidBridge& b : bridge.laid) {
+      for (const auto& nd : b.laid) hangs[nd.first] = 1;
+      for (const std::size_t p : b.path) hangs[p] = 1;
+      for (const std::size_t t : b.target) hangs[t] = 1;
+    }
+    const int num_nodes = fea_node_count(G);
+    std::vector<char> clamped(static_cast<std::size_t>(num_nodes), 0);
+    std::vector<std::array<double, 3>> nodef(static_cast<std::size_t>(num_nodes),
+                                             std::array<double, 3>{0.0, 0.0, 0.0});
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const std::size_t idx = G.index(i, j, k);
+          if (hangs[idx] || G.tags[idx] == VoxelTag::Empty || !(rho[idx] > iso)) continue;
+          for (const int n : fea_element_nodes(G, i, j, k))
+            clamped[static_cast<std::size_t>(n)] = 1;
+        }
+    for (const LaidBridge& b : bridge.laid) {
+      auto centre = [&](std::size_t idx) {
+        const int nx = G.nx, ny = G.ny;
+        return G.voxel_center(static_cast<int>(idx % static_cast<std::size_t>(nx)),
+                              static_cast<int>((idx / static_cast<std::size_t>(nx)) %
+                                               static_cast<std::size_t>(ny)),
+                              static_cast<int>(idx / (static_cast<std::size_t>(nx) *
+                                                      static_cast<std::size_t>(ny))));
+      };
+      const Vec3 p0 = b.path.size() > 1 ? centre(b.path.back()) : centre(b.path.front());
+      const Vec3 p1 = b.path.size() > 1 ? centre(b.path.front()) : centre(b.target.front());
+      Vec3 a{p1.x - p0.x, p1.y - p0.y, p1.z - p0.z};
+      if (!(std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z) > 0.0)) a = Vec3{1.0, 0.0, 0.0};
+      a = normalized(a);
+      const double fa = F.x * a.x + F.y * a.y + F.z * a.z;
+      Vec3 perp{F.x - fa * a.x, F.y - fa * a.y, F.z - fa * a.z};
+      if (!(std::sqrt(perp.x * perp.x + perp.y * perp.y + perp.z * perp.z) > 1e-9 * (1.0 + f_mag)))
+        perp = std::fabs(a.x) < 0.9 ? Vec3{0.0, -a.z, a.y} : Vec3{-a.z, 0.0, a.x};
+      perp = normalized(perp);
+      const double per = 1.0 / static_cast<double>(b.target.size());
+      const Vec3 fv{3.0 * weight_per_voxel * gd.x + 0.1 * f_mag * perp.x * per,
+                    3.0 * weight_per_voxel * gd.y + 0.1 * f_mag * perp.y * per,
+                    3.0 * weight_per_voxel * gd.z + 0.1 * f_mag * perp.z * per};
+      for (const std::size_t t : b.target) {
+        const int ti = static_cast<int>(t % static_cast<std::size_t>(G.nx));
+        const int tj = static_cast<int>((t / static_cast<std::size_t>(G.nx)) %
+                                        static_cast<std::size_t>(G.ny));
+        const int tk = static_cast<int>(t / (static_cast<std::size_t>(G.nx) *
+                                             static_cast<std::size_t>(G.ny)));
+        for (const int n : fea_element_nodes(G, ti, tj, tk)) {
+          std::array<double, 3>& f = nodef[static_cast<std::size_t>(n)];
+          f[0] += fv.x / 8.0;
+          f[1] += fv.y / 8.0;
+          f[2] += fv.z / 8.0;
+        }
+      }
+    }
+    std::vector<DirichletBC> bcs;
+    std::vector<NodalLoad> loads;
+    for (int n = 0; n < num_nodes; ++n) {
+      const std::size_t u = static_cast<std::size_t>(n);
+      for (int c = 0; c < 3; ++c) {
+        if (clamped[u]) bcs.push_back({n, c, 0.0});
+        else if (nodef[u][static_cast<std::size_t>(c)] != 0.0)
+          loads.push_back({n, c, nodef[u][static_cast<std::size_t>(c)]});
+      }
+    }
+    const FixedDesignAnalysis fa =
+        analyze_fixed_design(G, params, rho, bcs, loads, material, build_dir,
+                             opt.cg_tolerance, opt.cg_max_iterations, opt.solver,
+                             margin_stop, knockdown, true, part_solid);
+    const double kd = fa.margin.worst_case > 0.0 ? fa.margin_effective / fa.margin.worst_case
+                                                 : 1.0;
+    for (std::size_t bi = 0; bi < nb; ++bi) {
+      const LaidBridge& b = bridge.laid[bi];
+      double vm = 0.0, tn = 0.0;
+      auto read = [&](std::size_t n) {
+        vm = std::max(vm, fa.von_mises_field[n]);
+        if (fa.stress_tensor_field.size() == 6 * G.voxel_count()) {
+          const double* s = &fa.stress_tensor_field[6 * n];
+          tn = std::max(tn, bn.x * bn.x * s[0] + bn.y * bn.y * s[1] + bn.z * bn.z * s[2] +
+                                2.0 * bn.x * bn.y * s[3] + 2.0 * bn.y * bn.z * s[4] +
+                                2.0 * bn.z * bn.x * s[5]);
+        }
+      };
+      for (const auto& nd : b.laid) read(nd.first);
+      for (const std::size_t p : b.path) read(p);
+      const double in_plane = vm > 0.0 && fa.max_von_mises > 0.0
+                                  ? fa.margin.in_plane * fa.max_von_mises / vm : kNoStress;
+      const double inter = tn > 0.0 && fa.max_interlayer_tension > 0.0
+                               ? fa.margin.interlayer * fa.max_interlayer_tension / tn
+                               : kNoStress;
+      margin[bi] = fa.non_convergent ? 0.0 : std::min(kNoStress, kd * std::min(in_plane, inter));
+    }
+    bool again = false;
+    for (std::size_t bi = 0; bi < nb; ++bi) {
+      if (margin[bi] >= margin_stop || out[bi].thickenings >= kMaxThickenings) continue;
+      LaidBridge& b = bridge.laid[bi];
+      bridge.voxels += lay_bridge(G, rho, iso, allowed, b, b.radius + 1);
+      ++out[bi].thickenings;
+      again = true;
+    }
+    if (!again) break;
+  }
+  std::vector<char> kept(G.voxel_count(), 0);
+  for (std::size_t bi = 0; bi < nb; ++bi)
+    if (margin[bi] >= margin_stop)
+      for (const auto& nd : bridge.laid[bi].laid) kept[nd.first] = 1;
+  for (std::size_t bi = nb; bi-- > 0;) {
+    const LaidBridge& b = bridge.laid[bi];
+    out[bi].size_mm = (2.0 * b.radius + 1.0) * G.spacing;
+    out[bi].hold_margin = margin[bi];
+    out[bi].held = margin[bi] >= margin_stop;
+    if (out[bi].held) continue;
+    for (auto it = b.laid.rbegin(); it != b.laid.rend(); ++it) {
+      if (kept[it->first]) continue;
+      if (!(it->second > iso) && rho[it->first] > iso) --bridge.voxels;
+      rho[it->first] = it->second;
+    }
+  }
+  return out;
+}
+
+// FRAGILE JOINTS (reviewer's ruling 2026-10-26 00:08 UTC; a report line only, no
+// fix): the places where the printed part holds together only along an EDGE or
+// at a CORNER. The solve's connection rule is FACE connectivity (a hex8 edge or
+// corner contact is a hinge that carries no load), while the export's bodies
+// (items 41 / 47, unchanged) are 26-connected; a joint is a pair of
+// face-connected pieces of printed voxels that touch through edge / corner
+// neighbours only. One pass on the final printed voxels: label the face
+// components, then count the distinct component pairs met across an edge or a
+// corner. Deterministic; no ids reach any user-facing text; each joint's
+// position (mm, model frame) is the midpoint of its first contact.
+struct FragileJoints {
+  int count = 0;
+  std::vector<Vec3> positions_mm;  // at most kFragileJointPositionsMax
+};
+FragileJoints fragile_joints(const VoxelGrid& g, const std::vector<double>& rho,
+                             double iso) {
+  FragileJoints out;
+  const std::size_t nv = g.voxel_count();
+  if (rho.size() != nv) return out;
+  auto printed = [&](std::size_t e) {
+    return g.tags[e] != VoxelTag::Empty && rho[e] > iso;
+  };
+  std::vector<int> label(nv, -1);
+  std::vector<int> queue;
+  int id = 0;
+  const int nx = g.nx, ny = g.ny, nz = g.nz;
+  for (std::size_t seed = 0; seed < nv; ++seed) {
+    if (!printed(seed) || label[seed] >= 0) continue;
+    queue.clear();
+    queue.push_back(static_cast<int>(seed));
+    label[seed] = id;
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+      const int e = queue[q];
+      const int i = e % nx, j = (e / nx) % ny, k = e / (nx * ny);
+      const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k},
+                            {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+      for (const auto& c : nb) {
+        if (c[0] < 0 || c[0] >= nx || c[1] < 0 || c[1] >= ny || c[2] < 0 ||
+            c[2] >= nz)
+          continue;
+        const std::size_t f = g.index(c[0], c[1], c[2]);
+        if (printed(f) && label[f] < 0) {
+          label[f] = id;
+          queue.push_back(static_cast<int>(f));
+        }
+      }
+    }
+    ++id;
+  }
+  // Every edge / corner contact between two different face-pieces, keyed by
+  // the piece pair; per pair the FIRST contact in ascending voxel order gives
+  // the joint's position (the midpoint of the two voxel centres).
+  struct Contact {
+    std::uint64_t key;
+    std::size_t e, f;
+  };
+  std::vector<Contact> contacts;
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t e = g.index(i, j, k);
+        if (label[e] < 0) continue;
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              if (std::abs(dx) + std::abs(dy) + std::abs(dz) < 2) continue;  // self / face
+              const int a = i + dx, b = j + dy, c = k + dz;
+              if (a < 0 || a >= nx || b < 0 || b >= ny || c < 0 || c >= nz) continue;
+              const std::size_t f = g.index(a, b, c);
+              const int lf = label[f];
+              if (lf < 0 || lf == label[e]) continue;
+              const std::uint64_t lo = static_cast<std::uint64_t>(std::min(lf, label[e]));
+              const std::uint64_t hi = static_cast<std::uint64_t>(std::max(lf, label[e]));
+              contacts.push_back({(lo << 32) | hi, e, f});
+            }
+      }
+  std::stable_sort(contacts.begin(), contacts.end(),
+                   [](const Contact& x, const Contact& y) { return x.key < y.key; });
+  for (std::size_t q = 0; q < contacts.size(); ++q) {
+    if (q > 0 && contacts[q].key == contacts[q - 1].key) continue;
+    ++out.count;
+    if (out.positions_mm.size() >= kFragileJointPositionsMax) continue;
+    auto centre = [&](std::size_t v) {
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) %
+                                     static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / (static_cast<std::size_t>(nx) *
+                                          static_cast<std::size_t>(ny)));
+      return g.voxel_center(i, j, k);
+    };
+    const Vec3 ce = centre(contacts[q].e), cf = centre(contacts[q].f);
+    out.positions_mm.push_back(
+        Vec3{0.5 * (ce.x + cf.x), 0.5 * (ce.y + cf.y), 0.5 * (ce.z + cf.z)});
+  }
+  return out;
+}
+
 }  // namespace
+
+// TO rebuild stage 4, piece "pocket" (pipeline.hpp). The SAME rule as
+// plsm_void_topology (plsm_topology.hpp, which is not changed): the void inside
+// the part, 6-connected; the escape set is everything not printed, Empty voxels
+// included; a void component is sealed when its escape component touches none of
+// the grid's six boundary planes. Per pocket, so the largest can be told.
+SealedPocketSummary sealed_pocket_summary(int nx, int ny, int nz, double h,
+                                          const std::vector<double>& occ, double iso,
+                                          const std::vector<char>& in_part) {
+  SealedPocketSummary out;
+  const std::size_t n = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny) *
+                        static_cast<std::size_t>(nz);
+  if (n == 0 || occ.size() != n || in_part.size() != n) return out;
+  auto at = [&](int i, int j, int k) { return plsm_at(nx, ny, i, j, k); };
+  std::vector<char> isvoid(n, 0), escape(n, 0);
+  for (std::size_t v = 0; v < n; ++v) {
+    const bool printed = occ[v] > iso;
+    escape[v] = printed ? 0 : 1;
+    isvoid[v] = (in_part[v] && !printed) ? 1 : 0;
+  }
+  PlsmDisjointSet dv(n), de(n);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t v = at(i, j, k);
+        if (!escape[v]) continue;
+        const std::size_t nb[3] = {i > 0 ? at(i - 1, j, k) : v, j > 0 ? at(i, j - 1, k) : v,
+                                   k > 0 ? at(i, j, k - 1) : v};
+        for (const std::size_t w : nb) {
+          if (w == v || !escape[w]) continue;
+          de.join(static_cast<int>(v), static_cast<int>(w));
+          if (isvoid[v] && isvoid[w]) dv.join(static_cast<int>(v), static_cast<int>(w));
+        }
+      }
+  std::vector<char> reaches(n, 0);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        if (i != 0 && j != 0 && k != 0 && i != nx - 1 && j != ny - 1 && k != nz - 1)
+          continue;
+        const std::size_t v = at(i, j, k);
+        if (escape[v]) reaches[static_cast<std::size_t>(de.find(static_cast<int>(v)))] = 1;
+      }
+  std::vector<long long> size(n, 0);
+  for (std::size_t v = 0; v < n; ++v) {
+    if (!isvoid[v]) continue;
+    if (reaches[static_cast<std::size_t>(de.find(static_cast<int>(v)))]) continue;
+    const std::size_t r = static_cast<std::size_t>(dv.find(static_cast<int>(v)));
+    if (size[r] == 0) ++out.count;
+    ++size[r];
+    ++out.voxels;
+    out.largest_voxels = std::max(out.largest_voxels, size[r]);
+  }
+  out.volume_mm3 = static_cast<double>(out.voxels) * h * h * h;
+  out.largest_mm3 = static_cast<double>(out.largest_voxels) * h * h * h;
+  return out;
+}
+
+std::string scenario_unheld_reason(const std::string& name) {
+  return "Scenario \u201C" + name + "\u201D's load has no path to its anchors";
+}
+
+std::string scenario_too_light_reason(
+    const std::vector<std::pair<std::string, double>>& name_and_load_n) {
+  if (name_and_load_n.size() < 2) return "";
+  std::size_t heaviest = 0;
+  for (std::size_t s = 1; s < name_and_load_n.size(); ++s)
+    if (name_and_load_n[s].second > name_and_load_n[heaviest].second) heaviest = s;
+  const double top = name_and_load_n[heaviest].second;
+  const double floor_n = kScenarioMinLoadShare * top;
+  for (const auto& [name, load] : name_and_load_n) {
+    if (!(load < floor_n * (1.0 - 1e-9))) continue;  // exactly at the line runs
+    // kg to 3 significant figures, plain decimals (never an exponent: 1534 kg is
+    // "1530 kg"), '.' as the point, no grouping, trailing zeros dropped. The app
+    // (LoadScenarioRule.tooLightLine) prints the same characters.
+    auto kg = [](double n) {
+      const double x = n / 9.80665;
+      int decimals = 0;
+      if (x > 0.0) decimals = std::max(0, 2 - static_cast<int>(std::floor(std::log10(x))));
+      const double step = std::pow(10.0, 2 - static_cast<int>(std::floor(std::log10(x > 0.0 ? x : 1.0))));
+      const double rounded = x > 0.0 ? std::round(x * step) / step : 0.0;
+      char b[64];
+      std::snprintf(b, sizeof b, "%.*f", decimals, rounded);
+      std::string s = b;
+      if (s.find('.') != std::string::npos) {
+        while (!s.empty() && s.back() == '0') s.pop_back();
+        if (!s.empty() && s.back() == '.') s.pop_back();
+      }
+      return s + " kg";
+    };
+    char pct[16];
+    std::snprintf(pct, sizeof pct, "%.0f%%", 100.0 * kScenarioMinLoadShare);
+    return "Scenario \u201C" + name + "\u201D is too light: its load is " + kg(load) +
+           ", but it needs at least " + kg(floor_n) + " (" + pct + " of Scenario \u201C" +
+           name_and_load_n[heaviest].first + "\u201D's " + kg(top) +
+           "). Raise it or remove the scenario.";
+  }
+  return "";
+}
+
+std::vector<SimpScenario> sized_scenarios(std::vector<SimpScenario> scenarios,
+                                          double youngs_modulus_mpa, double spacing,
+                                          double weak_spring_rel, double weak_spring_min_scale) {
+  // The springs follow the scenario's load (his ask, 2026-10-28): (F_s / F_max)^2, F the
+  // 2-norm of its nodal loads. A 1 % twist on fixed springs sat on them cheaply, so the
+  // optimizer never joined the arms, and any connection sized for 1 % was softer than
+  // the springs ("unheld"). Scaled, an unconnected light arm costs what a full-load one
+  // does and the connection it needs follows the load; the weak share is load-consistent.
+  std::vector<double> f2(scenarios.size(), 0.0);
+  double f2_max = 0.0;
+  for (std::size_t s = 0; s < scenarios.size(); ++s) {
+    for (const NodalLoad& l : scenarios[s].loads) f2[s] += l.value * l.value;
+    f2_max = std::max(f2_max, f2[s]);
+  }
+  for (std::size_t s = 0; s < scenarios.size(); ++s) {
+    const double scale =
+        f2_max > 0.0 ? std::max(f2[s] / f2_max, weak_spring_min_scale) : 1.0;
+    for (DirichletBC& b : scenarios[s].bcs)
+      if (b.spring > 0.0 && !b.contact)
+        b.spring = b.spring_tangent =
+            weak_spring_rel * youngs_modulus_mpa * spacing * scale;
+  }
+  return scenarios;
+}
+
+ScenarioCertification certify_scenarios(
+    const VoxelGrid& G, const std::vector<SimpScenario>& scenarios,
+    const std::function<FixedDesignAnalysis(const std::vector<DirichletBC>&,
+                                            const std::vector<NodalLoad>&)>& certify,
+    bool keep_fields, double unheld_share) {
+  ScenarioCertification out;
+  if (scenarios.empty()) return out;
+  std::size_t worst = 0;
+  std::vector<FixedDesignAnalysis> per;
+  per.reserve(scenarios.size());
+  for (std::size_t s = 0; s < scenarios.size(); ++s) {
+    const SimpScenario& sc = scenarios[s];
+    per.push_back(certify(sc.bcs, sc.loads));
+    const FixedDesignAnalysis& a = per.back();
+    ScenarioReport r;
+    r.name = sc.name;
+    r.margin = a.margin_effective;
+    r.peak_mpa = a.max_von_mises;
+    std::size_t pk = 0;
+    for (std::size_t e = 0; e < a.von_mises_field.size(); ++e)
+      if (a.von_mises_field[e] > a.von_mises_field[pk]) pk = e;
+    if (!a.von_mises_field.empty())
+      r.peak_mm = G.voxel_center(
+          static_cast<int>(pk % static_cast<std::size_t>(G.nx)),
+          static_cast<int>((pk / static_cast<std::size_t>(G.nx)) %
+                           static_cast<std::size_t>(G.ny)),
+          static_cast<int>(pk / (static_cast<std::size_t>(G.nx) *
+                                 static_cast<std::size_t>(G.ny))));
+    Vec3 W{0.0, 0.0, 0.0}, F{0.0, 0.0, 0.0};
+    if (a.displacement_field.size() == static_cast<std::size_t>(3 * fea_node_count(G)))
+      for (const DirichletBC& bc : sc.bcs) {
+        if (!(bc.spring > 0.0) || bc.contact) continue;  // the weak (OFF) springs
+        const double* u = &a.displacement_field[3 * static_cast<std::size_t>(bc.node)];
+        W.x += bc.spring * u[0];
+        W.y += bc.spring * u[1];
+        W.z += bc.spring * u[2];
+      }
+    for (const NodalLoad& l : sc.loads)
+      (l.component == 0 ? F.x : l.component == 1 ? F.y : F.z) += l.value;
+    const double fm = std::sqrt(F.x * F.x + F.y * F.y + F.z * F.z);
+    r.weak_share = fm > 0.0 ? std::sqrt(W.x * W.x + W.y * W.y + W.z * W.z) / fm : 0.0;
+    r.unheld = r.weak_share > unheld_share;
+    if (r.unheld && out.unheld.empty()) out.unheld = sc.name;
+    out.reports.push_back(r);
+    if (keep_fields)
+      out.fields.push_back({sc.name,
+                            std::vector<float>(a.von_mises_field.begin(),
+                                               a.von_mises_field.end()),
+                            std::vector<float>(a.displacement_field.begin(),
+                                               a.displacement_field.end())});
+    const auto worse = [](const FixedDesignAnalysis& x, const FixedDesignAnalysis& y) {
+      if (x.non_convergent != y.non_convergent) return x.non_convergent;
+      return x.margin_effective < y.margin_effective;
+    };
+    if (s > 0 && worse(a, per[worst])) worst = s;
+  }
+  out.reports[worst].governs = true;
+  out.governing = std::move(per[worst]);
+  if (!out.unheld.empty()) out.governing.accepted = false;
+  return out;
+}
 
 // --- THE ONE design-domain resolution (pipeline.hpp) -------------------------
 // The expansion + BC/load remap minimize_plastic used to perform inline, lifted
@@ -165,6 +627,7 @@ SolvedDesignDomain resolve_design_domain(const VoxelGrid& part_grid,
     out.grid = part_grid;
     out.bcs = bcs;
     out.external_loads = options.external_loads;
+    out.scenarios = options.scenarios;
     return out;
   }
 
@@ -227,16 +690,53 @@ SolvedDesignDomain resolve_design_domain(const VoxelGrid& part_grid,
               MaskValue::FrozenSolid;
         }
   }
+  // CORE LIST item 50 — domain_box_only: the part outside the box is not design
+  // space unless something froze it; it is emptied (no element, no variable).
+  if (options.domain_box_only) {
+    const DesignBox& box = *options.design_box;
+    for (int pk = 0; pk < part_grid.nz; ++pk)
+      for (int pj = 0; pj < part_grid.ny; ++pj)
+        for (int pi = 0; pi < part_grid.nx; ++pi) {
+          const VoxelTag t = part_grid.tag(pi, pj, pk);
+          if (t == VoxelTag::Empty || t == VoxelTag::Load || t == VoxelTag::Fixture)
+            continue;
+          const int i = pi + domain.offset_i, j = pj + domain.offset_j,
+                    k = pk + domain.offset_k;
+          const std::size_t idx = out.grid.index(i, j, k);
+          if (out.mask[idx] == MaskValue::FrozenSolid) continue;
+          const Vec3 c = out.grid.voxel_center(i, j, k);
+          if (c.x >= box.min.x && c.x <= box.max.x && c.y >= box.min.y &&
+              c.y <= box.max.y && c.z >= box.min.z && c.z <= box.max.z)
+            continue;
+          out.grid.tags[idx] = VoxelTag::Empty;
+          out.mask[idx] = MaskValue::FrozenVoid;
+        }
+  }
   out.bcs.reserve(bcs.size());
-  for (const DirichletBC& bc : bcs)
-    out.bcs.push_back({remap_node_to_domain(part_grid, domain, bc.node),
-                       bc.component, bc.value});
+  for (const DirichletBC& bc : bcs) {
+    DirichletBC remapped = bc;  // every field, bearing springs included (REAL BOLTS)
+    remapped.node = remap_node_to_domain(part_grid, domain, bc.node);
+    out.bcs.push_back(remapped);
+  }
   if (!options.external_loads.empty()) {
     out.external_loads.reserve(options.external_loads.size());
     for (const NodalLoad& nl : options.external_loads)
       out.external_loads.push_back(
           {remap_node_to_domain(part_grid, domain, nl.node), nl.component,
            nl.value});
+  }
+  for (const SimpScenario& sc : options.scenarios) {  // LOAD SCENARIOS
+    SimpScenario r;
+    r.name = sc.name;
+    for (const DirichletBC& bc : sc.bcs) {
+      DirichletBC remapped = bc;
+      remapped.node = remap_node_to_domain(part_grid, domain, bc.node);
+      r.bcs.push_back(remapped);
+    }
+    for (const NodalLoad& nl : sc.loads)
+      r.loads.push_back({remap_node_to_domain(part_grid, domain, nl.node), nl.component,
+                         nl.value});
+    out.scenarios.push_back(std::move(r));
   }
   return out;
 }
@@ -381,6 +881,205 @@ bool conditional_mma_projection_armed(const MinimizePlasticOptions& options) {
          !options.simp.semdot && options.plsm.mode != PlsmMode::Parametric;
 }
 
+namespace {
+
+// Material -> SIMP params (penalty p = 3 per ARCHITECTURE §4), the classic posture
+// every run starts from; a lattice run adds its lattice material on top.
+SimpParams run_simp_params(const Material& material, const MinimizePlasticOptions& options) {
+  SimpParams params;
+  // E-01 (TO rebuild stage 5): every solve of the run gets the run's settings.
+  if (options.simp.use_solver_settings) params.solver_settings = &options.simp.solver_settings;
+  params.youngs_modulus = material.youngs_modulus_mpa;
+  params.poisson = material.poisson;
+  params.penalty = 3.0;
+  return params;
+}
+
+// THE CONNECTION RULE (to_stage_switch.hpp, TOPOPT_CONNECTION=support; unset =
+// today's bytes). Held for as long as this object lives: every solve counts a piece
+// as held only when it reaches a support. In the self-weight mode the solve is also
+// told each voxel's weight, so a loose piece leaves with its own weight; with an
+// external load case nothing is registered, so every load is an applied load and a
+// loose piece that carries one refuses the version (FeaLoadUnheld).
+struct ConnectionRuleScope {
+  std::vector<double> body_voxel_force;
+  std::optional<FeaAnchorBySupportOnly> held_by_support_only;
+  std::optional<FeaBodyLoadScope> body_load_scope;
+  ConnectionRuleScope(const SolvedDesignDomain& domain, const MinimizePlasticOptions& options,
+                      const Material& material) {
+    if (to_connection_rule_on()) {
+      held_by_support_only.emplace();
+      if (options.external_loads.empty()) {
+        body_voxel_force = masked_self_weight_voxel_force(
+            domain.grid, design_domain_mask(domain, options), material.density_g_cm3,
+            options.gravity);
+        body_load_scope.emplace(body_voxel_force, normalized(options.gravity_direction));
+      }
+    }
+  }
+  ConnectionRuleScope(const ConnectionRuleScope&) = delete;
+  ConnectionRuleScope& operator=(const ConnectionRuleScope&) = delete;
+};
+
+// TO rebuild stage 2, TOPOPT_STRENGTH=surface only: THE STRESS VIEW the margin probe
+// and the certificate solve read stress on (the reviewer's ruling: drawn-face fills
+// in the loop, never fill^3). A copy of the solved grid G and of the design in which
+//  - a voxel whose centre is inside the DRAWN part (not Empty in the part grid),
+//    not Load or Fixture, holds min(design, drawn fill);
+//  - a voxel Empty in G that the drawn faces cut (fill >= kStressMaterialFloor)
+//    beside printed material (a 6-neighbour >= 0.5) gets an element at its fill.
+// The part grid sits in G at domain.offset_*; G's voxels outside the part grid's
+// extent are left as they are. Mass, grams, V3 and the files stay on the design
+// itself (analyze_fixed_design's stress_view). Null in every other mode. `*said`
+// makes the log line once per run.
+std::unique_ptr<StressView> drawn_fill_stress_view(const VoxelGrid& part_grid,
+                                                   const SolvedDesignDomain& domain,
+                                                   const MinimizePlasticOptions& options,
+                                                   const std::vector<double>& rho_d,
+                                                   bool* said) {
+  const VoxelGrid& G = domain.grid;
+  const bool drawn_view_on = strength_mode() == StrengthMode::Surface &&
+                             !options.drawn_fill.empty() &&
+                             options.drawn_fill.size() == part_grid.voxel_count();
+  if (!drawn_view_on || rho_d.size() != G.voxel_count()) return nullptr;
+  auto sv = std::make_unique<StressView>();
+  sv->grid = G;
+  sv->density = rho_d;
+  std::size_t lowered = 0, added = 0;
+  for (int kp = 0; kp < part_grid.nz; ++kp)
+    for (int jp = 0; jp < part_grid.ny; ++jp)
+      for (int ip = 0; ip < part_grid.nx; ++ip) {
+        const int i = ip + domain.offset_i, j = jp + domain.offset_j, k = kp + domain.offset_k;
+        if (i < 0 || j < 0 || k < 0 || i >= G.nx || j >= G.ny || k >= G.nz) continue;
+        const std::size_t p = part_grid.index(ip, jp, kp), g = G.index(i, j, k);
+        const double f = options.drawn_fill[p];
+        const VoxelTag tg = G.tags[g];
+        if (part_grid.tags[p] != VoxelTag::Empty) {
+          if (tg == VoxelTag::Empty || tg == VoxelTag::Load || tg == VoxelTag::Fixture) continue;
+          if (f < rho_d[g]) {
+            sv->density[g] = f;
+            ++lowered;
+          }
+        } else if (tg == VoxelTag::Empty && f >= kStressMaterialFloor) {
+          const int di[6] = {1, -1, 0, 0, 0, 0}, dj[6] = {0, 0, 1, -1, 0, 0}, dk[6] = {0, 0, 0, 0, 1, -1};
+          bool beside = false;
+          for (int q = 0; q < 6 && !beside; ++q) {
+            const int a = i + di[q], b = j + dj[q], c = k + dk[q];
+            if (a < 0 || b < 0 || c < 0 || a >= G.nx || b >= G.ny || c >= G.nz) continue;
+            const std::size_t u = G.index(a, b, c);
+            beside = G.tags[u] != VoxelTag::Empty && rho_d[u] >= 0.5;
+          }
+          if (beside) {
+            sv->grid.tags[g] = VoxelTag::Interior;
+            sv->density[g] = f;
+            ++added;
+          }
+        }
+      }
+  if (!*said) {
+    *said = true;
+    std::fprintf(stderr,
+                 "[drawn fill] stress view: %zu voxel(s) lowered to their drawn fill, %zu "
+                 "sliver voxel(s) added\n",
+                 lowered, added);
+  }
+  return sv;
+}
+
+// THE CERTIFICATION of one design on the solved domain: one penalized solve per
+// load case (analyze_fixed_design), every scenario when there are scenarios (the
+// worst governs, certify_scenarios). The rung gate (minimize_plastic) and
+// certify_design_on_domain both run THIS, so the two cannot drift.
+struct DomainCertification {
+  const VoxelGrid* grid = nullptr;
+  const SimpParams* params = nullptr;
+  const std::vector<DirichletBC>* bcs = nullptr;
+  const std::vector<NodalLoad>* loads = nullptr;
+  const std::vector<SimpScenario>* scenarios = nullptr;
+  const Material* material = nullptr;
+  Vec3 build_dir;
+  double cg_tolerance = 0.0;
+  int cg_max_iterations = 0;
+  SolverKind solver{};
+  double margin_stop = 0.0;
+  const KnockdownSpec* knockdown = nullptr;
+  double part_solid = 0.0;
+  const LatticePosture* lattice = nullptr;
+  bool score_orientations = false;
+  bool build_direction_inferred = false;
+  bool auto_apply_orientation = false;
+  double iso = kIso;
+  bool gate_on_strut_strength = false;
+};
+
+ScenarioCertification certify_on_domain(const DomainCertification& c,
+                                        const std::vector<double>& rho, bool load_path_ok,
+                                        const StressView* view) {
+  auto certify = [&](const std::vector<DirichletBC>& cert_bcs,
+                     const std::vector<NodalLoad>& cert_loads) {
+    return analyze_fixed_design(
+        *c.grid, *c.params, rho, cert_bcs, cert_loads, *c.material, c.build_dir,
+        c.cg_tolerance, c.cg_max_iterations, c.solver, c.margin_stop, *c.knockdown,
+        load_path_ok, c.part_solid, c.lattice, c.score_orientations,
+        c.build_direction_inferred, c.auto_apply_orientation, c.iso,
+        c.gate_on_strut_strength, /*knobs=*/nullptr, view);
+  };
+  if (c.scenarios->empty()) {
+    ScenarioCertification sc;
+    sc.governing = certify(*c.bcs, *c.loads);
+    return sc;
+  }
+  return certify_scenarios(*c.grid, *c.scenarios, certify, /*keep_fields=*/true);
+}
+
+}  // namespace
+
+// Stage 6 (TOReview 11-29 12:06Z): a rung's certification on a density the caller
+// made, on the solved grid (pipeline.hpp).
+FixedDesignAnalysis certify_design_on_domain(const VoxelGrid& part_grid,
+                                             const Material& material,
+                                             const std::vector<DirichletBC>& bcs,
+                                             const MinimizePlasticOptions& options,
+                                             const std::vector<double>& density_on_solved_grid) {
+  if (options.multiscale_lattice || options.frozen_lattice)
+    throw std::invalid_argument(
+        "certify_design_on_domain: a lattice run is certified on its rung's own lattice "
+        "posture, which only minimize_plastic builds");
+  const SolvedDesignDomain domain = resolve_design_domain(part_grid, bcs, options);
+  const VoxelGrid& G = domain.grid;
+  if (density_on_solved_grid.size() != G.voxel_count())
+    throw std::invalid_argument(
+        "certify_design_on_domain: density size != solved-grid voxel_count "
+        "(build it against minimize_plastic_solved_grid)");
+  const std::vector<SimpScenario> scenarios =
+      sized_scenarios(domain.scenarios, material.youngs_modulus_mpa, G.spacing);
+  const std::vector<NodalLoad> loads =
+      design_domain_loads(domain, options, material.density_g_cm3);
+  const ConnectionRuleScope connection_rule(domain, options, material);
+  const SimpParams params = run_simp_params(material, options);
+  const KnockdownSpec knockdown = knockdown_spec_for(options);
+  const bool load_path_ok = load_path_connected(G, density_on_solved_grid, kIso);
+  bool said = false;
+  const std::unique_ptr<StressView> view =
+      drawn_fill_stress_view(part_grid, domain, options, density_on_solved_grid, &said);
+  DomainCertification c;
+  c.grid = &G;
+  c.params = &params;
+  c.bcs = &domain.bcs;
+  c.loads = &loads;
+  c.scenarios = &scenarios;
+  c.material = &material;
+  c.build_dir = resolve_build_direction(options);
+  c.cg_tolerance = options.simp.cg_tolerance;
+  c.cg_max_iterations = options.simp.cg_max_iterations;
+  c.solver = options.simp.solver;
+  c.margin_stop = options.margin_stop;
+  c.knockdown = &knockdown;
+  c.part_solid = static_cast<double>(part_grid.solid_count());
+  c.build_direction_inferred = resolve_build_direction_is_inferred(options);
+  return certify_on_domain(c, density_on_solved_grid, load_path_ok, view.get()).governing;
+}
+
 MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
                                        const Material& material,
                                        const std::string& material_name,
@@ -521,11 +1220,32 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // pad merge and the identical remap_node_to_domain over BCs and external loads
   // — it simply no longer owns the only copy.
   const SolvedDesignDomain domain = resolve_design_domain(grid, bcs, options);
+  // LOAD SCENARIOS: the weak springs that hold an anchor OFF in a scenario are sized
+  // HERE, where the material is known: kScenarioWeakSpringRel of the part's own
+  // element stiffness per node (E x h), which is what a clamp holds the part with. The
+  // load case's value is a placeholder.
+  const std::vector<SimpScenario> run_scenarios =
+      sized_scenarios(domain.scenarios, material.youngs_modulus_mpa, domain.grid.spacing);
   const bool expanded = domain.expanded;
   // The effective grid + BCs the whole pipeline runs on (the expanded pair with a
   // design box, else the caller's inputs verbatim).
   const VoxelGrid& G = domain.grid;
   const std::vector<DirichletBC>& B = domain.bcs;
+
+  // TO rebuild stage 2, TOPOPT_STRENGTH=surface only: THE STRESS VIEW the margin probe
+  // and the certificate solve and read stress on (the reviewer's ruling: drawn-face
+  // fills in the loop, never fill^3). A copy of G and of the design in which
+  //  - a voxel whose centre is inside the DRAWN part (not Empty in the part grid),
+  //    not Load or Fixture, holds min(design, drawn fill);
+  //  - a voxel Empty in G that the drawn faces cut (fill >= kStressMaterialFloor)
+  //    beside printed material (a 6-neighbour >= 0.5) gets an element at its fill.
+  // The part grid sits in G at domain.offset_*; G's voxels outside the part grid's
+  // extent are left as they are. Mass, grams, V3 and the files stay on the design
+  // itself (analyze_fixed_design's stress_view). Null in every other mode.
+  bool drawn_view_said = false;
+  auto drawn_stress_view = [&](const std::vector<double>& rho_d) -> std::unique_ptr<StressView> {
+    return drawn_fill_stress_view(grid, domain, options, rho_d, &drawn_view_said);
+  };
 
   // Handoff 127 (Amendment 2): start this run's multigrid stagnation latch fresh,
   // on the (single) thread that will issue every solve below — the warm-start
@@ -555,6 +1275,14 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // load this run certified under" is reconstructed, never re-derived.
   const std::vector<NodalLoad> loads =
       design_domain_loads(domain, options, material.density_g_cm3);
+
+  // THE CONNECTION RULE (to_stage_switch.hpp, TOPOPT_CONNECTION=support; unset =
+  // today's bytes). Held for the whole run: every solve below counts a piece as
+  // held only when it reaches a support. In the self-weight mode the solve is
+  // also told each voxel's weight, so a loose piece leaves with its own weight;
+  // with an external load case nothing is registered, so every load is an applied
+  // load and a loose piece that carries one refuses the version (FeaLoadUnheld).
+  const ConnectionRuleScope connection_rule(domain, options, material);
 
   // The reported / analysed build direction is the build-plate normal — "which
   // way is up on the plate", a DIFFERENT question from "which way is down in
@@ -588,10 +1316,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     throw std::invalid_argument("minimize_plastic: printed_iso must be in (0, 1)");
 
   // Material -> SIMP params (penalty p = 3 per ARCHITECTURE §4).
-  SimpParams params;
-  params.youngs_modulus = material.youngs_modulus_mpa;
-  params.poisson = material.poisson;
-  params.penalty = 3.0;
+  SimpParams params = run_simp_params(material, options);
 
   // --- MULTISCALE LATTICE MATERIAL (task multiscale-lattice-to) ---------------
   // Built ONCE per run, before the ladder, so every rung of one run optimizes
@@ -760,12 +1485,16 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       // reports are the same measurement and cannot disagree about a member being
       // "thicker than we measured".
       constexpr int kFrozenLatticeThicknessCapVoxels = 32;
-      const std::vector<double> width = local_member_thickness_mm(
-          G, solid_field, kIso, kFrozenLatticeThicknessCapVoxels);
+      const std::vector<double> width = lattice_member_width_mm(
+          G, solid_field, kIso, kFrozenLatticeThicknessCapVoxels,
+          lattice_cells_per_member_min(options.frozen_lattice_topology) *
+              options.frozen_lattice_cell_mm,
+          options.frozen_lattice_cell_mm);  // the certificate's (rulings 11-09)
       fl_validity = lattice_region_validity(
           G, options.frozen_lattice_region_id, options.frozen_lattice_regions,
           width, options.frozen_lattice_topology, options.frozen_lattice_cell_mm,
-          options.frozen_lattice_min_extrudable_width_mm);
+          options.frozen_lattice_min_extrudable_width_mm,
+          options.frozen_lattice_max_relative_density);  // D1
       // ★ REFUSE ONLY WHAT NO CELL CAN RESCUE. The cells-per-member floor is a
       // property of the region AND the cell, not of the region alone: a 6.8 mm
       // wall misses 5 cells at a 2 mm cell and clears them at a 1.3 mm one. An
@@ -801,7 +1530,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     if (options.frozen_lattice_cell_mm > 0.0) {
       const double lightest = lattice_min_density_for_strut(
           options.frozen_lattice_topology, options.frozen_lattice_cell_mm,
-          options.frozen_lattice_min_extrudable_width_mm);
+          options.frozen_lattice_min_extrudable_width_mm,
+          options.frozen_lattice_max_relative_density);
       for (LatticeRegionSpec& s : fl_specs) {
         // ★ A FITTED REGION IS NOT JUDGED AT THE RUN'S CELL. Its density floor
         // is the fitted cell's own, and `resolve_lattice_density_field` RAISES a
@@ -1013,7 +1743,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // `active_effective` mirrors what effective_mask (simp) actually optimises: Active
   // voxels minus the Empty/Load/Fixture voxels it reclassifies out of the budget.
   // Gated on the box path only, so the no-box run is byte-identical.
-  const bool part_relative = expanded && !options.freeze_imported_part;
+  const bool part_relative = expanded && !options.freeze_imported_part &&
+                             !options.volume_basis_domain;  // item 50
   const double part_solid = static_cast<double>(grid.solid_count());
 
   // ── GROWTH NEEDS SOMEWHERE TO GO (task 2026-08-03-growth-ladder, rule (iii)) ──
@@ -1042,6 +1773,12 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
         " Refusing to redistribute and call it growth.");
   double active_effective = 0.0;   // voxels simp's volume constraint moves
   double frozen_effective = 0.0;   // voxels effective_mask pins solid (always printed)
+  // CORE LIST item 40 — the same frozen set COUNTED BY SOURCE, for the receipt of a
+  // rung whose ask falls under it: the Load/Fixture skin, and the mask's other
+  // FrozenSolid voxels (which options.frozen_mask_sources attributes). Plain counts,
+  // never read by the optimizer.
+  long long frozen_bc_voxels = 0;
+  long long frozen_mask_voxels = 0;
   if (part_relative) {
     for (int k = 0; k < G.nz; ++k)
       for (int j = 0; j < G.ny; ++j)
@@ -1067,6 +1804,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
             // declared a field, so this is `+= 1.0` bit-for-bit everywhere else.
             frozen_effective +=
                 (!fl_mask.empty() && fl_mask[idx]) ? fl_rho[idx] : 1.0;
+            if (t == VoxelTag::Load || t == VoxelTag::Fixture) ++frozen_bc_voxels;
+            else ++frozen_mask_voxels;
             continue;
           }
           if (mask[idx] != MaskValue::Active) continue;  // FrozenVoid
@@ -1143,6 +1882,16 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // cannot disagree about what counts as added.
   const std::vector<char> in_part =
       growth_ladder ? original_part_voxels(grid, domain) : std::vector<char>();
+  // CORE LIST item 47 — the part AS DRAWN, as bodies, once per run: which anchors
+  // it joins to a load. A rung that leaves one of those anchors on a body holding
+  // no load has let it go (lost_anchored_pieces).
+  const PrintedBodies as_drawn_bodies = [&] {
+    const std::vector<char> drawn = original_part_voxels(grid, domain);
+    std::vector<double> drawn_density(drawn.size(), 0.0);
+    for (std::size_t idx = 0; idx < drawn.size(); ++idx)
+      if (drawn[idx]) drawn_density[idx] = 1.0;
+    return printed_bodies(G, drawn_density, kIso);
+  }();
   const double voxel_mm3 = G.voxel_volume();
   const double part_mm3 = part_solid * voxel_mm3;
   auto measure_added_material = [&](const std::vector<double>& rho_field,
@@ -1195,6 +1944,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // no speedup claim can hide it. Peak memory is unchanged: the coarse transient is
   // smaller but the fine rungs still each pay the full iteration-0 build (091).
   std::vector<double> warm_seed;
+  // CORE LIST item 50 — a repair starts from the version it repairs.
+  if (!options.warm_start_coarse && options.initial_design.size() == G.voxel_count())
+    warm_seed = options.initial_design;
   if (options.warm_start_coarse) {
     // The pre-solve's own wall, charged as a separate line (AC3 of handoff
     // 2026-08-02-warm-start-coarse-experiment). The span covers EVERYTHING the
@@ -1225,6 +1977,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
                                        options.gravity_direction);
 
     SimpOptions opt_c = options.simp;
+    opt_c.scenarios.clear();  // the coarse seed solves the first load case alone
     opt_c.updater = options.updater;
     opt_c.volume_fraction = effective_vf(ladder[0]);
     if (options.min_feature_mm > 0.0)
@@ -1342,7 +2095,10 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   // statement "every rung's solves converged". Called exactly once per loop iteration,
   // beside the matching result.rung_infeasible.push_back.
   auto record_rung_convergence = [&](bool non_convergent, int iteration,
-                                     double residual) {
+                                     double residual, double tolerance = 0.0) {
+    // The tolerance the failed solve ran at (0 = not recorded: the reader falls
+    // back to the configured one). Aligned with the three vectors below.
+    result.rung_non_convergent_tolerance.push_back(tolerance);
     result.rung_non_convergent.push_back(non_convergent ? 1 : 0);
     result.rung_non_convergent_iteration.push_back(iteration);
     result.rung_non_convergent_residual.push_back(residual);
@@ -1407,6 +2163,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // to a system it no longer describes. Inert when recycling is off.
     if (options.krylov_recycle_reset_per_rung) fea_reset_krylov_recycle_space();
     SimpOptions opt = options.simp;
+    opt.scenarios = run_scenarios;  // LOAD SCENARIOS (empty when none)
     // ★ THE FREED MASS, INTO THE BUDGET (task 2026-08-13-lattice-as-a-material).
     // Both stay 0.0 unless a lattice density field actually latticed something,
     // and `vf_target` inside simp_optimize is then `volume_fraction` bit-for-bit.
@@ -1457,12 +2214,78 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // ladder — but it must never be readable as if the request were honoured, so
     // it is recorded on the rung's report line and surfaced in the receipt.
     bool growth_target_saturated = false;
+    // CORE LIST item 40 — THE OTHER CLAMP. The `max(density_min, ...)` binds when a
+    // reduction rung asks for LESS than the frozen material alone prints (raw < the
+    // floor): the target is raised to the floor, the optimizer removes every free
+    // voxel, and the rung prints the frozen share whatever it asked for. His
+    // Carriage Arms (13185527, 29 protected faces): 0.68 / 0.52 / 0.38 / 0.26 all
+    // printed 0.758, and nothing said so.
+    bool rung_target_saturated = false;
     if (part_relative && active_effective > 0.0) {
       const double active_target = vf * part_solid - frozen_effective;
       const double raw = active_target / active_effective;
       growth_target_saturated = growth_ladder && raw > 1.0;
+      rung_target_saturated = !growth_ladder && raw < params.density_min;
       opt.volume_fraction =
           std::min(1.0, std::max(params.density_min, raw));
+    }
+    if (rung_target_saturated) {
+      FrozenShareReport& fs = result.report.frozen_share;
+      if (!fs.evaluated) {
+        fs.evaluated = true;
+        fs.part_solid_voxels = static_cast<long long>(part_solid);
+        fs.frozen_voxels = frozen_bc_voxels + frozen_mask_voxels;
+        fs.frozen_material_voxels = frozen_effective;
+        fs.active_voxels = static_cast<long long>(active_effective);
+        fs.share = frozen_effective / part_solid;
+        fs.smallest_honoured_fraction =
+            (frozen_effective + params.density_min * active_effective) / part_solid;
+        // What froze it, each voxel once: the BC skin, then the caller's own
+        // attribution of the mask, then whatever that attribution leaves over.
+        fs.sources.push_back({"anchor_and_load_faces", -1, -1, frozen_bc_voxels});
+        long long attributed = 0;
+        for (const FrozenSourceCount& s : options.frozen_mask_sources) {
+          fs.sources.push_back(s);
+          attributed += s.voxels;
+        }
+        if (frozen_mask_voxels != attributed)
+          fs.sources.push_back({"other", -1, -1, frozen_mask_voxels - attributed});
+      }
+      // THE SKIP. Every saturated rung gets the SAME target (the floor), so once the
+      // first floor rung has been run, a later one would only repeat its design.
+      // Whatever its verdict: an accepted floor rung seeds the next one with the
+      // floor design itself, and a rejected one (severed, infeasible, non-
+      // convergent) leaves the warm seed untouched, so the next floor rung would
+      // start from the very seed it started from, at the very same target.
+      // Measured, the skipped rung run alone reproduces the floor rung's density
+      // exactly (test_starved_rung), and on 13185527 the four rungs printed
+      // 0.7578-0.7580 at margins 7.93-8.17, i.e. warm-start noise. So it is not
+      // run: its line says why and names the rung it would repeat, and it writes
+      // no variant and no file. (A floor rung under the margin stops the walk
+      // before this is reached, as every rung under the margin does.)
+      const MinimizePlasticVariant* floor_rung = nullptr;
+      for (const MinimizePlasticVariant& ev : result.evaluated)
+        if (ev.report.target_saturated) {
+          floor_rung = &ev;
+          break;
+        }
+      if (floor_rung != nullptr) {
+        const std::string verdict =
+            floor_rung->accepted
+                ? std::string("accepted")
+                : "rejected: " + floor_rung->report.rejection_reason;
+        char reason[400];
+        std::snprintf(reason, sizeof(reason),
+                      "skipped: it asks for %.3g of the part, but the frozen "
+                      "material alone prints %.3g, so its target clamps to the "
+                      "density floor rung %.3g already ran with (%s); it would "
+                      "repeat that design",
+                      vf, fs.share, floor_rung->requested_volume_fraction,
+                      verdict.c_str());
+        fs.skipped_rungs.push_back(
+            {vf, floor_rung->requested_volume_fraction, reason});
+        continue;
+      }
     }
     // M7.mma.4 — the switchover: the driver, not the shared SimpOptions default,
     // owns the updater. Defaults to MMA (options.updater) so real runs use MMA;
@@ -1604,7 +2427,23 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     }
 
     MinimizePlasticVariant variant;
+    // The connection rule: did a solve of THIS rung refuse an unheld load?
+    const long long load_unheld_before = fea_matfree_load_unheld_count();
+    // The optimiser's own word when it gave one (it must, if it steps back: a rung
+    // that stepped back and later failed for a real non-convergence has made the
+    // counter grow without ending on it; TOSurface's catch, 2026-11-27); else the
+    // solver's counter since the rung began.
+    const auto rung_load_unheld = [&]() {
+      if (variant.optimization.stop_cause_load_unheld >= 0)
+        return variant.optimization.stop_cause_load_unheld == 1;
+      return fea_matfree_load_unheld_count() > load_unheld_before;
+    };
     variant.requested_volume_fraction = vf;
+    // CORE LIST item 40 — the line carries its ask and the clamp verdict; both are
+    // emitted only if some rung of this run saturates (`request_reported`, set
+    // after the walk).
+    variant.report.requested_volume_fraction = vf;
+    variant.report.target_saturated = rung_target_saturated;
 
     // Playback keyframes (M7): capture ~keyframe_count meshes of the analysis
     // density across this rung's iterations (stride spreads them over the run —
@@ -1691,20 +2530,36 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       // loop/export disagreement this repository has already paid for once. The
       // run then keeps the compliance-plateau rule and says so.
       PlsmOptions plsm_opts = options.plsm;
+      plsm_opts.line_width_mm = options.wall_line_width_mm;  // TO stage 3 (P-03)
       if (plsm_opts.margin_probe_every > 0 && !options.multiscale_lattice) {
         plsm_opts.margin_probe =
-            [&](const std::vector<double>& density) -> PlsmMarginProbe {
+            [&](const std::vector<double>& density,
+                const FeaSolution* warm) -> PlsmMarginProbe {
           PlsmMarginProbe mp;
           const auto t0 = std::chrono::steady_clock::now();
           mp.load_path_ok = load_path_connected(G, density, kIso);
+          const std::unique_ptr<StressView> probe_view = drawn_stress_view(density);
           const FixedDesignAnalysis a = analyze_fixed_design(
               G, params, density, B, loads, material, build_dir, kCertTol,
               opt.cg_max_iterations, opt.solver, options.margin_stop, knockdown,
               mp.load_path_ok, part_solid, /*lattice=*/nullptr,
               /*score_build_orientation=*/false,
               /*build_direction_inferred=*/false,
-              /*auto_apply_build_orientation=*/false, kIso);
+              /*auto_apply_build_orientation=*/false, kIso,
+              /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, probe_view.get(), warm);
           mp.margin = a.margin.worst_case;
+          if (to_stage1_on() && a.max_von_mises > 0.0 &&
+              a.von_mises_field.size() == G.tags.size()) {
+            // Stage 1 (ledger P-15): the margin without the load and anchor voxels,
+            // by the ratio of the two stress peaks over the printed voxels.
+            double own = 0.0;
+            for (std::size_t v = 0; v < G.tags.size(); ++v) {
+              if (G.tags[v] == VoxelTag::Load || G.tags[v] == VoxelTag::Fixture) continue;
+              if (density[v] < kIso) continue;
+              own = std::max(own, a.von_mises_field[v]);
+            }
+            if (own > 0.0) mp.design_margin = a.margin.worst_case * a.max_von_mises / own;
+          }
           mp.non_convergent = a.non_convergent;
           mp.wall_s = std::chrono::duration<double>(
                           std::chrono::steady_clock::now() - t0)
@@ -2094,7 +2949,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.printed_fraction = report_fraction(printed_fraction);
       vr.accepted = false;
       vr.margin_required = options.margin_stop;
-      vr.rejection_reason = kRungNonConvergentReason;
+      vr.rejection_reason =
+          rung_load_unheld() ? kLoadUnheldReason : kRungNonConvergentReason;
+      vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7
       measure_added_material(variant.optimization.physical_density, vr,
                              growth_target_saturated);
       // Every other field stays default-constructed — NOT measurements. The
@@ -2102,9 +2959,10 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
 
       const int nc_iter = variant.optimization.non_convergent_iteration;
       const double nc_resid = variant.optimization.non_convergent_residual;
+      const double nc_tol = variant.optimization.non_convergent_tolerance;
       result.evaluated.push_back(std::move(variant));
       result.rung_infeasible.push_back(0);
-      record_rung_convergence(true, nc_iter, nc_resid);
+      record_rung_convergence(true, nc_iter, nc_resid, nc_tol);
       record_draft_rung(draft_k, draft_gap, draft_escalated, draft_probe_flip, draft_probe_cg, draft_probe_tightmove);  // sentinel: non-convergent
       result.report.rejected.push_back(result.evaluated.back().report);
       assert(result.evaluated.size() <= ladder.size() &&
@@ -2281,6 +3139,29 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       }
     }
 
+    // CORE LIST item 42, option B — ONE PIECE: bridge what the design split before
+    // anything below measures or certifies it, so every number includes the bridge.
+    BridgeResult bridge;
+    std::vector<BridgeHoldReport> bridge_holds;
+    if (options.bridge_pieces) {
+      std::vector<char> allowed(G.voxel_count(), 0);
+      for (std::size_t i = 0; i < allowed.size(); ++i)
+        allowed[i] = mask[i] == MaskValue::Active || mask[i] == MaskValue::FrozenSolid;
+      // The bridge's floor (07:05): two walls thick where the job prints walls, else
+      // the min feature.
+      const double floor_mm = options.wall_loops > 0
+                                  ? 2.0 * options.wall_loops * options.wall_line_width_mm
+                                  : options.min_feature_mm;
+      const int radius =
+          std::max(1, static_cast<int>(std::lround(0.5 * floor_mm / G.spacing)));
+      bridge = bridge_split_bodies(G, variant.optimization.physical_density, kIso,
+                                   as_drawn_bodies, allowed, radius);
+      bridge_holds = hold_bridges(
+          G, variant.optimization.physical_density, kIso, bridge, allowed, loads,
+          options.gravity * material.density_g_cm3 * G.spacing * G.spacing * G.spacing,
+          options.gravity_direction, params, material, build_dir, opt, options.margin_stop,
+          knockdown, part_solid);
+    }
     const std::vector<double>& rho = variant.optimization.physical_density;
 
     // --- The CONNECTIVITY BELT ------------------------------------------------
@@ -2301,6 +3182,12 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // run tags no load faces), so a CONNECTED variant — every existing fixture —
     // takes exactly the pre-belt path to exactly the pre-belt verdict.
     const bool load_path_ok = load_path_connected(G, rho, kIso);
+    // CORE LIST item 47 — the second connectivity fact: did this design let go of
+    // an anchored piece the part as drawn joined to a load? Measured here for the
+    // same reason as the belt: it governs the warm seed below AND the verdict.
+    const LostAnchors lost_anchors =
+        lost_anchored_pieces(G, as_drawn_bodies, printed_bodies(G, rho, kIso));
+    const bool anchors_kept = lost_anchors.design_bodies.empty();
 
     // Handoff 110 (Part A) — carry this rung's CONVERGED density forward to seed
     // the next (lighter) rung when inheritance is on; otherwise clear the seed so
@@ -2314,7 +3201,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // severance and buries the evidence of where it started. `warm_seed` is left
     // UNTOUCHED, so it still holds the last CONNECTED rung's density (or is empty).
     // With inheritance off it is empty either way, so this guard is inert there.
-    if (load_path_ok)
+    // A rung that let go of an anchored piece (item 47) seeds nothing either.
+    if (load_path_ok && anchors_kept)
       warm_seed = options.warm_start_inherit ? rho : std::vector<double>();
 
     // Handoff 114 — rung-BOUNDARY density snapshot: the converged physical field
@@ -2353,46 +3241,80 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     assert(opt.cg_tolerance == kCertTol &&
            "draft quality: recovery/certification solve must use the tight "
            "tolerance");
-    FixedDesignAnalysis fda = analyze_fixed_design(
-        G, params, rho, B, loads, material, build_dir, opt.cg_tolerance,
-        opt.cg_max_iterations, opt.solver, options.margin_stop, knockdown,
-        load_path_ok, part_solid,
-        // *** THE GAP THIS TASK EXISTS TO CLOSE. *** Until now this argument was
-        // an unconditional nullptr: the per-rung CERTIFICATION solved the design
-        // as if every voxel were SOLID material, even on a job that was about to
-        // be latticed. On a multiscale run that would certify a different object
-        // than the one the optimizer built and the exporter will print — the same
-        // loop/export disagreement the two-step failed on, moved one stage later.
-        // So a multiscale variant hands the certification the posture it was
-        // actually optimized under: the projected in-band voxels, each at its OWN
-        // relative density, carrying the measured homogenized cubic tensor. The
-        // gate's verdict logic and tolerance are untouched; it is given the right
-        // object to apply them to.
-        ms_posture ? ms_posture.get() : nullptr,
-        // The orientation ranking rides on THIS rung's certification solve
-        // (handoff 2026-08-01-build-direction-separation). Per-rung, because
-        // each rung is a different design and so has its own overhangs and its
-        // own interlayer field — a ranking taken from one rung would not
-        // describe the others. PR 266 measured the sweep at 0.1-0.4% of the
-        // solve it rides on, so paying it per rung is a rounding error.
-        // Disarmed by default => byte-identical.
-        score_orientations, resolve_build_direction_is_inferred(options),
-        // AUTO-APPLY (handoff 2026-08-01-bake-build-orientation): when no build
-        // direction was declared, the recommendation BECOMES this rung's
-        // certified orientation and the export below is rotated onto it. Never
-        // when the user declared one — resolve_bake_plan is what guarantees that.
-        bake_plan.auto_apply,
-        // The printed-set threshold this run reads designs at (0.5 on every
-        // classic run — byte-identical; below the band floor when multiscale).
-        // A frozen-lattice run does NOT move it: a latticed frozen voxel's DESIGN
-        // density is 1.0, so nothing about it needs the threshold lowered, and
-        // lowering it would change how the ACTIVE set is read for no reason (bar
-        // R6 — every instrument keeps reading one density per voxel).
-        kIso,
-        // ★ §1(c): gate on the measured strut bound over the latticed region, not
-        // only on the solid region's margin. Armed only when this run actually
-        // latticed something, so bar L1 stands everywhere else.
-        fl_latticed_voxels > 0 && options.frozen_lattice_gate_on_strut_strength);
+    const std::unique_ptr<StressView> cert_view = drawn_stress_view(rho);
+    // The certification's inputs (certify_on_domain: the code certify_design_on_domain
+    // runs too, so a standalone certificate cannot drift from the rung's).
+    DomainCertification cert_in;
+    cert_in.grid = &G;
+    cert_in.params = &params;
+    cert_in.bcs = &B;
+    cert_in.loads = &loads;
+    cert_in.scenarios = &run_scenarios;
+    cert_in.material = &material;
+    cert_in.build_dir = build_dir;
+    cert_in.cg_tolerance = opt.cg_tolerance;
+    cert_in.cg_max_iterations = opt.cg_max_iterations;
+    cert_in.solver = opt.solver;
+    cert_in.margin_stop = options.margin_stop;
+    cert_in.knockdown = &knockdown;
+    cert_in.part_solid = part_solid;
+    // *** THE GAP THIS TASK EXISTS TO CLOSE. *** Until now this argument was
+    // an unconditional nullptr: the per-rung CERTIFICATION solved the design
+    // as if every voxel were SOLID material, even on a job that was about to
+    // be latticed. On a multiscale run that would certify a different object
+    // than the one the optimizer built and the exporter will print — the same
+    // loop/export disagreement the two-step failed on, moved one stage later.
+    // So a multiscale variant hands the certification the posture it was
+    // actually optimized under: the projected in-band voxels, each at its OWN
+    // relative density, carrying the measured homogenized cubic tensor. The
+    // gate's verdict logic and tolerance are untouched; it is given the right
+    // object to apply them to.
+    cert_in.lattice = ms_posture ? ms_posture.get() : nullptr;
+    // The orientation ranking rides on THIS rung's certification solve
+    // (handoff 2026-08-01-build-direction-separation). Per-rung, because
+    // each rung is a different design and so has its own overhangs and its
+    // own interlayer field — a ranking taken from one rung would not
+    // describe the others. PR 266 measured the sweep at 0.1-0.4% of the
+    // solve it rides on, so paying it per rung is a rounding error.
+    // Disarmed by default => byte-identical.
+    cert_in.score_orientations = score_orientations;
+    cert_in.build_direction_inferred = resolve_build_direction_is_inferred(options);
+    // AUTO-APPLY (handoff 2026-08-01-bake-build-orientation): when no build
+    // direction was declared, the recommendation BECOMES this rung's
+    // certified orientation and the export below is rotated onto it. Never
+    // when the user declared one — resolve_bake_plan is what guarantees that.
+    cert_in.auto_apply_orientation = bake_plan.auto_apply;
+    // The printed-set threshold this run reads designs at (0.5 on every
+    // classic run — byte-identical; below the band floor when multiscale).
+    // A frozen-lattice run does NOT move it: a latticed frozen voxel's DESIGN
+    // density is 1.0, so nothing about it needs the threshold lowered, and
+    // lowering it would change how the ACTIVE set is read for no reason (bar
+    // R6 — every instrument keeps reading one density per voxel).
+    cert_in.iso = kIso;
+    // ★ §1(c): gate on the measured strut bound over the latticed region, not
+    // only on the solid region's margin. Armed only when this run actually
+    // latticed something, so bar L1 stands everywhere else.
+    cert_in.gate_on_strut_strength =
+        fl_latticed_voxels > 0 && options.frozen_lattice_gate_on_strut_strength;
+    // LOAD SCENARIOS (the reviewer's overnight ruling of 2026-10-26 03:45): every
+    // scenario is certified on this rung's design; the WORST governs (its analysis is
+    // the rung's, so every number below is the governing scenario's), and a scenario
+    // whose weak springs (its OFF anchors) carry more than kScenarioUnheldShare of its
+    // load is unheld: no path to its anchors, the rung is not accepted.
+    std::vector<ScenarioReport> scenario_reports;
+    std::vector<ScenarioFields> scenario_fields;  // every scenario's own (the views)
+    std::string unheld_scenario;
+    // The certification solve's own unheld load is judged from HERE, not from the
+    // rung's start: the trajectory may have stepped back (the counter grew) and then
+    // finished well.
+    const long long load_unheld_before_cert = fea_matfree_load_unheld_count();
+    ScenarioCertification cert = certify_on_domain(cert_in, rho, load_path_ok, cert_view.get());
+    FixedDesignAnalysis fda = std::move(cert.governing);
+    if (!run_scenarios.empty()) {
+      scenario_reports = std::move(cert.reports);
+      scenario_fields = std::move(cert.fields);
+      unheld_scenario = std::move(cert.unheld);
+    }
 
     // --- Handoff 2026-07-27-nonconvergence-rejection: CERTIFICATION NON-CONVERGENT ─
     // The trajectory converged to a connected design, but the CERTIFICATION solve —
@@ -2436,7 +3358,11 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.printed_fraction = report_fraction(printed_fraction_nc);
       vr.accepted = false;
       vr.margin_required = options.margin_stop;
-      vr.rejection_reason = kRungNonConvergentReason;
+      vr.rejection_reason =
+          fea_matfree_load_unheld_count() > load_unheld_before_cert
+              ? kLoadUnheldReason
+              : kRungNonConvergentReason;
+      vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7
       measure_added_material(rho, vr, growth_target_saturated);
       // No margin, stress, orientation or settings — the certification never
       // completed. The rejection_reason is the flag that says so.
@@ -2455,6 +3381,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     variant.von_mises_field = std::move(fda.von_mises_field);
     variant.stress_tensor_field = std::move(fda.stress_tensor_field);
     variant.displacement_field = std::move(fda.displacement_field);
+    variant.scenario_fields = std::move(scenario_fields);
     variant.mass_grams = fda.mass_grams;
     variant.support_volume_voxels = fda.support_volume_voxels;
     // The orientation RANKING for this rung (empty unless armed). Carried onto
@@ -2521,7 +3448,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // stops (below), exactly the pre-belt condition on the pre-belt numbers.
     const double margin_effective = fda.margin_effective;
     const bool margin_ok = margin_effective >= options.margin_stop;
-    variant.accepted = fda.accepted;
+    variant.accepted = fda.accepted && anchors_kept;
 
     // Assemble this rung's report line (M5.2 / M5.2b).
     VariantReport& vr = variant.report;
@@ -2530,6 +3457,14 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // basis that savings% and mass share (handoff 104).
     vr.volume_fraction = variant.optimization.volume_fraction;
     vr.printed_fraction = printed_fraction;
+    vr.contact_rounds = fda.contact_rounds;  // REAL BOLTS
+    vr.contact_tangent_share = fda.contact_tangent_share;
+    vr.contact_held_by_sliding = fda.contact_held_by_sliding;
+    vr.contact_settled = fda.contact_settled;
+    vr.contact_kept_last = fda.contact_kept_last;
+    vr.contact_engaged = fda.contact_engaged;
+    vr.contact_released = fda.contact_released;
+    vr.contact_load_share = fda.contact_load_share;
     // Task 2026-08-03-growth-ladder — the HEADLINE on a growth run: how much
     // plastic this rung prints, how much of it is outside the imported part, and
     // whether the box could hold what the rung asked for. No-op on a reduction
@@ -2575,9 +3510,100 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     // fail the CONNECTIVITY reason wins, because it is the more fundamental fact
     // and it tells the reader what the margin on that line is worth: a number
     // measured on a severed structure, whichever side of the threshold it landed.
+    // A lost anchored piece (item 47) is the second connectivity fact: below the
+    // belt, above the margin.
     if (!variant.accepted)
-      vr.rejection_reason =
-          load_path_ok ? kMarginBelowRequiredReason : kLoadPathNotConnectedReason;
+      vr.rejection_reason = !load_path_ok   ? std::string(kLoadPathNotConnectedReason)
+                            : !anchors_kept ? std::string(kAnchorDetachedReason)
+                            : !unheld_scenario.empty()
+                                ? scenario_unheld_reason(unheld_scenario)
+                            : fda.contact_held_by_sliding ? std::string(kAnchorsSlidingReason)
+                                                          : std::string(kMarginBelowRequiredReason);
+
+    // CORE LIST items 41 + 47 — the line's bodies: how many the file carries, the
+    // specks dropped, and the anchored pieces let go of, named by the anchor faces
+    // or regions whose own Fixture voxels they hold.
+    vr.bodies_exported = variant.v3.bodies_exported;
+    vr.specks_dropped = variant.v3.specks_dropped;
+    vr.speck_voxels = variant.v3.speck_voxels;
+    vr.speck_volume_mm3 = static_cast<double>(variant.v3.speck_voxels) * G.voxel_volume();
+    vr.anchored_pieces_lost = static_cast<int>(lost_anchors.design_bodies.size());
+    vr.lost_anchor_voxels = lost_anchors.voxels;
+    if (!anchors_kept) {
+      std::vector<char> lost_fixture(G.voxel_count(), 0);
+      for (const std::size_t idx : lost_anchors.fixture_voxels) lost_fixture[idx] = 1;
+      for (const MinimizePlasticOptions::AnchorVoxels& a : options.anchor_voxels) {
+        bool hit = false;
+        for (const std::size_t p : a.part_voxels) {
+          const int pi = static_cast<int>(p % static_cast<std::size_t>(grid.nx));
+          const int pj = static_cast<int>((p / static_cast<std::size_t>(grid.nx)) %
+                                          static_cast<std::size_t>(grid.ny));
+          const int pk = static_cast<int>(p / (static_cast<std::size_t>(grid.nx) *
+                                               static_cast<std::size_t>(grid.ny)));
+          if (lost_fixture[G.index(pi + domain.offset_i, pj + domain.offset_j,
+                                   pk + domain.offset_k)]) {
+            hit = true;
+            break;
+          }
+        }
+        if (!hit) continue;
+        if (a.face_id >= 0) vr.lost_anchor_face_ids.push_back(a.face_id);
+        if (a.region_id >= 0) vr.lost_anchor_region_ids.push_back(a.region_id);
+      }
+    }
+    vr.bridges = bridge.bridges;
+    vr.bridge_voxels = bridge.voxels;
+    vr.bridge_holds = bridge_holds;
+    vr.scenarios = scenario_reports;  // LOAD SCENARIOS (empty when none)
+    vr.bodies_reported = vr.bodies_exported > 1 || vr.specks_dropped > 0 ||
+                         vr.anchored_pieces_lost > 0 || vr.bridges > 0;
+    // Edge / corner-only joints in what prints: reported as fragile, not fixed.
+    {
+      FragileJoints fj = fragile_joints(G, variant.optimization.physical_density, kIso);
+      vr.fragile_joints = fj.count;
+      vr.fragile_joint_positions_mm = std::move(fj.positions_mm);
+    }
+    // TO rebuild stage 4, piece "pocket": a SOLID part's sealed pockets are
+    // allowed and told (report line + one log line). A latticed job's are the
+    // lattice pass's to refuse (to_run.inc), so nothing is written here for it.
+    // Read on the field this line describes, at this run's printed threshold.
+    if (stage4_on("pocket") && !options.pocket_lattice_posture &&
+        !options.multiscale_lattice && !options.frozen_lattice) {
+      std::vector<char> in_part(G.voxel_count(), 0);
+      for (std::size_t q = 0; q < in_part.size(); ++q)
+        in_part[q] = G.tags[q] != VoxelTag::Empty ? 1 : 0;
+      const SealedPocketSummary sp =
+          sealed_pocket_summary(G.nx, G.ny, G.nz, G.spacing,
+                                variant.optimization.physical_density, kIso, in_part);
+      if (sp.count > 0) {
+        vr.sealed_pockets = sp.count;
+        vr.sealed_pockets_volume_mm3 = sp.volume_mm3;
+        vr.sealed_pockets_largest_mm3 = sp.largest_mm3;
+        std::fprintf(stderr,
+                     "[pocket] version vf %.2f: %lld sealed pocket(s), %.1f mm3 in all "
+                     "(allowed in a solid part)\n",
+                     variant.requested_volume_fraction, sp.count, sp.volume_mm3);
+        std::fflush(stderr);
+      }
+    }
+    // TO rebuild stage 4, piece "member": a NOTICE on an accepted version whose
+    // thinnest member is under 8 voxels through (part_scale.hpp thin_member). It
+    // changes nothing else: not the resolution, not the verdict.
+    if (stage4_on("member") && variant.accepted) {
+      const ThinMember tm = thin_member(G, variant.optimization.physical_density, kIso);
+      if (!tm.resolved) {
+        vr.thin_member_reported = true;
+        vr.thin_member_mm = tm.thinnest_mm;
+        vr.thin_member_voxels_through = tm.voxels_through;
+        vr.thin_member_resolution_needed = tm.resolution_needed;
+        std::fprintf(stderr,
+                     "[member] version vf %.2f: thinnest member %.2f mm = %.1f voxels through "
+                     "(8 needed); resolution %d would resolve it\n",
+                     variant.requested_volume_fraction, tm.thinnest_mm, tm.voxels_through,
+                     tm.resolution_needed);
+        std::fflush(stderr);
+      }
+    }
 
     // ── WHY (handoff 2026-08-02-gate-diagnosis-recommendations) ───────────────
     // A POST-PASS, exactly like the build-orientation ranking: it runs AFTER
@@ -2726,6 +3752,16 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       }
       continue;
     }
+  }
+
+  // CORE LIST item 40 — on a run where some rung's target clamped to the floor,
+  // EVERY line says what it asked for beside what it got (Q40a: only such runs, so
+  // every other document keeps its bytes). The copies in report.variants /
+  // report.rejected were taken during the walk, so they are marked too.
+  if (result.report.frozen_share.evaluated) {
+    for (MinimizePlasticVariant& v : result.evaluated) v.report.request_reported = true;
+    for (VariantReport& r : result.report.variants) r.request_reported = true;
+    for (VariantReport& r : result.report.rejected) r.request_reported = true;
   }
 
   // Finalize the multigrid-usage report: MG "ran" for the run iff it carried the

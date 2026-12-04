@@ -100,6 +100,20 @@ constexpr double kAlgMaxStencilGrowth = 8.0;
 // the aggregation stops at a level the solver will actually accept rather than
 // handing it a chain it is going to reject.
 constexpr int kAlgCoarseDofCapMirror = kMgCoarseDofCap;
+// TO stage 5, section 4 (the switch, round 3, 2026-11-28): the largest BOTTOM an algebraic chain may end
+// on when it cannot coarsen further (a level failing the coarsening control just
+// above kMgCoarseDofCap). Measured case: Stand v4 solve 2, 67,158 -> 10,390 ->
+// 6,239 at a ratio of 1.67; at the plain cap the WHOLE hierarchy was refused for
+// 239 DOFs. A bottom this size is a sparse direct solve (its stencil shrinks as the
+// chain stalls: 50 nonzeros per row there), factored once per solve.
+constexpr int kAlgBottomCap = 2 * kAlgCoarseDofCapMirror;
+// TO stage 5, the reviewer's condition after release 25 (2026-11-29): the 2x bottom is for a
+// STALLED chain only (its last candidate failed the coarsening control and was kept
+// as the bottom). Every other ending (the parent kept as the bottom, the coarse-bytes
+// cap, kAlgMaxLevels) must reach the plain cap, as before stage 5.
+constexpr bool alg_bottom_fits(int bottom_dofs, bool stalled_bottom) {
+  return bottom_dofs <= (stalled_bottom ? kAlgBottomCap : kAlgCoarseDofCapMirror);
+}
 
 constexpr int kAlgMaxLevels = 12;
 
