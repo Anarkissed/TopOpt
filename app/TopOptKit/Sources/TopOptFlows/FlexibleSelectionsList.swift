@@ -112,7 +112,10 @@ public struct FlexibleSelectionsList: View {
                                 Color.clear.onAppear { contentHeight = g.size.height }
                                     .onChange(of: g.size.height) { contentHeight = $0 }
                             })
+                            .environment(\.eyeSweepInScroll, true)
                     }
+                    .coordinateSpace(name: Self.scrollSpace)
+                    .onPreferenceChange(ReorderMidsKey.self) { lineMids = $0 }   // ★ Loads and lists §4: the rows' middles
                     .frame(height: min(Self.maxListHeight, max(contentHeight, Self.lineHeight)))
                 }
             }
@@ -130,9 +133,14 @@ public struct FlexibleSelectionsList: View {
                 .onChange(of: g.frame(in: .global)) { main.chromeGeometry.noteSelections($0) }
         }.allowsHitTesting(false))
         .onDisappear { main.chromeGeometry.noteSelections(nil) }
+        .eyeSweepList()   // ★ Loads and lists §4 (his "No, turn it on for Flexible too"): press an eye and drag
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("flexible-selections-list")
     }
+
+    /// ★ Loads and lists §4: the rows' scroll space and their middles in it (hold a row, then drag it, to move it).
+    static let scrollSpace = "flexibleSelectionsScroll"
+    @State private var lineMids: [UUID: CGFloat] = [:]
 
     // MARK: the header — the chevron, "Selections", the count; nothing else
 
@@ -176,17 +184,32 @@ public struct FlexibleSelectionsList: View {
             if isPicked { RoundedRectangle(cornerRadius: 2).fill(g.color.color).frame(width: 3).padding(.vertical, 6) }
         }
         .overlay(alignment: .bottom) { Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1) }   // §4.4: each row its line
+        // ★ Loads and lists §4 (his "Make sure these changes are app wide"): hold the row, then drag it — Topology's order, saved
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ReorderMidsKey.self, value: [g.id: geo.frame(in: .named(Self.scrollSpace)).midY])
+        })
+        .holdToReorder(g.id, key: "flexSelGroup-\(g.id.uuidString)", space: Self.scrollSpace, mids: { lineMids },
+                       order: { project.selection.groups.map(\.id) }, land: { project.selection.moveGroup(g.id, before: $0) })
     }
 
     private func groupLine(_ g: SelectionGroup, picked isPicked: Bool) -> some View {
         let locked = FlexibleFaceCommits.isLocked(g.id, project)
+        let renameKey = "flexible-sel-group-\(g.id.uuidString)"
         return HStack(spacing: DS.Space.s) {
+            Button { main.pickGroup(g.id, project: project) } label: {
+                RoundedRectangle(cornerRadius: 4, style: .continuous).fill(g.color.color).frame(width: 14, height: 14)
+                    .frame(height: DSParts.rowHeight).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            // ★ Loads and lists §4: a tap on the name renames the group (Topology's: one name everywhere)
+            RenameNameTap(name: g.name, key: renameKey) {
+                Text(g.name).font(.system(size: 14, weight: .medium)).foregroundStyle(DS.Color.textPrimary.color)
+                    .lineLimit(1).frame(height: DSParts.rowHeight)
+            }
+            .layoutPriority(1)
             Button { main.pickGroup(g.id, project: project) } label: {
                 // ★ B9 LOOK (§4.4's group row, DSRow's measures): 48 pt, the 14 pt colour square, the name in 14 medium
                 HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(g.color.color).frame(width: 14, height: 14)
-                    Text(g.name).font(.system(size: 14, weight: .medium)).foregroundStyle(DS.Color.textPrimary.color)
-                        .lineLimit(1)
                     FlexibleRoleGlyphs(project: project, group: g.id, size: 13)
                     if let w = FlexibleFaceChip.loadWeight(project, g.id, ui: ui) {
                         Text(w).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(DS.Color.textSecondary.color).lineLimit(1)
@@ -219,6 +242,8 @@ public struct FlexibleSelectionsList: View {
             }
         }
         .padding(.leading, 12).padding(.trailing, 6)
+        // ★ Loads and lists §4: the name's field over the whole line while it is renamed (Topology's group, one name)
+        .modifier(RenameOnHold(name: g.name, key: renameKey, rename: { project.selection.rename(g.id, to: $0) }))
         .background(publish("selGroup-\(g.id.uuidString)"))
     }
 

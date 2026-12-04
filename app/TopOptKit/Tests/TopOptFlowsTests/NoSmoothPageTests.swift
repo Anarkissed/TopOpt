@@ -17,11 +17,12 @@ final class NoSmoothPageTests: XCTestCase {
     let ui = LoadScenarioHostedTests()
 
     func testTopologyHasSetupAndResultsOnly() {
-        XCTAssertEqual(TopologyPage.allCases, [.setup, .results])
-        XCTAssertEqual(TopologyPage.allCases.map(\.title), ["Setup", "Results"])
+        XCTAssertEqual(TopologyPage.allCases, [.optimize, .setup, .results])   // ★ RE-PINNED (TO Settings page, his 11-30: Optimize | Setup | Results | ✂)
+        XCTAssertEqual(TopologyPage.allCases.map(\.title), ["Optimize", "Setup", "Results"])
         XCTAssertEqual(TopologyPage.current(resultsOpen: true, hasResults: true), .results)
-        XCTAssertEqual(TopologyPage.current(resultsOpen: false, hasResults: true), .setup)
-        XCTAssertEqual(TopologyPage.current(resultsOpen: true, hasResults: false), .setup)
+        XCTAssertEqual(TopologyPage.current(resultsOpen: false, hasResults: true), .optimize)
+        XCTAssertEqual(TopologyPage.current(resultsOpen: true, hasResults: false), .optimize)
+        XCTAssertEqual(TopologyPage.current(resultsOpen: false, hasResults: true, setupOpen: true), .setup)
     }
 
     func testTheSmoothPagesFilesAndWiringAreGone() throws {
@@ -34,7 +35,8 @@ final class NoSmoothPageTests: XCTestCase {
             XCTAssertFalse(ws.contains(gone), "★ the workspace no longer reaches the Smooth page: \(gone)")
         }
         let capsule = try XCTUnwrap(ws.range(of: "@ViewBuilder var topologyCapsuleOverlay"))
-        XCTAssertFalse(String(ws[capsule.lowerBound...].prefix(2_000)).contains("tertiary"), "★ the capsule: Setup | Results")
+        // ★ RE-PINNED (TO Settings page, his 11-30: Optimize | Setup | Results | ✂): the tertiary page is Results now
+        XCTAssertFalse(String(ws[capsule.lowerBound...].prefix(2_000)).contains("Smooth"), "★ the capsule: Optimize | Setup | Results")
         let rs = try FlexibleSource.code("ResultsScreen.swift")
         XCTAssertFalse(rs.contains("onSmooth"), "★ Results has no Smooth button")
         // the brush survives for the Topology page's paint: its gesture, off the deleted page's tools

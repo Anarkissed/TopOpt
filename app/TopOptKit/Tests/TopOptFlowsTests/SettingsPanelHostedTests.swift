@@ -41,7 +41,9 @@ final class SettingsPanelHostedTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(f.minX, panel.minX - 0.5, "\(what): \(row.title) is not cut at the side")
                 XCTAssertLessThanOrEqual(f.maxX, panel.maxX + 0.5, "\(what): \(row.title) is not cut at the side")
             }
-            XCTAssertGreaterThanOrEqual(seen, 6, "\(what): the panel draws its rows")
+            // ★ RE-PINNED (TO Settings page, his 11-30 ~03:10): six rows moved to Topology's Setup page and Allow growth here
+            // to the Selections panel; the panel keeps Gravity, Runs on, Units, (Protect skin,) Print parameters, Material
+            XCTAssertGreaterThanOrEqual(seen, 5, "\(what): the panel draws its rows")
             for k in ["backButton", "topLeftName", "topLeftUndo", "topLeftRedo", "capsule"] {
                 guard let b = h.frames.all[k] else { continue }
                 XCTAssertFalse(panel.intersects(b.insetBy(dx: 0.5, dy: 0.5)), "\(what): ★ the panel never covers the top-left block (\(k))")

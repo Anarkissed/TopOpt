@@ -75,7 +75,7 @@ final class B10CensusProbe: XCTestCase {
                 } else { miss("topo-settings", win, "no setupChip") }
                 try h.tap("capsuleResults", "Results", settle: 2)
                 record(h, "topo-results", win)
-                try h.tap("capsuleSetup", "back to Setup", settle: 1.5)
+                try h.tap("capsuleOptimize", "back to Optimize", settle: 1.5)   // ★ TO Settings page: the Selections are "Optimize"
                 _ = try h.pickFromMenu("capsuleMenu", "Structural", what: "the stage menu")
                 h.pump(1.5)
                 record(h, "RO-lattice-stage", win)

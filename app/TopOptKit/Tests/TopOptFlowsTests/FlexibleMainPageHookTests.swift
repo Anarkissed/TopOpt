@@ -54,7 +54,13 @@ final class FlexibleMainPageHookTests: XCTestCase {
         XCTAssertTrue(ws.contains("latticeLayer: latticeLayerIsDrawn"))
         XCTAssertTrue(ws.contains("latticeLayerDrawn: latticeLayerIsDrawn"))
         XCTAssertTrue(ws.contains("if visible.latticeControls {\n                viewModeButton(\"cube.transparent\""))
-        XCTAssertTrue(ws.contains("private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage }"))   // ★ RE-PINNED (UI-Notes B4, plan.md §B4: "The Smooth page is deleted"; core finishes every result, E1), #362's OK 00:47Z
+        // ★ RE-PINNED (UI-Notes B4, plan.md §B4: "The Smooth page is deleted"; core finishes every result, E1), #362's OK 00:47Z
+        // ★ RE-PINNED (release 28, the TO Settings page — his 11-30 rulings: Topology reads Optimize | Setup | Results | ✂):
+        // Topology's Setup page is a full-screen page too (`topologySetupPageUp`: Topology only, never while Flexible owns the
+        // stage, so the player and the legends hide exactly as before). Was: `… || showFlexiblePage }`.
+        XCTAssertTrue(ws.contains("private var fullScreenPageUp: Bool { showLatticePage || showLatticeWizard || showFlexiblePage || topologySetupPageUp }"))
+        XCTAssertTrue(ws.contains("&& !flexibleMain.owns(project, stage) && !(topologyResultsPageUp)"),
+                      "the Topology Setup page is never up while Flexible owns the stage")
         // ★ the player slot sits inside a `!fullScreenPageUp` scope (no chrome under a page)
         let slot = try XCTUnwrap(ws.range(of: "FlexibleMainPlayerSlot(main: flexibleMain"))
         let before = String(ws[..<slot.lowerBound].suffix(1400))

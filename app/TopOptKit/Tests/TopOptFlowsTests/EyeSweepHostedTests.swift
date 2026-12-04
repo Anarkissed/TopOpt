@@ -187,7 +187,8 @@ final class EyeSweepHostedTests: XCTestCase {
         let parts = try FlexibleSource.code("DesignParts.swift")
         XCTAssertTrue(parts.contains(".eyeSweep(key, hidden: hidden, toggle: toggle)"), "★ every DSRowEye is in its list's sweep")
         let list = try FlexibleSource.code("SelectionsList.swift")
-        XCTAssertTrue(list.contains(".environment(\\.eyeSweep, usesLatticeList ? sweep : nil)"), "★ Lattice Setup's list only")
+        // ★ Loads and lists §4 (his go 2026-11-30, "No, turn it on for Flexible too"): every list now, not Lattice Setup's only
+        XCTAssertTrue(list.contains(".environment(\\.eyeSweep, sweep)"), "★ every Selections list")
         XCTAssertTrue(list.contains(".eyeSweep(\"\\(idPrefix)-sel-eye-\\(g.id.uuidString)\""), "★ the group's line's eye too")
     }
 }

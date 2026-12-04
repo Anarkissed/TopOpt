@@ -174,7 +174,8 @@ final class FlexibleRound7D1ReviewHostedTests: XCTestCase {
         // is gone with it; what stays is #354's own claim: none drawn on Topology, and the Setup panel's rows carry Quality,
         // Plate, Gravity and Minimize plastic (one of his removals on the Flexible stage).
         XCTAssertTrue(topology.isEmpty, "★ SYNC #354 B3: Topology draws no chip column (\(topology.map { "\($0)" }.sorted()))")
-        let setupRows = TopologySetupRow.visible(protectCount: 0, isStep: false, designBoxDrawn: false)
+        // ★ RE-PINNED (TO Settings page, his 11-30): Quality, Plate and Plastic are Topology's Setup page's rows now
+        let setupRows = TopologySetupRow.visible(protectCount: 0, isStep: false, designBoxDrawn: false) + TopologySetupRow.setupPage
         XCTAssertTrue(Set(setupRows).isSuperset(of: [.quality, .plate, .gravity, .minimizePlastic]),
                       "★ SYNC #354 B3: Topology's Setup rows carry today's column (\(setupRows.map(\.rawValue)))")
         // the Flexible stage (Topology's top-right Lattice button)

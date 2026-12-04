@@ -2233,6 +2233,7 @@ final class MeshRenderer: NSObject, MTKViewDelegate {
     private var clearanceGlassBuffer: MTLBuffer?; private var clearanceGlassCount = 0
     /// ★ Organic cut 2 (his certify wizard): the weak area's outline tubes (`setSpotFaces`), drawn with the volumes.
     private(set) var spotFaceBuffer: MTLBuffer?; private(set) var spotFaceCount = 0
+    private(set) var loadArrowFaceBuffer: MTLBuffer?; private(set) var loadArrowFaceCount = 0   // ★ Loads and lists §5
 
     static let colorFormat: MTLPixelFormat = .bgra8Unorm
     static let depthFormat: MTLPixelFormat = .depth32Float
@@ -3195,6 +3196,13 @@ final class MeshRenderer: NSObject, MTKViewDelegate {
     func setSpotFaces(_ faces: [Float]) {
         spotFaceCount = faces.count / 7
         spotFaceBuffer = spotFaceCount > 0
+            ? faces.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: []) } : nil
+    }
+
+    /// ★ Loads and lists §5: the loads' 3D arrows (already lit and culled for the camera: `LoadArrow3D`).
+    func setLoadArrowFaces(_ faces: [Float]) {
+        loadArrowFaceCount = faces.count / 7
+        loadArrowFaceBuffer = loadArrowFaceCount > 0
             ? faces.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: []) } : nil
     }
 
@@ -4175,6 +4183,9 @@ final class MeshRenderer: NSObject, MTKViewDelegate {
         enc.setCullMode(.none)
         // ★ Organic cut 2 (his certify wizard): the weak area's outline — depth-tested like the part, so it hides with it
         encodeVolume(enc: enc, mvp: uniforms.mvp, faceBuffer: spotFaceBuffer, faceCount: spotFaceCount,
+                     lineBuffer: nil, lineCount: 0, sceneDepthTex: nil)
+        // ★ Loads and lists §5: the loads' 3D arrows — solid, lit, depth-tested like the part (the part hides what is behind it)
+        encodeVolume(enc: enc, mvp: uniforms.mvp, faceBuffer: loadArrowFaceBuffer, faceCount: loadArrowFaceCount,
                      lineBuffer: nil, lineCount: 0, sceneDepthTex: nil)
         // Round-2 L21: the x-ray edge pass — depth-ALWAYS, low alpha — so a primitive
         // buried inside the opaque body (fresh primitives spawn at the model centre)
@@ -6505,6 +6516,9 @@ struct MeshViewInputs {
     /// them. nil = none.
     var spotFaces: [Float]? = nil
     var spotKey: Int = 0
+    /// ★ Loads and lists §5: the loads' 3D arrows (`LoadArrow3D.faces`, stride 7); `loadArrowKey` changes with them.
+    var loadArrowFaces: [Float]? = nil
+    var loadArrowKey: Int = 0
     /// ★ notes25 (Bend / Break): the colours made on the GPU from each vertex's share of its limit, at `load` (nil: `stressTints`).
     var loadRamp: LoadRamp? = nil
     /// ★ notes25 (Break gives way): the few vertices around where it gives first, rewritten in place each frame.
@@ -7072,6 +7086,7 @@ extension MetalMeshView {
         private var appliedLatticeTints: [FaceID: SIMD4<Float>]? = nil
         private var appliedClearanceSet = false
         private var appliedSpotKey = 0   // ★ Organic cut 2: the certify wizard's outline
+        private var appliedLoadArrowKey = 0   // ★ Loads and lists §5: the loads' 3D arrows
         private var lastPublished: CameraProjection?
         private var faceToolActive = false
         private var onPickFace: ((FaceID) -> Void)?
@@ -7602,6 +7617,11 @@ extension MetalMeshView {
             if inputs.spotKey != appliedSpotKey {   // ★ Organic cut 2: the certify wizard's outline, on its own key
                 appliedSpotKey = inputs.spotKey
                 renderer.setSpotFaces(inputs.spotFaces ?? [])
+                dirty = true
+            }
+            if inputs.loadArrowKey != appliedLoadArrowKey {   // ★ Loads and lists §5: the loads' 3D arrows, on their own key
+                appliedLoadArrowKey = inputs.loadArrowKey
+                renderer.setLoadArrowFaces(inputs.loadArrowFaces ?? [])
                 dirty = true
             }
 
@@ -8418,4 +8438,20 @@ extension MetalMeshView {
         self
 #endif
     }
+
+    /// ★ Loads and lists §5 (his go 2026-11-30): the loads' 3D arrows — shaft and cone faces in model mm (position + rgba, stride
+    /// 7, `LoadArrow3D.faces`), drawn depth-tested in the scene; `key` changes with them. nil = none.
+    public func loadArrows(_ faces: [Float]?, key: Int) -> MetalMeshView {
+#if canImport(MetalKit)
+        var copy = self
+        copy.inputs.loadArrowFaces = faces
+        copy.inputs.loadArrowKey = key
+        return copy
+#else
+        self
+#endif
+    }
+
+    /// The same, from one (faces, key) pair.
+    public func loadArrows(_ arrows: (faces: [Float]?, key: Int)) -> MetalMeshView { loadArrows(arrows.faces, key: arrows.key) }
 }

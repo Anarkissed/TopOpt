@@ -54,6 +54,28 @@ final class LoadDirectionHostedTests: XCTestCase {
             let fix = try h.probe("loadDirectionFix-\(top.uuidString)", "\(what): ★ Choose Push, beside 'Follows gravity'", minHit: 44)
             h.click(CGPoint(x: fix.midX, y: fix.midY))
             XCTAssertEqual(p.force.kind(for: top).loadDirection, .push, "\(what): ★ the fix makes it a Push")
+            // ★ Loads and lists §6 (his go 2026-11-30): made a Push, the aim pop-up opens — most of the screen, centred, with its
+            // handle, Other side and Done; Done brings him back with the arrow's gizmo
+            addTeardownBlock { @MainActor in AimPopups.shared.close(); AimPopups.shared.gizmo = nil }
+            h.pump(1)
+            XCTAssertEqual(AimPopups.shared.open?.group, top, "\(what): ★ the aim pop-up opens")
+            let drawnBy = Date().addingTimeInterval(30)   // the side view is drawn off the main thread
+            while h.frames.all["aimHandle"] == nil, Date() < drawnBy { h.pump(0.5) }
+            let card = try h.onScreen("aimPopup", "\(what): ★ the pop-up")
+            XCTAssertGreaterThanOrEqual(card.width, h.size.width * 0.85, "\(what): ★ most of the screen")
+            XCTAssertGreaterThanOrEqual(card.height, h.size.height * 0.85)
+            XCTAssertEqual(card.midX, h.size.width / 2, accuracy: 2, "\(what): centred")
+            XCTAssertEqual(card.midY, h.size.height / 2, accuracy: 2)
+            _ = try h.probe("aimHandle", "\(what): ★ the arrow's round handle in it", minHit: 44)
+            _ = try h.onScreen("aimCanvas", "\(what): ★ the part's side view")
+            try h.tap("aimOtherSide", "\(what): ★ Other side", settle: 1)
+            XCTAssertTrue(AimPopups.shared.otherSide, "\(what): ★ the other side")
+            try h.tap("aimDone", "\(what): ★ Done", settle: 1)
+            XCTAssertNil(AimPopups.shared.open, "\(what): ★ closed")
+            XCTAssertEqual(AimPopups.shared.gizmo?.group, top, "\(what): ★ the arrow takes the gizmo")
+            _ = try h.onScreen("loadAimGizmoDone", "\(what): ★ the gizmo on the part, with its Done")
+            AimPopups.shared.gizmo = nil
+            h.pump(0.5)
             // Weight is a number field here too
             _ = try h.onScreen("numberField-loadWeight-\(top.uuidString)", "\(what): ★ Weight")
             // ★ Along Z: (0, 0, −F)
@@ -78,9 +100,11 @@ final class LoadDirectionHostedTests: XCTestCase {
         }
     }
 
-    /// The handle's drag, through its own maths: the free end turned 15° on screen (camera square to the turn) turns the job's
-    /// vector 15°; a drag within 7.5° of an axis lands on it.
-    func testAFifteenDegreeDragTurnsTheVectorFifteenDegrees() throws {
+    /// The handle's drag, through its own maths. ★ Release 28 fix d (his "There should be detents at ever 45*"): the free end
+    /// turned on screen (camera square to the turn) turns the job's vector by as much, freely between the detents (20° stays
+    /// 20°: the old 15° steps made it 15°), and clicks onto a 45° detent when near it (41° → 45°); within 6° of the face it
+    /// lands on the face.
+    func testTheHandleTurnsFreelyAndClicksEvery45Degrees() throws {
         let (_, p, app, top) = try page()
         p.force.setDirection(top, .push)
         p.force.setAim(top, .axis(2))
@@ -93,19 +117,23 @@ final class LoadDirectionHostedTests: XCTestCase {
         m.columns.3 = SIMD4(0, 0, 0.5, 1)
         let proj = CameraProjection(viewProjection: m, viewportSize: CGSize(width: 1000, height: 1000))
         let base = SIMD3<Float>(0, 0, 0), screenBase = try XCTUnwrap(proj.project(base))
-        // the free end (a Push presses in: its tail, above the face), turned 15° on screen
-        let L: CGFloat = 74, t = 15 * CGFloat.pi / 180
-        let finger = CGPoint(x: screenBase.x + L * sin(t), y: screenBase.y - L * cos(t))
-        let world = try XCTUnwrap(LoadAimMath.dragged(finger: finger, base: base, into: true, projection: proj))
         let nm = SIMD3<Float>(0, 0, 1)   // the pad's top
-        p.force.setAim(top, LoadAimMath.stepped(world, base: -nm))
-        let after = try jobForce(app, p, top)
-        XCTAssertEqual(angleDeg(before, after), 15, accuracy: 0.01, "★ the vector turns 15°")
-        XCTAssertEqual(simd_length(after), simd_length(before), accuracy: 1e-3, "and keeps its size")
-        // a 5° drag snaps back onto the axis
-        let near = CGPoint(x: screenBase.x + L * sin(5 * .pi / 180), y: screenBase.y - L * cos(5 * .pi / 180))
-        let w2 = try XCTUnwrap(LoadAimMath.dragged(finger: near, base: base, into: true, projection: proj))
-        XCTAssertEqual(LoadAimMath.stepped(w2, base: -nm), .face, "★ within 7.5° of the face (here −Z): on it")
+        // the free end (a Push presses in: its tail, above the face), turned `deg` on screen
+        func turned(_ deg: CGFloat) throws -> LoadAim {
+            let L: CGFloat = 74, t = deg * .pi / 180
+            let finger = CGPoint(x: screenBase.x + L * sin(t), y: screenBase.y - L * cos(t))
+            return LoadAimMath.stepped(try XCTUnwrap(LoadAimMath.dragged(finger: finger, base: base, into: true, projection: proj)),
+                                       base: -nm)
+        }
+        p.force.setAim(top, try turned(20))
+        let free = try jobForce(app, p, top)
+        XCTAssertEqual(angleDeg(before, free), 20, accuracy: 0.01, "★ free between the detents (the old 15° steps: 15°)")
+        XCTAssertEqual(simd_length(free), simd_length(before), accuracy: 1e-3, "and keeps its size")
+        p.force.setAim(top, try turned(41))
+        XCTAssertEqual(angleDeg(before, try jobForce(app, p, top)), 45, accuracy: 0.01, "★ near 45°: it clicks onto it")
+        XCTAssertEqual(LoadAimMath.detent(38), 38, "7° out: free")
+        XCTAssertEqual(LoadAimMath.detent(-88), -90)
+        XCTAssertEqual(try turned(5), .face, "★ within 6° of the face (here −Z): on it")
         // Details: the exact angles, typed
         let d = LoadAimMath.direction(fromFace: 37, around: 90, base: -nm)
         XCTAssertEqual(LoadAimMath.angles(of: d, base: -nm).fromFace, 37, accuracy: 0.01)

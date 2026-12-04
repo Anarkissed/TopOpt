@@ -3,7 +3,7 @@
 //
 // A load's Kind (Gravity · Push · Pull) says what it is; its AIM says which way it points. The Direction row offers
 // Into the face (Push) / Away from the face (Pull) · Along X · Along Y · Along Z · Pick on the part · Flipped, and the load
-// arrow carries a round handle at its free end: drag it to aim, in 15° steps from the face, snapping onto an axis. The
+// arrow carries a round handle at its free end: drag it to aim, clicking into place every 45° (release 28; it was 15° steps), onto an axis. The
 // exact angles sit behind Details. The job already carries a force vector per load group, so nothing new reaches core: the
 // vector just points where he aimed it. With no aim set the project and its job are byte-identical to before.
 //
@@ -24,9 +24,19 @@ public enum LoadAim: Equatable, Sendable, Codable {
 }
 
 public enum LoadAimMath {
-    /// The handle's step from the face, and how close to an axis a drag snaps onto it.
-    public static let stepDeg: Float = 15
-    public static let axisSnapDeg: Float = 7.5
+    /// ★ Release 28 fix d (his words: "We should also make it much easier to angle to new 3D arrows. There should be detents
+    /// at ever 45*"): the handle clicks into place every 45° — snapping when it is within `detentSnapDeg`, free between — the
+    /// same detents as the aim pop-up's (AimPopupMath). It stepped 15° at a time before (B3).
+    public static let detentStepDeg: Float = 45
+    public static let detentSnapDeg: Float = 6
+    /// How close to a model axis a dragged direction lands on it ("Along X").
+    public static let axisSnapDeg: Float = 6
+
+    /// An angle (degrees) snapped onto the nearest multiple of 45° when within `detentSnapDeg`, else as it is.
+    public static func detent(_ deg: Float) -> Float {
+        let n = (deg / detentStepDeg).rounded() * detentStepDeg
+        return abs(deg - n) <= detentSnapDeg ? n : deg
+    }
 
     static func unit(_ i: Int) -> SIMD3<Float> { i == 0 ? SIMD3(1, 0, 0) : i == 1 ? SIMD3(0, 1, 0) : SIMD3(0, 0, 1) }
 
@@ -78,12 +88,12 @@ public enum LoadAimMath {
         return (r, simd_cross(b, r))
     }
 
-    /// A dragged Push direction, stepped: 15° steps from the face and around it, then onto an axis when within 7.5°.
+    /// A dragged Push direction with the 45° detents: its angle from the face and its angle around it each click onto a
+    /// multiple of 45° when near and move freely between; then onto a model axis when within `axisSnapDeg`.
     /// Returns the aim to store (an axis when it lands on one in the Kind's sense, else a vector).
     public static func stepped(_ push: SIMD3<Float>, base: SIMD3<Float>) -> LoadAim {
         let (f, a) = angles(of: push, base: base)
-        let q = { (x: Float) in (x / stepDeg).rounded() * stepDeg }
-        var d = direction(fromFace: q(f), around: q(a).truncatingRemainder(dividingBy: 360), base: base)
+        var d = direction(fromFace: detent(f), around: detent(a).truncatingRemainder(dividingBy: 360), base: base)
         // back onto the face's own direction first: that is "Into the face", which follows the face
         if acos(max(-1, min(1, simd_dot(d, simd_normalize(base))))) * 180 / .pi <= axisSnapDeg { return .face }
         for i in 0..<3 {
@@ -132,6 +142,8 @@ public enum LoadAimCopy {
         [kind == .pull ? "Away from the face" : "Into the face", "Along X", "Along Y", "Along Z", pick, flippedTitle]
     }
     public static let pick = "Pick on the part"
+    /// ★ Loads and lists §6: the Direction row's first choice — the aim pop-up.
+    public static let aim = "Aim"
     public static let flippedTitle = "Flipped"
     public static let pickHint = "Tap a point on the part; the arrow aims at it"
     public static let info = "Into the face pushes straight into it. Pick an axis, or drag the arrow\u{2019}s round handle on the part. "

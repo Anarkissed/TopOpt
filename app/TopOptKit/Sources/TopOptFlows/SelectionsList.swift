@@ -254,8 +254,10 @@ public struct SelectionsList: View {
 
     /// ★ B6 s1b (design-system §4.3 "Body: sections, each with a 12 pt overline"): a section heading the groups (Lattice
     /// Setup's "FACES N · + New group"), drawn under the header, empty list or not; and a disclosure on each group's line.
-    func latticeSections(lead: AnyView, tail: AnyView? = nil, footer: AnyView? = nil, isOpen: @escaping (UUID) -> Bool,
-                         toggleOpen: @escaping (UUID) -> Void, lineLook: @escaping (UUID) -> Bool) -> SelectionsList {
+    /// ★ TO Settings page (his 11-30 ~03:20): Topology attaches its DESIGN BOXES here as the `tail`, with no lead and its own
+    /// line look (nil: on the line and its rows together, as Topology's).
+    func latticeSections(lead: AnyView? = nil, tail: AnyView? = nil, footer: AnyView? = nil, isOpen: @escaping (UUID) -> Bool,
+                         toggleOpen: @escaping (UUID) -> Void, lineLook: ((UUID) -> Bool)? = nil) -> SelectionsList {
         var copy = self
         copy.lead = lead; copy.tail = tail; copy.isOpen = isOpen; copy.toggleOpen = toggleOpen; copy.lineLook = lineLook
         if let footer { copy.footer = footer }   // ★ B6 s3b: Start from, pinned
@@ -415,8 +417,9 @@ public struct SelectionsList: View {
                 .onChange(of: g.frame(in: .global)) { noteFrame($0); measured($0) }
         }.allowsHitTesting(false))
         .onDisappear { noteFrame(nil) }
-        // ★ his iPad 11-07 (3b): press an eye and drag — Lattice Setup's list sweeps its eye column (EyeSweep)
-        .environment(\.eyeSweep, usesLatticeList ? sweep : nil)
+        // ★ his iPad 11-07 (3b): press an eye and drag — the list sweeps its eye column (EyeSweep)
+        // ★ Loads and lists §4 (his "No, turn it on for Flexible too"): every list, Topology's too
+        .environment(\.eyeSweep, sweep)
         .onAppear { if usesLatticeList, EyeSweep.recordLive { EyeSweep.live = sweep } }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(idPrefix)-selections-list")
@@ -474,7 +477,25 @@ public struct SelectionsList: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1).allowsHitTesting(false)
         }
+        // ★ Loads and lists §4: hold the row, then drag it — it moves among its own folder's (or the list's) rows, saved
+        .holdToReorder(g.id, key: "selGroup-\(g.id.uuidString)", space: Self.scrollSpace,
+                       mids: { let s = Set(siblings(of: folder).map(\.id)); return lineMids.filter { s.contains($0.key) } },
+                       order: { listOrder }, land: { moveGroup(g.id, before: $0) })
         .id(Self.lineScrollID(g.id))
+    }
+
+    /// ★ §4: the rows a row moves among — its folder's, the loose ones after the folders, or the whole list's.
+    private func siblings(of folder: SelectionsFolder?) -> [SelectionGroup] {
+        if let folder { return folder.groups }
+        return folders != nil ? looseGroups : groups
+    }
+
+    /// ★ §4: the saved order of this list's groups (the Lattice stage's own, or Topology's).
+    private var listOrder: [UUID] { (usesLatticeList ? project.latticeList.groups : project.selection.groups).map(\.id) }
+
+    private func moveGroup(_ id: UUID, before: UUID?) {
+        if usesLatticeList { var l = project.latticeList; l.moveGroup(id, before: before); project.latticeList = l }
+        else { project.selection.moveGroup(id, before: before) }
     }
 
     /// RED CONTROL (SelectedRowHostedTests): today's look — a faint fill and the group-colour bar, no outline.
@@ -559,14 +580,27 @@ public struct SelectionsList: View {
                 .accessibilityLabel(open ? "Close \(g.name)" : "Open \(g.name)")
                 .accessibilityIdentifier("\(idPrefix)-sel-open-\(g.id.uuidString)")
             }
+            let renameKey = "\(idPrefix)-sel-group-\(g.id.uuidString)"
+            Button { select?(g.id); pick(g.id) } label: {
+                RoundedRectangle(cornerRadius: 3).fill(g.color.color).frame(width: 12, height: 12)
+                    .frame(minHeight: Self.groupLineHeight).contentShape(Rectangle())
+                    .opacity(folder?.dim(g.id) == true ? Self.offHereOpacity : 1)
+            }
+            .buttonStyle(.plain)
+            // ★ his iPad 2026-10-27 (note 2): a name is never cut off — ★ B2 (U2, his answer to Q5 2026-11-03: "We'll try
+            // 1 for now"): the panel stays 348 pt and a long name WRAPS inside its row (it widened the panel, to 640)
+            // ★ Loads and lists §4 (his go 2026-11-30, "Make sure these changes are app wide"): a tap on the name renames it
+            RenameNameTap(name: g.name, key: renameKey) {
+                Text(g.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, Self.nameWrapPadding)
+                    .frame(minHeight: Self.groupLineHeight)
+                    .opacity(folder?.dim(g.id) == true ? Self.offHereOpacity : 1)
+            }
+            .layoutPriority(2)
+            .background(publish("selName-\(g.id.uuidString)"))
             Button { select?(g.id); pick(g.id) } label: {
                 HStack(spacing: DS.Space.s) {
-                    RoundedRectangle(cornerRadius: 3).fill(g.color.color).frame(width: 12, height: 12)
-                    // ★ his iPad 2026-10-27 (note 2): a name is never cut off — ★ B2 (U2, his answer to Q5 2026-11-03: "We'll try
-                    // 1 for now"): the panel stays 348 pt and a long name WRAPS inside its row (it widened the panel, to 640)
-                    Text(g.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
-                        .lineLimit(nil).fixedSize(horizontal: false, vertical: true).layoutPriority(2)
-                        .background(publish("selName-\(g.id.uuidString)"))
                     RoleGlyphs(project: project, group: g.id, readsLattice: readsLattice(g.id), size: 13)
                     if let w = loadWeight(g.id) {
                         Text(w).font(.system(size: 12.5)).monospacedDigit().foregroundStyle(DS.Color.textSecondary.color).lineLimit(1)
@@ -588,9 +622,10 @@ public struct SelectionsList: View {
                 .opacity(folder?.dim(g.id) == true ? Self.offHereOpacity : 1)   // ★ B3 (O3): off in this scenario
             }
             .buttonStyle(.plain)
+            .background(publish("selPick-\(g.id.uuidString)"))   // the line's pick, beside its name
             .accessibilityIdentifier("\(idPrefix)-sel-group-\(g.id.uuidString)")
-            // ★ his 11-22: hold the name to rename the group (the full keyboard)
-            .modifier(RenameOnHold(name: g.name, key: "\(idPrefix)-sel-group-\(g.id.uuidString)", rename: { renameGroup(g.id, $0) },
+            // ★ his 11-22: the group renames (the full keyboard) — ★ §4: by a tap on its name (above)
+            .modifier(RenameOnHold(name: g.name, key: renameKey, rename: { renameGroup(g.id, $0) },
                                    field: false))   // ★ his 11-22 (img 42): the field covers the whole line (below)
             if let accessory { accessory }
             if let toggleEye {

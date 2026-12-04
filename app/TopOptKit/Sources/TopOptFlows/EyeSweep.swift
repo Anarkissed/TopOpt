@@ -181,6 +181,17 @@ extension View {
     func eyeSweep(_ key: String, hidden: Bool, toggle: @escaping () -> Void) -> some View {
         modifier(EyeSweepEye(key: key, hidden: hidden, toggle: toggle))
     }
+
+    /// ★ Loads and lists §4 (his "No, turn it on for Flexible too"): this list sweeps its eyes — its own sweep, or the one of
+    /// the list it sits in. Every list with eyes wears it (Topology's, Lattice's, Flexible's, the design primitives').
+    func eyeSweepList() -> some View { modifier(EyeSweepHost()) }
+}
+
+/// A list's own sweep, unless it sits in a list that has one (then its eyes join that column).
+struct EyeSweepHost: ViewModifier {
+    @StateObject private var sweep = EyeSweep()
+    @Environment(\.eyeSweep) private var outer
+    func body(content: Content) -> some View { content.environment(\.eyeSweep, outer ?? sweep) }
 }
 
 struct EyeSweepEye: ViewModifier {

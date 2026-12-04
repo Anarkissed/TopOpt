@@ -44,7 +44,7 @@ final class TopologyLikeLatticeHostedTests: XCTestCase {
         for size in AppBuildHost.sweep {
             let (h, p) = try host(size)
             let g = try XCTUnwrap(p.selection.groups.first)
-            try h.tap("selName-\(g.id.uuidString)", "\(size): the first group's name")
+            try h.tap("selPick-\(g.id.uuidString)", "\(size): the first group's line (its name renames)")
             XCTAssertEqual(p.selection.activeGroupID, g.id, "premise: picked")
             _ = try h.onScreen("selRows-\(g.id.uuidString)", "\(size): picking a group opens its rows")
             try h.tap("selOpen-\(g.id.uuidString)", "\(size): its chevron")

@@ -84,7 +84,18 @@ final class ScenarioSelectHostedTests: XCTestCase {
 
             // ★ the shared anchor's line in Normal use's folder shows Normal use, and only that line is picked
             let line = try h.onScreen("selLine-\(x.s[0].uuidString)-\(x.c.uuidString)", "\(what): Group C's line under Normal use")
-            h.click(CGPoint(x: line.minX + 80, y: line.midY))
+            // ★ RE-PINNED (Loads and lists §4, his go 2026-11-30 "Make sure these changes are app wide"): a tap on a NAME
+            // renames it; the line beside the name picks. Each open folder draws its own copy of a shared anchor's line, under
+            // one set of keys, and the copies differ right of the name ("Off here" where the anchor is off), so the line is
+            // tapped LEFT of its name, on its colour square, which picks as the rest of the line does and sits in the same
+            // place on every copy: between the line's ▶ and its name. Was: a click 80 pt into the line, on the name.
+            let open = try h.onScreen("selOpen-\(x.c.uuidString)", "\(what): Group C's ▶")
+            // (only its left edge is read: the frame under this key may be another folder's copy, whose name can be squeezed)
+            let name = try XCTUnwrap(h.frames.all["selName-\(x.c.uuidString)"], "\(what): Group C's name (a tap there renames)")
+            XCTAssertTrue(line.minX < open.minX && open.maxX + 12 <= name.minX,
+                          "\(what): premise: the colour square sits between the line's ▶ and its name")
+            h.click(CGPoint(x: (open.maxX + name.minX) / 2, y: line.midY))
+            XCTAssertNil(RenameInPlace.shared.key, "\(what): the line picks; it renames nothing")
             XCTAssertEqual(p.force.activeScenarioID, x.s[0], "\(what): ★ a line in another folder shows that folder's scenario")
             XCTAssertEqual(p.selection.activeGroupID, x.c, "\(what): and picks the line")
             let outline = try h.onScreen("selOutline-\(x.c.uuidString)", "\(what): the picked line's outline")
