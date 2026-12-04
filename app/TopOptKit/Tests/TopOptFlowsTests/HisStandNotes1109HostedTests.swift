@@ -327,7 +327,14 @@ final class HisStandNotes1109HostedTests: XCTestCase {
         let g = try XCTUnwrap(p.latticeGroups.first { $0.id == t.g1 })
         let ref = try XCTUnwrap(p.latticeSelectableRefs(g).first, "a face of Group 1")
         h.scrollIntoList("latticeFace-\(ref.key)")
-        try h.tap("latticeFace-\(ref.key)", "its row: pick it", settle: 1)
+        // ★ RE-PINNED (Loads and lists §4, his go 2026-11-30 "Make sure these changes are app wide"): a tap on a NAME renames
+        // it; the rest of the line picks. His stand's face names run past the row's middle, so the row is tapped on its line
+        // beside the name (between the name and its eye), never on the name. Was: a click at the row's middle.
+        let name = try h.onScreen("latticeFace-\(ref.key)-name", "its name (a tap there renames)")
+        let eye = try h.onScreen("latticeFaceEye-\(ref.key)", "its eye")
+        XCTAssertLessThan(name.maxX + 8, eye.minX, "premise: the line has room between the name and the eye")
+        h.click(CGPoint(x: (name.maxX + eye.minX) / 2, y: name.midY), settle: 1)
+        XCTAssertNil(RenameInPlace.shared.key, "its row: picked, nothing renamed")
         return ref
     }
 
