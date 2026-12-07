@@ -1070,6 +1070,20 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
+  // SHAPE SETTLED (TRIAL, PlsmOptions::settle_cubes): the last analysed shape (it ships), the shape
+  // before it (the move is measured against it) and the quiet count. Off: none of it is used.
+  const bool settle_on = plsm.settle_cubes > 0.0 && !hooked;
+  if (plsm.settle_cubes > 0.0 && hooked)
+    std::fprintf(stderr, "[settle] off: this run has a constraint hook\n");
+  if (settle_on)
+    std::fprintf(stderr,
+                 "[settle] on: a step ends once the skin moves under %.4f of a cube (%.4f mm) per "
+                 "iteration for %d iterations in a row; the settled (last) shape ships; ceiling %d "
+                 "iterations\n",
+                 plsm.settle_cubes, plsm.settle_cubes * h, plsm.settle_rounds, plsm.max_iterations);
+  std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
+  int settle_quiet = 0, settle_last_iter = -1;
+  bool settle_stop_now = false;
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1315,6 +1329,55 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       peak_restart = true;
       stale_probes = 0;
       std::fprintf(stderr, "[ramp] iterates ship from %d (the floor reached the target)\n", it);
+    }
+    // SHAPE SETTLED (TRIAL, PlsmOptions::settle_cubes): how far the skin moved since the last
+    // iteration, on the shape this iteration analysed (occ, after the volume offset). Off: nothing.
+    if (settle_on) {
+      settle_rho = rho;
+      settle_occ = occ;
+      settle_alpha = alpha;
+      settle_last_iter = it;
+      if (!settle_prev_occ.empty()) {
+        const std::size_t sy = static_cast<std::size_t>(nx),
+                          sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+        double moved_cells = 0.0, tv = 0.0;
+        for (int k = 0; k < nz; ++k)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              const std::size_t v = plsm_at(nx, ny, i, j, k);
+              if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+              moved_cells += std::fabs(occ[v] - settle_prev_occ[v]);
+              // |grad f| by central differences (one-sided at the grid's edge), in 1/cells
+              const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                                ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+              const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                                ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+              const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                                ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+              tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+            }
+        // volume between the two shapes / skin area, in cubes: (cells * h^3) / (tv * h^2) / h
+        const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
+        const bool counts = ramp_ship_ok && calm_ship_ok;
+        settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+        out.settle_iterations.push_back(it);
+        out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
+        out.settle_skin_mm2.push_back(tv * h * h);
+        out.settle_move_mm.push_back(move_cubes * h);
+        out.settle_quiet.push_back(settle_quiet);
+        std::fprintf(stderr,
+                     "[settle] it %d: the skin moved %.4f mm (%.4f of a cube; %.0f mm^3 between this "
+                     "shape and the last over %.0f mm^2 of skin); quiet %d of %d (under %.4f of a cube "
+                     "= %.4f mm)%s\n",
+                     it, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h, settle_quiet,
+                     plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h,
+                     counts ? "" : " (the weight ramp still holds: not counted)");
+        if (settle_quiet >= plsm.settle_rounds) {
+          settle_stop_now = true;
+          out.settle_iteration = it;
+        }
+      }
+      settle_prev_occ = occ;
     }
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
@@ -2039,9 +2102,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // The margin plateau, when a probe is attached. It fires here rather than at
     // the probe so this iteration's observability, history and keyframe are all
     // emitted first — a stopped run must not be missing its last row.
-    if (margin_stop_now) {
+    // SHAPE SETTLED (TRIAL): with it on, the margin plateau does not end the run; the settled
+    // shape does.
+    if (margin_stop_now && !settle_on) {
       out.optimization.converged = true;
       out.stop_reason = "margin-plateau";
+      break;
+    }
+    if (settle_stop_now) {
+      out.optimization.converged = true;
+      out.stop_reason = "settled";
       break;
     }
     // Stage 6: the hook said this level has converged; left as the plateau leaves.
@@ -2062,7 +2132,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // where the margin is being watched this rule may not pre-empt it.
     // Stage 6 (TOReview 11-28 21:43Z): off under a volume-minimising hook (the
     // objective is not compliance; the hook's own stop decides).
-    if (!margin_rule && !(hooked && hook_out.minimise_volume) &&
+    if (!margin_rule && !settle_on && !(hooked && hook_out.minimise_volume) &&
         out.history_compliance.size() >= 10) {
       const std::size_t m = out.history_compliance.size();
       double lo = out.history_compliance[m - 10], hi = lo;
@@ -2281,20 +2351,27 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   const bool light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
   const bool ship_light = light_rule && light_iter > 0;
   if (light_rule && !ship_light) out.stop_reason += "+no-feasible-iterate";
-  if (margin_rule && !ship_peak && !light_rule) out.stop_reason += "+no-accepted-probe";
+  // SHAPE SETTLED (TRIAL): the LAST analysed shape ships (settled, or the last one before the
+  // ceiling); the margin peak stays recorded beside it (margin_peak_iteration, margin_peak).
+  const bool ship_settled = settle_on && settle_last_iter > 0 && !settle_rho.empty();
+  if (margin_rule && !ship_peak && !light_rule && !ship_settled) out.stop_reason += "+no-accepted-probe";
   const std::vector<double>& ship_rho =
-      light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
+      ship_settled ? settle_rho
+      : light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
   const std::vector<double>& ship_occ =
-      light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
+      ship_settled ? settle_occ
+      : light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
   // An RBF coefficient has no voxel, so there is no honest per-voxel "design
   // variable" to report; `design` is a copy of the physical field, and the actual
   // design — the coefficients — is `out.alpha` beside it.
   r.design = ship_rho;
-  out.alpha = light_rule ? (ship_light ? light_alpha : last_alpha)
-                         : ship_peak ? peak_alpha : best_alpha;
-  out.best_iteration = light_rule ? (ship_light ? light_iter : last_iter)
-                                  : ship_peak ? peak_iter : best_iter;
+  out.alpha = ship_settled ? settle_alpha
+              : light_rule ? (ship_light ? light_alpha : last_alpha)
+                           : ship_peak ? peak_alpha : best_alpha;
+  out.best_iteration = ship_settled ? settle_last_iter
+                       : light_rule ? (ship_light ? light_iter : last_iter)
+                                    : ship_peak ? peak_iter : best_iter;
   if (calm_on && !(out.calm_ship_from > 0 && out.best_iteration >= out.calm_ship_from))
     out.stop_reason += "+calm-not-reached";
 

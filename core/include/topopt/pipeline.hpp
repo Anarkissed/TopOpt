@@ -1326,6 +1326,12 @@ struct MinimizePlasticVariant {
   double plsm_margin_probe_wall_s = 0.0;
   int plsm_margin_peak_iteration = 0;
   double plsm_margin_peak = 0.0;
+  // SHAPE SETTLED (TRIAL; PlsmRunResult::settle_*): the skin's move every iteration and the
+  // iteration the run settled on. Empty / 0 when off.
+  std::vector<int> plsm_settle_iterations;
+  std::vector<double> plsm_settle_symdiff_mm3, plsm_settle_skin_mm2, plsm_settle_move_mm;
+  std::vector<int> plsm_settle_quiet;
+  int plsm_settle_iteration = 0;
 
   // Handoff 131 — true iff this rung was ENDED on the rung-infeasibility signature
   // (simp.hpp rung_infeasible): the optimizer severed the load path, so the design

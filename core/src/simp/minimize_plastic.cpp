@@ -2594,6 +2594,13 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       variant.plsm_margin_probe_wall_s = pr.margin_probe_wall_s;
       variant.plsm_margin_peak_iteration = pr.margin_peak_iteration;
       variant.plsm_margin_peak = pr.margin_peak;
+      // SHAPE SETTLED (TRIAL): the per-iteration move record; empty when off.
+      variant.plsm_settle_iterations = std::move(pr.settle_iterations);
+      variant.plsm_settle_symdiff_mm3 = std::move(pr.settle_symdiff_mm3);
+      variant.plsm_settle_skin_mm2 = std::move(pr.settle_skin_mm2);
+      variant.plsm_settle_move_mm = std::move(pr.settle_move_mm);
+      variant.plsm_settle_quiet = std::move(pr.settle_quiet);
+      variant.plsm_settle_iteration = pr.settle_iteration;
     } else {
       variant.optimization = simp_optimize(G, params, B, loads, opt, mask);
     }

@@ -349,6 +349,20 @@ struct PlsmOptions {
   // ceiling and says so (`PlsmRunResult::stop_reason`).
   int max_iterations = 120;
 
+  // ── SHAPE SETTLED (TRIAL, grow --carve-settle; his words 12-05: "Let's try settled shape") ──
+  // > 0: every iteration the skin's move is measured: the volume between this iteration's analysed
+  // shape and the last one's (the occupancy summed |f_now - f_before| over the design cells) over the
+  // skin area (the occupancy's total variation, |grad f| by central differences over the design
+  // cells), in cubes. The run stops once that stays under `settle_cubes` for `settle_rounds`
+  // iterations in a row (counted only on iterates that may ship: after the weight ramp has reached
+  // the target), and the LAST (settled) shape ships. The margin plateau no longer ends the run (the
+  // probes still run; the peak is still recorded) and neither does the compliance plateau; the
+  // ceiling is `max_iterations` (stop reason "iteration-ceiling"). A share of a cube, so it means
+  // the same at any grid. 0 = off: nothing is measured, today's rule, the same bytes. The normal
+  // level-set step only (off with a constraint hook).
+  double settle_cubes = 0.0;
+  int settle_rounds = 10;
+
   // The seed topology. "holes" is PR 324's Arm 2 — a regular array of holes, no
   // SIMP anywhere. "inherit" seeds from SimpOptions::initial_design when the
   // driver has one (rung k+1 from rung k) and falls back to "holes" when it does
@@ -519,6 +533,14 @@ struct PlsmRunResult {
   double margin_probe_wall_s = 0.0;  // what the cadence cost, measured
   int margin_peak_iteration = 0;     // 0 = no probe was ever accepted
   double margin_peak = 0.0;
+  // SHAPE SETTLED (PlsmOptions::settle_cubes; empty / 0 when off): one record per iteration from the
+  // second on: the volume between this iteration's shape and the last one's (mm^3), the skin area
+  // (mm^2), their quotient (the mean move, mm), and the quiet count after it. settle_iteration = the
+  // iteration the run settled on (0 = it did not: the ceiling, or a stop of another kind).
+  std::vector<int> settle_iterations;
+  std::vector<double> settle_symdiff_mm3, settle_skin_mm2, settle_move_mm;
+  std::vector<int> settle_quiet;
+  int settle_iteration = 0;
 
   // The frozen-set guarantee, measured on this run.
   double frozen_floor_occupancy = 0.0;
