@@ -1294,6 +1294,11 @@ struct MinimizePlasticVariant {
   // ladder, the certification or the lattice pass reads it — those all read
   // `optimization.physical_density`, which is why they needed no changes.
   std::vector<double> plsm_alpha;
+  // REMOVE ONLY (TRIAL, PlsmRunResult::limit_samples): the run's limited map; the surface from
+  // plsm_alpha is max(phi, this map). Empty when off.
+  std::vector<double> plsm_limit;
+  std::vector<int> plsm_limit_slot;
+  int plsm_limit_k = 0;
   PlsmKnotLattice plsm_lattice;
   PlsmBasisKind plsm_basis_kind = PlsmBasisKind::Gaussian;
   double plsm_eta_voxels = 0.0;

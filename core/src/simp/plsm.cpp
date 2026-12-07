@@ -497,6 +497,13 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   if (!(plsm.push_smooth_mm >= 0.0) || !std::isfinite(plsm.push_smooth_mm))
     throw std::invalid_argument("plsm_optimize: push_smooth_mm must be >= 0 (0 = off)");
   const bool frac = plsm.ersatz == PlsmErsatz::VolumeFraction;
+  // REMOVE ONLY (TRIAL, PlsmOptions::remove_only; grow --carve-remove-only). Null: nothing below runs.
+  const bool ro_on = plsm.remove_only != nullptr;
+  if (ro_on && !frac)
+    throw std::invalid_argument("plsm_optimize: remove_only holds the volume fraction's samples: "
+                                "it needs the fraction ersatz");
+  if (ro_on && plsm.constraint_hook)
+    throw std::invalid_argument("plsm_optimize: remove_only is a carve trial: not with a constraint hook");
   // ★ REFUSED RATHER THAN CLAMPED. k = 1 is the cell centre — the substitution
   // the fraction exists to remove, silently reinstated — and a large k is O(k^3)
   // per active cell with nothing measured above 4. A caller that writes a number
@@ -706,6 +713,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       surf.on ? static_cast<int>(std::ceil(support * knots.dx)) + 2 : 0;
   if (extend_layers > 0) extend_into_empty(grid, phi, extend_layers);
   plsm_reinitialise(nx, ny, nz, phi, h, plsm.reinit_sweeps, false);
+  // REMOVE ONLY: the rung's start shape is the seed's own distance; from the second rung on, also
+  // the last rung's last map (the start may hold no material that map had none of). ro_lim_grid /
+  // ro_lim: the previous iteration's map at the cell centres / on the fraction's samples (made at
+  // the first iteration, when the sample cache exists).
+  std::vector<double> ro_seed, ro_lim_grid, ro_lim, ro_occ_prev, ro_best_lim, ro_peak_lim;
+  if (ro_on) {
+    ro_seed = phi;
+    ro_lim_grid = phi;
+    const PlsmRemoveOnly& st = *plsm.remove_only;
+    if (st.last_grid.size() == n)
+      for (std::size_t v = 0; v < n; ++v) ro_lim_grid[v] = std::max(ro_lim_grid[v], st.last_grid[v]);
+  }
 
   // ── the seed fit: the SAME weighted least squares plsm_probe runs ─────────
   std::vector<double> alpha;
@@ -728,7 +747,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                                 plsm.fit_cg_iterations, 1e-10, threads);
     alpha = fr.alpha;
   }
-  auto sync = [&]() { plsm_spmv(Psi, alpha, phi, threads); };
+  auto sync = [&]() {
+    plsm_spmv(Psi, alpha, phi, threads);
+    if (ro_on)  // REMOVE ONLY: the grid map never below the previous iteration's
+      for (std::size_t v = 0; v < n; ++v) phi[v] = std::max(phi[v], ro_lim_grid[v]);
+  };
   sync();
 
   // The coefficient box, sized from the SEED: an RBF coefficient is scaled like
@@ -796,7 +819,24 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // value is the default; both agree on the volume they measure to 0.037%.
   // Stage 3 (ledger P-16): with the switch on the hard 1/64-step count is gone.
   const bool mollified = plsm.frac_mollified || surf.on;
+  // REMOVE ONLY: f_v with every sample held at or above the previous map (max), at a rigid
+  // offset; `lim_only`: every sample AT the previous map (the most material it allows).
+  auto ro_frac_at = [&](std::size_t v, double offset, bool lim_only) {
+    const int s = fcache.slot[v];
+    if (s < 0) return -1.0;
+    const int kk = fcache.per_cell();
+    const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+    const double eps = mollified ? plsm_frac_eps(frac_gs[v], h, fk, plsm.frac_eps_mult) : 0.0;
+    double acc = 0.0;
+    for (int m = 0; m < kk; ++m) {
+      const double p = lim_only ? ro_lim[o + m]
+                                : std::max(fcache.phis[o + m] + offset * fcache.psis[o + m], ro_lim[o + m]);
+      acc += mollified ? plsm_frac_soft_step(p, eps) : (p < 0.0 ? 1.0 : 0.0);
+    }
+    return acc / static_cast<double>(kk);
+  };
   auto frac_at = [&](std::size_t v, double offset) {
+    if (ro_on && !ro_lim.empty()) return ro_frac_at(v, offset, false);
     return mollified
                ? plsm_frac_of_soft(
                      fcache, v,
@@ -979,7 +1019,23 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // set), so a bisection is unconditionally convergent and needs no tuning. The
   // bracket is far wider than the part; 100 halvings take it to machine
   // precision.
+  // REMOVE ONLY: a target over what the previous map holds cannot be reached by removing: it is
+  // held just under that (all but 1e-6 of a cube), the smallest shift that keeps every sample
+  // the map allows, and the iteration is counted as out of reach.
+  int ro_out_of_reach = 0;
+  bool ro_reach_now = false;
+  std::size_t ro_added_all = 0;
+  double ro_soft_rise_max = 0.0;
   auto solve_offset = [&](double want) {
+    if (ro_on && !ro_lim.empty()) {
+      double vmax = 0.0;
+      for (std::size_t sl = 0; sl < fcache.ncell; ++sl)
+        vmax += ro_frac_at(static_cast<std::size_t>(fcache.cell[sl]), 0.0, true);
+      if (want > vmax - 1e-6) {
+        want = vmax - 1e-6;
+        ro_reach_now = true;
+      }
+    }
     if (surf.on) {
       // Stage 3 (ledger P-05): the offset is near zero after the previous fold, so
       // a bracket grown from one voxel and halved to 1e-10 voxel needs about 40
@@ -1001,6 +1057,58 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       if (active_volume_at(mid) > want) lo = mid; else hi = mid;
     }
     return 0.5 * (lo + hi);
+  };
+
+  // REMOVE ONLY: the start limit on the fraction's samples, made once the cache exists (the first
+  // iteration): the seed's distance read between cell centres (trilinear), and from the second rung
+  // on the last rung's last map (its own samples when the layout is the same, else its centres).
+  auto ro_trilinear = [&](const std::vector<double>& f, double x, double y, double z) {
+    auto axis = [](double t, int m, int& i0, double& w) {
+      if (m < 2) { i0 = 0; w = 0.0; return; }
+      i0 = std::min(m - 2, std::max(0, static_cast<int>(std::floor(t))));
+      w = std::min(1.0, std::max(0.0, t - i0));
+    };
+    int i0, j0, k0;
+    double wx, wy, wz;
+    axis(x, nx, i0, wx);
+    axis(y, ny, j0, wy);
+    axis(z, nz, k0, wz);
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a) {
+          const int ii = std::min(nx - 1, i0 + a), jj = std::min(ny - 1, j0 + b), kz = std::min(nz - 1, k0 + c);
+          acc += (a ? wx : 1.0 - wx) * (b ? wy : 1.0 - wy) * (c ? wz : 1.0 - wz) * f[plsm_at(nx, ny, ii, jj, kz)];
+        }
+    return acc;
+  };
+  auto ro_start_samples = [&]() {
+    const int kk = fcache.per_cell();
+    const PlsmRemoveOnly& st = *plsm.remove_only;
+    ro_lim.assign(fcache.ncell * static_cast<std::size_t>(kk), 0.0);
+    const bool same = st.k == fcache.k && st.last_cells == fcache.cell && st.last_samples.size() == ro_lim.size();
+    const double inv = 1.0 / static_cast<double>(fcache.k);
+    for (std::size_t s = 0; s < fcache.ncell; ++s) {
+      const std::size_t v = static_cast<std::size_t>(fcache.cell[s]);
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int kz = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      std::size_t o = s * static_cast<std::size_t>(kk);
+      for (int r3 = 0; r3 < fcache.k; ++r3)
+        for (int q3 = 0; q3 < fcache.k; ++q3)
+          for (int p3 = 0; p3 < fcache.k; ++p3, ++o) {
+            const double x = i + (p3 + 0.5) * inv - 0.5, y = j + (q3 + 0.5) * inv - 0.5,
+                         z = kz + (r3 + 0.5) * inv - 0.5;
+            double val = ro_trilinear(ro_seed, x, y, z);
+            if (same) val = std::max(val, st.last_samples[o]);
+            else if (st.last_grid.size() == n) val = std::max(val, ro_trilinear(st.last_grid, x, y, z));
+            ro_lim[o] = val;
+          }
+    }
+    std::fprintf(stderr, "[remove-only] rung vf %.4g: the start limit = %s\n", options.volume_fraction,
+                 same ? "the start shape and the last rung's last map (its own samples)"
+                      : st.last_grid.size() == n ? "the start shape and the last rung's last map (its cell centres)"
+                                                 : "the start shape (the seed)");
   };
 
   // ── the run ───────────────────────────────────────────────────────────────
@@ -1165,6 +1273,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_sample_wall_s += steady_s() - t_fb;
       refresh_frac_gradscale();
     }
+    if (ro_on) {
+      if (ro_lim.empty()) ro_start_samples();
+      ro_reach_now = false;
+    }
     // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
     // the STARTING volume only; shifting back to it every iteration would hold the
     // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
@@ -1177,12 +1289,15 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       if (ramp_v0 < 0.0) ramp_v0 = active_volume_at(0.0);
       ramp_floor = ramp_v0 * (1.0 - static_cast<double>(it) / static_cast<double>(ramp_steps));
       if (active_volume_at(offset) < ramp_floor) {
+        if (ro_on) ro_reach_now = false;
         offset = solve_offset(ramp_floor);
         ++ramp_held;
       }
     }
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
+    if (ro_on)  // REMOVE ONLY: every sample held at or above the previous iteration's map
+      for (std::size_t o = 0; o < fcache.phis.size(); ++o) fcache.phis[o] = std::max(fcache.phis[o], ro_lim[o]);
     sync();
     if (frac) {
       // |grad phi| moved with the offset (psi_sum is not exactly constant), and
@@ -1194,6 +1309,36 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_empty_cells = fcache.n_empty;
     }
     build_fields(0.0);
+    if (ro_on) {
+      // REMOVE ONLY, the check (every iteration): solid samples where the previous map had none
+      // (0 by construction, counted rather than assumed), and the design volume. The fill of a
+      // cell can still rise a little where no sample moved, because the smoothing width of the
+      // fraction (eps, from |grad phi|) changes: reported apart as "fill rise".
+      const int kk = fcache.per_cell();
+      std::size_t added = 0;
+      for (std::size_t o = 0; o < fcache.phis.size(); ++o)
+        if (fcache.phis[o] < 0.0 && !(ro_lim[o] < 0.0)) ++added;
+      double vol = 0.0, rise = 0.0;
+      for (std::size_t v = 0; v < n; ++v) {
+        if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+        vol += occ[v];
+        if (!ro_occ_prev.empty()) rise += std::max(0.0, occ[v] - ro_occ_prev[v]);
+      }
+      const double vox = h * h * h, na = fb.n_active > 0 ? static_cast<double>(fb.n_active) : 1.0;
+      std::fprintf(stderr,
+                   "[remove-only] it %d: design %.1f mm^3 (%.5f of the design space; target %.5f%s), "
+                   "offset %.4g; solid added where the previous map had none: %.4f mm^3 (%zu samples); "
+                   "fill rise from the smoothing width %.4f mm^3\n",
+                   it, vol * vox, vol / na, std::max(target_now, ramp_floor) / na,
+                   ro_reach_now ? ", OUT OF REACH: held at the previous map" : "", offset,
+                   static_cast<double>(added) * vox / kk, added, rise * vox);
+      ro_added_all += added;
+      ro_soft_rise_max = std::max(ro_soft_rise_max, rise * vox);
+      if (ro_reach_now) ++ro_out_of_reach;
+      ro_lim = fcache.phis;
+      ro_lim_grid = phi;
+      ro_occ_prev = occ;
+    }
 
     // ── THE STATE SOLVE. Core's, unmodified. ────────────────────────────────
     //
@@ -1383,6 +1528,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       best_compliance = sc.compliance;
       if (calm_log) best_phi = phi;
       best_rho = rho;
+      if (ro_on) ro_best_lim = ro_lim;
       best_occ = occ;
       best_alpha = alpha;
       best_iter = it;
@@ -1437,6 +1583,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           peak_margin = mp.margin;
           peak_iter = it;
           peak_rho = rho;
+          if (ro_on) ro_peak_lim = ro_lim;
           if (calm_log) peak_phi = phi;
           peak_restart = false;
           peak_occ = occ;
@@ -2149,6 +2296,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
 
   out.total_wall_s = steady_s() - t_run0;
+  if (ro_on) {  // REMOVE ONLY: the limit carried to the next rung, and the rung's summary
+    PlsmRemoveOnly& st = *plsm.remove_only;
+    st.last_samples = ro_lim;
+    st.last_cells = fcache.cell;
+    st.last_grid = ro_lim_grid;
+    st.k = fcache.k;
+    std::fprintf(stderr,
+                 "[remove-only] rung vf %.4g: %d iterations; the target was more than the previous map "
+                 "held on %d of them; solid added where the previous map had none: %zu samples in all; "
+                 "the largest fill rise from the smoothing width in one iteration %.4f mm^3\n",
+                 options.volume_fraction, done_iters, ro_out_of_reach, ro_added_all, ro_soft_rise_max);
+  }
   if (surf.on)
     std::fprintf(stderr,
                  "[plsm] basis %s reach %.1f knots %.2f vox: %d iterations, %d re-fits, "
@@ -2362,6 +2521,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       ship_settled ? settle_occ
       : light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
+  if (ro_on) {  // REMOVE ONLY: the shipped iterate's own limited map, for the surface (level_surface.cpp)
+    out.limit_samples = ship_peak ? ro_peak_lim : ro_best_lim;
+    out.limit_slot = fcache.slot;
+    out.limit_k = fcache.k;
+  }
   // An RBF coefficient has no voxel, so there is no honest per-voxel "design
   // variable" to report; `design` is a copy of the physical field, and the actual
   // design — the coefficients — is `out.alpha` beside it.

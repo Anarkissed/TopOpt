@@ -540,8 +540,40 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   const PlsmKnotLattice& L = v.plsm_lattice;
   const PlsmBasisKind B = v.plsm_basis_kind;
   const std::vector<double>& alpha = v.plsm_alpha;
+  // REMOVE ONLY (trial; MinimizePlasticVariant::plsm_limit): the run held phi at or above its
+  // limit map on the volume fraction's sub-cell samples (x = i + (p + 0.5)/k - 0.5 in cell i), so
+  // the surface is max(phi, the map), the map read between samples by trilinear interpolation on
+  // that sample lattice. Where a sample it needs is missing (a cell the run never sampled: kept,
+  // keep-out, outside the space) the map sets no limit there. Empty: phi as always.
+  const int lk = v.plsm_limit_k;
+  const bool lim_on = !v.plsm_limit.empty() && lk > 0 && v.plsm_limit_slot.size() == n;
+  auto lim_at = [&](double x, double y, double z) {
+    const double ninf = -std::numeric_limits<double>::infinity();
+    const double fx = (x + 0.5) * lk - 0.5, fy = (y + 0.5) * lk - 0.5, fz = (z + 0.5) * lk - 0.5;
+    const long ax = static_cast<long>(std::floor(fx)), ay = static_cast<long>(std::floor(fy)),
+               az = static_cast<long>(std::floor(fz));
+    const double tx = fx - ax, ty = fy - ay, tz = fz - az;
+    const std::size_t kk = static_cast<std::size_t>(lk) * lk * lk;
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a) {
+          const long sx = ax + a, sy = ay + b, sz = az + c;
+          if (sx < 0 || sy < 0 || sz < 0 || sx >= static_cast<long>(nx) * lk ||
+              sy >= static_cast<long>(ny) * lk || sz >= static_cast<long>(nz) * lk)
+            return ninf;
+          const std::size_t cell = (static_cast<std::size_t>(sz / lk) * ny + sy / lk) * nx + sx / lk;
+          const int slot = v.plsm_limit_slot[cell];
+          if (slot < 0) return ninf;
+          const double val = v.plsm_limit[static_cast<std::size_t>(slot) * kk +
+                                          static_cast<std::size_t>(((sz % lk) * lk + sy % lk) * lk + sx % lk)];
+          acc += (a ? tx : 1.0 - tx) * (b ? ty : 1.0 - ty) * (c ? tz : 1.0 - tz) * val;
+        }
+    return acc;
+  };
   auto phi_vox = [&](double x, double y, double z) {  // voxel coordinates
-    return plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    const double f = plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    return lim_on ? std::max(f, lim_at(x, y, z)) : f;
   };
 
   // 0) The frozen bodies the run declared as drawn-face geometry, by true distance.

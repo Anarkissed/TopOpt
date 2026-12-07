@@ -34,6 +34,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -162,6 +163,20 @@ struct PlsmHookOutput {
   double target_volume = 0.0;
 };
 using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
+
+// ── REMOVE ONLY (TRIAL, grow --carve-remove-only; his words 12-05: "each round can ONLY use the
+// previous round's shape and can only remove mass from it, not add any to it", a round = one
+// iteration) ──
+// The limit one ladder carries from rung to rung: the last iteration's shape map on the sub-cell
+// samples of the volume fraction (PlsmFracCache's layout, `cells` to check it) and at the cell
+// centres. Empty before the first rung. plsm_optimize reads it at a rung's start and writes it at
+// the rung's end.
+struct PlsmRemoveOnly {
+  std::vector<double> last_samples;
+  std::vector<int> last_cells;
+  std::vector<double> last_grid;
+  int k = 0;
+};
 
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
@@ -384,6 +399,15 @@ struct PlsmOptions {
   // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
   PlsmConstraintHook constraint_hook;
 
+  // REMOVE ONLY (TRIAL; PlsmRemoveOnly above). Null = off, today's run. Set: the shape map
+  // (phi, solid where negative) is held at or above the previous iteration's map, sample by
+  // sample on the volume fraction's sub-cell lattice and at the cell centres: after the volume
+  // offset, after every update and after every re-fit, phi = max(phi, the previous map). So no
+  // iteration puts material where the one before had none; the shape can only shrink, from the
+  // rung's start (the seed, or the last rung's last map) on. Kept parts and keep-outs are
+  // stamped as always. The volume fraction ersatz only (refused otherwise).
+  std::shared_ptr<PlsmRemoveOnly> remove_only;
+
   // TO rebuild stage 3: the print profile's line width, for a knot spacing stated
   // in line widths (ledger P-03). 0 = not supplied (0.45 mm is assumed).
   double line_width_mm = 0.0;
@@ -480,6 +504,12 @@ struct PlsmRunResult {
   std::vector<double> alpha;
   PlsmKnotLattice lattice;
   PlsmBasisKind basis_kind = PlsmBasisKind::Gaussian;
+  // REMOVE ONLY (PlsmOptions::remove_only): the shipped iterate's limited map on the sub-cell
+  // samples (`limit_slot`: voxel -> cell slot or -1; `limit_k` samples per axis). The surface made
+  // from `alpha` is max(alpha's phi, this map) (level_surface.cpp). Empty when off.
+  std::vector<double> limit_samples;
+  std::vector<int> limit_slot;
+  int limit_k = 0;
   // ── ★ WHAT STILL READS eta, STATED RATHER THAN LEFT TO BE FOUND ───────────
   //
   // Under `PlsmErsatz::VolumeFraction` eta is OUT OF THE DENSITY PATH ENTIRELY.

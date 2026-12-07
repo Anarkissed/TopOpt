@@ -2574,6 +2574,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       variant.optimization = std::move(pr.optimization);
       // The analytic design, carried out beside the voxel field (S1(d)).
       variant.plsm_alpha = std::move(pr.alpha);
+      variant.plsm_limit = std::move(pr.limit_samples);  // remove only (trial); empty when off
+      variant.plsm_limit_slot = std::move(pr.limit_slot);
+      variant.plsm_limit_k = pr.limit_k;
       variant.plsm_lattice = pr.lattice;
       variant.plsm_basis_kind = pr.basis_kind;
       variant.plsm_eta_voxels = pr.eta_voxels;
