@@ -720,6 +720,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // trilinear between cell centres: its kinks at every cube face showed as stripes on the blob's
   // sloping faces, and a remove-only run could never smooth them away.)
   std::vector<double> ro_lim_grid, ro_lim, ro_occ_prev, ro_best_lim, ro_peak_lim;
+  std::vector<double> ro_settle_lim;  // REMOVE ONLY + SHAPE SETTLED: the last analysed iterate's limited map
 
   // ── the seed fit: the SAME weighted least squares plsm_probe runs ─────────
   std::vector<double> alpha;
@@ -1485,6 +1486,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       settle_occ = occ;
       settle_alpha = alpha;
       settle_last_iter = it;
+      if (ro_on) ro_settle_lim = ro_lim;  // remove only: that iterate's own limited map (it ships)
       if (!settle_prev_occ.empty()) {
         const std::size_t sy = static_cast<std::size_t>(nx),
                           sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
@@ -2525,7 +2527,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       : light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
   if (ro_on) {  // REMOVE ONLY: the shipped iterate's own limited map, for the surface (level_surface.cpp)
-    out.limit_samples = ship_peak ? ro_peak_lim : ro_best_lim;
+    out.limit_samples = ship_settled ? ro_settle_lim : ship_peak ? ro_peak_lim : ro_best_lim;
     out.limit_slot = fcache.slot;
     out.limit_k = fcache.k;
   }
