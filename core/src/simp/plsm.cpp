@@ -713,18 +713,13 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       surf.on ? static_cast<int>(std::ceil(support * knots.dx)) + 2 : 0;
   if (extend_layers > 0) extend_into_empty(grid, phi, extend_layers);
   plsm_reinitialise(nx, ny, nz, phi, h, plsm.reinit_sweeps, false);
-  // REMOVE ONLY: the rung's start shape is the seed's own distance; from the second rung on, also
-  // the last rung's last map (the start may hold no material that map had none of). ro_lim_grid /
-  // ro_lim: the previous iteration's map at the cell centres / on the fraction's samples (made at
-  // the first iteration, when the sample cache exists).
-  std::vector<double> ro_seed, ro_lim_grid, ro_lim, ro_occ_prev, ro_best_lim, ro_peak_lim;
-  if (ro_on) {
-    ro_seed = phi;
-    ro_lim_grid = phi;
-    const PlsmRemoveOnly& st = *plsm.remove_only;
-    if (st.last_grid.size() == n)
-      for (std::size_t v = 0; v < n; ++v) ro_lim_grid[v] = std::max(ro_lim_grid[v], st.last_grid[v]);
-  }
+  // REMOVE ONLY: ro_lim_grid / ro_lim = the previous iteration's map at the cell centres / on the
+  // fraction's samples. The rung's start map is the seed AS THE OPTIMISER HOLDS IT (the seed fit
+  // below, the same first shape every carve starts from); from the second rung on it is also held
+  // inside the last rung's last map. (A first draft read the start as the seed's grid distance,
+  // trilinear between cell centres: its kinks at every cube face showed as stripes on the blob's
+  // sloping faces, and a remove-only run could never smooth them away.)
+  std::vector<double> ro_lim_grid, ro_lim, ro_occ_prev, ro_best_lim, ro_peak_lim;
 
   // ── the seed fit: the SAME weighted least squares plsm_probe runs ─────────
   std::vector<double> alpha;
@@ -749,10 +744,17 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
   auto sync = [&]() {
     plsm_spmv(Psi, alpha, phi, threads);
-    if (ro_on)  // REMOVE ONLY: the grid map never below the previous iteration's
+    if (ro_on && !ro_lim_grid.empty())  // REMOVE ONLY: the grid map never below the previous iteration's
       for (std::size_t v = 0; v < n; ++v) phi[v] = std::max(phi[v], ro_lim_grid[v]);
   };
   sync();
+  if (ro_on) {  // REMOVE ONLY: the start map at the cell centres (the seed fit, inside the last rung's last map)
+    ro_lim_grid = phi;
+    const PlsmRemoveOnly& st = *plsm.remove_only;
+    if (st.last_grid.size() == n)
+      for (std::size_t v = 0; v < n; ++v) ro_lim_grid[v] = std::max(ro_lim_grid[v], st.last_grid[v]);
+    phi = ro_lim_grid;
+  }
 
   // The coefficient box, sized from the SEED: an RBF coefficient is scaled like
   // the distance it interpolates (mm here) and there is no universal bound to
@@ -1060,8 +1062,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   };
 
   // REMOVE ONLY: the start limit on the fraction's samples, made once the cache exists (the first
-  // iteration): the seed's distance read between cell centres (trilinear), and from the second rung
-  // on the last rung's last map (its own samples when the layout is the same, else its centres).
+  // iteration, the cache then being the seed fit's own samples), held from the second rung on inside
+  // the last rung's last map (its own samples when the layout is the same, else its cell centres,
+  // trilinear).
   auto ro_trilinear = [&](const std::vector<double>& f, double x, double y, double z) {
     auto axis = [](double t, int m, int& i0, double& w) {
       if (m < 2) { i0 = 0; w = 0.0; return; }
@@ -1099,16 +1102,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           for (int p3 = 0; p3 < fcache.k; ++p3, ++o) {
             const double x = i + (p3 + 0.5) * inv - 0.5, y = j + (q3 + 0.5) * inv - 0.5,
                          z = kz + (r3 + 0.5) * inv - 0.5;
-            double val = ro_trilinear(ro_seed, x, y, z);
+            double val = fcache.phis[o];
             if (same) val = std::max(val, st.last_samples[o]);
             else if (st.last_grid.size() == n) val = std::max(val, ro_trilinear(st.last_grid, x, y, z));
             ro_lim[o] = val;
           }
     }
     std::fprintf(stderr, "[remove-only] rung vf %.4g: the start limit = %s\n", options.volume_fraction,
-                 same ? "the start shape and the last rung's last map (its own samples)"
-                      : st.last_grid.size() == n ? "the start shape and the last rung's last map (its cell centres)"
-                                                 : "the start shape (the seed)");
+                 same ? "the seed fit, held inside the last rung's last map (its own samples)"
+                      : st.last_grid.size() == n ? "the seed fit, held inside the last rung's last map (its cell centres)"
+                                                 : "the seed fit (the start shape as the optimiser holds it)");
   };
 
   // ── the run ───────────────────────────────────────────────────────────────
