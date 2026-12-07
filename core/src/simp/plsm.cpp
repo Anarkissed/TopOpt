@@ -913,6 +913,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // with a constraint hook (stage 6, Generative) keeps today's step on both of its paths.
   const double mma_asy_box = plsm.constraint_hook ? 0.0 : plsm.mma_asymptote_boxes;
   if (mma_asy_box > 0.0) std::fprintf(stderr, "[mma] near asymptotes: %.3g move boxes\n", mma_asy_box);
+  // TEST-ONLY (local/s7-test, never on the product branch): TOPOPT_MMA_DIAG, log only.
+  const bool mma_diag = std::getenv("TOPOPT_MMA_DIAG") != nullptr;
+  std::vector<double> diag_prev;
   std::vector<double> delta(n, 0.0), raw_vel(n, 0.0);
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
@@ -1619,8 +1622,49 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           out.hook_diag.push_back(std::move(d));
         }
       } else {
+        // MMA DIAGNOSTICS (log only, TOPOPT_MMA_DIAG; "Teaching the optimiser smooth shapes",
+        // check 1): over the band knots (dv above 1e-3 of the largest), the share whose move
+        // reached the move box (|d beta| >= 0.999 mv xrange), the share whose move changed
+        // sign since the last step, the median asymptote distance and the rms move, both in
+        // box widths. Changes nothing.
+        std::vector<double> diag_x;
+        if (mma_diag) diag_x = beta;
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
                                -alpha_bound, alpha_bound, mv, mma_asy_box);
+        if (mma_diag) {
+          const double box = mv * xrange;
+          double dvm = 0.0;
+          for (double x : dv) dvm = std::max(dvm, x);
+          std::size_t nb = 0, nedge = 0, nflip = 0, nprev = 0;
+          double ss = 0.0;
+          std::vector<double> asy, dmove(L.count(), 0.0);
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2) {
+            const double d = beta[i2] - diag_x[i2];
+            dmove[i2] = d;
+            if (!(dv[i2] > 1e-3 * dvm)) continue;
+            ++nb;
+            if (std::fabs(d) >= 0.999 * box) ++nedge;
+            ss += (d / box) * (d / box);
+            if (!diag_prev.empty() && diag_prev[i2] != 0.0 && d != 0.0) {
+              ++nprev;
+              if ((d > 0.0) != (diag_prev[i2] > 0.0)) ++nflip;
+            }
+            asy.push_back(std::min(mma_state.upp[i2] - diag_x[i2], diag_x[i2] - mma_state.low[i2]) /
+                          box);
+          }
+          double amed = 0.0;
+          if (!asy.empty()) {
+            std::nth_element(asy.begin(), asy.begin() + static_cast<std::ptrdiff_t>(asy.size() / 2),
+                             asy.end());
+            amed = asy[asy.size() / 2];
+          }
+          std::fprintf(stderr,
+                       "[mma diag] it %d: %zu band knots, at the box %.1f %%, flipped %.1f %%, "
+                       "asymptote %.1f box (median), move rms %.2f box, box %.4g\n",
+                       it, nb, nb ? 100.0 * nedge / nb : 0.0, nprev ? 100.0 * nflip / nprev : 0.0,
+                       amed, nb ? std::sqrt(ss / nb) : 0.0, box);
+          diag_prev = dmove;
+        }
       }
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) alpha[i2] = -beta[i2];
     }
