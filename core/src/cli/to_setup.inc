@@ -265,6 +265,8 @@ JobSetup build_job_setup(const JobDescription& job, const StepModel& model,
     options.plsm.move = job.plsm_move;
     options.plsm.cg_tolerance_loose = job.plsm_cg_tolerance_loose;
     options.plsm.warm_start = job.plsm_warm_start;
+    options.plsm.mma_asymptote_boxes = job.plsm_mma_asymptote_boxes;  // stage 7, stage 1
+    options.plsm.weight_ramp_steps = job.plsm_weight_ramp_steps;
     options.plsm.calm_weight = job.plsm_calm_weight;
     options.plsm.calm_length_mm = job.plsm_calm_length_mm;
     options.plsm.calm_auto = job.plsm_calm_mode == "auto";

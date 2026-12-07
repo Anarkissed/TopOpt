@@ -1163,6 +1163,38 @@ static void test_calm_block() {
                 "calm: refuses an unknown key");
 }
 
+// --- The gentle step and the slow weight ramp (stage 7, the smooth carve, stage 1) ---
+// "plsm.mma_asymptote_boxes" 0-100 (0 = today's step); "plsm.weight_ramp_steps" a whole
+// number 0-1000 (0 = off). Absent = the PlsmOptions defaults.
+static void test_plsm_step_and_ramp_keys() {
+  {
+    const JobDescription j = parse_job(valid_job());
+    CHECK(j.plsm_mma_asymptote_boxes == PlsmOptions{}.mma_asymptote_boxes &&
+              j.plsm_weight_ramp_steps == PlsmOptions{}.weight_ramp_steps,
+          "step/ramp: absent => the PlsmOptions defaults");
+  }
+  auto pl = [](const std::string& body) {
+    return mutate("\"mesh_prefix\": \"variant\" }",
+                  "\"mesh_prefix\": \"variant\" },\n  \"plsm\": { \"enabled\": true, " + body + " }");
+  };
+  {
+    const JobDescription j = parse_job(pl("\"mma_asymptote_boxes\": 4, \"weight_ramp_steps\": 40"));
+    CHECK(j.plsm_mma_asymptote_boxes == 4.0 && j.plsm_weight_ramp_steps == 40,
+          "step/ramp: 4 boxes, 40 steps");
+  }
+  {
+    const JobDescription j = parse_job(pl("\"mma_asymptote_boxes\": 0, \"weight_ramp_steps\": 0"));
+    CHECK(j.plsm_mma_asymptote_boxes == 0.0 && j.plsm_weight_ramp_steps == 0,
+          "step/ramp: 0 and 0 = today's run, said in the job's own bytes");
+  }
+  check_rejects(pl("\"mma_asymptote_boxes\": -1"), "step: refuses a negative box count");
+  check_rejects(pl("\"mma_asymptote_boxes\": 100.5"), "step: refuses above 100 boxes");
+  check_rejects(pl("\"mma_asymptote_boxes\": \"4\""), "step: refuses a string");
+  check_rejects(pl("\"weight_ramp_steps\": 40.5"), "ramp: refuses a part step");
+  check_rejects(pl("\"weight_ramp_steps\": -1"), "ramp: refuses a negative count");
+  check_rejects(pl("\"weight_ramp_steps\": 1001"), "ramp: refuses above 1000 steps");
+}
+
 // --- Mode "analyze" (task lattice-page-core-hookup stage 3, H3a) ------------
 static void test_mode_analyze() {
   // "analyze" is a valid mode...
@@ -1668,6 +1700,7 @@ int main() {
   test_organic_scale_and_gates();
   test_warm_start_block();
   test_calm_block();
+  test_plsm_step_and_ramp_keys();
   test_mode_analyze();
   test_lattice_regions();
   test_a_stated_frame_must_lie_in_the_face_plane();

@@ -251,6 +251,26 @@ struct PlsmOptions {
   double gamma = 0.1;
   int step_substeps = 24;
 
+  // ── THE GENTLE STEP (stage 7, the smooth carve, stage 1; trial f4d8fc01) ──────
+  // MMA's asymptotes start `mma_asymptote_boxes` move boxes from each coefficient and stay
+  // within 0.5 .. 10 x that many boxes (plsm_mma_update's `asy_box`), so a step is sized by
+  // how strongly the part wants it. 0 = today's step (asymptotes 0.5 of the coefficient range
+  // away, about 680 mm on the v4 stand against a box of about 3 mm, so about 95 % of the skin
+  // knots move a whole box every step), with today's expressions as written: the same bytes.
+  // In move boxes, so it does not depend on the part. The trial value is 4. The normal
+  // level-set step only: a run with a constraint hook (stage 6, Generative) keeps today's step
+  // (plsm_mma_update_m is untouched; that is a later item for his call). Job key
+  // "plsm.mma_asymptote_boxes".
+  double mma_asymptote_boxes = 0.0;
+
+  // ── THE SLOW WEIGHT RAMP (stage 7, stage 1; trial 489b3350 + its ship fix 2b2474e8) ──
+  // Over a run's first `weight_ramp_steps` iterations the volume may not fall below a
+  // straight line from the seed's own volume down to nothing, so the layout settles while
+  // the weight comes down; iterates the ramp holds ABOVE the target ship only if no later
+  // one reaches it. 0 = off, the same bytes. The trial value is 40. Off under a constraint
+  // hook (stage 6). Job key "plsm.weight_ramp_steps".
+  int weight_ramp_steps = 0;
+
   // Approximate re-initialisation: re-distance phi ON THE GRID and RE-PROJECT it
   // onto the basis every N iterations, so the design variable stays the
   // coefficients. 0 = never. PR 324's Arm 2 ran at 5 and its ablation measured

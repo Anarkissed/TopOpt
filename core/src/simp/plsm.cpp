@@ -393,6 +393,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     throw std::invalid_argument("plsm_optimize: support must be >= 1");
   if (!(plsm.eta_voxels > 0.0))
     throw std::invalid_argument("plsm_optimize: eta_voxels must be > 0");
+  if (!(plsm.mma_asymptote_boxes >= 0.0) || !std::isfinite(plsm.mma_asymptote_boxes))
+    throw std::invalid_argument("plsm_optimize: mma_asymptote_boxes must be >= 0 (0 = today's step)");
+  if (plsm.weight_ramp_steps < 0)
+    throw std::invalid_argument("plsm_optimize: weight_ramp_steps must be >= 0 (0 = off)");
   const bool frac = plsm.ersatz == PlsmErsatz::VolumeFraction;
   // ★ REFUSED RATHER THAN CLAMPED. k = 1 is the cell centre — the substitution
   // the fraction exists to remove, silently reinstated — and a large k is O(k^3)
@@ -791,6 +795,17 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // Stage 6 (maintainer's decision 11-28, TOReview 22:32Z): the volume the loop holds;
   // today's target until a constraint hook sets PlsmHookOutput::target_volume.
   double target_now = target_volume;
+  // The slow weight ramp (PlsmOptions::weight_ramp_steps): the seed's volume, read at the
+  // first iteration before any shift; this iteration's floor; the steps it held. 0 = off:
+  // ramp_floor stays 0 and nothing below changes the run. OFF under a constraint hook (stage
+  // 6, Generative): a volume-minimising hook sets the offset to 0 after step 1, and the
+  // ramp's floor would force an offset solve there (TOSurface's review, 12-03).
+  const int ramp_steps = plsm.constraint_hook ? 0 : plsm.weight_ramp_steps;
+  if (plsm.constraint_hook && plsm.weight_ramp_steps > 0)
+    std::fprintf(stderr, "[ramp] off: this run has a constraint hook (Generative keeps today's run)\n");
+  double ramp_v0 = -1.0, ramp_floor = 0.0;
+  int ramp_held = 0;
+  bool ramp_ship_reset = false;
 
   // ── ★ CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ─────────────
   // J = ln C + w S (ln V + w S under a volume-minimising hook): a 1 % loss of
@@ -892,6 +907,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // ── the run ───────────────────────────────────────────────────────────────
   PlsmMmaState mma_state;
   int mma_iter = 0;
+  // THE GENTLE STEP (PlsmOptions::mma_asymptote_boxes, in move boxes; plsm_mma.hpp): near
+  // asymptotes, so each move is sized by how strongly the part wants it. 0 = today's step.
+  // The normal level-set step only (plsm_mma_update, the path the carve and `run` use): a run
+  // with a constraint hook (stage 6, Generative) keeps today's step on both of its paths.
+  const double mma_asy_box = plsm.constraint_hook ? 0.0 : plsm.mma_asymptote_boxes;
+  if (mma_asy_box > 0.0) std::fprintf(stderr, "[mma] near asymptotes: %.3g move boxes\n", mma_asy_box);
   std::vector<double> delta(n, 0.0), raw_vel(n, 0.0);
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
@@ -1016,9 +1037,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
     // the STARTING volume only; shifting back to it every iteration would hold the
     // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
-    const double offset = (hooked && it > 1 && hook_out.minimise_volume)
-                              ? 0.0
-                              : solve_offset(target_now);
+    double offset = (hooked && it > 1 && hook_out.minimise_volume)
+                        ? 0.0
+                        : solve_offset(target_now);
+    // The slow weight ramp: the volume is held at or above this iteration's floor.
+    ramp_floor = 0.0;
+    if (ramp_steps > 0 && it <= ramp_steps) {
+      if (ramp_v0 < 0.0) ramp_v0 = active_volume_at(0.0);
+      ramp_floor = ramp_v0 * (1.0 - static_cast<double>(it) / static_cast<double>(ramp_steps));
+      if (active_volume_at(offset) < ramp_floor) {
+        offset = solve_offset(ramp_floor);
+        ++ramp_held;
+      }
+    }
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
     sync();
@@ -1155,6 +1186,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       peak_restart = true;
       stale_probes = 0;
     }
+    // The slow weight ramp: iterates the ramp holds ABOVE the target weight ship only if no
+    // later one reaches it (the stiffest iterate would be an early heavy one: the v4 stand at
+    // 64, ramp 40, 12-02, shipped 231 g printed for today's 62 g). As the calm term does, the
+    // choice restarts once, at the first iterate the ramp no longer holds up; the probe skips
+    // held iterates. Ramp off: ramp_floor is 0, nothing here changes the run.
+    const bool ramp_ship_ok = !(ramp_floor > target_now);
+    if (ramp_steps > 0 && ramp_ship_ok && !ramp_ship_reset) {
+      ramp_ship_reset = true;
+      best_compliance = std::numeric_limits<double>::infinity();
+      peak_restart = true;
+      stale_probes = 0;
+      std::fprintf(stderr, "[ramp] iterates ship from %d (the floor reached the target)\n", it);
+    }
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
       if (calm_log) best_phi = phi;
@@ -1191,7 +1235,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // meaningless margin; taking the maximum over margins without that guard
     // would make the rule select the worst design in the run. The same is true
     // of a certification solve that did not converge.
-    if (margin_rule && it % plsm.margin_probe_every == 0) {
+    if (margin_rule && ramp_ship_ok && it % plsm.margin_probe_every == 0) {
       // Test P (TOReview's ruling 11-28): with the switch on, the probe starts from
       // this iteration's solution of the same rho (same tolerance); off, it is cold.
       const PlsmMarginProbe mp = plsm.margin_probe(
@@ -1513,7 +1557,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       }
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
-      const double g0 = active_sum - target_now;
+      const double g0 = active_sum - std::max(target_now, ramp_floor);  // the ramp's floor, when on
       // ★ THE MOVE LIMIT IS A LENGTH, NOT A FRACTION, AND PR 324's FIRST MMA RUN
       // IS WHY. Core's MMA takes `move` as a fraction of the design range because
       // its range is [rho_min, 1] and a fraction of that is a density step. An
@@ -1576,7 +1620,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         }
       } else {
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                               -alpha_bound, alpha_bound, mv);
+                               -alpha_bound, alpha_bound, mv, mma_asy_box);
       }
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) alpha[i2] = -beta[i2];
     }
@@ -1877,6 +1921,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  if (ramp_steps > 0 && fb.n_active > 0)
+    std::fprintf(stderr,
+                 "[ramp] the seed filled %.1f %% of the space; over the first %d steps the "
+                 "volume was held up at its floor on %d of them; target %.1f %%\n",
+                 100.0 * ramp_v0 / static_cast<double>(fb.n_active), ramp_steps, ramp_held,
+                 100.0 * target_volume / static_cast<double>(fb.n_active));
   // ── CALM SURFACE, THE END-OF-RUN CHECK (calm-auto-research.md 6), logged only ──
   // On the SHIPPED iterate's phi (the same choice as WHICH ITERATE SHIPS below), over the optimised surface (Active voxels with |phi/|grad phi||
   // under half a voxel, more than 2 voxels from a load, support or frozen voxel):
