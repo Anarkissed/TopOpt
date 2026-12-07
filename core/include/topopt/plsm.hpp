@@ -271,6 +271,18 @@ struct PlsmOptions {
   // hook (stage 6). Job key "plsm.weight_ramp_steps".
   int weight_ramp_steps = 0;
 
+  // ── SMOOTH THE PUSH (stage 7, the smooth carve, stage 4, placement P1) ─────────────
+  // Before each step the push (the energy density the step reads at the skin, `raw_vel`)
+  // is smoothed over this length by one solve of (I - L^2 Laplacian) v = push on the
+  // design cubes, with every other cube held out (no flow across a drawn, kept or frozen
+  // face), and v is handed on in its place. The shape is not blurred and no cost is put on
+  // skin area: a ripple of wavelength w in the push is cut to 1 / (1 + (2 pi L / w)^2) of
+  // itself (L = 4 mm: a 15 mm ripple to about a quarter, a 60 mm one to about 0.8). In mm,
+  // floored at 2 cubes. 0 = off, the same bytes. The normal level-set step only: a run with
+  // a constraint hook (stage 6, Generative) keeps today's push. Job key
+  // "plsm.push_smooth_mm".
+  double push_smooth_mm = 0.0;
+
   // Approximate re-initialisation: re-distance phi ON THE GRID and RE-PROJECT it
   // onto the basis every N iterations, so the design variable stays the
   // coefficients. 0 = never. PR 324's Arm 2 ran at 5 and its ablation measured

@@ -1399,7 +1399,7 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
                          "frac_sens_exact", "frac_eps_l1",
                          "margin_probe_every", "margin_plateau_probes",
                          "margin_plateau_tol", "mma_asymptote_boxes",
-                         "weight_ramp_steps"},
+                         "weight_ramp_steps", "push_smooth_mm"},
                         "plsm");
     job.has_plsm = true;
     const JsonValue& en = require_key(*pl, "enabled", "plsm");
@@ -1478,6 +1478,13 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (!(x >= 0.0 && x <= 1000.0) || x != std::floor(x))
         schema_fail("\"plsm.weight_ramp_steps\" is a whole number of steps from 0 (off) to 1000");
       job.plsm_weight_ramp_steps = static_cast<int>(x);
+    }
+    // SMOOTH THE PUSH (stage 7, stage 4). Absent = the PlsmOptions default (0: the same bytes).
+    if (const JsonValue* v = find_key(*pl, "push_smooth_mm")) {
+      const double x = require_number(*v, "plsm.push_smooth_mm");
+      if (!(x >= 0.0 && x <= 50.0))
+        schema_fail("\"plsm.push_smooth_mm\" goes from 0 (off) to 50 mm");
+      job.plsm_push_smooth_mm = x;
     }
     // CALM SURFACE (stages/calm-surface.md). Release 27 (TOReview 11-30 12:37Z): the
     // job key takes "off" or "manual" only; "auto" waits for the pool of test parts

@@ -1193,6 +1193,14 @@ static void test_plsm_step_and_ramp_keys() {
   check_rejects(pl("\"weight_ramp_steps\": 40.5"), "ramp: refuses a part step");
   check_rejects(pl("\"weight_ramp_steps\": -1"), "ramp: refuses a negative count");
   check_rejects(pl("\"weight_ramp_steps\": 1001"), "ramp: refuses above 1000 steps");
+  // Smooth the push (stage 7, stage 4): "plsm.push_smooth_mm" 0-50 mm (0 = off).
+  CHECK(parse_job(valid_job()).plsm_push_smooth_mm == PlsmOptions{}.push_smooth_mm,
+        "push: absent => the PlsmOptions default");
+  CHECK(parse_job(pl("\"push_smooth_mm\": 4")).plsm_push_smooth_mm == 4.0, "push: 4 mm");
+  CHECK(parse_job(pl("\"push_smooth_mm\": 0")).plsm_push_smooth_mm == 0.0, "push: 0 = off");
+  check_rejects(pl("\"push_smooth_mm\": -1"), "push: refuses a negative length");
+  check_rejects(pl("\"push_smooth_mm\": 50.5"), "push: refuses above 50 mm");
+  check_rejects(pl("\"push_smooth_mm\": \"4\""), "push: refuses a string");
 }
 
 // --- Mode "analyze" (task lattice-page-core-hookup stage 3, H3a) ------------

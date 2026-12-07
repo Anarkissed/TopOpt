@@ -371,6 +371,103 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
   return k * sum;
 }
 
+// ── SMOOTH THE PUSH (stage 7, the smooth carve, stage 4, placement P1) ───────────
+// (I - len^2 Laplacian) v = f on the cubes with in[v] set, the Laplacian the 6-neighbour one
+// between two such cubes only (no flow to any other cube: a zero-flux wall at every drawn,
+// kept, frozen or empty cube); f is replaced by v there and left as it is elsewhere. The
+// matrix is symmetric positive definite, so conjugate gradients with its diagonal; f is the
+// first guess. Every sum is serial and every product writes its own entry, so the result is
+// the same at any thread count.
+struct PushSmoothInfo {
+  int iterations = 0;
+  double rel_residual = 0.0;
+};
+static PushSmoothInfo push_smooth(int nx, int ny, int nz, double h, double len_mm,
+                                  const std::vector<unsigned char>& in, std::vector<double>& f,
+                                  int threads) {
+  PushSmoothInfo info;
+  const std::size_t n = f.size();
+  const double c = (len_mm * len_mm) / (h * h);
+  const std::size_t sy = static_cast<std::size_t>(nx);
+  const std::size_t sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  auto apply = [&](const std::vector<double>& x, std::vector<double>& y) {
+    plsm_parallel_for(n, threads, [&](std::size_t v) {
+      if (!in[v]) {
+        y[v] = 0.0;
+        return;
+      }
+      const int i = static_cast<int>(v % sy);
+      const int j = static_cast<int>((v / sy) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / sz);
+      const double xv = x[v];
+      double s = 0.0;
+      if (i > 0 && in[v - 1]) s += xv - x[v - 1];
+      if (i + 1 < nx && in[v + 1]) s += xv - x[v + 1];
+      if (j > 0 && in[v - sy]) s += xv - x[v - sy];
+      if (j + 1 < ny && in[v + sy]) s += xv - x[v + sy];
+      if (k > 0 && in[v - sz]) s += xv - x[v - sz];
+      if (k + 1 < nz && in[v + sz]) s += xv - x[v + sz];
+      y[v] = xv + c * s;
+    });
+  };
+  std::vector<double> diag(n, 1.0);
+  plsm_parallel_for(n, threads, [&](std::size_t v) {
+    if (!in[v]) return;
+    const int i = static_cast<int>(v % sy);
+    const int j = static_cast<int>((v / sy) % static_cast<std::size_t>(ny));
+    const int k = static_cast<int>(v / sz);
+    int d = 0;
+    if (i > 0 && in[v - 1]) ++d;
+    if (i + 1 < nx && in[v + 1]) ++d;
+    if (j > 0 && in[v - sy]) ++d;
+    if (j + 1 < ny && in[v + sy]) ++d;
+    if (k > 0 && in[v - sz]) ++d;
+    if (k + 1 < nz && in[v + sz]) ++d;
+    diag[v] = 1.0 + c * static_cast<double>(d);
+  });
+  auto dot = [&](const std::vector<double>& a, const std::vector<double>& b) {
+    double s = 0.0;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) s += a[v] * b[v];
+    return s;
+  };
+  const double fn = std::sqrt(dot(f, f));
+  if (!(fn > 0.0)) return info;
+  std::vector<double> x = f, r(n, 0.0), z(n, 0.0), p(n, 0.0), q(n, 0.0);
+  apply(x, q);
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) r[v] = f[v] - q[v];
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) p[v] = z[v] = r[v] / diag[v];
+  double rz = dot(r, z);
+  double rn = std::sqrt(dot(r, r));
+  int it = 0;
+  for (; it < 2000 && rn > 1e-8 * fn; ++it) {
+    apply(p, q);
+    const double pq = dot(p, q);
+    if (!(pq > 0.0)) break;
+    const double a = rz / pq;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) {
+        x[v] += a * p[v];
+        r[v] -= a * q[v];
+      }
+    rn = std::sqrt(dot(r, r));
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) z[v] = r[v] / diag[v];
+    const double rz1 = dot(r, z);
+    const double b = rz1 / rz;
+    rz = rz1;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) p[v] = z[v] + b * p[v];
+  }
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) f[v] = x[v];
+  info.iterations = it;
+  info.rel_residual = rn / fn;
+  return info;
+}
+
 PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                             const std::vector<DirichletBC>& bcs,
                             const std::vector<NodalLoad>& loads,
@@ -397,6 +494,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     throw std::invalid_argument("plsm_optimize: mma_asymptote_boxes must be >= 0 (0 = today's step)");
   if (plsm.weight_ramp_steps < 0)
     throw std::invalid_argument("plsm_optimize: weight_ramp_steps must be >= 0 (0 = off)");
+  if (!(plsm.push_smooth_mm >= 0.0) || !std::isfinite(plsm.push_smooth_mm))
+    throw std::invalid_argument("plsm_optimize: push_smooth_mm must be >= 0 (0 = off)");
   const bool frac = plsm.ersatz == PlsmErsatz::VolumeFraction;
   // ★ REFUSED RATHER THAN CLAMPED. k = 1 is the cell centre — the substitution
   // the fraction exists to remove, silently reinstated — and a large k is O(k^3)
@@ -916,6 +1015,21 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // TEST-ONLY (local/s7-test, never on the product branch): TOPOPT_MMA_DIAG, log only.
   const bool mma_diag = std::getenv("TOPOPT_MMA_DIAG") != nullptr;
   std::vector<double> diag_prev;
+  // SMOOTH THE PUSH (PlsmOptions::push_smooth_mm; push_smooth above): the length, floored at
+  // 2 cubes; the design cubes it runs on (the same test that zeroes the push below). 0 = off:
+  // nothing below runs. The normal level-set step only, as the gentle step.
+  const double push_asked = plsm.constraint_hook ? 0.0 : plsm.push_smooth_mm;
+  const double push_len = push_asked > 0.0 ? std::max(push_asked, 2.0 * h) : 0.0;
+  if (plsm.constraint_hook && plsm.push_smooth_mm > 0.0)
+    std::fprintf(stderr, "[push smooth] off: this run has a constraint hook (Generative keeps today's push)\n");
+  std::vector<unsigned char> push_in;
+  if (push_len > 0.0) {
+    push_in.assign(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      push_in[v] = (grid.tags[v] != VoxelTag::Empty && eff[v] == MaskValue::Active) ? 1 : 0;
+    std::fprintf(stderr, "[push smooth] length %.2f mm (asked %.2f; the floor is 2 cubes, %.2f mm)\n",
+                 push_len, push_asked, 2.0 * h);
+  }
   std::vector<double> delta(n, 0.0), raw_vel(n, 0.0);
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
@@ -1325,6 +1439,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                                 params.youngs_modulus)
                   : discrete_weight_from(sc.dcompliance[v], rho_min);
         }
+
+    // SMOOTH THE PUSH (stage 7, stage 4, P1): the energy density smoothed over push_len
+    // before it is read at the skin, by both projections below (Psi^T and the scatter).
+    if (push_len > 0.0) {
+      const double t_ps = steady_s();
+      const PushSmoothInfo ps = push_smooth(nx, ny, nz, h, push_len, push_in, raw_vel, threads);
+      if (it == 1 || it % 10 == 0)
+        std::fprintf(stderr, "[push smooth] it %d: %d CG iterations, residual %.1e, %.0f ms\n", it,
+                     ps.iterations, ps.rel_residual, 1e3 * (steady_s() - t_ps));
+    }
 
     // ★ THERE IS NO EXPLICIT VOLUME MULTIPLIER HERE, AND PR 324's DESCENT ARM IS
     // WHY THERE WOULD BE. A steepest-descent step needs the delta-weighted mean
