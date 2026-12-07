@@ -1927,6 +1927,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  "volume was held up at its floor on %d of them; target %.1f %%\n",
                  100.0 * ramp_v0 / static_cast<double>(fb.n_active), ramp_steps, ramp_held,
                  100.0 * target_volume / static_cast<double>(fb.n_active));
+  // Log only (TOSurface's review, 12-03): a run that ended before the floor reached the target
+  // (a long ramp or an early stop) never restarted the choice, so the stiffest HELD iterate
+  // ships, above the target weight. Said, as the calm term says "NOT REACHED".
+  if (ramp_steps > 0 && !ramp_ship_reset)
+    std::fprintf(stderr, "[ramp] the floor never reached the target: the shipped shape is above "
+                         "the target weight\n");
   // ── CALM SURFACE, THE END-OF-RUN CHECK (calm-auto-research.md 6), logged only ──
   // On the SHIPPED iterate's phi (the same choice as WHICH ITERATE SHIPS below), over the optimised surface (Active voxels with |phi/|grad phi||
   // under half a voxel, more than 2 voxels from a load, support or frozen voxel):
