@@ -31,7 +31,7 @@ public enum LoadCaseError: Error, Equatable, CustomStringConvertible {
     public var description: String {
         switch self {
         case .pendingGroup:
-            return "Every selection must be marked Anchor or Load before optimizing."
+            return "Every selection must be marked Anchor or Load before the run."
         }
     }
 }

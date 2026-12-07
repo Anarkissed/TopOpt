@@ -529,7 +529,7 @@ struct LibraryHomeView: View {
                     // ★ notes28: a draft's changes worked out now from both folders (they were the ones at filing)
                     let changed = draft ? library.changes(of: v, in: part).count : 0
                     Text(!draft ? library.shortTitle(of: v, in: part)
-                         : changed == 0 ? "Not optimized yet" : "\(changed) change\(changed == 1 ? "" : "s") since v\(v.parentNumber ?? v.number)")
+                         : changed == 0 ? "Not run yet" : "\(changed) change\(changed == 1 ? "" : "s") since v\(v.parentNumber ?? v.number)")
                         .dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textTertiary.color)
                 }
                 Spacer()
@@ -822,7 +822,7 @@ struct LibraryPartCard: View {
     /// ★ A chosen result names itself instead (mockup #lib-project: "PA12 · picked v7b").
     static func line(material: String, optimized: Bool, chosen: String? = nil) -> String {
         if let chosen { return material + " · picked " + chosen }
-        return optimized ? material : material + " · not optimized yet"
+        return optimized ? material : material + " · not run yet"
     }
 
     /// The version strip; ★ the chosen result's version in the accent.

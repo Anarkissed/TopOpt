@@ -56,8 +56,6 @@ public struct ImportSheet: View {
 
             LibraryImportProjectRow(model: model)   // Library: which project the new part joins (its own top padding, only when shown)
 
-            minimizePlasticRow.padding(.top, DS.Space.l)
-
             qualityPicker.padding(.top, DS.Space.l)
 
             HStack(spacing: DS.Space.m) {
@@ -148,39 +146,8 @@ public struct ImportSheet: View {
         }
     }
 
-    // MARK: minimize-plastic toggle
-
-    private var minimizePlasticRow: some View {
-        Button { model.minimizePlastic.toggle() } label: {
-            HStack(alignment: .top, spacing: DS.Space.m) {
-                Image(systemName: model.minimizePlastic ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle((model.minimizePlastic ? DS.Color.accent : DS.Color.textTertiary).color)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Minimize plastic").dsStyle(DS.TypeScale.bodyStrong).fontWeight(.semibold)
-                    // NAME THE MODE THE CHECKBOX PUTS YOU IN (task
-                    // 2026-08-03-growth-ladder, bar G7). This used to read "Turn
-                    // off to just handle your forces", which described neither
-                    // what off DID (one un-searched 0.9 variant) nor what it does
-                    // now (a growth ladder). Both modes come from LadderMode, so
-                    // this copy and the results screen's cannot drift.
-                    Text(LadderMode.of(minimizePlastic: model.minimizePlastic).oneLine)
-                        .dsStyle(DS.TypeScale.caption)
-                        .foregroundStyle(DS.Color.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(model.minimizePlastic
-                         ? "Turn off to let it ADD material instead — as little as possible."
-                         : "Turn on to REMOVE material instead — as much as safely possible.")
-                        .dsStyle(DS.TypeScale.caption2)
-                        .foregroundStyle(DS.Color.textTertiary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(DS.Color.textPrimary.color)
-    }
+    // ★ Stage 7 step 16 (his fork 2 pick b): the "Minimize plastic" toggle went with the Plastic row; a new part starts as
+    // Topology Optimization, set on the Setup page.
 
     // MARK: material dropdown
 

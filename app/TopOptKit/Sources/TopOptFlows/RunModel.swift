@@ -545,7 +545,7 @@ public enum RunFailure: Equatable, Sendable {
     /// NAMES the grace it actually waited (an honest guard admits its own timeout) and
     /// points at "Keep waiting" for a run that may simply need longer.
     public static func stalledDuringSetup(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. This can happen "
       + "on a dense load scenario or a fine resolution — try the Fast resolution or a "
       + "simpler load scenario, then run again. If you think it just needs longer, tap "
@@ -557,7 +557,7 @@ public enum RunFailure: Equatable, Sendable {
     /// work on a much larger expanded grid — so when the stalled run used one, point
     /// the user straight at it (turning it off is the reliable workaround today).
     public static func stalledWithDesignBox(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. The growth space "
       + "(Allow growth here) makes this much more likely — try turning it off or making it "
       + "smaller, or use the Fast resolution, then run again. If you think it just "
@@ -577,13 +577,13 @@ public enum RunFailure: Equatable, Sendable {
     /// Substituted for an EMPTY core diagnostic so a genuine failure never renders
     /// a blank sheet (some core throws carry no `what()` text on device).
     public static let unknownSolverError =
-        "The optimizer stopped with an unspecified error. Please try again, or try "
+        "The run stopped with an unspecified error. Please try again, or try "
       + "a coarser resolution."
 
     /// Sheet headline.
     public var title: String {
         switch self {
-        case .solver: return "Optimization couldn’t finish"
+        case .solver: return "The run couldn’t finish"
         case .allRejectedOnMargin: return "Not strong enough to print"
         case .allRefusedAtFinalCheck: return "No print file passed the final check"
         case .trueLoads(let f): return f.title
@@ -1854,9 +1854,9 @@ public final class RunModel: ObservableObject {
             let n = outcome?.acceptedCount ?? 0
             return "\(request.projectName): \(n) result\(n == 1 ? "" : "s") ready"
         case .cancelled:
-            return "\(request.projectName): optimization cancelled"
+            return "\(request.projectName): run cancelled"
         case .failed:
-            return "\(request.projectName): optimization couldn’t finish"
+            return "\(request.projectName): the run couldn’t finish"
         default:
             return request.projectName
         }

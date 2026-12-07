@@ -230,8 +230,15 @@ final class TopologyStageTests: XCTestCase {
                        ["Gravity", "Runs on", "Units", "Print parameters", "Material"])   // ★ RE-PINNED (TO Settings page, his
                        // 11-30 ~03:10): Quality, Plastic, Generative, Safety margin, Plate and Calm surface moved to Topology's
                        // Setup page; Allow growth here to the Selections panel's DESIGN BOXES (his 11-30 ~03:20)
-        XCTAssertEqual(TopologySetupRow.page(strengthen: true).map(\.title),
-                       ["Quality", "Plastic", "Generative", "Safety margin", "Plate", "Calm surface"])
+        // ★ RE-PINNED (stage 7 step 16, the plan's table and his fork 2 pick b): Plastic and Generative are gone; Process,
+        // Starts to try (Generative Design), Member size, Round tube members, Full strength check and Exact shape (Topology
+        // Optimization) joined. Was: page(strengthen: true) = Quality, Plastic, Generative, Safety margin, Plate, Calm surface.
+        XCTAssertEqual(TopologySetupRow.page(process: .topologyOptimization).map(\.title),
+                       ["Process", "Quality", "Safety margin", "Plate", "Calm surface", "Member size", "Round tube members",
+                        "Full strength check", "Exact shape"])
+        XCTAssertEqual(TopologySetupRow.page(process: .generativeDesign).map(\.title),
+                       ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
+                        "Round tube members", "Full strength check"])
         XCTAssertTrue(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.protectSkin))
         XCTAssertFalse(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.cadFaces),
                        "★ CAD surfaces hidden (ruling 2026-10-26 23:44)")

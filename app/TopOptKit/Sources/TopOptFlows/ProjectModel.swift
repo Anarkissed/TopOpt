@@ -261,12 +261,20 @@ public final class ProjectModel: ObservableObject {
     /// "Minimize plastic": pursue material reduction (the variant ladder). On with
     /// no forces → self-weight removal; on with forces → removal under the forces;
     /// off with forces → one conservative force-adequate variant. Default on.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone and every project opens as Topology Optimization, so
+    /// this stays true; the run's request still reads it until step 18 builds the new job. (The true-loads report's
+    /// Strengthen button still sets it false until step 18 replaces that button.)
     @Published public var minimizePlastic = true
-    /// Release 26: "Generative" on the strengthen side (stage 6's search for the lightest part that meets the margin).
-    /// Shown only while "Redesign to strengthen" is chosen (his 11-29); off by default; saved with the project.
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone; nothing sets it, so it stays false.
     @Published public var generative = false
     /// ★ Release 27 item 2: Calm surface (Off / Manual), saved with the project.
     @Published public var calmSurface = CalmSurface()
+    /// ★ Stage 7 step 16: the Setup page's Process, Starts to try, Member size, Round tube members, Full strength check and
+    /// Exact shape, saved with the project.
+    @Published public var carve = CarveSettings()
+    /// ★ Stage 7 step 16: how this version was made before stage 7 (its file's Plastic and Generative), kept only while its
+    /// results are the ones it ran with, so the Library keeps its label. Never shown, never sent.
+    public var madeWithBeforeStage7: MadeWithBeforeStage7?
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -398,8 +406,13 @@ public final class ProjectModel: ObservableObject {
         self.restoreWarning = Self.unresolvableGroupsWarning(
             selection: snapshot.selection, faceCount: importedMesh.faceCount)
         self.force = snapshot.force
-        self.minimizePlastic = snapshot.minimizePlastic ?? true
-        self.generative = snapshot.generative ?? false   // ★ release 26
+        // ★ Stage 7 step 16 (his fork 2 pick b, plan section C "What old saved projects open as"): an old file's Plastic
+        // (Strengthen) and Generative are read and ignored — the project opens as Topology Optimization. A version that RAN
+        // with them keeps them as its record (`madeWithBeforeStage7`), so the Library keeps the label it was made with.
+        self.minimizePlastic = true
+        self.generative = false
+        self.madeWithBeforeStage7 = MadeWithBeforeStage7.read(snapshot)
+        self.carve = snapshot.carve ?? CarveSettings()   // ★ stage 7 step 16
         self.calmSurface = snapshot.calmSurface ?? CalmSurface()   // ★ release 27
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
@@ -4174,7 +4187,11 @@ public final class ProjectModel: ObservableObject {
         return ProjectSnapshot(id: id, name: name, material: material, process: process,
                                modelFileName: modelFileName, originalFileName: file.name,
                                savedAt: savedAt, selection: selection, force: force,
-                               minimizePlastic: minimizePlastic, quality: quality,
+                               // ★ stage 7 step 16: the Plastic row is gone, so a new project writes no Plastic. Only an
+                               // old version that ran with it keeps its record (its label); and until step 18 replaces the
+                               // true-loads report's Strengthen button, a run it starts is recorded as Strengthen.
+                               minimizePlastic: minimizePlastic ? madeWithBeforeStage7?.minimizePlastic : false,
+                               quality: quality,
                                optimized: hasResults, printParams: printParams,
                                designBox: designBox,
                                // ★★★ PERSIST WHAT HE CONFIGURED, NOT ONLY WHAT HE ARMED
@@ -4212,10 +4229,13 @@ public final class ProjectModel: ObservableObject {
                                newModel: newModel.map { var n = $0; n.lostGroups = lostFaceGroups.map(\.id); return n },
                                // ★ notes27: the face he chose for the bed (nil: as placed, never written)
                                plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 },
-                               // ★ release 26: Generative, written only when on
-                               generative: generative ? true : nil,
+                               // ★ stage 7 step 16: the Generative row is gone; only an old version that ran with it
+                               // keeps its record
+                               generative: madeWithBeforeStage7?.generative,
                                // ★ release 27: Calm surface, written only when Manual
-                               calmSurface: calmSurface.manual ? calmSurface : nil)
+                               calmSurface: calmSurface.manual ? calmSurface : nil,
+                               // ★ stage 7 step 16: written only when a row differs from his defaults
+                               carve: carve == CarveSettings() ? nil : carve)
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

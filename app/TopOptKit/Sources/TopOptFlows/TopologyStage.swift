@@ -197,8 +197,11 @@ extension WorkspaceStage {
 /// The Setup chip's panel: today's chip column and bar controls, one row each, in his order (Quality, Plate, Gravity,
 /// iPad | Mac, Units, Minimize plastic, Protect skin, Design box, Print parameters). CAD surfaces (an EXPORT setting, STEP only)
 /// is a row too — it decides the run's output, so it is not a view icon.
+/// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row (Minimize │ Strengthen) and the Generative row are gone; the Setup
+/// page gains Process, Starts to try, Member size, Round tube members, Full strength check and Exact shape.
 public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
-    case quality, plate, gravity, compute, units, minimizePlastic, generative, safetyMargin, calmSurface, protectSkin, cadFaces, designBox, printParameters, material
+    case quality, plate, gravity, compute, units, process, starts, safetyMargin, calmSurface, memberSize, roundTubes, fullCheck,
+         exactShape, protectSkin, cadFaces, designBox, printParameters, material
 
     public var title: String {
         switch self {
@@ -207,8 +210,12 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .gravity: return "Gravity"
         case .compute: return "Runs on"
         case .units: return "Units"
-        case .minimizePlastic: return "Plastic"
-        case .generative: return "Generative"   // ★ release 26 (his 11-29): under Plastic, only with Strengthen
+        case .process: return "Process"   // ★ stage 7 (his 12-07): Topology Optimization │ Generative Design
+        case .starts: return "Starts to try"   // ★ stage 7: Generative Design only
+        case .memberSize: return "Member size"   // ★ stage 7 (his fork 4 b)
+        case .roundTubes: return "Round tube members"   // ★ stage 7 (his fork 10 a: Off)
+        case .fullCheck: return "Full strength check"   // ★ stage 7 (was fork 8)
+        case .exactShape: return "Exact shape"   // ★ stage 7 (was fork 11): Topology Optimization only
         case .safetyMargin: return "Safety margin"   // ★ TO Settings page (his 11-30): it left the Selections footer
         case .calmSurface: return "Calm surface"   // ★ release 27 item 2 (calm-surface.md): Off / Manual
         case .protectSkin: return "Protect skin"
@@ -226,13 +233,15 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     /// ~03:20). The panel keeps Gravity, Runs on, Units, Protect skin, Print parameters and Material; its button is untouched.
     /// Under the red control the panel is release 27's: Generative only with Strengthen, the Design box where it is drawn.
     /// ★ Release 28 (362, 11-30): the panel is SHARED — the Lattice stage's corner opens it too, and he named Topology only.
-    /// `topologyStage` false (the Lattice stage's panel): release 27's rows, Quality, Plastic, Plate and the rest kept.
+    /// `topologyStage` false (the Lattice stage's panel): release 27's rows, Quality, Plate and the rest kept.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic and Generative rows are gone from every panel and page; the new
+    /// stage 7 rows are the Setup page's only (`stage7Rows`), never a panel's.
     public static func visible(protectCount: Int, isStep: Bool, designBoxDrawn: Bool,
-                               strengthen: Bool = false, topologyStage: Bool = true) -> [TopologySetupRow] {
+                               topologyStage: Bool = true) -> [TopologySetupRow] {
         allCases.filter {
             if topologyStage || controlPanelDropsEverywhere, leftThePanel.contains($0) { return false }
+            if stage7Rows.contains($0) { return false }
             switch $0 {
-            case .generative: return strengthen
             case .safetyMargin: return false   // never a panel row (release 27 kept it in the Selections footer)
             case .protectSkin: return protectCount > 0
             // ★ HIDDEN (his ruling 2026-10-26 23:44): Protect exports holes and flat faces exact now; the run always
@@ -246,7 +255,13 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
 
     /// ★ TO Settings page: Topology's Setup page's rows, in his order (11-30 ~03:10). "We are likely going to add more
     /// settings as we test": a row joins by its place here.
-    public static let setupPage: [TopologySetupRow] = [.quality, .minimizePlastic, .generative, .safetyMargin, .plate, .calmSurface]
+    /// ★ Stage 7 step 16: the plan's table, in its order (stage-7-app-plan.md "The settings"): Process, Starts to try,
+    /// Quality, Safety margin, Plate, Calm surface, Member size, Round tube members, Full strength check, Exact shape.
+    public static let setupPage: [TopologySetupRow] = [.process, .starts, .quality, .safetyMargin, .plate, .calmSurface,
+                                                       .memberSize, .roundTubes, .fullCheck, .exactShape]
+
+    /// ★ Stage 7 step 16: the rows stage 7 added (the Setup page's only).
+    public static let stage7Rows: Set<TopologySetupRow> = [.process, .starts, .memberSize, .roundTubes, .fullCheck, .exactShape]
 
     /// The rows the Settings panel no longer draws: the Setup page's, and Allow growth here (the Selections panel's DESIGN
     /// BOXES now). RED CONTROL (tests): `controlPanelKeepsPageRows`, the panel as release 27 drew it.
@@ -255,9 +270,16 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     /// RED CONTROL (SharedSettingsPanelTests): the merged track's panel, the page rows dropped on every stage's panel.
     nonisolated(unsafe) static var controlPanelDropsEverywhere = false
 
-    /// The Setup page's rows shown: Generative only with Strengthen (release 26, his 11-29), as it was on the panel.
-    public static func page(strengthen: Bool) -> [TopologySetupRow] {
-        setupPage.filter { $0 != .generative || strengthen }
+    /// The Setup page's rows shown. ★ Stage 7 step 16 (the plan's "Shown for"): Starts to try only for Generative Design,
+    /// Exact shape only for Topology Optimization; every other row always.
+    public static func page(process: DesignProcess) -> [TopologySetupRow] {
+        setupPage.filter {
+            switch $0 {
+            case .starts: return process == .generativeDesign
+            case .exactShape: return process == .topologyOptimization
+            default: return true
+            }
+        }
     }
 }
 
@@ -302,7 +324,7 @@ public struct CalmSurface: Codable, Equatable, Sendable {
     }
 
     /// The (i): in words until a measured pool of parts gives the table (his 11-29 ruling).
-    public static let info = "Smooths small bumps on the optimized surface, at a little stiffness. Strength: how strongly "
+    public static let info = "Smooths small bumps on the designed surface, at a little stiffness. Strength: how strongly "
         + "it prefers a calm surface (100 % to start; up to 200 %). High strengths can leave the lightest versions short "
         + "of your safety margin, so fewer versions pass. Bump size: the smallest bump it smooths. Empty, it follows the "
         + "grid: two cells of the run's grid, so it grows with the part and shrinks with a finer Quality."
@@ -504,7 +526,8 @@ public enum TopologyBlock: Equatable, Sendable {
             return "\(name) found no face on the new model, so it holds nothing yet. Tap the faces it should hold; its role and settings are kept."
         case .gravity: return "Tap the face that points at the floor, so the part knows which way is down."
         case .pendingGroup: return "A group with faces but no role can\u{2019}t go to the run. Make it an Anchor, a Load, Keep clear or Protect."
-        case .noLoadCase: return "A run needs at least one face that holds (Anchor) and one that carries weight (Load), or Minimize plastic on."
+        // ★ stage 7 step 17: "or Minimize plastic on" went with the Plastic row
+        case .noLoadCase: return "A run needs at least one face that holds (Anchor) and one that carries weight (Load)."
         case .noDirection(_, let why): return why
         case .emptyPiece: return FaceRegionSend.refusalLine
         case let .scenarioGap(_, name, gap):
@@ -524,8 +547,6 @@ enum TopologySettingsInfo {
         case .quality: return "More detail takes longer."
         case .plate: return "Which way is up on the printer bed."
         case .compute: return "The app remembers your Mac and finds it when you press Optimize."
-        case .minimizePlastic: return "Minimize plastic, or Redesign to strengthen."
-        case .generative: return "Searches for the lightest part that meets your safety margin. Takes longer; runs on your Mac."
         case .calmSurface: return CalmSurface.info
         case .protectSkin: return ProtectKeepRegions.info   // ★ exact Protect (ruling 2026-10-26 23:44): which faces come out exact
         case .designBox: return "Boxes and cylinders where the part may grow (Grow here) or must stay empty (Keep empty). Up to 6."

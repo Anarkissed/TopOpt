@@ -153,7 +153,7 @@ final class RunModelTests: XCTestCase {
 
     func testFailureMessages() {
         XCTAssertEqual(RunFailure.solver("CG did not converge").message, "CG did not converge")
-        XCTAssertEqual(RunFailure.solver("x").title, "Optimization couldn’t finish")
+        XCTAssertEqual(RunFailure.solver("x").title, "The run couldn’t finish")   // ★ RE-PINNED (stage 7 step 17, appendix B: "Optimization" becomes "the run"). Was: "Optimization couldn’t finish"
         let f = RunFailure.allRejectedOnMargin(worstMargin: 0.90, effectiveMargin: 0.90,
                                                minFeatureViolations: 952, diagnosis: nil)
         XCTAssertEqual(f.title, "Not strong enough to print")

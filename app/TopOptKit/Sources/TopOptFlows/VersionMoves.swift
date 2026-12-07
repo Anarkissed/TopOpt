@@ -96,6 +96,7 @@ extension ProjectModel {
                                         watertight: f.watertight, pseudoFaces: f.pseudoFaces)
         }
         run.reset()
+        madeWithBeforeStage7 = nil   // ★ stage 7 step 16: the new version has not run; the old record stays with the old one
     }
 }
 
