@@ -1,4 +1,5 @@
 #include "topopt/job.hpp"
+#include "topopt/carve.hpp"  // the carve (to_carve.inc; stage 7 step 1)
 #include "topopt/lattice_file_strength.hpp"  // Install 3 (V4)
 #include "topopt/lattice_layout_frame.hpp"   // brief E2: the Organic check, a frame of beams
 #include "topopt/lattice_layout_break.hpp"   // C2: the Organic break check
@@ -15114,5 +15115,7 @@ namespace {
 }  // namespace
 
 #include "to_run.inc"  // TO rebuild stage 0: moved unchanged
+
+#include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
 
 }  // namespace topopt

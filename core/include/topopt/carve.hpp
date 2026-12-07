@@ -1,0 +1,96 @@
+// THE CARVE (stage 7, step 1 "Port"; docs/design/to-rebuild/stages/stage-7-app-plan.md, sections A
+// and B). One start fill is carved down a ladder of steps by the job's own optimiser (the level
+// set, with the job's own settings), each step starting from the design the step before ended on.
+// Every step is a share of a REFERENCE fill's own weight (its share of the design space), so the
+// ladder means the same on any imported model.
+//
+// Ported from the trial's `grow --carve --carve-fill` route (local/s7-path bd509973 for Path A,
+// local/s7-pathb 23397990 for Path B), with the grower left out: nothing is grown or drawn. The
+// arithmetic on every path the carve uses is the trial's, as written, so a replay gives the
+// trial's step designs byte for byte. Nothing in `run` calls it.
+//
+// Per run, into the output folder:
+//   start_fill.stl, start_check/   the start fill's surface and the check `analyze` runs on it;
+//   rung<r>.stl, rung<r>_check/     the file `run` would ship for step r and its check;
+//   rung<r>.fill.f64 (+ .json)      step r's design exactly (raw little-endian float64, one value
+//                                   per solve voxel; the sidecar names the solve grid). A later
+//                                   run started from it (--fill rung<r>.fill.f64) carries on
+//                                   exactly as this run's next step would have;
+//   snaps/, snaps.csv               the frames: the design every `snap_every` rounds, at round 1
+//                                   and at each step's end;
+//   iterations.csv, settle.csv, probes.csv
+//                                   every round's record, the skin's move per round, and the
+//                                   run's own strength probes (the run's estimate);
+//   carve.json                      the steps: weight, strength (the run's and the check's),
+//                                   grams, joined (every kept part in ONE printed body), kept
+//                                   cubes unprinted, bodies holding kept parts, how the step
+//                                   ended, and where the path ended.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "topopt/job.hpp"
+#include "topopt/materials.hpp"
+#include "topopt/settings.hpp"
+
+namespace topopt {
+
+// HOW A STEP ENDS. One switch point (carve_step_end in to_carve.inc): each rule is turned into the
+// level set's own settings there, and nothing else in the carve reads the rule.
+enum class CarveStepEnd {
+  // "settled10", the reference (the trial's rule, both paths): a step ends once the skin moves
+  // under `settle_cubes` of a cube per round for `settle_rounds` rounds in a row, counted only on
+  // rounds that may ship (after the weight ramp has reached the step's weight); that last shape is
+  // the step's design. At most `settle_cap` rounds a step.
+  Settled10,
+};
+
+// "settled10" -> CarveStepEnd::Settled10. False for any other name.
+bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
+const char* carve_step_end_name(CarveStepEnd rule);
+
+struct CarveOptions {
+  // The start: raw little-endian float32, one value 0..1 per solve voxel (index i + nx (j + ny k)),
+  // or raw float64 when the name ends ".f64" (a step this carve saved). Its sidecar (<file>.json,
+  // else the name less ".f32", else less ".fill.f32", + ".json") names the grid ("origin", "h",
+  // "n"), which must be the job's solve grid. A float32 start: kept parts solid, keep-outs and the
+  // space outside the part empty, whatever the file holds, every other value clamped to 0..1. A
+  // saved step (.f64): the seed value for value, so the run carries on exactly.
+  std::string fill;
+  // The reference whose own weight the steps are measured against (read and checked as `fill`;
+  // its share of the design space is measured as the start's own is).
+  std::string ref;
+  // The steps: shares of the reference's weight (1 = its weight), heaviest first; values at or
+  // under 0 are skipped.
+  std::vector<double> rungs;
+
+  CarveStepEnd step_end = CarveStepEnd::Settled10;
+  // settled10's numbers (the trial's values). A share of one cube, so it means the same at any grid.
+  double settle_cubes = 0.023717;
+  int settle_rounds = 10;
+  int settle_cap = 300;
+
+  // The ladder stops after the first step whose design is no longer one body (kept parts not all in
+  // one printed body, or a kept cube unprinted); that step is kept and marked "split".
+  bool to_split = false;
+  // A frame every this many rounds (and at round 1 and each step's end).
+  int snap_every = 5;
+  // Every round's shape map stays inside the one before it (no material where the previous round
+  // had none), from the start through every step (PlsmOptions::remove_only).
+  bool remove_only = false;
+  // > 0: the solver's thread count, pinned before the setup, the optimiser and every step.
+  int threads = 0;
+};
+
+struct CarveJobResult {
+  std::string summary_path;  // carve.json
+};
+
+// Carve `job` (a minimize_plastic job) into `out_dir`. Throws JobError for a job, fill or reference
+// it cannot use.
+CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
+                         const std::string& out_dir, const MaterialLibrary& materials,
+                         const SettingsRules& rules, const CarveOptions& options);
+
+}  // namespace topopt

@@ -1,0 +1,461 @@
+// to_carve.inc -- THE CARVE (carve.hpp; stage 7, step 1 "Port"). Included at the end of run_job.cpp,
+// inside `namespace topopt`, after to_run.inc: it uses the same job setup the run uses
+// (build_job_setup, resolve_design_domain, design_domain_mask), so the kept parts, keep-outs and
+// keep-clears are the run's own, and the same finish and check `run` and `analyze` use. Nothing in
+// `run` calls it.
+//
+// Ported from the trial's `grow --carve --carve-fill` route: grow_job's --carve-fill branch and
+// grow_carve in to_grow.inc (local/s7-pathb 23397990; the route's commits dd4348f7, 39308b99,
+// 4edf085b, 4e29a719, d5a29a18, bd509973, 253cfeed). Left out, because the fill route never reaches
+// them: the grower (with a fill start nothing is grown, drawn, melted or knifed), the hole-array
+// start (--carve-baseline), the start-only check (--carve-dry) and the ladder made from the start's
+// own weight (a run without a reference).
+//
+// ★ BYTE FOR BYTE. The replays of the trial's paths must give its step designs (rung<r>.fill.f64)
+// bit for bit. So every expression on the carve's path is the trial's, AS WRITTEN, and every call
+// with an effect on the process runs in the trial's order: the solver's threads are pinned where the
+// trial pinned them (the checks re-run the job's setup, which re-pins them), the start's check runs
+// before the optimiser's options are taken (it registers the job's analysis switches), and each
+// step's check runs before the next step. Do not reorder or precompute an expression here: arm64
+// clang fuses `a - b * c` into one rounding, and a changed expression changes the last bit.
+
+bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out) {
+  if (name == "settled10") {
+    if (out != nullptr) *out = CarveStepEnd::Settled10;
+    return true;
+  }
+  return false;
+}
+
+const char* carve_step_end_name(CarveStepEnd rule) {
+  switch (rule) {
+    case CarveStepEnd::Settled10:
+      return "settled10";
+  }
+  return "settled10";
+}
+
+namespace {
+
+// HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
+// set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
+// `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes).
+void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o, std::string& json) {
+  switch (opt.step_end) {
+    case CarveStepEnd::Settled10:
+      o.plsm.settle_cubes = opt.settle_cubes;
+      o.plsm.settle_rounds = opt.settle_rounds;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end settled10: a step ends once the skin moves under %.4f of a cube (%.4f mm) "
+                   "per iteration for %d iterations in a row, and that last shape is the step's design; at most "
+                   "%d iterations a step\n",
+                   opt.settle_cubes, opt.settle_cubes * h, opt.settle_rounds, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(opt.settle_cubes) + ", \"settle_mm\": " +
+              std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
+              ", \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+  }
+}
+
+// One fill file (--fill, --ref; carve.hpp, CarveOptions::fill): raw float32 per solve voxel, or
+// float64 when the name ends ".f64" (a carve's saved step); its sidecar must name `g`, the job's
+// solve grid, voxel for voxel. The trial's reader (grow_job's read_fill), unchanged.
+std::vector<double> carve_read_fill(const std::string& path, const std::string& flag, const VoxelGrid& g) {
+  const std::size_t n = g.voxel_count();
+  const double h = g.spacing;
+  // The sidecar: <file>.json, else the name less ".f32", else less ".fill.f32" (x.fill.f32 -> x.json).
+  std::string side = path + ".json";
+  for (const char* ext : {".f32", ".fill.f32"}) {
+    const std::string e(ext);
+    if (!std::filesystem::exists(side) && path.size() > e.size() &&
+        path.compare(path.size() - e.size(), e.size(), e) == 0)
+      side = path.substr(0, path.size() - e.size()) + ".json";
+  }
+  std::ifstream sj(side);
+  if (!sj) throw JobError("carve " + flag + ": no sidecar for " + path + " (origin, h, n)");
+  const std::string text((std::istreambuf_iterator<char>(sj)), std::istreambuf_iterator<char>());
+  try {
+    const flexible::json::Value doc = flexible::json::parse(text, side);
+    const flexible::json::Value& jo = flexible::json::as_array(flexible::json::require(doc, "origin", side), "origin");
+    const flexible::json::Value& jn = flexible::json::as_array(flexible::json::require(doc, "n", side), "n");
+    const double jh = flexible::json::as_number(flexible::json::require(doc, "h", side), "h");
+    if (jo.arr.size() != 3 || jn.arr.size() != 3) throw JobError("origin and n take three numbers");
+    const double ox = flexible::json::as_number(jo.arr[0], "origin"), oy = flexible::json::as_number(jo.arr[1], "origin"),
+                 oz = flexible::json::as_number(jo.arr[2], "origin");
+    const int nx = flexible::json::as_int(jn.arr[0], "n"), ny = flexible::json::as_int(jn.arr[1], "n"),
+              nz = flexible::json::as_int(jn.arr[2], "n");
+    if (nx != g.nx || ny != g.ny || nz != g.nz || std::fabs(jh - h) > 1e-4 || std::fabs(ox - g.origin.x) > 1e-4 ||
+        std::fabs(oy - g.origin.y) > 1e-4 || std::fabs(oz - g.origin.z) > 1e-4) {
+      char why[512];
+      std::snprintf(why, sizeof(why),
+                    "the fill's grid (%d x %d x %d at %.6f mm from %.6f %.6f %.6f) is not this job's solve grid "
+                    "(%d x %d x %d at %.6f mm from %.6f %.6f %.6f)",
+                    nx, ny, nz, jh, ox, oy, oz, g.nx, g.ny, g.nz, h, g.origin.x, g.origin.y, g.origin.z);
+      throw JobError(why);
+    }
+  } catch (const JobError& e) {
+    throw JobError("carve " + flag + ": " + e.what());
+  } catch (const std::exception& e) {
+    throw JobError("carve " + flag + ": " + side + ": " + e.what());
+  }
+  std::ifstream ff(path, std::ios::binary);
+  if (!ff) throw JobError("carve " + flag + ": cannot read " + path);
+  const bool f64 = path.size() > 4 && path.compare(path.size() - 4, 4, ".f64") == 0;
+  std::vector<double> out(n);
+  if (f64) {
+    ff.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(n * sizeof(double)));
+    if (static_cast<std::size_t>(ff.gcount()) != n * sizeof(double) || ff.peek() != std::char_traits<char>::eof())
+      throw JobError("carve " + flag + ": " + path + " is not " + std::to_string(n) + " float64 values");
+  } else {
+    std::vector<float> raw(n);
+    ff.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(n * sizeof(float)));
+    if (static_cast<std::size_t>(ff.gcount()) != n * sizeof(float) || ff.peek() != std::char_traits<char>::eof())
+      throw JobError("carve " + flag + ": " + path + " is not " + std::to_string(n) + " float32 values");
+    for (std::size_t v = 0; v < n; ++v) out[v] = static_cast<double>(raw[v]);
+  }
+  for (std::size_t v = 0; v < n; ++v)
+    if (!std::isfinite(out[v])) throw JobError("carve " + flag + ": a value is not a number at voxel " + std::to_string(v));
+  return out;
+}
+
+// THE FRAMES (the plan's "snapshots every 5 rounds plus each step's end": KEEP the timing, step 3
+// rewrites the files). carve_frame_due is the timing: round 1 (the start as the level set holds it),
+// every `every` rounds, and each step's end. carve_write_frame is today's file, the trial's: the
+// design's marching-cubes surface at 0.5 as snaps/r<step>_i<round>[_end].stl, listed in snaps.csv
+// with its share of the design space.
+bool carve_frame_due(const DensitySnapshotEvent& ev, int every) {
+  return ev.boundary || ev.iteration == 1 || ev.iteration % every == 0;
+}
+
+void carve_write_frame(const std::string& sdir, std::ofstream& list, std::size_t step,
+                       const DensitySnapshotEvent& ev, const DesignMask& mask) {
+  char nm[64];
+  std::snprintf(nm, sizeof(nm), "r%zu_i%04d%s.stl", step, ev.iteration, ev.boundary ? "_end" : "");
+  write_stl_file(join_path(sdir, nm), marching_cubes(*ev.grid, *ev.density, 0.5));
+  const double af = ev.density->size() == mask.size() && ev.grid->voxel_count() == mask.size()
+                        ? generative_active_fraction(*ev.grid, mask, *ev.density)
+                        : -1.0;
+  list << step << "," << ev.iteration << "," << (ev.boundary ? 1 : 0) << "," << af << "," << nm << "\n";
+  list.flush();
+}
+
+}  // namespace
+
+CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
+                         const MaterialLibrary& materials, const SettingsRules& rules, const CarveOptions& opt) {
+  const auto t_all = std::chrono::steady_clock::now();
+  // ── THE JOB'S OWN SETUP (the trial's grow_job, its --carve-fill branch) ──────────────────────
+  if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
+  refuse_flexible_job(job, "carve_job");
+  if (job.mode != "minimize_plastic") throw JobError("carve: unsupported mode: " + job.mode);
+  if (materials.find(job.material) == materials.end())
+    throw JobError("material \"" + job.material + "\" is not in the material library");
+  if (opt.fill.empty() || opt.ref.empty()) throw JobError("carve: give the start (--fill) and the reference (--ref)");
+  if (!(opt.settle_cubes > 0.0) || opt.settle_cubes >= 1.0 || opt.settle_rounds < 1 || opt.settle_cap < 1 ||
+      opt.snap_every < 1)
+    throw JobError("carve: the settle limit is a share of a cube above 0 and under 1; its rounds, its cap and the "
+                   "frame spacing are 1 or more");
+  const bool model_is_mesh = part_format_for_path(job.model) != PartFormat::Step;
+  StepModel model;
+  try {
+    model = import_part_file_resolved(join_path(job_dir, job.model));
+  } catch (const PartError& e) {
+    throw JobError(std::string("cannot import model \"") + job.model + "\": " + e.what());
+  }
+  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's.
+  JobSetup setup = build_job_setup(job, model, model_is_mesh, materials);
+  const SolvedDesignDomain domain = resolve_design_domain(setup.grid, setup.bcs, setup.options);
+  const DesignMask mask = design_domain_mask(domain, setup.options);
+  const VoxelGrid& G = domain.grid;
+  const std::size_t n = G.voxel_count();
+  const double h = G.spacing;
+  // The kept cubes (the joined check): the voxels the design mask pins solid, and the load and
+  // anchor voxels, inside the allowed space. (The trial grouped them into 26-connected islands
+  // first; the check reads only their union, so the answer is the same.)
+  std::vector<std::size_t> kept_voxels;
+  for (std::size_t v = 0; v < n; ++v) {
+    const bool solid = G.tags[v] != VoxelTag::Empty;
+    const MaskValue mv = mask.size() == n ? mask[v] : MaskValue::Active;
+    const bool allowed = solid && mv != MaskValue::FrozenVoid;
+    if (allowed && (mv == MaskValue::FrozenSolid || G.tags[v] == VoxelTag::Load || G.tags[v] == VoxelTag::Fixture))
+      kept_voxels.push_back(v);
+  }
+  const std::vector<double> fill_in = carve_read_fill(opt.fill, "--fill", G);
+  const std::vector<double> ref_in = carve_read_fill(opt.ref, "--ref", G);
+  if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
+
+  // ── THE START (the trial's grow_carve from here on) ─────────────────────────────────────────
+  const std::string cdir = out_dir;
+  const std::string sdir = join_path(cdir, "snaps");
+  std::error_code mk;
+  std::filesystem::create_directories(sdir, mk);
+  auto frozen = [&](std::size_t i) {
+    return mask[i] == MaskValue::FrozenSolid || G.tags[i] == VoxelTag::Load || G.tags[i] == VoxelTag::Fixture;
+  };
+  // THE START FILL: the file's values clamped to 0..1 on design voxels; kept parts solid, keep-outs
+  // and the space outside the part empty.
+  std::vector<double> fill(n, 0.0);
+  std::size_t n_active = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
+    if (frozen(i)) { fill[i] = 1.0; continue; }
+    fill[i] = std::clamp(fill_in[i], 0.0, 1.0);
+    if (mask[i] == MaskValue::Active) ++n_active;
+  }
+  // A saved step (--fill rung<r>.fill.f64) is the design the run's next step starts from, value for
+  // value (load and anchor voxels the mask leaves free included): it is the seed exactly, so a later
+  // run carries on as the first run would have.
+  if (opt.fill.size() > 4 && opt.fill.compare(opt.fill.size() - 4, 4, ".f64") == 0) fill = fill_in;
+  const double f_start = generative_active_fraction(G, mask, fill);
+  const double vox = h * h * h;
+  std::fprintf(stderr,
+               "[carve] carve, the fill %s: the start fills %.4f of the design space (%zu voxels of %.3f mm, "
+               "%.0f mm^3 of design material)\n",
+               opt.fill.c_str(), f_start, n_active, h, f_start * n_active * vox);
+  const std::string fill_stl = join_path(cdir, "start_fill.stl");
+  write_stl_file(fill_stl, marching_cubes(G, fill, 0.5));
+  // The start's own check (the check `analyze` runs, on the fill's surface). It also registers the
+  // job's analysis switches before the optimiser runs: keep it here, before the options are taken.
+  double start_margin = -1.0, start_grams = 0.0, start_solid_grams = 0.0;
+  try {
+    const AnalyzeJobResult ar =
+        analyze_job(job, job_dir, join_path(cdir, "start_check"), materials, rules, fill_stl, SmoothRequest{});
+    start_margin = ar.analysis.margin_effective;
+    start_grams = ar.voxel_mass_grams;
+    start_solid_grams = ar.mesh_mass_grams;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[carve] the start's check refused: %s\n", e.what());
+  }
+  std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
+               start_margin, start_grams, start_solid_grams);
+  std::string json = "{\n  \"kind\": \"carve\", \"start_from\": \"fill\", \"fill\": " + json_str(opt.fill) +
+                     ", \"step_rule\": \"" + carve_step_end_name(opt.step_end) + "\", \"start_fill\": " +
+                     std::to_string(f_start) + ", \"design_voxels\": " + std::to_string(n_active) +
+                     ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
+                     std::to_string(start_margin) + ", \"start_printed_grams\": " + std::to_string(start_grams) +
+                     ", \"start_solid_grams\": " + std::to_string(start_solid_grams);
+  // ── THE STEPS: the reference's own weight (measured as the start's: kept parts solid, keep-outs
+  // and the space outside the part empty) times each --rungs share; those are the steps exactly. ──
+  std::vector<double> rungs;
+  {
+    std::vector<double> rf(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
+      rf[i] = frozen(i) ? 1.0 : std::clamp(ref_in[i], 0.0, 1.0);
+    }
+    const double f_ref = generative_active_fraction(G, mask, rf);
+    std::vector<double> x = opt.rungs;
+    std::sort(x.begin(), x.end(), std::greater<double>());
+    std::string s;
+    for (double m : x)
+      if (m > 0.0) {
+        rungs.push_back(m * f_ref);
+        s += (s.empty() ? "" : ", ") + std::to_string(m);
+      }
+    std::fprintf(stderr, "[carve] rungs measured against %s (its own weight %.6f of the design space): x %s\n",
+                 opt.ref.c_str(), f_ref, s.c_str());
+    json += ", \"ref\": " + json_str(opt.ref) + ", \"ref_fill\": " + std::to_string(f_ref);
+  }
+  if (rungs.empty()) throw JobError("carve: --rungs gives no share above 0 of the reference's weight");
+  {
+    std::string s;
+    for (double r : rungs) s += (s.empty() ? "" : ", ") + std::to_string(r);
+    std::fprintf(stderr, "[carve] rungs (fractions of the design space): %s\n", s.c_str());
+  }
+  // ── THE JOB'S OWN OPTIMISER: the options build_job_setup made for this job (as `run` does), with
+  // `run`'s own additions; one step per call, as the job's strengthen search calls it. ──────────
+  const Material& material = materials.find(job.material)->second;
+  MinimizePlasticOptions o = setup.options;
+  // The steps are fractions of the DESIGN SPACE (as generative_active_fraction measures them), so
+  // the optimiser's target is too (trial d5a29a18: without it a job with a design box and no
+  // "redesign" had each step rescaled to the part's own volume, and the target fell to its floor).
+  o.volume_basis_domain = true;
+  o.top_skin_mm = job.loads.top_solid_mm;
+  o.bottom_skin_mm = job.loads.bottom_solid_mm;
+  o.pocket_lattice_posture = job.lattice.present;
+  if (opt.threads > 0) {
+    fea_set_matfree_threads(opt.threads);
+    if (o.plsm.mode == PlsmMode::Parametric) o.plsm.threads = opt.threads;
+  }
+  if (o.simp.use_solver_settings) o.simp.solver_settings = fea_current_solver_settings();
+  o.on_variant = nullptr;
+  o.progress = nullptr;
+  carve_step_end(opt, h, o, json);
+  if (opt.to_split) {
+    std::fprintf(stderr, "[carve] to the split: the ladder stops after the first rung whose design is no longer one "
+                         "body (kept parts not all in one printed body)\n");
+    json += ", \"to_split\": true";
+  }
+  std::fprintf(stderr, "[carve] optimiser: %s, seed \"%s\", margin stop %.3g, %s basis\n",
+               o.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set", o.plsm.seed.c_str(),
+               o.margin_stop, o.volume_basis_domain ? "design-space" : "part");
+  // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
+  if (opt.remove_only) {
+    o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
+    std::fprintf(stderr,
+                 "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
+                 "where the previous iteration had none), from the start through every rung; kept parts as they "
+                 "are\n");
+    json += ", \"remove_only\": true";
+  }
+  IterationCsvWriter csv(join_path(cdir, "iterations.csv"));
+  std::ofstream snaps_list(join_path(cdir, "snaps.csv"));
+  snaps_list << "rung,iter,end,active_fraction,file\n";
+  // Every step's skin move per iteration (settle.csv) and the run's own strength probes (probes.csv,
+  // the run's estimate, every margin_probe_every iterations).
+  std::ofstream settle_csv(join_path(cdir, "settle.csv"));
+  settle_csv << "rung,iter,symdiff_mm3,skin_mm2,moved_mm,moved_cubes,quiet\n";
+  std::ofstream probes_csv(join_path(cdir, "probes.csv"));
+  probes_csv << "rung,iter,run_margin_estimate,load_path_ok\n";
+  std::size_t rung_now = 0;
+  o.on_iteration = [&](std::size_t, std::size_t, const SimpIterationObservation& ob) { csv.append(rung_now, ob); };
+  o.on_density_snapshot = [&](const DensitySnapshotEvent& ev) {
+    if (carve_frame_due(ev, opt.snap_every)) carve_write_frame(sdir, snaps_list, rung_now, ev, mask);
+  };
+  std::shared_ptr<const KeepClearCut> keep_cut_once;
+  std::vector<double> seed_design = fill;
+  json += ",\n  \"rungs\": [\n";
+  std::string path_tail;  // --to-split: where and why the path ended; empty when off
+  for (std::size_t r = 0; r < rungs.size(); ++r) {
+    rung_now = r;
+    o.volume_fraction_ladder = {rungs[r]};
+    o.initial_design = seed_design;
+    // The check below re-runs the job's setup, which re-pins the solver's threads: --threads again.
+    if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
+    const auto t0 = std::chrono::steady_clock::now();
+    MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
+    const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(r) + " made no design");
+    const MinimizePlasticVariant& v = res.evaluated.front();
+    const VoxelGrid& sg = res.solved_grid;
+    std::string stop = v.plsm_stop_reason;
+    std::replace(stop.begin(), stop.end(), '"', '\'');
+    const std::vector<double>& rho = v.optimization.physical_density;
+    // Joined: every kept cube in ONE printed body (26-connected voxels over 0.5, the engine's own bodies).
+    std::set<int> held_by;
+    long long kept_unprinted = 0;
+    int bodies_carrying = 0, specks = 0;
+    if (rho.size() == sg.voxel_count() && sg.voxel_count() == n) {
+      const PrintedBodies pb = printed_bodies(sg, rho, 0.5);
+      for (std::size_t vv : kept_voxels) {
+        const int b = vv < pb.body_of_voxel.size() ? pb.body_of_voxel[vv] : -1;
+        if (b >= 0) held_by.insert(b); else ++kept_unprinted;
+      }
+      for (const PrintedBody& b : pb.bodies) (b.carries() ? bodies_carrying : specks) += 1;
+    }
+    const bool joined = held_by.size() == 1 && kept_unprinted == 0;
+    // The file `run` would ship for this design (its finish), and the check `analyze` runs on it.
+    const RunFinish fin = make_run_finish(job, o, &model, sg, &keep_cut_once);
+    TriangleMesh m = variant_export_model_mesh(v, job.output, sg, run_printed_iso(o), &model, job.keep_regions, &fin);
+    const std::string rp = join_path(cdir, "rung" + std::to_string(r) + ".stl");
+    double chk_margin = -1.0, chk_grams = 0.0, chk_solid = 0.0, chk_peak = 0.0;
+    if (!m.empty()) {
+      write_stl_file(rp, m);
+      try {
+        const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(r) + "_check"),
+                                                materials, rules, rp, SmoothRequest{});
+        chk_margin = ar.analysis.margin_effective;
+        chk_peak = ar.analysis.max_von_mises;
+        chk_grams = ar.voxel_mass_grams;
+        chk_solid = ar.mesh_mass_grams;
+        if (!(chk_grams > 0.0))
+          std::fprintf(stderr, "[carve] rung %zu: the check read no material (the file was refused: the line above says why)\n", r);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[carve] rung %zu: the check refused: %s\n", r, e.what());
+      }
+    }
+    const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr,
+                 "[carve] carve rung %zu: target %.4f, reached %.4f of the design space; compliance %.6g; %d "
+                 "iterations (%s); run's own margin %.3f (%s); the check: margin %.3f (peak %.2f MPa), %.1f g "
+                 "printed (%.1f g solid); kept parts %s (%zu bodies hold them, %lld kept voxels unprinted; %d "
+                 "carrying bodies, %d specks); optimiser %.0f s, with export and check %.0f s\n",
+                 r, rungs[r], v.optimization.volume_fraction, v.optimization.compliance,
+                 v.optimization.iterations, v.plsm_stop_reason.c_str(), v.report.margin_effective,
+                 v.accepted ? "accepted" : "not accepted", chk_margin, chk_peak, chk_grams, chk_solid,
+                 joined ? "ALL JOINED" : "NOT ALL JOINED", held_by.size(), kept_unprinted, bodies_carrying, specks,
+                 opt_s, all_s);
+    std::fflush(stderr);
+    // This step's skin moves and probes to their files, and its record's path fields.
+    const bool split_here = opt.to_split && !joined;
+    for (std::size_t q = 0; q < v.plsm_settle_iterations.size(); ++q)
+      settle_csv << r << "," << v.plsm_settle_iterations[q] << "," << v.plsm_settle_symdiff_mm3[q] << ","
+                 << v.plsm_settle_skin_mm2[q] << "," << v.plsm_settle_move_mm[q] << "," << v.plsm_settle_move_mm[q] / h
+                 << "," << v.plsm_settle_quiet[q] << "\n";
+    settle_csv.flush();
+    int best_it = 0;
+    double best_probe = 0.0;
+    for (std::size_t q = 0; q < v.plsm_margin_probe_iterations.size(); ++q) {
+      const bool ok = q < v.plsm_margin_probe_load_path_ok.size() && v.plsm_margin_probe_load_path_ok[q] != 0;
+      probes_csv << r << "," << v.plsm_margin_probe_iterations[q] << "," << v.plsm_margin_probe_values[q] << ","
+                 << (ok ? 1 : 0) << "\n";
+      if (ok && (best_it == 0 || v.plsm_margin_probe_values[q] > best_probe)) {
+        best_it = v.plsm_margin_probe_iterations[q];
+        best_probe = v.plsm_margin_probe_values[q];
+      }
+    }
+    probes_csv.flush();
+    std::string last10;
+    const std::size_t nm = v.plsm_settle_move_mm.size();
+    for (std::size_t q = nm > 10 ? nm - 10 : 0; q < nm; ++q)
+      last10 += (last10.empty() ? "" : ", ") + std::to_string(v.plsm_settle_move_mm[q]);
+    const std::string end = v.plsm_stop_reason == "settled"             ? "settled"
+                            : v.plsm_stop_reason == "iteration-ceiling" ? "cap"
+                                                                        : stop;
+    const std::string path_json =
+        ", \"step_end\": \"" + end + "\", \"settled_round\": " + std::to_string(v.plsm_settle_iteration) +
+        ", \"kept_round\": " + std::to_string(v.optimization.iterations) + ", \"strongest_round\": " +
+        std::to_string(best_it) + ", \"strongest_probe\": " + std::to_string(best_probe) +
+        ", \"plateau_peak_round\": " + std::to_string(v.plsm_margin_peak_iteration) +
+        ", \"last10_moved_mm\": [" + last10 + "], \"carrying_bodies\": " + std::to_string(bodies_carrying) +
+        ", \"split\": " + (split_here ? "true" : "false");
+    std::fprintf(stderr,
+                 "[carve] path: rung %zu ended %s after %d iterations (settled at %d); kept iteration %d; strongest "
+                 "probe %.3f at iteration %d (the run's estimate)%s\n",
+                 r, end.c_str(), v.optimization.iterations, v.plsm_settle_iteration, v.optimization.iterations,
+                 best_probe, best_it, split_here ? "; SPLIT: no longer one body, the path ends here" : "");
+    if (end == "cap")
+      std::fprintf(stderr, "[carve] path: rung %zu reached the cap (%d iterations) without settling\n", r,
+                   opt.settle_cap);
+    json += std::string(r ? ",\n" : "") + "    {\"rung\": " + std::to_string(r) + ", \"target\": " +
+            std::to_string(rungs[r]) + ", \"reached\": " + std::to_string(v.optimization.volume_fraction) +
+            ", \"compliance\": " + std::to_string(v.optimization.compliance) + ", \"iterations\": " +
+            std::to_string(v.optimization.iterations) + ", \"stop\": \"" + stop +
+            "\", \"run_margin\": " + std::to_string(v.report.margin_effective) + ", \"accepted\": " +
+            (v.accepted ? "true" : "false") + ", \"check_margin\": " + std::to_string(chk_margin) +
+            ", \"check_peak_mpa\": " + std::to_string(chk_peak) + ", \"printed_grams\": " +
+            std::to_string(chk_grams) + ", \"solid_grams\": " + std::to_string(chk_solid) +
+            ", \"joined\": " + (joined ? "true" : "false") + ", \"bodies_holding_kept\": " +
+            std::to_string(held_by.size()) + ", \"kept_voxels_unprinted\": " + std::to_string(kept_unprinted) +
+            ", \"specks\": " + std::to_string(specks) + ", \"optimiser_s\": " + std::to_string(opt_s) +
+            ", \"total_s\": " + std::to_string(all_s) + ", \"stl\": \"rung" + std::to_string(r) + ".stl\"" + path_json +
+            "}";
+    seed_design = rho;  // the next step starts from this one (the ladder's own warm start)
+    // That design, saved exactly: rung<r>.fill.f64 (raw little-endian float64, one value per solve
+    // voxel) and its sidecar rung<r>.fill.f64.json (the solve grid). `--fill rung<r>.fill.f64` starts a
+    // later run from it as the next step here would start; with --ref and --rungs that run carries on down.
+    if (rho.size() == n) {
+      const std::string fp = join_path(cdir, "rung" + std::to_string(r) + ".fill.f64");
+      std::ofstream(fp, std::ios::binary)
+          .write(reinterpret_cast<const char*>(rho.data()), static_cast<std::streamsize>(n * sizeof(double)));
+      char side[256];
+      std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n",
+                    G.origin.x, G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
+      std::ofstream(fp + ".json") << side;
+    }
+    // --to-split: the first step that is no longer one body is the path's end; it is kept above (its
+    // file, check and saved design) and the ladder stops.
+    if (opt.to_split)
+      path_tail = ",\n  \"path_end\": {\"rung\": " + std::to_string(r) + ", \"why\": \"" +
+                  (split_here ? "split" : "the ladder ended, still one body") + "\"}";
+    if (split_here) break;
+  }
+  json += "\n  ]" + path_tail + ",\n  \"seconds\": " +
+          std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count()) + "\n}\n";
+  const std::string summary = join_path(cdir, "carve.json");
+  std::ofstream(summary) << json;
+  CarveJobResult result;
+  result.summary_path = summary;
+  return result;
+}

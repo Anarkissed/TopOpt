@@ -33,6 +33,7 @@
 #include "topopt/threemf.hpp"   // ThreeMfError
 #include "topopt/fea.hpp"  // SolverStopped (the solver's safety net)
 #include "topopt/job.hpp"
+#include "topopt/carve.hpp"  // `carve` subcommand (stage 7 step 1)
 #include "topopt/lattice_layout_file.hpp"  // `lattice-file` subcommand
 #include "topopt/lattice_file_strength.hpp"  // its strength check (Install 3, V4)
 #include "topopt/lattice_sample.hpp"  // `lattice-sample` subcommand
@@ -144,6 +145,21 @@ int usage(const char* argv0) {
                "         opens the part, lays it with the job's settings, writes a binary\n"
                "         STL and lattice_file.json to --out. Exit 0 = made, 3 = REFUSED\n"
                "         (one plain line says why, printed and in lattice_file.json).\n",
+               argv0);
+  std::fprintf(stderr,
+               "       %s carve <job.json> --out DIR --fill FILE --ref FILE --rungs A,B,...\n"
+               "              [--step-end settled10] [--settle S] [--settle-rounds N] [--settle-cap N]\n"
+               "              [--to-split] [--snap N] [--remove-only] [--threads N]\n"
+               "              [--materials PATH] [--rules PATH]\n"
+               "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
+               "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
+               "         optimiser, each step from the one before. --step-end settled10 (the only\n"
+               "         rule today): a step ends once the skin moves under S of a cube (0.023717)\n"
+               "         per round for N rounds in a row (10), at most --settle-cap rounds (300).\n"
+               "         --to-split stops after the first step that is no longer one body;\n"
+               "         --remove-only: no round adds material; --snap N: a frame every N rounds\n"
+               "         (5). Writes rung<r>.fill.f64, rung<r>.stl, its check, the frames and\n"
+               "         carve.json to --out. Exit 0 = ran.\n",
                argv0);
   return 2;
 }
@@ -350,6 +366,81 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
     return report_failure(e, job_path, out_dir, "analysis_report.json", stop_model);
+  }
+}
+
+// `carve` subcommand -- THE CARVE (carve.hpp; stage 7 step 1, the dev door for the port of the
+// trial's `grow --carve --carve-fill` route). Parses its flags and runs carve_job. Exit 0 = ran,
+// 1 = the job, a fill or a step failed (said on stderr), 2 = usage.
+int run_carve(int argc, char** argv, const std::string& materials_default,
+              const std::string& rules_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string out_dir, materials_path = materials_default, rules_path = rules_default;
+  topopt::CarveOptions o;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    // The switches take no value.
+    if (arg == "--to-split") { o.to_split = true; continue; }
+    if (arg == "--remove-only") { o.remove_only = true; continue; }
+    if (i + 1 >= argc) return usage(argv[0]);
+    const std::string val = argv[++i];
+    if (arg == "--out") out_dir = val;
+    else if (arg == "--fill") o.fill = val;
+    else if (arg == "--ref") o.ref = val;
+    else if (arg == "--rungs") {
+      o.rungs.clear();
+      std::size_t at = 0;
+      while (at <= val.size()) {
+        const std::size_t comma = val.find(',', at);
+        const std::string tok = val.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (!tok.empty()) o.rungs.push_back(std::atof(tok.c_str()));
+        if (comma == std::string::npos) break;
+        at = comma + 1;
+      }
+    }
+    else if (arg == "--step-end") {
+      if (!topopt::carve_step_end_from_name(val, &o.step_end)) {
+        std::fprintf(stderr, "topopt-cli: carve: --step-end takes settled10 (the only step rule today), not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--settle") o.settle_cubes = std::atof(val.c_str());
+    else if (arg == "--settle-rounds") o.settle_rounds = std::atoi(val.c_str());
+    else if (arg == "--settle-cap") o.settle_cap = std::atoi(val.c_str());
+    else if (arg == "--snap") o.snap_every = std::atoi(val.c_str());
+    else if (arg == "--threads") o.threads = std::atoi(val.c_str());
+    else if (arg == "--materials") materials_path = val;
+    else if (arg == "--rules") rules_path = val;
+    else return usage(argv[0]);
+  }
+  if (out_dir.empty() || o.fill.empty() || o.ref.empty() || o.rungs.empty()) {
+    std::fprintf(stderr, "topopt-cli: carve: give --out, --fill (the start), --ref (the weight the steps are "
+                         "measured against) and --rungs (shares of that weight, heaviest first)\n");
+    return 2;
+  }
+  for (const double r : o.rungs)
+    if (!(r > 0.0)) {
+      std::fprintf(stderr, "topopt-cli: carve: each --rungs value is a share of the reference's weight above 0\n");
+      return 2;
+    }
+  if (!(o.settle_cubes > 0.0) || o.settle_cubes >= 1.0 || o.settle_rounds < 1 || o.settle_cap < 1 ||
+      o.snap_every < 1 || o.threads < 0) {
+    std::fprintf(stderr, "topopt-cli: carve: --settle is a share of a cube above 0 and under 1; --settle-rounds, "
+                         "--settle-cap and --snap are 1 or more; --threads is 0 (as set) or more\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    const topopt::CarveJobResult r = topopt::carve_job(job, dirname_of(job_path), out_dir, materials, rules, o);
+    std::printf("carve: summary %s\n", r.summary_path.c_str());
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve: %s\n", e.what());
+    return 1;
   }
 }
 
@@ -795,6 +886,9 @@ int main(int argc, char** argv) {
   // 2026-08-03-preflight-feasibility-and-divergence).
   if (argc >= 2 && std::string(argv[1]) == "preflight")
     return run_preflight(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
+  // `carve` — the carve (carve.hpp; stage 7 step 1, a dev door): nothing in `run` reaches it.
+  if (argc >= 2 && std::string(argv[1]) == "carve")
+    return run_carve(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,
