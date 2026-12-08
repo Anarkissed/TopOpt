@@ -376,6 +376,16 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
   if (opt.remove_only) {
     o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
+    if (!opt.resume_state.empty()) {
+      std::string err;
+      if (!plsm_remove_only_load(o.plsm.remove_only.get(), opt.resume_state, &err))
+        throw JobError("carve: the resume state: " + err);
+      std::fprintf(stderr, "[carve] resume: the remove-only limit of the step before, from %s (%zu samples, %zu "
+                           "grid values)\n",
+                   opt.resume_state.c_str(), o.plsm.remove_only->last_samples.size(),
+                   o.plsm.remove_only->last_grid.size());
+      json += ", \"resume_state\": \"" + opt.resume_state + "\"";
+    }
     std::fprintf(stderr,
                  "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
                  "where the previous iteration had none), from the start through every rung; kept parts as they "
@@ -648,6 +658,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n",
                     G.origin.x, G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
       std::ofstream(fp + ".json") << side;
+    }
+    // Remove only: the limit the next step starts inside (stage 7 step 15, resume), saved before the
+    // path-end check below so the path's last step has its state too.
+    if (opt.remove_only && o.plsm.remove_only) {
+      std::string err;
+      const std::string sp = join_path(cdir, "rung" + std::to_string(r) + ".state.bin");
+      if (!plsm_remove_only_save(*o.plsm.remove_only, sp, &err))
+        std::fprintf(stderr, "[carve] rung %zu: the resume state was not saved: %s\n", r, err.c_str());
     }
     // The path's end: the step that fails or breaks is kept above (its file, check, saved design and
     // frame) and the ladder stops there; else the ladder's last step.

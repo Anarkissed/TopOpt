@@ -178,6 +178,16 @@ struct PlsmRemoveOnly {
   int k = 0;
 };
 
+// THE STEP-END STATE (stage 7 step 15, resume after a stop). A carve step's whole optimiser state is
+// made fresh by each plsm_optimize call (the MMA history, the weight ramp, the settle and probe
+// counts) except two things the step before hands it: the design (the carve's rung<r>.fill.f64) and,
+// with remove only, this limit. Saved at each step end and loaded before the next, a run stopped
+// between steps carries on as it would have. File: "TOPOPT-RO 1\n", then k (int32), the three
+// lengths (uint64), then last_samples (float64), last_cells (int32) and last_grid (float64), all
+// little-endian. Load checks the header and the length; false with *error set when it cannot.
+bool plsm_remove_only_save(const PlsmRemoveOnly& state, const std::string& path, std::string* error);
+bool plsm_remove_only_load(PlsmRemoveOnly* state, const std::string& path, std::string* error);
+
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
 

@@ -46,6 +46,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -807,6 +810,34 @@ void test_preview_probe_estimate() {
   (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, q);
   CHECK(est_calls == 0 && full_calls > 0, "with the settle stop off the estimate is never used");
 }
+// ── ★ THE STEP-END STATE (stage 7 step 15): the remove-only limit round-trips exactly ──
+void test_remove_only_state_round_trip() {
+  topopt::PlsmRemoveOnly a;
+  a.k = 3;
+  a.last_samples = {0.25, -1.5, 3.0e-300, 1.0 / 3.0};
+  a.last_cells = {7, 0, 123456789};
+  a.last_grid = {-0.0, 2.5, -7.125};
+  const std::string path = "test_plsm_ro_state.bin";
+  std::string err;
+  CHECK(topopt::plsm_remove_only_save(a, path, &err), "the state saves");
+  topopt::PlsmRemoveOnly b;
+  CHECK(topopt::plsm_remove_only_load(&b, path, &err), "the state loads");
+  CHECK(b.k == a.k && b.last_cells == a.last_cells && b.last_samples.size() == a.last_samples.size() &&
+            std::memcmp(b.last_samples.data(), a.last_samples.data(), a.last_samples.size() * sizeof(double)) == 0 &&
+            b.last_grid.size() == a.last_grid.size() &&
+            std::memcmp(b.last_grid.data(), a.last_grid.data(), a.last_grid.size() * sizeof(double)) == 0,
+        "every value comes back bit for bit (-0.0 and a denormal-range value included)");
+  {  // a cut file is refused, not read short
+    std::ifstream in(path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size() - 8));
+  }
+  topopt::PlsmRemoveOnly c;
+  c.k = 99;
+  CHECK(!topopt::plsm_remove_only_load(&c, path, &err) && c.k == 99 && !err.empty(),
+        "a cut file is refused and the state is left as it was");
+  std::remove(path.c_str());
+}
 }  // namespace
 
 int main() {
@@ -823,6 +854,7 @@ int main() {
   test_calm_skin_measure_and_gradient();
   test_net_move_settle();
   test_preview_probe_estimate();
+  test_remove_only_state_round_trip();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

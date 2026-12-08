@@ -152,7 +152,7 @@ int usage(const char* argv0) {
                "              (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
                "              --rungs A,B,... [--step-end settled10|quiet3|net10] [--settle S] [--settle-rounds N]\n"
                "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
-               "              [--probe-estimate [--probe-compare]]\n"
+               "              [--probe-estimate [--probe-compare]] [--resume-state FILE]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
@@ -163,6 +163,8 @@ int usage(const char* argv0) {
                "         within 10 x S of the shape 10 counted rounds earlier.\n"
                "         --probe-estimate: the strength readings estimated from each round's own\n"
                "         solve, each step's first checked against the full probe.\n"
+               "         --resume-state rung<r>.state.bin: remove only, carry on from step r (with\n"
+               "         --fill rung<r>.fill.f64); remove only also writes rung<r>.state.bin.\n"
                "         The path ends at the first step that fails (its check under the job's\n"
                "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
                "         split is marked. --remove-only: no round adds material; --snap N: a\n"
@@ -443,6 +445,7 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
       o.start_seed = static_cast<int>(k);
     }
     else if (arg == "--dump-layout") o.dump_layout = val;  // TEST ONLY (carve.hpp)
+    else if (arg == "--resume-state") o.resume_state = val;
     else if (arg == "--materials") materials_path = val;
     else if (arg == "--rules") rules_path = val;
     else return usage(argv[0]);
@@ -477,6 +480,11 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
       o.snap_every < 1 || o.threads < 0) {
     std::fprintf(stderr, "topopt-cli: carve: --settle is a share of a cube above 0 and under 1; --settle-rounds, "
                          "--settle-cap and --snap are 1 or more; --threads is 0 (as set) or more\n");
+    return 2;
+  }
+  if (!o.resume_state.empty() && (!o.remove_only || made)) {
+    std::fprintf(stderr, "topopt-cli: carve: --resume-state takes --remove-only and the step it carries on from "
+                         "(--fill rung<r>.fill.f64), not --start-seed\n");
     return 2;
   }
   try {

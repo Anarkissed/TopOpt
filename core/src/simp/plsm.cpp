@@ -48,8 +48,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
+#include <fstream>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -2724,6 +2727,74 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   if (options.keyframe && options.keyframe_stride > 0)
     options.keyframe(r.physical_density);
   return out;
+}
+
+
+// ── THE STEP-END STATE (stage 7 step 15): the remove-only limit, saved and loaded ──
+namespace {
+const char kRoMagic[12] = {'T', 'O', 'P', 'O', 'P', 'T', '-', 'R', 'O', ' ', '1', '\n'};
+}  // namespace
+
+bool plsm_remove_only_save(const PlsmRemoveOnly& state, const std::string& path, std::string* error) {
+  std::ofstream f(path, std::ios::binary);
+  if (!f) {
+    if (error != nullptr) *error = "cannot write " + path;
+    return false;
+  }
+  const std::int32_t k = state.k;
+  const std::uint64_t ns = state.last_samples.size(), nc = state.last_cells.size(), ng = state.last_grid.size();
+  f.write(kRoMagic, sizeof(kRoMagic));
+  f.write(reinterpret_cast<const char*>(&k), sizeof(k));
+  f.write(reinterpret_cast<const char*>(&ns), sizeof(ns));
+  f.write(reinterpret_cast<const char*>(&nc), sizeof(nc));
+  f.write(reinterpret_cast<const char*>(&ng), sizeof(ng));
+  std::vector<std::int32_t> cells(state.last_cells.begin(), state.last_cells.end());
+  f.write(reinterpret_cast<const char*>(state.last_samples.data()), static_cast<std::streamsize>(ns * sizeof(double)));
+  f.write(reinterpret_cast<const char*>(cells.data()), static_cast<std::streamsize>(nc * sizeof(std::int32_t)));
+  f.write(reinterpret_cast<const char*>(state.last_grid.data()), static_cast<std::streamsize>(ng * sizeof(double)));
+  if (!f) {
+    if (error != nullptr) *error = "writing " + path + " failed";
+    return false;
+  }
+  return true;
+}
+
+bool plsm_remove_only_load(PlsmRemoveOnly* state, const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& why) {
+    if (error != nullptr) *error = path + ": " + why;
+    return false;
+  };
+  if (state == nullptr) return fail("no state to load into");
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f) return fail("cannot read it");
+  const std::uint64_t size = static_cast<std::uint64_t>(f.tellg());
+  f.seekg(0);
+  char magic[sizeof(kRoMagic)] = {};
+  std::int32_t k = 0;
+  std::uint64_t ns = 0, nc = 0, ng = 0;
+  f.read(magic, sizeof(magic));
+  f.read(reinterpret_cast<char*>(&k), sizeof(k));
+  f.read(reinterpret_cast<char*>(&ns), sizeof(ns));
+  f.read(reinterpret_cast<char*>(&nc), sizeof(nc));
+  f.read(reinterpret_cast<char*>(&ng), sizeof(ng));
+  if (!f || std::memcmp(magic, kRoMagic, sizeof(kRoMagic)) != 0) return fail("not a remove-only state file");
+  const std::uint64_t head = sizeof(kRoMagic) + sizeof(k) + 3 * sizeof(std::uint64_t);
+  const std::uint64_t limit = std::uint64_t{1} << 40;
+  if (ns > limit || nc > limit || ng > limit ||
+      size != head + ns * sizeof(double) + nc * sizeof(std::int32_t) + ng * sizeof(double))
+    return fail("its length does not match its header");
+  PlsmRemoveOnly st;
+  st.k = k;
+  st.last_samples.resize(ns);
+  std::vector<std::int32_t> cells(nc);
+  st.last_grid.resize(ng);
+  f.read(reinterpret_cast<char*>(st.last_samples.data()), static_cast<std::streamsize>(ns * sizeof(double)));
+  f.read(reinterpret_cast<char*>(cells.data()), static_cast<std::streamsize>(nc * sizeof(std::int32_t)));
+  f.read(reinterpret_cast<char*>(st.last_grid.data()), static_cast<std::streamsize>(ng * sizeof(double)));
+  if (!f) return fail("reading it failed");
+  st.last_cells.assign(cells.begin(), cells.end());
+  *state = std::move(st);
+  return true;
 }
 
 }  // namespace topopt

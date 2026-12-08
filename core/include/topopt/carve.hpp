@@ -24,6 +24,8 @@
 //                                   end; each also as SHOWN (trimmed under his drawn faces, the
 //                                   run's trim zone only); one `FRAME ...` line on stdout for each as
 //                                   it is written;
+//   rung<r>.state.bin               remove only: step r's limit (CarveOptions::resume_state), which
+//                                   a run carrying on from step r also needs;
 //   iterations.csv, settle.csv, probes.csv
 //                                   every round's record, the skin's move per round, and the
 //                                   run's own strength probes (the run's estimate);
@@ -134,6 +136,11 @@ struct CarveOptions {
   bool probe_estimate = false;
   // Diagnostic: the full probe beside every estimate, both in the log.
   bool probe_compare = false;
+  // RESUME (stage 7 step 15): with remove only, every step also saves its limit, rung<r>.state.bin
+  // (plsm_remove_only_save). A run that carries on from step r (--fill rung<r>.fill.f64, the steps
+  // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the
+  // limit starts from the start fill, as before.
+  std::string resume_state;
 };
 
 struct CarveJobResult {
