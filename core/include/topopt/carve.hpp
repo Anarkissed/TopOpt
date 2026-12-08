@@ -63,10 +63,18 @@ enum class CarveStepEnd {
   // A remove-only step carves down to its weight and then cannot move, so it waits 3 still rounds,
   // not 10 slow ones. At most `settle_cap` rounds a step. `settle_rounds` is not read.
   Quiet3,
+  // "net10", Topology Optimization's PREVIEW rule (stage 7 step 5; the plan's speed idea 2): a step
+  // ends on the first counted round whose shape is within 10 x `settle_cubes` of the shape 10
+  // counted rounds earlier (the NET move, PlsmOptions::settle_span). The re-fit's jolt every few
+  // rounds goes back and forth and cancels out; a slow creep still adds up. Rounds the weight ramp
+  // holds are not counted, so a step runs at least 11 counted rounds. At most `settle_cap` rounds a
+  // step. `settle_rounds` is not read. Its frames are the preview; the export comes from a careful
+  // (settled10) step.
+  Net10,
 };
 
-// "settled10" -> CarveStepEnd::Settled10, "quiet3" -> CarveStepEnd::Quiet3. False for any other
-// name.
+// "settled10" -> CarveStepEnd::Settled10, "quiet3" -> CarveStepEnd::Quiet3, "net10" ->
+// CarveStepEnd::Net10. False for any other name.
 bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
 const char* carve_step_end_name(CarveStepEnd rule);
 

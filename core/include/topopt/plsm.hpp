@@ -382,6 +382,15 @@ struct PlsmOptions {
   // level-set step only (off with a constraint hook).
   double settle_cubes = 0.0;
   int settle_rounds = 10;
+  // NET MOVE (stage 7 step 5, Topology Optimization's preview rule; the plan's speed idea 2). 1 = the
+  // move above, against the iteration before (today's rule, the same bytes). N > 1: the move is
+  // measured against the shape N COUNTED iterations earlier instead (iterations the weight ramp
+  // holds are neither counted nor kept), so a back-and-forth (the re-fit's jolt every few
+  // iterations) cancels out and only real progress adds up. The first measure comes after N counted
+  // iterations, so a step runs at least N + 1 of them. `settle_cubes` is then the limit on the NET
+  // move over the N iterations (the preview: N = 10, 10 x the per-iteration limit, settle_rounds 1).
+  // The shapes kept are the design cells' occupancy as float (N copies of the design cells).
+  int settle_span = 1;
 
   // The seed topology. "holes" is PR 324's Arm 2 — a regular array of holes, no
   // SIMP anywhere. "inherit" seeds from SimpOptions::initial_design when the

@@ -28,6 +28,10 @@ bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out) {
     if (out != nullptr) *out = CarveStepEnd::Quiet3;
     return true;
   }
+  if (name == "net10") {
+    if (out != nullptr) *out = CarveStepEnd::Net10;
+    return true;
+  }
   return false;
 }
 
@@ -37,6 +41,8 @@ const char* carve_step_end_name(CarveStepEnd rule) {
       return "settled10";
     case CarveStepEnd::Quiet3:
       return "quiet3";
+    case CarveStepEnd::Net10:
+      return "net10";
   }
   return "settled10";
 }
@@ -46,7 +52,8 @@ namespace {
 // HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
 // set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
 // `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes);
-// quiet3 is the same stop with a tenth of the limit and 3 rounds.
+// quiet3 is the same stop with a tenth of the limit and 3 rounds; net10 measures the net move over
+// 10 counted rounds (PlsmOptions::settle_span) against 10 x the limit.
 void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o, std::string& json) {
   switch (opt.step_end) {
     case CarveStepEnd::Settled10:
@@ -75,6 +82,22 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
                    quiet, quiet * h, opt.settle_cubes, opt.settle_cap);
       json += ", \"settle_cubes\": " + std::to_string(quiet) + ", \"settle_mm\": " + std::to_string(quiet * h) +
               ", \"settle_rounds\": 3, \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+    }
+    case CarveStepEnd::Net10: {
+      // The net move over 10 counted rounds (PlsmOptions::settle_span), under 10 x the limit, once.
+      const double net = opt.settle_cubes * 10.0;
+      o.plsm.settle_cubes = net;
+      o.plsm.settle_rounds = 1;
+      o.plsm.settle_span = 10;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end net10 (the preview): a step ends once the shape is within %.4f of a cube "
+                   "(%.4f mm, 10 x %.4f) of the shape 10 counted iterations earlier, and that last shape is the "
+                   "step's design; at most %d iterations a step\n",
+                   net, net * h, opt.settle_cubes, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(net) + ", \"settle_mm\": " + std::to_string(net * h) +
+              ", \"settle_rounds\": 1, \"settle_span\": 10, \"settle_cap\": " + std::to_string(opt.settle_cap);
       return;
     }
   }

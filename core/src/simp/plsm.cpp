@@ -49,6 +49,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -1196,6 +1197,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
   int settle_quiet = 0, settle_last_iter = -1;
   bool settle_stop_now = false;
+  // NET MOVE (PlsmOptions::settle_span > 1): the last settle_span counted shapes, oldest first, as
+  // the design cells' occupancy (float, in the measure's cell order).
+  const bool settle_net = settle_on && plsm.settle_span > 1;
+  std::deque<std::vector<float>> settle_net_ring;
+  if (settle_net)
+    std::fprintf(stderr,
+                 "[settle] net move: measured against the shape %d counted iterations earlier (the weight "
+                 "ramp's held iterations not counted); the limit %.4f of a cube (%.4f mm) is on that net "
+                 "move\n",
+                 plsm.settle_span, plsm.settle_cubes, plsm.settle_cubes * h);
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1487,7 +1498,67 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       settle_alpha = alpha;
       settle_last_iter = it;
       if (ro_on) ro_settle_lim = ro_lim;  // remove only: that iterate's own limited map (it ships)
-      if (!settle_prev_occ.empty()) {
+      if (settle_net) {
+        // NET MOVE (stage 7 step 5): this shape against the one settle_span counted iterations ago.
+        const bool counts = ramp_ship_ok && calm_ship_ok;
+        if (!counts) {
+          std::fprintf(stderr, "[settle] it %d: the weight ramp still holds: not counted\n", it);
+        } else {
+          const std::size_t sy = static_cast<std::size_t>(nx),
+                            sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+          std::vector<float> now;
+          if (!settle_net_ring.empty()) now.reserve(settle_net_ring.back().size());
+          double tv = 0.0;
+          for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j)
+              for (int i = 0; i < nx; ++i) {
+                const std::size_t v = plsm_at(nx, ny, i, j, k);
+                if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+                now.push_back(static_cast<float>(occ[v]));
+                // |grad f| by central differences (one-sided at the grid's edge), in 1/cells
+                const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                                  ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+                const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                                  ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+                const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                                  ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+                tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+              }
+          if (!settle_net_ring.empty() && settle_net_ring.front().size() != now.size()) {
+            std::fprintf(stderr, "[settle] it %d: the design cells changed; the net count starts again\n", it);
+            settle_net_ring.clear();
+            settle_quiet = 0;
+          }
+          if (settle_net_ring.size() >= static_cast<std::size_t>(plsm.settle_span)) {
+            const std::vector<float>& then = settle_net_ring.front();
+            double moved_cells = 0.0;
+            for (std::size_t c = 0; c < now.size(); ++c)
+              moved_cells += std::fabs(static_cast<double>(now[c]) - static_cast<double>(then[c]));
+            // net volume between the two shapes / skin area, in cubes
+            const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
+            settle_quiet = move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+            out.settle_iterations.push_back(it);
+            out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
+            out.settle_skin_mm2.push_back(tv * h * h);
+            out.settle_move_mm.push_back(move_cubes * h);
+            out.settle_quiet.push_back(settle_quiet);
+            std::fprintf(stderr,
+                         "[settle] it %d: net move over %d counted iterations %.4f mm (%.4f of a cube; %.0f "
+                         "mm^3 over %.0f mm^2 of skin); quiet %d of %d (under %.4f of a cube = %.4f mm)\n",
+                         it, plsm.settle_span, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h,
+                         settle_quiet, plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h);
+            if (settle_quiet >= plsm.settle_rounds) {
+              settle_stop_now = true;
+              out.settle_iteration = it;
+            }
+            settle_net_ring.pop_front();
+          } else {
+            std::fprintf(stderr, "[settle] it %d: counted %zu of %d before the first net move\n", it,
+                         settle_net_ring.size() + 1, plsm.settle_span + 1);
+          }
+          settle_net_ring.push_back(std::move(now));
+        }
+      } else if (!settle_prev_occ.empty()) {
         const std::size_t sy = static_cast<std::size_t>(nx),
                           sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
         double moved_cells = 0.0, tv = 0.0;
@@ -1527,7 +1598,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           out.settle_iteration = it;
         }
       }
-      settle_prev_occ = occ;
+      if (!settle_net) settle_prev_occ = occ;
     }
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;

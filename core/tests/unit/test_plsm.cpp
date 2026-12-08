@@ -645,6 +645,87 @@ void test_calm_skin_measure_and_gradient() {
   CHECK(testedw > 30 && badw == 0, "calm skin: the weighted gradient disagrees with finite differences");
 }
 
+// ── ★ THE NET MOVE (stage 7 step 5, PlsmOptions::settle_span) ──────────────
+// The preview rule measures each counted shape against the one settle_span counted iterations
+// earlier. Two runs of one cantilever, identical but for the settle numbers (the measure only
+// reads, so their iterates are the same until one stops): A measures every iteration against the
+// one before (today's rule), B against the one 4 iterations earlier.
+//  - B's first measure is at iteration 5 (iterations 1-4 are only kept; no ramp here, so all count);
+//  - a net move is never more than the moves it spans (|f5 - f1| <= sum |f(k+1) - f(k)|), the
+//    triangle inequality, which A's per-iteration records give;
+//  - a run that stopped on it says "settled", at the iteration it names.
+void test_net_move_settle() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  PlsmOptions a;
+  a.knots = PlsmKnots{2.0, 2.0, 2.0};
+  a.seed = "holes";
+  a.max_iterations = 40;
+  a.settle_cubes = 1e-9;  // never quiet: A runs to the ceiling and records every iteration
+  a.settle_rounds = 3;
+  PlsmOptions b = a;
+  b.settle_span = 4;
+  b.settle_cubes = 0.05;
+  b.settle_rounds = 1;
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, a);
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, b);
+
+  CHECK(!ra.settle_iterations.empty() && ra.settle_iterations.front() == 2,
+        "today's rule measures from the second iteration, against the one before");
+  CHECK(!rb.settle_iterations.empty() && rb.settle_iterations.front() == 5,
+        "the net move's first measure is 4 counted iterations after the first kept shape");
+  bool spans_ok = !rb.settle_iterations.empty();
+  int compared = 0;
+  for (std::size_t q = 0; q < rb.settle_iterations.size(); ++q) {
+    const int t = rb.settle_iterations[q];
+    double sum = 0.0;
+    int found = 0;
+    for (std::size_t u = 0; u < ra.settle_iterations.size(); ++u)
+      if (ra.settle_iterations[u] > t - 4 && ra.settle_iterations[u] <= t) {
+        sum += ra.settle_symdiff_mm3[u];
+        ++found;
+      }
+    if (found != 4) continue;
+    ++compared;
+    if (rb.settle_symdiff_mm3[q] > sum * (1.0 + 1e-5) + 1e-9) spans_ok = false;
+  }
+  CHECK(spans_ok && compared > 0,
+        "a net move over 4 iterations is never more than the 4 moves it spans");
+  if (rb.settle_iteration > 0) {
+    CHECK(rb.stop_reason == "settled", "a run the net move stopped says \"settled\"");
+    CHECK(rb.settle_iterations.back() == rb.settle_iteration && rb.settle_move_mm.back() < 0.05,
+          "it stopped at its first measure under the limit, the last one it recorded");
+  } else {
+    CHECK(rb.stop_reason != "settled", "a run that never settled does not say it did");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -659,6 +740,7 @@ int main() {
   test_margin_plateau_stop_returns_the_peak();
   test_fraction_refusals();
   test_calm_skin_measure_and_gradient();
+  test_net_move_settle();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
