@@ -313,11 +313,19 @@ struct PrintedBody {
 };
 struct PrintedBodies {
   bool decidable = false;
+  // Release 29 (F2): the grid tags at least one Load voxel. With none, the carrying
+  // bodies are the ANCHORED ones (a piece is held only when it reaches an anchor).
+  bool any_load = false;
   std::vector<int> body_of_voxel;   // grid-indexed body id, -1 where not printed
   std::vector<PrintedBody> bodies;  // in order of each body's lowest voxel index
 };
 PrintedBodies printed_bodies(const VoxelGrid& grid,
                              const std::vector<double>& density, double iso);
+// Release 29 (F2): true when the grid tags no Load voxel and no printed body holds an
+// anchor (Fixture) voxel, including when the grid tags no Fixture voxel at all: the
+// design reaches no anchor, so nothing of it is held ("not held: the part reaches no
+// anchor"). False whenever a Load voxel is tagged (that branch is unchanged).
+bool printed_bodies_none_held(const PrintedBodies& bodies);
 
 // The shells of a marching-cubes mesh of `grid`'s field (the solve grid's own, or a
 // finer resample of it) that the EXPORT keeps: for every carrying body, the largest
@@ -329,9 +337,19 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
 // `same_as_largest` is true when the kept set is the single largest shell (or the
 // field is not decidable), and `mesh` is then keep_largest_component(raw) byte for
 // byte, so every one-body part exports exactly what it exported before.
+//
+// Release 29 (F2): with NO Load voxel in the grid (self-weight), the carrying bodies
+// are the bodies holding an anchor (Fixture) voxel, each kept as above, and the specks
+// are every other body; the old single-largest-shell rule is gone there. When the
+// largest body is the only anchored one, the result is byte for byte as before. When
+// no body holds an anchor, `none_held` is set and `mesh` stays the largest shell, as
+// before, for the callers that only read the mesh; the export refuses that version
+// (finish_and_recheck: "not held: the part reaches no anchor"). With Load voxels
+// nothing changed.
 struct BodyShells {
   TriangleMesh mesh;
   bool same_as_largest = true;
+  bool none_held = false;        // release 29 (F2): see above
   int bodies_exported = 0;       // carrying bodies with a shell in `mesh`
   int bodies_without_shell = 0;  // carrying bodies no shell was assigned to
   int specks_dropped = 0;        // bodies holding neither a load nor an anchor

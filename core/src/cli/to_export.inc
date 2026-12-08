@@ -467,6 +467,15 @@ VersionFinish finish_and_recheck(const MinimizePlasticVariant& v, const JobDescr
                                  double margin_required, const StreamedFinish* pre = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   VersionFinish out;
+  // NOT HELD (release 29, F2): with no Load voxel the export carries the anchored
+  // bodies only (carrying_body_shells); a design none of whose bodies reaches an anchor
+  // has nothing to carry, so the export refuses the version. No file is made.
+  if (printed_bodies_none_held(printed_bodies(sg, v.optimization.physical_density, iso))) {
+    std::fprintf(stderr, "[not held] version vf %.2f: no printed body reaches an anchor\n",
+                 v.requested_volume_fraction);
+    out.refusal = kNotHeldNoAnchorReason;
+    return out;
+  }
   const RunFinish safe = safe_finish(fin);
   TriangleMesh raw;
   // The finished FILE is re-checked as the solid it is: the job's own analysis, without

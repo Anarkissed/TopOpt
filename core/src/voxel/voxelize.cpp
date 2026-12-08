@@ -1010,6 +1010,7 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
     if (t == VoxelTag::Fixture) any_anchor = true;
   }
   pb.decidable = any_load && any_anchor;
+  pb.any_load = any_load;  // release 29 (F2): no Load voxel -> the anchored bodies carry
   auto printed_at = [&](std::size_t idx) {
     return grid.tags[idx] != VoxelTag::Empty && density[idx] > iso;
   };
@@ -1048,9 +1049,22 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
   return pb;
 }
 
+bool printed_bodies_none_held(const PrintedBodies& bodies) {
+  if (bodies.any_load) return false;
+  for (const PrintedBody& b : bodies.bodies)
+    if (b.anchor_voxels > 0) return false;
+  return true;
+}
+
 BodyShells carrying_body_shells(const TriangleMesh& raw, const VoxelGrid& grid,
                                 const PrintedBodies& bodies) {
   BodyShells out;
+  // Release 29 (F2): a piece is held only when it reaches an anchor. With no Load voxel
+  // the carrying bodies are the anchored ones (PrintedBody::carries() is then exactly
+  // anchor_voxels > 0), kept by the same rule as the decidable branch below. When no
+  // body holds an anchor, nothing is held: reported, and the mesh stays as before.
+  out.none_held = printed_bodies_none_held(bodies);
+  const bool anchored_without_loads = !bodies.any_load && !out.none_held;
   const TriangleMesh clean = clean_degenerate_triangles(raw);
   if (clean.triangles.empty()) return out;
   int comps = 0;
@@ -1067,7 +1081,7 @@ BodyShells carrying_body_shells(const TriangleMesh& raw, const VoxelGrid& grid,
 
   std::vector<char> keep(clean.triangles.size(), 0);
   bool same = true;
-  if (bodies.decidable) {
+  if (bodies.decidable || anchored_without_loads) {
     // Each vertex votes for the nearest printed voxel centre near it.
     const double h = grid.spacing;
     std::vector<int> vertex_body(clean.vertices.size(), -1);
