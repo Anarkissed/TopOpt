@@ -16,6 +16,8 @@
 //   5. With Load voxels nothing changed: the values the base build (4ce123c2) gives,
 //      pinned (Load + Fixture: every body holding either is kept; a Load and no
 //      Fixture: the largest shell).
+//   6. R3: check_v3 carries carrying_body_shells' none-held status (V3Report::none_held)
+//      for the smooth_factor 1 export.
 
 #include "topopt/mesh.hpp"
 #include "topopt/voxel.hpp"
@@ -96,6 +98,7 @@ bool same_mesh(const TriangleMesh& a, const TriangleMesh& b) {
   return true;
 }
 
+
 }  // namespace
 
 int main() {
@@ -168,6 +171,15 @@ int main() {
     CHECK(!s.none_held && s.same_as_largest && s.bodies_exported == 0 &&
               s.specks_dropped == 0 && same_mesh(s.mesh, keep_largest_component(raw)),
           "5b: as on the base build: the largest shell (the gap is reported, not changed)");
+  }
+
+  {  // 6. R3: check_v3 hands on none-held (the smooth_factor 1 export reads it)
+    Field none = make(three, {}, {});
+    none.g.tags[none.g.index(35, 10, 10)] = VoxelTag::Fixture;
+    CHECK(check_v3(none.g, none.rho, 0.5).none_held,
+          "6: an anchor no printed body reaches: V3Report::none_held");
+    const Field held = make(three, {0, 1}, {});
+    CHECK(!check_v3(held.g, held.rho, 0.5).none_held, "6: anchored bodies: not none held");
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,

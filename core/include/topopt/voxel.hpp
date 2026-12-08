@@ -435,6 +435,10 @@ struct V3Report {
   int bodies_exported = 1;
   int specks_dropped = 0;
   long long speck_voxels = 0;
+  // Release 29 (R3): carrying_body_shells' none-held status for this field (Fixture
+  // voxels, no Load voxel, no printed body holding a Fixture voxel). The smooth_factor
+  // 1 export hands it to FinishBlock::none_held, as the other routes do.
+  bool none_held = false;
   const TriangleMesh& exported_mesh() const {
     return export_mesh.triangles.empty() ? mesh : export_mesh;
   }

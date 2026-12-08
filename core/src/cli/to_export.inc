@@ -159,9 +159,10 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                                        const std::vector<ClearanceGeometry>* keep_clears = nullptr,
                                        bool* none_held = nullptr) {
   // Release 29 (F2): `none_held` (when given) is set when the export's
-  // carrying_body_shells found Fixture voxels but no printed body holding one. Only the
-  // routes that call carrying_body_shells set it (the surface from the function, and
-  // smooth_factor > 1); the finished shape hands it on in FinishBlock::none_held.
+  // carrying_body_shells found Fixture voxels but no printed body holding one: the
+  // surface from the function and smooth_factor > 1 from their own call, smooth_factor
+  // 1 from check_v3's (V3Report::none_held, R3); the finished shape hands it on in
+  // FinishBlock::none_held.
   if (none_held) *none_held = false;
   if (fin != nullptr) {  // E1: the finished shape, after CAD projection and exact Protect
     bool raw_none_held = false;
@@ -250,6 +251,8 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                    sf);
     if (none_held) *none_held = shells.none_held;  // release 29 (F2)
     smooth = std::move(shells.mesh);
+  } else if (none_held) {
+    *none_held = variant.v3.none_held;  // release 29 (R3): the voxel export's own bodies
   }
   // CAD-FACE PROJECTION (task 2026-08-06-cad-face-projection), DEFAULT OFF.
   //

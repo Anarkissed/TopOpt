@@ -1435,6 +1435,7 @@ V3Report check_v3(const VoxelGrid& grid, const std::vector<double>& density,
     r.bodies_exported = shells.same_as_largest ? 1 : shells.bodies_exported;
     r.specks_dropped = shells.specks_dropped;
     r.speck_voxels = shells.speck_voxels;
+    r.none_held = shells.none_held;  // release 29 (R3)
     if (!shells.same_as_largest) r.export_mesh = std::move(shells.mesh);
   }
   r.watertight = check_watertight(r.mesh);
