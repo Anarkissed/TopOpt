@@ -28,6 +28,7 @@
 //      weight; joined, it is not loose; with no Fixture voxel nothing changes.
 //  12. D: two anchored bodies cut apart, a kept boss joining nothing: no note.
 //  13. E/C: the design's blob in a keep region's air is not a kept part; a part voxel is.
+//  14. C: a piece carried into a baked file's frame.
 
 #include "topopt/failure_notice.hpp"
 #include "topopt/mesh.hpp"
@@ -400,6 +401,28 @@ int main() {
           "13: it is a dropped piece, touching no kept part");
     CHECK(kept_part_loose(pb, keep_voxel_mask(f.g, {keep_of(region)}, part_both)),
           "13: a loose part voxel inside the region: refused");
+  }
+  {  // 14. stage 6 (review note 8): a piece in a baked file's frame
+    DroppedPiece d;
+    d.center_mm = Vec3{1.0, 2.0, 3.0};
+    d.box_min_mm = Vec3{0.0, 1.0, 2.0};
+    d.box_max_mm = Vec3{2.0, 4.0, 3.5};
+    const BuildFrameRotation r = build_frame_rotation(Vec3{1.0, 0.0, 0.0});
+    piece_to_build_frame(d, r);
+    const Vec3 c = to_build_frame(r, Vec3{1.0, 2.0, 3.0});
+    CHECK(near3(d.center_mm, c.x, c.y, c.z), "14: the centre is rotated");
+    bool inside = true;
+    for (int k = 0; k < 8; ++k) {
+      const Vec3 q = to_build_frame(r, Vec3{(k & 1) ? 2.0 : 0.0, (k & 2) ? 4.0 : 1.0,
+                                            (k & 4) ? 3.5 : 2.0});
+      inside = inside && q.x >= d.box_min_mm.x - 1e-12 && q.x <= d.box_max_mm.x + 1e-12 &&
+               q.y >= d.box_min_mm.y - 1e-12 && q.y <= d.box_max_mm.y + 1e-12 &&
+               q.z >= d.box_min_mm.z - 1e-12 && q.z <= d.box_max_mm.z + 1e-12;
+    }
+    const double vol = (d.box_max_mm.x - d.box_min_mm.x) * (d.box_max_mm.y - d.box_min_mm.y) *
+                       (d.box_max_mm.z - d.box_min_mm.z);
+    CHECK(inside && near(vol, 2.0 * 3.0 * 1.5),
+          "14: the box is the axis-aligned box of the rotated corners (a cube-axis turn)");
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,

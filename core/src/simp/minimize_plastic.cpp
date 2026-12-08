@@ -3598,6 +3598,12 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
             G, pb, dropped, keep_mask, original_part_voxels(grid, domain), basis, 64);
         variant.kept_part_loose = kept_part_loose(pb, keep_mask);
       }
+      // A baked version's file is written rotated (export_variant_mesh): its pieces too.
+      if (variant.export_baked && (!vr.dropped_pieces.empty() || !vr.joined_by_kept_part.empty())) {
+        const BuildFrameRotation R = build_frame_rotation(variant.applied_build_dir);
+        for (DroppedPiece& d : vr.dropped_pieces) piece_to_build_frame(d, R);
+        for (DroppedPiece& d : vr.joined_by_kept_part) piece_to_build_frame(d, R);
+      }
     }
     vr.scenarios = scenario_reports;  // LOAD SCENARIOS (empty when none)
     vr.bodies_reported = vr.bodies_exported > 1 || vr.specks_dropped > 0 ||

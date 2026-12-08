@@ -20,6 +20,7 @@
 
 #include <vector>
 
+#include "topopt/build_frame.hpp"  // BuildFrameRotation (release 29, C)
 #include "topopt/report.hpp"  // DroppedPiece (release 29, C)
 #include "topopt/voxel.hpp"
 
@@ -88,6 +89,11 @@ std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepR
 // holding one), every body that carries nothing; otherwise (or when no body carries)
 // every body but the largest, as the single largest shell is kept.
 std::vector<char> dropped_bodies(const PrintedBodies& bodies);
+
+// A piece carried into the frame the file is written in when its version is baked
+// (export_variant_mesh's rotate_mesh, the same rotation): the centre rotated, the box
+// the axis-aligned box of its eight rotated corners.
+void piece_to_build_frame(DroppedPiece& piece, const BuildFrameRotation& rotation);
 
 struct PieceList {
   std::vector<DroppedPiece> listed;  // the `max_listed` largest, largest first

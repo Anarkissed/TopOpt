@@ -25,6 +25,8 @@
 //       not joined to the part" (before release 29 it was offered with the block loose
 //       in the file). With the post and the bar under it kept too, the block is joined
 //       and it is offered.
+//   (b) the same part BAKED along +X: the dropped pieces' centres and boxes are in the
+//       rotated frame the file is written in (release 29, stage 6).
 
 #include "topopt/face_overrides.hpp"
 #include "topopt/finish.hpp"
@@ -32,6 +34,7 @@
 #include "topopt/materials.hpp"
 #include "topopt/mesh.hpp"
 #include "topopt/part.hpp"
+#include "topopt/printed_mass.hpp"
 #include "topopt/settings.hpp"
 #include "topopt/step.hpp"
 #include "topopt/stl.hpp"
@@ -468,6 +471,56 @@ int main() {
   } catch (const std::exception& e) {
     ++g_failures;
     std::fprintf(stderr, "FAIL: (k) threw: %s\n", e.what());
+  }
+
+  // ── (b) stage 6: a BAKED version's dropped pieces are in the file's frame ──────
+  // The (k) part with the post free, its build direction declared along +X and baked
+  // ("always"): the file is written rotated, and so are the dropped pieces' centres and
+  // boxes. Checked against the same list made again from the run's own density and
+  // carried by the rotation the export uses.
+  try {
+    const StepModel kept = import_part(dir + "/finish_kept.stl").model;
+    JobDescription job = bar_job(kept, 0.0);
+    job.model = "finish_kept.stl";
+    job.loads.anchor_face_ids = {face_facing(kept, -1, 0, 0, 0.0, 0)};
+    job.loads.groups[0].face_ids = {face_facing(kept, 1, 0, 0, 40.0, 0)};
+    KeepRegion block;
+    block.min = Vec3{15.5, 0.8, 17.5};
+    block.max = Vec3{24.5, 9.8, 23.5};
+    job.keep_regions = {block};
+    job.has_build_direction = true;
+    job.build_direction = Vec3{1.0, 0.0, 0.0};
+    job.bake_build_orientation = "always";
+    const RunJobResult r = run_job(job, dir, dir + "/finish_kept_b", materials, rules, false,
+                                   RunObservability{});
+    const MinimizePlasticVariant& v = r.pipeline.evaluated.front();
+    const PrintedBodies pb =
+        printed_bodies(r.pipeline.solved_grid, v.optimization.physical_density, 0.5);
+    PieceGramsBasis any;
+    PieceList again = dropped_piece_list(r.pipeline.solved_grid, pb, dropped_bodies(pb), {}, any);
+    const BuildFrameRotation R = build_frame_rotation(v.applied_build_dir);
+    bool same = v.export_baked && !R.identity && !again.listed.empty() &&
+                again.listed.size() == v.report.dropped_pieces.size();
+    for (std::size_t i = 0; same && i < again.listed.size(); ++i) {
+      piece_to_build_frame(again.listed[i], R);
+      const DroppedPiece& a = again.listed[i];
+      const DroppedPiece& b = v.report.dropped_pieces[i];
+      auto eq = [](const Vec3& p, const Vec3& q) {
+        return std::fabs(p.x - q.x) < 1e-9 && std::fabs(p.y - q.y) < 1e-9 &&
+               std::fabs(p.z - q.z) < 1e-9;
+      };
+      same = eq(a.center_mm, b.center_mm) && eq(a.box_min_mm, b.box_min_mm) &&
+             eq(a.box_max_mm, b.box_max_mm);
+    }
+    std::printf("[finish-run] (b) baked %d, %zu dropped piece(s), first centre (%.3f, %.3f, "
+                "%.3f)\n", v.export_baked ? 1 : 0, v.report.dropped_pieces.size(),
+                v.report.dropped_pieces.empty() ? 0.0 : v.report.dropped_pieces[0].center_mm.x,
+                v.report.dropped_pieces.empty() ? 0.0 : v.report.dropped_pieces[0].center_mm.y,
+                v.report.dropped_pieces.empty() ? 0.0 : v.report.dropped_pieces[0].center_mm.z);
+    CHECK(same, "(b) a baked version's dropped pieces are rotated as its file is");
+  } catch (const std::exception& e) {
+    ++g_failures;
+    std::fprintf(stderr, "FAIL: (b) threw: %s\n", e.what());
   }
 
   if (g_failures == 0) {

@@ -124,6 +124,24 @@ std::vector<char> dropped_bodies(const PrintedBodies& bodies) {
   return dropped;
 }
 
+void piece_to_build_frame(DroppedPiece& d, const BuildFrameRotation& r) {
+  const Vec3 lo = d.box_min_mm, hi = d.box_max_mm;
+  d.center_mm = to_build_frame(r, d.center_mm);
+  for (int c = 0; c < 8; ++c) {
+    const Vec3 q = to_build_frame(r, Vec3{(c & 1) ? hi.x : lo.x, (c & 2) ? hi.y : lo.y,
+                                          (c & 4) ? hi.z : lo.z});
+    if (c == 0) {
+      d.box_min_mm = q;
+      d.box_max_mm = q;
+      continue;
+    }
+    d.box_min_mm = Vec3{std::min(d.box_min_mm.x, q.x), std::min(d.box_min_mm.y, q.y),
+                        std::min(d.box_min_mm.z, q.z)};
+    d.box_max_mm = Vec3{std::max(d.box_max_mm.x, q.x), std::max(d.box_max_mm.y, q.y),
+                        std::max(d.box_max_mm.z, q.z)};
+  }
+}
+
 namespace {
 
 // THE SHELL MODEL, per piece: printed_mass_shell's rule (a voxel is shell within the wall
