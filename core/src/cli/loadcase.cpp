@@ -1304,6 +1304,7 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
           {"keep", -1, static_cast<int>(ki), first_frozen_here});
     }
     opts.design_mask = std::move(pad);
+    opts.keep_regions = lc.keep_regions;  // release 29 (C, D, E): read only, see pipeline.hpp
   }
 
   // Design-domain expansion: grow material into the box beyond the frozen import

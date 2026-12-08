@@ -204,6 +204,11 @@ struct MinimizePlasticOptions {
     std::vector<std::size_t> part_voxels;
   };
   std::vector<AnchorVoxels> anchor_voxels;
+  // Release 29 (C, D, E): the job's keep regions (job.hpp keep_regions), read only to
+  // tell which bodies touch a kept part (VariantReport::dropped_pieces), which pieces a
+  // kept part joins (joined_by_kept_part) and whether a kept part is loose. The design
+  // mask stays the authority for the solve. Empty (the default) changes nothing.
+  std::vector<KeepRegion> keep_regions;
 
   // CORE LIST item 50 — "Redesign to strengthen" (run_job's strengthen_part drives
   // one-rung calls with these). All three default off, so every other run is

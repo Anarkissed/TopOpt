@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 #include "topopt/analyze.hpp"  // wall_area_fraction
 
@@ -35,9 +36,11 @@ PrintedMass printed_mass(const VoxelGrid& grid, const std::vector<double>& densi
 
 PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>& density,
                                double iso, double wall_mm, double top_mm, double bottom_mm,
-                               double infill_percent, double material_density_g_cm3) {
+                               double infill_percent, double material_density_g_cm3,
+                               std::vector<double>* voxel_grams) {
   const std::size_t n = grid.voxel_count();
   if (density.size() != n) throw std::invalid_argument("printed_mass_shell: field size != voxel_count");
+  if (voxel_grams) voxel_grams->assign(n, 0.0);
   const double h = grid.spacing;
   const double infill = std::min(std::max(infill_percent, 0.0), 100.0) / 100.0;
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
@@ -71,12 +74,175 @@ PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>&
         solid += v;
         if (is_shell) shell += v;
         out_printed += is_shell ? v : v * infill;
+        if (voxel_grams)
+          (*voxel_grams)[(static_cast<std::size_t>(k) * ny + j) * nx + i] =
+              (is_shell ? v : v * infill) * (h * h * h * 1e-3) * material_density_g_cm3;
       }
   const double voxel_cm3 = h * h * h * 1e-3;
   PrintedMass out;
   out.solid_grams = solid * voxel_cm3 * material_density_g_cm3;
   out.grams = out_printed * voxel_cm3 * material_density_g_cm3;
   out.wall_share = solid > 0.0 ? shell / solid : 0.0;
+  return out;
+}
+
+// ---- Release 29 (C, D, E) ----------------------------------------------------------
+
+std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps) {
+  std::vector<char> m;
+  if (keeps.empty()) return m;
+  m.assign(grid.voxel_count(), 0);
+  for (int k = 0; k < grid.nz; ++k)
+    for (int j = 0; j < grid.ny; ++j)
+      for (int i = 0; i < grid.nx; ++i) {
+        const Vec3 c = grid.voxel_center(i, j, k);
+        for (const KeepRegion& r : keeps)
+          if (r.contains(c)) {
+            m[grid.index(i, j, k)] = 1;
+            break;
+          }
+      }
+  return m;
+}
+
+std::vector<char> dropped_bodies(const PrintedBodies& bodies) {
+  const std::size_t nb = bodies.bodies.size();
+  std::vector<char> dropped(nb, 0);
+  if (nb == 0) return dropped;
+  const bool none_held = printed_bodies_none_held(bodies);
+  const bool anchored_without_loads = !bodies.any_load && bodies.any_anchor && !none_held;
+  bool any_carries = false;
+  for (const PrintedBody& b : bodies.bodies) any_carries = any_carries || b.carries();
+  if ((bodies.decidable || anchored_without_loads) && any_carries) {
+    for (std::size_t b = 0; b < nb; ++b) dropped[b] = bodies.bodies[b].carries() ? 0 : 1;
+    return dropped;
+  }
+  std::size_t largest = 0;
+  for (std::size_t b = 1; b < nb; ++b)
+    if (bodies.bodies[b].voxels > bodies.bodies[largest].voxels) largest = b;
+  for (std::size_t b = 0; b < nb; ++b) dropped[b] = b == largest ? 0 : 1;
+  return dropped;
+}
+
+namespace {
+
+// The six fields of each piece `label` names (voxel -> piece id, -1 none) that `want`
+// marks, in order of size (largest first, then the lower id); `total_printed` is the
+// share's denominator.
+struct PieceStats {
+  long long voxels = 0;
+  double sx = 0.0, sy = 0.0, sz = 0.0;
+  int lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
+  double grams = 0.0;
+  bool touches = false;
+};
+
+std::vector<std::pair<int, PieceStats>> piece_stats(const VoxelGrid& grid,
+                                                    const std::vector<int>& label, int npieces,
+                                                    const std::vector<char>& want,
+                                                    const std::vector<char>& keep_mask,
+                                                    const PieceGramsBasis& basis) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const std::size_t n = grid.voxel_count();
+  std::vector<PieceStats> st(static_cast<std::size_t>(npieces));
+  std::vector<double> field;
+  if (basis.shell) field.assign(n, 0.0);
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    const int p = label[idx];
+    if (p < 0 || !want[static_cast<std::size_t>(p)]) continue;
+    PieceStats& s = st[static_cast<std::size_t>(p)];
+    const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
+    const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+    const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+    if (s.voxels == 0) {
+      s.lo[0] = s.hi[0] = i;
+      s.lo[1] = s.hi[1] = j;
+      s.lo[2] = s.hi[2] = k;
+    }
+    ++s.voxels;
+    const Vec3 c = grid.voxel_center(i, j, k);
+    s.sx += c.x;
+    s.sy += c.y;
+    s.sz += c.z;
+    const int q[3] = {i, j, k};
+    for (int a = 0; a < 3; ++a) {
+      s.lo[a] = std::min(s.lo[a], q[a]);
+      s.hi[a] = std::max(s.hi[a], q[a]);
+    }
+    if (!keep_mask.empty() && !s.touches)
+      for (int dk = -1; dk <= 1 && !s.touches; ++dk)
+        for (int dj = -1; dj <= 1 && !s.touches; ++dj)
+          for (int di = -1; di <= 1 && !s.touches; ++di) {
+            const int a = i + di, b = j + dj, c2 = k + dk;
+            if (a < 0 || b < 0 || c2 < 0 || a >= nx || b >= ny || c2 >= nz) continue;
+            if (keep_mask[grid.index(a, b, c2)]) s.touches = true;
+          }
+    if (basis.shell) field[idx] = 1.0;
+  }
+  if (basis.shell) {
+    std::vector<double> vg;
+    (void)printed_mass_shell(grid, field, 0.5, basis.wall_mm, basis.top_mm, basis.bottom_mm,
+                             basis.infill_percent, basis.material_density_g_cm3, &vg);
+    for (std::size_t idx = 0; idx < n; ++idx)
+      if (field[idx] > 0.0) st[static_cast<std::size_t>(label[idx])].grams += vg[idx];
+  } else {
+    const double voxel_cm3 = grid.spacing * grid.spacing * grid.spacing * 1e-3;
+    for (PieceStats& s : st)
+      s.grams = static_cast<double>(s.voxels) * voxel_cm3 * basis.material_density_g_cm3;
+  }
+  std::vector<std::pair<int, PieceStats>> out;
+  for (int p = 0; p < npieces; ++p)
+    if (want[static_cast<std::size_t>(p)] && st[static_cast<std::size_t>(p)].voxels > 0)
+      out.emplace_back(p, st[static_cast<std::size_t>(p)]);
+  std::stable_sort(out.begin(), out.end(), [](const auto& a, const auto& b) {
+    return a.second.voxels > b.second.voxels;
+  });
+  return out;
+}
+
+DroppedPiece as_piece(const VoxelGrid& grid, const PieceStats& s, long long total_printed) {
+  DroppedPiece d;
+  const double v = static_cast<double>(s.voxels), h = 0.5 * grid.spacing;
+  d.center_mm = Vec3{s.sx / v, s.sy / v, s.sz / v};
+  const Vec3 lo = grid.voxel_center(s.lo[0], s.lo[1], s.lo[2]);
+  const Vec3 hi = grid.voxel_center(s.hi[0], s.hi[1], s.hi[2]);
+  d.box_min_mm = Vec3{lo.x - h, lo.y - h, lo.z - h};
+  d.box_max_mm = Vec3{hi.x + h, hi.y + h, hi.z + h};
+  d.grams = s.grams;
+  d.share = total_printed > 0 ? v / static_cast<double>(total_printed) : 0.0;
+  d.touches_kept_part = s.touches;
+  return d;
+}
+
+long long printed_total(const PrintedBodies& bodies) {
+  long long t = 0;
+  for (const PrintedBody& b : bodies.bodies) t += b.voxels;
+  return t;
+}
+
+}  // namespace
+
+PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
+                             const std::vector<char>& dropped, const std::vector<char>& keep_mask,
+                             const PieceGramsBasis& basis, std::size_t max_listed) {
+  PieceList out;
+  bool any = false;
+  for (const char d : dropped) any = any || d;
+  if (!any) return out;
+  const long long total = printed_total(bodies);
+  const auto stats = piece_stats(grid, bodies.body_of_voxel,
+                                 static_cast<int>(bodies.bodies.size()), dropped, keep_mask, basis);
+  for (std::size_t r = 0; r < stats.size(); ++r) {
+    if (r < max_listed) {
+      out.listed.push_back(as_piece(grid, stats[r].second, total));
+      continue;
+    }
+    ++out.more_count;
+    out.more_grams += stats[r].second.grams;
+    out.more_share += total > 0 ? static_cast<double>(stats[r].second.voxels) /
+                                      static_cast<double>(total)
+                                : 0.0;
+  }
   return out;
 }
 

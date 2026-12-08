@@ -263,6 +263,23 @@ int main() {
             run.pipeline.evaluated[2].report.rejection_reason ==
                 "not held: a loaded piece reaches no anchor",
         "vf 0.30 is refused as \"not held: a loaded piece reaches no anchor\"");
+  // RELEASE 29 (C): the dropped wall is listed in vf 0.30's bodies block, its shares
+  // summing to most of the design; the one-body 0.70 and 0.50 carry no such key.
+  if (run.pipeline.evaluated.size() == 3) {
+    double shares = 0.0;
+    for (const topopt::DroppedPiece& d : run.pipeline.evaluated[2].report.dropped_pieces)
+      shares += d.share;
+    shares += run.pipeline.evaluated[2].report.dropped_more_share;
+    std::printf("[cli] vf 0.30: %zu dropped piece(s) listed, %lld summed, shares %.4f\n",
+                run.pipeline.evaluated[2].report.dropped_pieces.size(),
+                run.pipeline.evaluated[2].report.dropped_more_count, shares);
+    CHECK(!run.pipeline.evaluated[2].report.dropped_pieces.empty() && shares >= 0.8 &&
+              shares <= 0.95,
+          "vf 0.30 lists its dropped pieces, their shares summing to 0.8-0.95");
+    CHECK(run.pipeline.evaluated[0].report.dropped_pieces.empty() &&
+              run.pipeline.evaluated[1].report.dropped_pieces.empty(),
+          "vf 0.70 and 0.50 drop nothing and list nothing");
+  }
   const double expected_vf[3] = {0.7, 0.5, 0.3};
   for (std::size_t i = 0; i < run.pipeline.evaluated.size() && i < 3; ++i) {
     const topopt::MinimizePlasticVariant& ev = run.pipeline.evaluated[i];

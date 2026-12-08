@@ -18,10 +18,15 @@
 //      Fixture: the largest shell).
 //   6. R3: check_v3 carries carrying_body_shells' none-held status (V3Report::none_held)
 //      for the smooth_factor 1 export.
+//   7. C: one large anchored body, two unanchored ones, a keep region beside one of
+//      them: the dropped list's centres, boxes, shares, grams and touches flags.
+//   8. C: 70 dropped crumbs: 64 listed, the other 6 summed.
 
 #include "topopt/mesh.hpp"
+#include "topopt/printed_mass.hpp"
 #include "topopt/voxel.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <vector>
 
@@ -98,6 +103,42 @@ bool same_mesh(const TriangleMesh& a, const TriangleMesh& b) {
   return true;
 }
 
+bool near(double a, double b) { return std::fabs(a - b) <= 1e-9 * (1.0 + std::fabs(b)); }
+bool near3(const Vec3& a, double x, double y, double z) {
+  return near(a.x, x) && near(a.y, y) && near(a.z, z);
+}
+
+// A 40 x 12 x 12 grid (spacing 1), every voxel Interior, the boxes [lo, hi] (inclusive
+// voxel ranges) printed, the rest at 0.
+struct Range {
+  int i0, i1, j0, j1, k0, k1;
+};
+Field made(const std::vector<Range>& on, const std::vector<Range>& off = {}) {
+  Field f;
+  f.g.nx = 40;
+  f.g.ny = 12;
+  f.g.nz = 12;
+  f.g.spacing = 1.0;
+  f.g.origin = Vec3{0.0, 0.0, 0.0};
+  f.g.tags.assign(static_cast<std::size_t>(f.g.nx) * f.g.ny * f.g.nz, VoxelTag::Interior);
+  f.rho.assign(f.g.voxel_count(), 0.0);
+  for (const Range& r : on)
+    for (int k = r.k0; k <= r.k1; ++k)
+      for (int j = r.j0; j <= r.j1; ++j)
+        for (int i = r.i0; i <= r.i1; ++i) f.rho[f.g.index(i, j, k)] = 1.0;
+  for (const Range& r : off)
+    for (int k = r.k0; k <= r.k1; ++k)
+      for (int j = r.j0; j <= r.j1; ++j)
+        for (int i = r.i0; i <= r.i1; ++i) f.rho[f.g.index(i, j, k)] = 0.0;
+  return f;
+}
+// The keep region holding exactly the voxel centres of `r`.
+KeepRegion keep_of(const Range& r) {
+  KeepRegion k;
+  k.min = Vec3{r.i0 + 0.25, r.j0 + 0.25, r.k0 + 0.25};
+  k.max = Vec3{r.i1 + 0.75, r.j1 + 0.75, r.k1 + 0.75};
+  return k;
+}
 
 }  // namespace
 
@@ -180,6 +221,62 @@ int main() {
           "6: an anchor no printed body reaches: V3Report::none_held");
     const Field held = make(three, {0, 1}, {});
     CHECK(!check_v3(held.g, held.rho, 0.5).none_held, "6: anchored bodies: not none held");
+  }
+  PieceGramsBasis solid;
+  solid.material_density_g_cm3 = 1.24;
+  {  // 7. C: the dropped list
+    Field f = made({{2, 7, 2, 7, 2, 7}, {12, 14, 2, 4, 2, 4}, {20, 21, 2, 3, 2, 3}});
+    f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
+    f.g.tags[f.g.index(7, 2, 2)] = VoxelTag::Load;
+    const std::vector<char> keep = keep_voxel_mask(f.g, {keep_of({15, 15, 2, 4, 2, 4})});
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const std::vector<char> dropped = dropped_bodies(pb);
+    const PieceList l = dropped_piece_list(f.g, pb, dropped, keep, solid);
+    CHECK(l.listed.size() == 2 && l.more_count == 0, "7: two dropped bodies, nothing summed");
+    if (l.listed.size() == 2) {
+      const DroppedPiece& a = l.listed[0];
+      const DroppedPiece& b = l.listed[1];
+      CHECK(near3(a.center_mm, 13.5, 3.5, 3.5) && near3(a.box_min_mm, 12, 2, 2) &&
+                near3(a.box_max_mm, 15, 5, 5),
+            "7: the larger dropped body first, its centre and box");
+      CHECK(near(a.share, 27.0 / 251.0) && near(a.grams, 27 * 1e-3 * 1.24) && a.touches_kept_part,
+            "7: its share of all printed voxels, its grams, and it touches the keep region");
+      CHECK(near3(b.center_mm, 21, 3, 3) && near3(b.box_min_mm, 20, 2, 2) &&
+                near3(b.box_max_mm, 22, 4, 4) && near(b.share, 8.0 / 251.0) &&
+                !b.touches_kept_part,
+            "7: the smaller one, away from the keep region");
+    }
+    PieceGramsBasis shell = solid;
+    shell.shell = true;
+    shell.wall_mm = 0.8;
+    shell.infill_percent = 100.0;
+    const PieceList s100 = dropped_piece_list(f.g, pb, dropped, keep, shell);
+    CHECK(s100.listed.size() == 2 && near(s100.listed[0].grams, 27 * 1e-3 * 1.24),
+          "7: the shell model at 100 % infill gives the solid grams");
+    shell.infill_percent = 20.0;
+    const PieceList s20 = dropped_piece_list(f.g, pb, dropped, keep, shell);
+    CHECK(s20.listed.size() == 2 && s20.listed[0].grams < s100.listed[0].grams &&
+              s20.listed[0].grams > 0.0,
+          "7: printed grams at 20 % infill are under the solid grams");
+    const PieceList none = dropped_piece_list(f.g, pb, std::vector<char>(pb.bodies.size(), 0),
+                                              keep, solid);
+    CHECK(none.listed.empty() && none.more_count == 0, "7: nothing dropped, nothing listed");
+  }
+  {  // 8. C: 70 crumbs
+    std::vector<Range> on{{2, 5, 2, 5, 2, 5}};
+    const int rows[4][2] = {{8, 8}, {8, 10}, {10, 8}, {10, 10}};
+    for (int r = 0, n = 0; r < 4; ++r)
+      for (int i = 0; i < 40 && n < 70; i += 2, ++n)
+        on.push_back({i, i, rows[r][0], rows[r][0], rows[r][1], rows[r][1]});
+    Field f = made(on);
+    f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
+    f.g.tags[f.g.index(5, 2, 2)] = VoxelTag::Load;
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const PieceList l = dropped_piece_list(f.g, pb, dropped_bodies(pb), {}, solid);
+    CHECK(pb.bodies.size() == 71 && l.listed.size() == 64 && l.more_count == 6,
+          "8: 70 crumbs: 64 listed, 6 summed");
+    CHECK(near(l.more_grams, 6 * 1e-3 * 1.24) && near(l.more_share, 6.0 / 134.0),
+          "8: the summed line's grams and share");
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,

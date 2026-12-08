@@ -44,6 +44,20 @@ struct ScenarioReport {
   double weak_share = 0.0;         // |the weak springs' force| / |its load|
 };
 
+// Release 29 (C, D) — one body the export dropped, or one piece of the version joined
+// to the rest only through a kept part (VariantReport::dropped_pieces /
+// joined_by_kept_part). Coordinates in mm, in the solve grid's frame, the frame the
+// file is meshed in. `grams` are PRINTED grams (the version's own basis); `share` is
+// the piece's printed voxels over all printed voxels of the version before any drop.
+struct DroppedPiece {
+  Vec3 center_mm{0.0, 0.0, 0.0};
+  Vec3 box_min_mm{0.0, 0.0, 0.0};
+  Vec3 box_max_mm{0.0, 0.0, 0.0};
+  double grams = 0.0;
+  double share = 0.0;
+  bool touches_kept_part = false;
+};
+
 struct BridgeHoldReport {
   double size_mm = 0.0;      // (2 x radius + 1) x voxel spacing
   double hold_margin = 0.0;  // the bridge's own effective margin under the hold load
@@ -355,6 +369,13 @@ struct VariantReport {
   // how many voxel layers were added to get there (at most 3), and whether it held
   // (a bridge that did not is lifted again, and items 47 / the belt judge the rung).
   std::vector<BridgeHoldReport> bridge_holds;
+  // Release 29 (C): the bodies the export dropped (specks included), the 64 largest,
+  // largest first; the rest summed in dropped_more_* (count 0: none). Empty when none
+  // was dropped (nothing is written then).
+  std::vector<DroppedPiece> dropped_pieces;
+  long long dropped_more_count = 0;
+  double dropped_more_grams = 0.0;
+  double dropped_more_share = 0.0;
   // LOAD SCENARIOS: every scenario's certification (empty when the job has none).
   std::vector<ScenarioReport> scenarios;
   long long lost_anchor_voxels = 0;

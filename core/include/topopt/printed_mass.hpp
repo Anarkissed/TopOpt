@@ -20,6 +20,7 @@
 
 #include <vector>
 
+#include "topopt/report.hpp"  // DroppedPiece (release 29, C)
 #include "topopt/voxel.hpp"
 
 namespace topopt {
@@ -61,8 +62,45 @@ PrintedMass printed_mass(const VoxelGrid& grid, const std::vector<double>& densi
 inline constexpr double kStage2TopSkinMm = 1.0;
 inline constexpr double kStage2BottomSkinMm = 0.6;
 
+// `voxel_grams` (release 29, C): when given, each voxel's own printed grams
+// (grid-indexed, 0 where not printed); the sum is `grams`. The totals are unchanged.
 PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>& density,
                                double iso, double wall_mm, double top_mm, double bottom_mm,
-                               double infill_percent, double material_density_g_cm3);
+                               double infill_percent, double material_density_g_cm3,
+                               std::vector<double>* voxel_grams = nullptr);
+
+// ---- Release 29 (C, D, E): what the export drops, read from the grid's bodies -----
+
+// The grams basis a version's grams are on (analyze.cpp): the shell model at the job's
+// walls, skins and infill (stage 2, no lattice), else the solid volume.
+struct PieceGramsBasis {
+  bool shell = false;
+  double wall_mm = 0.0, top_mm = 0.0, bottom_mm = 0.0;
+  double infill_percent = 100.0;
+  double material_density_g_cm3 = 1.0;
+};
+
+// Every grid voxel whose centre lies inside a keep region (empty when `keeps` is).
+std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps);
+
+// Per body, 1 when the export drops it: carrying_body_shells' own decision on the grid.
+// With a Load and a Fixture voxel, or a Fixture voxel and no Load voxel (and some body
+// holding one), every body that carries nothing; otherwise (or when no body carries)
+// every body but the largest, as the single largest shell is kept.
+std::vector<char> dropped_bodies(const PrintedBodies& bodies);
+
+struct PieceList {
+  std::vector<DroppedPiece> listed;  // the `max_listed` largest, largest first
+  long long more_count = 0;          // the rest, summed
+  double more_grams = 0.0;
+  double more_share = 0.0;
+};
+// The bodies `dropped` marks, each with its centre, box, printed grams (one shell pass
+// over a field holding only them), share of all printed voxels, and whether it has a
+// voxel inside or 26-adjacent to a keep voxel (`keep_mask`, may be empty).
+PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
+                             const std::vector<char>& dropped, const std::vector<char>& keep_mask,
+                             const PieceGramsBasis& basis, std::size_t max_listed = 64);
+
 
 }  // namespace topopt
