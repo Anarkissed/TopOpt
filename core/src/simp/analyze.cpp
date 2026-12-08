@@ -134,6 +134,39 @@ bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm) {
   return max_u_mm > kDisplacementSanityRatio * diagonal_mm;
 }
 
+bool moves_more_than_its_size(const VoxelGrid& grid, const std::vector<double>& density,
+                              const std::vector<double>& displacement_field) {
+  double max_u = 0.0;
+  const std::vector<double>& u = displacement_field;
+  for (std::size_t n = 0; n + 2 < u.size(); n += 3)
+    max_u = std::max(max_u, std::sqrt(u[n] * u[n] + u[n + 1] * u[n + 1] + u[n + 2] * u[n + 2]));
+  int lo[3] = {grid.nx, grid.ny, grid.nz}, hi[3] = {-1, -1, -1};
+  for (int k = 0; k < grid.nz; ++k)
+    for (int j = 0; j < grid.ny; ++j)
+      for (int i = 0; i < grid.nx; ++i) {
+        const std::size_t idx = grid.index(i, j, k);
+        if (grid.tags[idx] == VoxelTag::Empty || !(density[idx] > kIso)) continue;
+        const int p[3] = {i, j, k};
+        for (int d = 0; d < 3; ++d) {
+          lo[d] = std::min(lo[d], p[d]);
+          hi[d] = std::max(hi[d], p[d]);
+        }
+      }
+  if (hi[0] < 0) return false;
+  double diag2 = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    const double e = static_cast<double>(hi[d] - lo[d] + 1) * grid.spacing;
+    diag2 += e * e;
+  }
+  const double diag = std::sqrt(diag2);
+  if (!displacement_beyond_sanity(max_u, diag)) return false;
+  std::fprintf(stderr,
+               "[not held] the part moves %.4g mm, %.4g times its own size (%.4g mm); "
+               "the bound is %.4g\n",
+               max_u, max_u / diag, diag, kDisplacementSanityRatio);
+  return true;
+}
+
 double infill_margin_knockdown(double infill_percent) {
   return infill_margin_knockdown(infill_percent, kKnockdownExponent, kKnockdownFloor);
 }
@@ -1185,43 +1218,6 @@ FixedDesignAnalysis analyze_fixed_design(
   // REAL BOLTS: anchors that hold the load only through the weak sliding springs are
   // no support at all in that direction, so no margin measured on them is a pass.
   if (out.contact_held_by_sliding) out.accepted = false;
-  // NOT HELD (release 29, F1b), the backstop for a weakly held body: after the
-  // converged solve, the part moving more than kDisplacementSanityRatio times the
-  // diagonal of its printed voxels' box is not held. Numbers in a log line only.
-  {
-    double max_u = 0.0;
-    const std::vector<double>& u = out.displacement_field;
-    for (std::size_t n = 0; n + 2 < u.size(); n += 3)
-      max_u = std::max(max_u, std::sqrt(u[n] * u[n] + u[n + 1] * u[n + 1] + u[n + 2] * u[n + 2]));
-    int lo[3] = {grid_in.nx, grid_in.ny, grid_in.nz}, hi[3] = {-1, -1, -1};
-    for (int k = 0; k < grid_in.nz; ++k)
-      for (int j = 0; j < grid_in.ny; ++j)
-        for (int i = 0; i < grid_in.nx; ++i) {
-          const std::size_t idx = grid_in.index(i, j, k);
-          if (grid_in.tags[idx] == VoxelTag::Empty || !(density_in[idx] > kIso)) continue;
-          const int p[3] = {i, j, k};
-          for (int d = 0; d < 3; ++d) {
-            lo[d] = std::min(lo[d], p[d]);
-            hi[d] = std::max(hi[d], p[d]);
-          }
-        }
-    if (hi[0] >= 0) {
-      double diag2 = 0.0;
-      for (int d = 0; d < 3; ++d) {
-        const double e = static_cast<double>(hi[d] - lo[d] + 1) * grid_in.spacing;
-        diag2 += e * e;
-      }
-      const double diag = std::sqrt(diag2);
-      if (displacement_beyond_sanity(max_u, diag)) {
-        std::fprintf(stderr,
-                     "[not held] the part moves %.4g mm, %.4g times its own size (%.4g mm); "
-                     "the bound is %.4g\n",
-                     max_u, max_u / diag, diag, kDisplacementSanityRatio);
-        out.not_held = kNotHeldMovesTooFar;
-        out.accepted = false;
-      }
-    }
-  }
   return out;
 }
 

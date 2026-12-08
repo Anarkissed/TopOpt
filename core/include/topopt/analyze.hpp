@@ -176,9 +176,19 @@ int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& b
 // read 0.012 to 0.108; a held part overloaded ten times reads 1.08; self-weight reads
 // 5e-7 to 3.4e-5. An unheld body never converges (the solve runs to its cap), so this
 // bound is a backstop for weakly held bodies only; no made solve reaches it.
+// Not applied to density solves: there, material joined to the body only through
+// floor elements moves many times the part's size by construction (5.7x on a made
+// held case at base), so the bound would change the optimiser's rungs. It is applied
+// by analyze_job alone, to the converged analysis of the binary re-check (the CLI
+// `analyze` verb and finish_and_recheck); analyze_fixed_design never applies it.
 inline constexpr double kDisplacementSanityRatio = 10.0;
 // The bound's decision, alone: true when max_u_mm > kDisplacementSanityRatio x diagonal_mm.
 bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm);
+// The bound on one converged binary analysis: max |u| over `displacement_field` (mm)
+// against the diagonal of the bounding box of `grid`'s printed voxels (non-Empty,
+// density > 0.5). True (with one log line of the numbers) when it is beyond.
+bool moves_more_than_its_size(const VoxelGrid& grid, const std::vector<double>& density,
+                              const std::vector<double>& displacement_field);
 
 // The certification outputs of one fixed-design analysis. Field-for-field the
 // subset of MinimizePlasticVariant that the recovery block fills (von_mises_field,
@@ -280,9 +290,10 @@ struct FixedDesignAnalysis {
   // kNotHeldNoAnchor / kNotHeldLoadedPiece: refused BEFORE the solve, no solve run;
   // the result is then exactly a non-convergent one (non_convergent true, iteration
   // and residual 0, every field empty), so every caller takes the branch it takes
-  // for a solve that did not converge. kNotHeldMovesTooFar: the solve converged but
-  // the part moves more than kDisplacementSanityRatio times its own size; `accepted`
-  // is false and the fields stay as solved. Written to no report or file itself.
+  // for a solve that did not converge. kNotHeldMovesTooFar is set only by analyze_job
+  // (never here): the binary re-check converged but the part moves more than
+  // kDisplacementSanityRatio times its own size; `accepted` is then false and the
+  // fields stay as solved. Written to no report or file itself.
   int not_held = 0;
 
   // --- Lattice certification (handoff 2026-07-27-lattice-certification) --------

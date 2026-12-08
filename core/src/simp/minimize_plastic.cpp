@@ -3517,8 +3517,6 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     if (!variant.accepted)
       vr.rejection_reason = !load_path_ok   ? std::string(kLoadPathNotConnectedReason)
                             : !anchors_kept ? std::string(kAnchorDetachedReason)
-                            // release 29 (F1b): moved more than ten times its size
-                            : fda.not_held != 0 ? std::string(not_held_reason(fda.not_held))
                             : !unheld_scenario.empty()
                                 ? scenario_unheld_reason(unheld_scenario)
                             : fda.contact_held_by_sliding ? std::string(kAnchorsSlidingReason)

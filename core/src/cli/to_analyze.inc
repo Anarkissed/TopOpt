@@ -597,6 +597,15 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     result.scenarios = std::move(sc.reports);
     result.unheld_scenario = std::move(sc.unheld);
   }
+  // NOT HELD (release 29, F1b), the backstop for a weakly held body, on this BINARY
+  // re-check only (analyze.hpp kDisplacementSanityRatio: never on a density solve):
+  // after a converged solve, the part moving more than ten times its own size is not
+  // held. The governing analysis is the one read.
+  if (!result.analysis.non_convergent && result.analysis.not_held == 0 &&
+      moves_more_than_its_size(design_grid, density, result.analysis.displacement_field)) {
+    result.analysis.not_held = kNotHeldMovesTooFar;
+    result.analysis.accepted = false;
+  }
   const FixedDesignAnalysis& a = result.analysis;
   // The orientation this re-analysis certifies, and the rotation the exported
   // geometry carries (empty when the export stays in model coordinates).
