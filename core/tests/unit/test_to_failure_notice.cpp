@@ -114,8 +114,18 @@ int main() {
               (std::string("positive words: ") + w.code).c_str());
       }
     }
-    // Release 29 (F1/F2, "not held"): not_held and moves_too_far joined the 15.
-    CHECK(n == 17 && codes.size() == 17, "17 codes, each once");
+    // Release 29 (F1/F2, "not held"): not_held, moves_too_far and anchor_line joined
+    // the 15.
+    CHECK(n == 18 && codes.size() == 18, "18 codes, each once");
+    const FailureWords* al = failure_words("anchor_line");
+    CHECK(al != nullptr && std::string(al->title) == "Widen the anchor" &&
+              std::string(al->cause) == "This part touches its anchors only along one line." &&
+              std::string(al->fix) == "Anchor a face, or add a second anchor." && !al->show_me,
+          "anchor_line reads as ruled");
+    CHECK(failure_code_for_rejection(
+              "not held: the part touches its anchors only along a line, so it can turn") ==
+              "anchor_line",
+          "the hinge reason maps to anchor_line");
     const FailureWords* nh = failure_words("not_held");
     CHECK(nh != nullptr && std::string(nh->title) == "Anchor this part" &&
               std::string(nh->cause) == "This part stands apart from every anchor." &&

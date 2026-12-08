@@ -1,7 +1,8 @@
 // test_not_held — release 29, F1: a piece is held only when it reaches a support.
 //
 // 1. The rule itself (solve_not_held_rule, analyze.hpp), on made grids at h = 1 mm:
-//    (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor. No solve.
+//    (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor; (iii) a
+//    loaded piece anchored only along a line (a hinge, one node included). No solve.
 // 2. The F1b bound (moves_more_than_its_size) on a made displacement field.
 // 3. The wiring through analyze_job, rule (i): the demo job analysing a made cube that
 //    touches none of the demo's fixture holes is REJECTED with the reason, before any
@@ -132,9 +133,52 @@ int main() {
     std::vector<DirichletBC> b;
     clamp_x0(g, b, 0, 12);
     CHECK(solve_not_held_rule(g, b, tip_load(g, 0, 12)) == 0, "A: cantilever, tip load: held");
+    // D (stage 1b's case, accepted until rule (iii)): clamped on one edge row, it can
+    // turn about that edge.
     std::vector<DirichletBC> d;
     for (int c = 0; c <= 12; ++c) clamp_node(d, fea_node_index(g, 0, 0, c));
-    CHECK(solve_not_held_rule(g, d, weight(g)) == 0, "D: held on one edge row: held");
+    CHECK(solve_not_held_rule(g, d, weight(g)) == kNotHeldAnchorLine,
+          "D: clamped on one edge row: (iii), it can turn");
+  }
+  {  // Rule (iii), the hinge: a bar clamped on one edge row, on one node, on a face
+    const VoxelGrid g = make_grid(20, 3, 3);
+    std::vector<DirichletBC> hinge;  // the x = 0, z = 0 edge: nodes (0, 0..3, 0)
+    for (int bb = 0; bb <= 3; ++bb) clamp_node(hinge, fea_node_index(g, 0, bb, 0));
+    CHECK(solve_not_held_rule(g, hinge, tip_load(g, 0, 3)) == kNotHeldAnchorLine,
+          "hinge: a bar clamped on one edge row, tip load: (iii)");
+    CHECK(solve_not_held_rule(g, hinge, weight(g)) == kNotHeldAnchorLine,
+          "hinge: the same under self-weight: (iii)");
+    std::vector<DirichletBC> diag;  // a line across the face, not along an axis
+    for (int c = 0; c <= 3; ++c) clamp_node(diag, fea_node_index(g, 0, c, c));
+    CHECK(solve_not_held_rule(g, diag, weight(g)) == kNotHeldAnchorLine,
+          "hinge: anchors on a diagonal line of the face: (iii)");
+    std::vector<DirichletBC> one;
+    clamp_node(one, fea_node_index(g, 0, 1, 1));
+    CHECK(solve_not_held_rule(g, one, weight(g)) == kNotHeldAnchorLine,
+          "one anchor node: (iii)");
+    std::vector<DirichletBC> one_component{{fea_node_index(g, 0, 1, 1), 2, 0.0},
+                                           {fea_node_index(g, 0, 1, 1), 0, 0.0}};
+    CHECK(solve_not_held_rule(g, one_component, weight(g)) == kNotHeldAnchorLine,
+          "one node with two entries counts once: (iii)");
+    std::vector<DirichletBC> face;
+    clamp_x0(g, face, 0, 3);
+    CHECK(solve_not_held_rule(g, face, tip_load(g, 0, 3)) == 0, "the same bar clamped on a face: held");
+    std::vector<DirichletBC> three;  // three nodes, not on one line
+    clamp_node(three, fea_node_index(g, 0, 0, 0));
+    clamp_node(three, fea_node_index(g, 0, 3, 0));
+    clamp_node(three, fea_node_index(g, 0, 0, 3));
+    CHECK(solve_not_held_rule(g, three, weight(g)) == 0, "three anchor nodes off one line: held");
+    // A piece anchored on a line that carries no load is left as it is: the load sits
+    // on another piece, held on a face.
+    VoxelGrid two = make_grid(20, 3, 9);
+    empty_box(two, 0, 19, 0, 2, 3, 5);  // bar z 0..2 and bar z 6..8
+    std::vector<DirichletBC> mixed;
+    for (int bb = 0; bb <= 3; ++bb) clamp_node(mixed, fea_node_index(two, 0, bb, 0));
+    clamp_x0(two, mixed, 6, 9);
+    CHECK(solve_not_held_rule(two, mixed, tip_load(two, 6, 9)) == 0,
+          "an unloaded piece on a line beside a loaded one on a face: held");
+    CHECK(solve_not_held_rule(two, mixed, tip_load(two, 0, 3)) == kNotHeldAnchorLine,
+          "the load moved to the piece on the line: (iii)");
   }
   {  // A held cantilever beside a one-voxel crumb, under self-weight: (ii), by design
     // (every piece is loaded under self-weight; analyze.hpp says so).
@@ -150,15 +194,19 @@ int main() {
     CHECK(solve_not_held_rule(g, b, tip) == 0,
           "crumb: the same with a load on the held part only: held");
   }
-  {  // Springs: one held, one released, on a node of the body
+  {  // Springs on three nodes off one line: held; all released: no anchor
     const VoxelGrid g = make_grid(8, 4, 4);
-    DirichletBC s;
-    s.node = fea_node_index(g, 0, 0, 0);
-    s.spring = 1.0;
-    s.spring_tangent = 1.0;
-    std::vector<DirichletBC> held{s};
+    std::vector<DirichletBC> held;
+    for (const int n : {fea_node_index(g, 0, 0, 0), fea_node_index(g, 0, 4, 0),
+                        fea_node_index(g, 0, 0, 4)}) {
+      DirichletBC s;
+      s.node = n;
+      s.spring = 1.0;
+      s.spring_tangent = 1.0;
+      held.push_back(s);
+    }
     CHECK(solve_not_held_rule(g, held, weight(g)) == 0, "a spring entry is an anchor");
-    held[0].released = true;
+    for (DirichletBC& s : held) s.released = true;
     CHECK(solve_not_held_rule(g, held, weight(g)) == kNotHeldNoAnchor,
           "a released spring entry is not an anchor");
   }
@@ -171,7 +219,8 @@ int main() {
           "out-of-range bc / load nodes: ignored, no crash: (i)");
     std::vector<DirichletBC> b2 = b;
     clamp_node(b2, fea_node_index(g, 0, 0, 0));
-    CHECK(solve_not_held_rule(g, b2, l) == 0, "the same with one in-range anchor: held");
+    CHECK(solve_not_held_rule(g, b2, l) == 0,
+          "the same with one in-range anchor, nothing loaded in range: held");
   }
   {  // No element at all: the solver's own refusal speaks
     VoxelGrid g = make_grid(4, 4, 4);
@@ -222,6 +271,9 @@ int main() {
   CHECK(std::string(not_held_reason(kNotHeldLoadedPiece)) ==
             "not held: a loaded piece reaches no anchor",
         "reason (ii)");
+  CHECK(std::string(not_held_reason(kNotHeldAnchorLine)) ==
+            "not held: the part touches its anchors only along a line, so it can turn",
+        "reason (iii)");
   CHECK(std::string(not_held_reason(kNotHeldMovesTooFar)) ==
             "not held: the part moves more than ten times its own size under the load",
         "reason (F1b)");

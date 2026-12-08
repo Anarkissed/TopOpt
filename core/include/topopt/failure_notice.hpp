@@ -76,6 +76,9 @@ inline constexpr FailureWords kFailureCatalogue[] = {
     {"not_held", "Anchor this part",
      "This part stands apart from every anchor.",
      "Add an anchor on it, or join it to an anchored piece.", false},
+    {"anchor_line", "Widen the anchor",
+     "This part touches its anchors only along one line.",
+     "Anchor a face, or add a second anchor.", false},
     {"moves_too_far", "Check the anchors",
      "Under its load this part moves more than ten times its own size.",
      "Hold it with a larger anchor, or lower the load.", false},
@@ -123,6 +126,8 @@ inline std::string failure_code_for_rejection(const std::string& reason) {
   };
   if (ends("not held: the part reaches no anchor")) return "not_held";
   if (ends("not held: a loaded piece reaches no anchor")) return "load_unheld";
+  if (ends("not held: the part touches its anchors only along a line, so it can turn"))
+    return "anchor_line";
   if (ends("not held: the part moves more than ten times its own size under the load"))
     return "moves_too_far";
   if (reason.rfind("rung non-convergent", 0) == 0 ||

@@ -70,21 +70,51 @@ std::array<double, 24> element_dofs(const VoxelGrid& grid, const FeaSolution& so
 // NOT HELD (release 29, F1): see analyze.hpp. A piece is a 26-connected group of the
 // voxels that get an element in the solve (every non-Empty voxel); it reaches an
 // anchor when one of its nodes is in `bcs` (fixed or spring, not released), and it is
-// loaded when one of its nodes carries a non-zero load. Memory: one byte per node
-// (anchor / loaded bits), one per voxel (seen), and a flood stack that grows on
-// demand, of 32-bit voxel indices where the grid allows.
+// loaded when one of its nodes carries a non-zero load. Rule 3: a loaded piece whose
+// anchor nodes (each counted once) all lie on one line of the node grid, one node
+// or two included, can turn about that line; decided exactly, on integer node
+// indices. Memory: one byte per node (anchor / loaded bits), one per voxel (seen),
+// and a flood stack that grows on demand, of 32-bit voxel indices where the grid
+// allows.
 namespace {
+// A piece's anchor nodes, seen one at a time: are they all on one line?
+struct AnchorLine {
+  long long p0[3] = {0, 0, 0}, d[3] = {0, 0, 0};  // the first node and a direction
+  int seen = 0;                                   // 0, 1 (a node) or 2 (a line)
+  bool off_line = false;                          // a third node off that line
+  void add(const long long q[3]) {
+    if (off_line) return;
+    if (seen == 0) {
+      for (int a = 0; a < 3; ++a) p0[a] = q[a];
+      seen = 1;
+      return;
+    }
+    const long long e[3] = {q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]};
+    if (seen == 1) {
+      if (e[0] == 0 && e[1] == 0 && e[2] == 0) return;  // the same node
+      for (int a = 0; a < 3; ++a) d[a] = e[a];
+      seen = 2;
+      return;
+    }
+    // On the line through p0 along d exactly when d x e = 0.
+    off_line = d[1] * e[2] - d[2] * e[1] != 0 || d[2] * e[0] - d[0] * e[2] != 0 ||
+               d[0] * e[1] - d[1] * e[0] != 0;
+  }
+};
+
 template <typename Index>
 int not_held_flood(const VoxelGrid& grid, const std::vector<unsigned char>& node_flag) {
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const long long nnx = static_cast<long long>(nx) + 1, nny = static_cast<long long>(ny) + 1;
   std::vector<char> seen(grid.voxel_count(), 0);
   std::vector<Index> stack;
   int pieces = 0, held_pieces = 0;
-  bool loaded_unheld = false;
+  bool loaded_unheld = false, loaded_on_a_line = false;
   for (std::size_t seed = 0; seed < grid.voxel_count(); ++seed) {
     if (seen[seed] || grid.tags[seed] == VoxelTag::Empty) continue;
     ++pieces;
     unsigned char reach = 0;  // bit 1: an anchor node, bit 2: a loaded node
+    AnchorLine line;
     seen[seed] = 1;
     stack.assign(1, static_cast<Index>(seed));
     while (!stack.empty()) {
@@ -95,8 +125,14 @@ int not_held_flood(const VoxelGrid& grid, const std::vector<unsigned char>& node
                                      static_cast<std::size_t>(ny));
       const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) *
                                             static_cast<std::size_t>(ny)));
-      for (const int n : fea_element_nodes(grid, i, j, k))
-        reach |= node_flag[static_cast<std::size_t>(n)];
+      for (const int n : fea_element_nodes(grid, i, j, k)) {
+        const unsigned char f = node_flag[static_cast<std::size_t>(n)];
+        reach |= f;
+        if ((f & 1) && !line.off_line) {
+          const long long q[3] = {n % nnx, (n / nnx) % nny, n / (nnx * nny)};
+          line.add(q);
+        }
+      }
       for (int dk = -1; dk <= 1; ++dk)
         for (int dj = -1; dj <= 1; ++dj)
           for (int di = -1; di <= 1; ++di) {
@@ -108,12 +144,17 @@ int not_held_flood(const VoxelGrid& grid, const std::vector<unsigned char>& node
             stack.push_back(static_cast<Index>(nidx));
           }
     }
-    if (reach & 1) ++held_pieces;
-    else if (reach & 2) loaded_unheld = true;
+    if (reach & 1) {
+      ++held_pieces;
+      if ((reach & 2) && !line.off_line) loaded_on_a_line = true;
+    } else if (reach & 2) {
+      loaded_unheld = true;
+    }
   }
   if (pieces == 0) return 0;
   if (held_pieces == 0) return kNotHeldNoAnchor;
   if (loaded_unheld) return kNotHeldLoadedPiece;
+  if (loaded_on_a_line) return kNotHeldAnchorLine;
   return 0;
 }
 }  // namespace

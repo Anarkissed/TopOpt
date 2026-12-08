@@ -1133,13 +1133,16 @@ inline constexpr const char* kLoadUnheldReason = "the load has no path to a moun
 inline constexpr const char* kNotHeldNoAnchorReason = "not held: the part reaches no anchor";
 inline constexpr const char* kNotHeldLoadedPieceReason =
     "not held: a loaded piece reaches no anchor";
+inline constexpr const char* kNotHeldAnchorLineReason =
+    "not held: the part touches its anchors only along a line, so it can turn";
 inline constexpr const char* kNotHeldMovesTooFarReason =
     "not held: the part moves more than ten times its own size under the load";
-// The reason for a not-held rule (analyze.hpp: 1, 2 or 3); "" for 0.
+// The reason for a not-held rule (analyze.hpp: 1 to 4); "" for 0.
 inline const char* not_held_reason(int not_held) {
   return not_held == kNotHeldNoAnchor      ? kNotHeldNoAnchorReason
          : not_held == kNotHeldLoadedPiece ? kNotHeldLoadedPieceReason
          : not_held == kNotHeldMovesTooFar ? kNotHeldMovesTooFarReason
+         : not_held == kNotHeldAnchorLine  ? kNotHeldAnchorLineReason
                                            : "";
 }
 // The same under one load scenario, named the way scenario_unheld_reason names it:
