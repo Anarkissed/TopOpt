@@ -62,12 +62,9 @@ PrintedMass printed_mass(const VoxelGrid& grid, const std::vector<double>& densi
 inline constexpr double kStage2TopSkinMm = 1.0;
 inline constexpr double kStage2BottomSkinMm = 0.6;
 
-// `voxel_grams` (release 29, C): when given, each voxel's own printed grams
-// (grid-indexed, 0 where not printed); the sum is `grams`. The totals are unchanged.
 PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>& density,
                                double iso, double wall_mm, double top_mm, double bottom_mm,
-                               double infill_percent, double material_density_g_cm3,
-                               std::vector<double>* voxel_grams = nullptr);
+                               double infill_percent, double material_density_g_cm3);
 
 // ---- Release 29 (C, D, E): what the export drops, read from the grid's bodies -----
 

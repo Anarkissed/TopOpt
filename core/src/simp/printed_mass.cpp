@@ -36,11 +36,9 @@ PrintedMass printed_mass(const VoxelGrid& grid, const std::vector<double>& densi
 
 PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>& density,
                                double iso, double wall_mm, double top_mm, double bottom_mm,
-                               double infill_percent, double material_density_g_cm3,
-                               std::vector<double>* voxel_grams) {
+                               double infill_percent, double material_density_g_cm3) {
   const std::size_t n = grid.voxel_count();
   if (density.size() != n) throw std::invalid_argument("printed_mass_shell: field size != voxel_count");
-  if (voxel_grams) voxel_grams->assign(n, 0.0);
   const double h = grid.spacing;
   const double infill = std::min(std::max(infill_percent, 0.0), 100.0) / 100.0;
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
@@ -74,9 +72,6 @@ PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>&
         solid += v;
         if (is_shell) shell += v;
         out_printed += is_shell ? v : v * infill;
-        if (voxel_grams)
-          (*voxel_grams)[(static_cast<std::size_t>(k) * ny + j) * nx + i] =
-              (is_shell ? v : v * infill) * (h * h * h * 1e-3) * material_density_g_cm3;
       }
   const double voxel_cm3 = h * h * h * 1e-3;
   PrintedMass out;
@@ -126,6 +121,50 @@ std::vector<char> dropped_bodies(const PrintedBodies& bodies) {
 
 namespace {
 
+// THE SHELL MODEL, per piece: printed_mass_shell's rule (a voxel is shell within the wall
+// reach of a non-printed voxel in its layer, or within the skins of an up/down-facing
+// surface; core voxels print at the infill), with "printed" = a voxel of a piece `want`
+// marks. Its own loop, so printed_mass_shell's arithmetic stays as written. Adds each
+// piece's printed grams to `grams` (indexed by piece).
+void shell_grams_by_piece(const VoxelGrid& grid, const std::vector<int>& label,
+                          const std::vector<char>& want, const PieceGramsBasis& b,
+                          std::vector<double>& grams) {
+  const double h = grid.spacing;
+  const double infill = std::min(std::max(b.infill_percent, 0.0), 100.0) / 100.0;
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  auto printed = [&](int i, int j, int k) {
+    if (i < 0 || j < 0 || k < 0 || i >= nx || j >= ny || k >= nz) return false;
+    const int p = label[(static_cast<std::size_t>(k) * ny + j) * nx + i];
+    return p >= 0 && want[static_cast<std::size_t>(p)] != 0;
+  };
+  const double wall_reach = b.wall_mm > 0.0 ? b.wall_mm + 0.5 * h : 0.0;
+  const int rw = wall_reach > 0.0 ? static_cast<int>(std::ceil(wall_reach / h)) : 0;
+  const int rt = b.top_mm > 0.0 ? static_cast<int>(std::ceil((b.top_mm + 0.5 * h) / h)) : 0;
+  const int rb = b.bottom_mm > 0.0 ? static_cast<int>(std::ceil((b.bottom_mm + 0.5 * h) / h)) : 0;
+  std::vector<double> share(grams.size(), 0.0);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        if (!printed(i, j, k)) continue;
+        bool is_shell = false;
+        for (int dj = -rw; dj <= rw && !is_shell; ++dj)
+          for (int di = -rw; di <= rw && !is_shell; ++di) {
+            if (di == 0 && dj == 0) continue;
+            if (h * std::sqrt(static_cast<double>(di * di + dj * dj)) > wall_reach) continue;
+            if (!printed(i + di, j + dj, k)) is_shell = true;
+          }
+        for (int dk = 1; dk <= rt && !is_shell; ++dk)
+          if (h * dk <= b.top_mm + 0.5 * h && !printed(i, j, k + dk)) is_shell = true;
+        for (int dk = 1; dk <= rb && !is_shell; ++dk)
+          if (h * dk <= b.bottom_mm + 0.5 * h && !printed(i, j, k - dk)) is_shell = true;
+        share[static_cast<std::size_t>(label[(static_cast<std::size_t>(k) * ny + j) * nx + i])] +=
+            is_shell ? 1.0 : infill;
+      }
+  const double voxel_cm3 = h * h * h * 1e-3;
+  for (std::size_t p = 0; p < grams.size(); ++p)
+    grams[p] = share[p] * voxel_cm3 * b.material_density_g_cm3;
+}
+
 // The six fields of each piece `label` names (voxel -> piece id, -1 none) that `want`
 // marks, in order of size (largest first, then the lower id); `total_printed` is the
 // share's denominator.
@@ -145,8 +184,6 @@ std::vector<std::pair<int, PieceStats>> piece_stats(const VoxelGrid& grid,
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
   const std::size_t n = grid.voxel_count();
   std::vector<PieceStats> st(static_cast<std::size_t>(npieces));
-  std::vector<double> field;
-  if (basis.shell) field.assign(n, 0.0);
   for (std::size_t idx = 0; idx < n; ++idx) {
     const int p = label[idx];
     if (p < 0 || !want[static_cast<std::size_t>(p)]) continue;
@@ -177,14 +214,11 @@ std::vector<std::pair<int, PieceStats>> piece_stats(const VoxelGrid& grid,
             if (a < 0 || b < 0 || c2 < 0 || a >= nx || b >= ny || c2 >= nz) continue;
             if (keep_mask[grid.index(a, b, c2)]) s.touches = true;
           }
-    if (basis.shell) field[idx] = 1.0;
   }
   if (basis.shell) {
-    std::vector<double> vg;
-    (void)printed_mass_shell(grid, field, 0.5, basis.wall_mm, basis.top_mm, basis.bottom_mm,
-                             basis.infill_percent, basis.material_density_g_cm3, &vg);
-    for (std::size_t idx = 0; idx < n; ++idx)
-      if (field[idx] > 0.0) st[static_cast<std::size_t>(label[idx])].grams += vg[idx];
+    std::vector<double> g(static_cast<std::size_t>(npieces), 0.0);
+    shell_grams_by_piece(grid, label, want, basis, g);
+    for (int p = 0; p < npieces; ++p) st[static_cast<std::size_t>(p)].grams = g[static_cast<std::size_t>(p)];
   } else {
     const double voxel_cm3 = grid.spacing * grid.spacing * grid.spacing * 1e-3;
     for (PieceStats& s : st)
