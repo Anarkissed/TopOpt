@@ -77,8 +77,11 @@ struct PieceGramsBasis {
   double material_density_g_cm3 = 1.0;
 };
 
-// Every grid voxel whose centre lies inside a keep region (empty when `keeps` is).
-std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps);
+// The kept part's voxels: every voxel of the drawn part (`part`, grid-indexed) whose
+// centre lies inside a keep region, the voxels the load case freezes (loadcase.cpp,
+// item KEEP). The region's air is not a kept part. Empty when `keeps` is.
+std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps,
+                                  const std::vector<char>& part);
 
 // Per body, 1 when the export drops it: carrying_body_shells' own decision on the grid.
 // With a Load and a Fixture voxel, or a Fixture voxel and no Load voxel (and some body
@@ -105,10 +108,11 @@ bool kept_part_loose(const PrintedBodies& bodies, const std::vector<char>& keep_
 
 // Release 29 (D): the drawn part (`drawn`, grid-indexed) and the version's kept bodies
 // (those `dropped` does not mark) each flooded 26-connected with the keep voxels left
-// out. For every drawn piece holding two or more version pieces, each of them but the
-// largest (64 at most, largest first). A version piece is placed by its first voxel that
-// lies in a drawn piece (material outside the drawn part, in a design box, is placed by
-// its first voxel inside it; a piece wholly outside is not placed).
+// out. Pieces are grouped by (drawn piece, full printed body with the keep voxels): two
+// pieces of one group are joined only through kept voxels. For each group of two or
+// more, every piece but the largest (64 at most, largest first). A version piece's
+// drawn piece is the first one the drawn flood meets it in (a piece wholly outside the
+// drawn part, in a design box, has none and is not listed).
 std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const PrintedBodies& bodies,
                                               const std::vector<char>& dropped,
                                               const std::vector<char>& keep_mask,

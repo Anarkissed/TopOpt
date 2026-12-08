@@ -1897,7 +1897,10 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
   }();
   // Release 29 (C, D, E): the solve grid's voxels inside the job's keep regions, once
   // per run (empty, and nothing below reads it, when the job has none).
-  const std::vector<char> keep_mask = keep_voxel_mask(G, options.keep_regions);
+  const std::vector<char> keep_mask =
+      options.keep_regions.empty()
+          ? std::vector<char>()
+          : keep_voxel_mask(G, options.keep_regions, original_part_voxels(grid, domain));
   const double voxel_mm3 = G.voxel_volume();
   const double part_mm3 = part_solid * voxel_mm3;
   auto measure_added_material = [&](const std::vector<double>& rho_field,

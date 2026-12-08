@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <map>
 #include <stdexcept>
 #include <utility>
 
@@ -83,17 +85,20 @@ PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>&
 
 // ---- Release 29 (C, D, E) ----------------------------------------------------------
 
-std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps) {
+std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps,
+                                  const std::vector<char>& part) {
   std::vector<char> m;
   if (keeps.empty()) return m;
   m.assign(grid.voxel_count(), 0);
   for (int k = 0; k < grid.nz; ++k)
     for (int j = 0; j < grid.ny; ++j)
       for (int i = 0; i < grid.nx; ++i) {
+        const std::size_t idx = grid.index(i, j, k);
+        if (idx >= part.size() || !part[idx]) continue;
         const Vec3 c = grid.voxel_center(i, j, k);
         for (const KeepRegion& r : keeps)
           if (r.contains(c)) {
-            m[grid.index(i, j, k)] = 1;
+            m[idx] = 1;
             break;
           }
       }
@@ -166,8 +171,7 @@ void shell_grams_by_piece(const VoxelGrid& grid, const std::vector<int>& label,
 }
 
 // The six fields of each piece `label` names (voxel -> piece id, -1 none) that `want`
-// marks, in order of size (largest first, then the lower id); `total_printed` is the
-// share's denominator.
+// marks, largest first (then the lower id).
 struct PieceStats {
   long long voxels = 0;
   double sx = 0.0, sy = 0.0, sz = 0.0;
@@ -254,22 +258,23 @@ long long printed_total(const PrintedBodies& bodies) {
   return t;
 }
 
-// 26-connected pieces of `in` (grid-indexed) with the voxels `out` marks left out.
-std::vector<int> flood_pieces(const VoxelGrid& grid, const std::vector<char>& in,
-                              const std::vector<char>& out, int& count) {
+// 26-connected flood of the voxels `inside` accepts. `visit(idx, id)` is called once per
+// voxel with its piece id; returns the piece count. The stack holds `Index` (uint32 where
+// the grid allows, as not_held_flood does).
+template <class Index, class Inside, class Visit>
+int flood(const VoxelGrid& grid, std::vector<char>& seen, Inside inside, Visit visit) {
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
-  std::vector<int> label(grid.voxel_count(), -1);
-  std::vector<std::size_t> stack;
-  count = 0;
-  auto inside = [&](std::size_t idx) { return in[idx] && !(!out.empty() && out[idx]); };
-  for (std::size_t seed = 0; seed < label.size(); ++seed) {
-    if (label[seed] >= 0 || !inside(seed)) continue;
+  std::vector<Index> stack;
+  int count = 0;
+  for (std::size_t seed = 0; seed < seen.size(); ++seed) {
+    if (seen[seed] || !inside(seed)) continue;
     const int id = count++;
-    label[seed] = id;
-    stack.assign(1, seed);
+    seen[seed] = 1;
+    stack.assign(1, static_cast<Index>(seed));
     while (!stack.empty()) {
       const std::size_t idx = stack.back();
       stack.pop_back();
+      visit(idx, id);
       const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
       const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
       const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
@@ -279,13 +284,19 @@ std::vector<int> flood_pieces(const VoxelGrid& grid, const std::vector<char>& in
             const int a = i + di, b = j + dj, c = k + dk;
             if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz) continue;
             const std::size_t nidx = grid.index(a, b, c);
-            if (label[nidx] >= 0 || !inside(nidx)) continue;
-            label[nidx] = id;
-            stack.push_back(nidx);
+            if (seen[nidx] || !inside(nidx)) continue;
+            seen[nidx] = 1;
+            stack.push_back(static_cast<Index>(nidx));
           }
     }
   }
-  return label;
+  return count;
+}
+template <class Inside, class Visit>
+int flood_any(const VoxelGrid& grid, std::vector<char>& seen, Inside inside, Visit visit) {
+  return grid.voxel_count() <= 0xFFFFFFFFull
+             ? flood<std::uint32_t>(grid, seen, inside, visit)
+             : flood<std::size_t>(grid, seen, inside, visit);
 }
 
 }  // namespace
@@ -333,42 +344,58 @@ std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const Print
   std::vector<DroppedPiece> out;
   if (keep_mask.empty()) return out;
   const std::size_t n = grid.voxel_count();
-  int drawn_count = 0, version_count = 0;
-  const std::vector<int> drawn_label = flood_pieces(grid, drawn, keep_mask, drawn_count);
-  std::vector<char> held(n, 0);
-  for (std::size_t idx = 0; idx < n; ++idx) {
-    const int b = bodies.body_of_voxel[idx];
-    held[idx] = b >= 0 && !dropped[static_cast<std::size_t>(b)];
-  }
-  const std::vector<int> version_label = flood_pieces(grid, held, keep_mask, version_count);
-  held.clear();
-  held.shrink_to_fit();
-  // Each version piece's drawn piece: its first voxel that lies in one.
+  // 1. The version's pieces: its kept bodies with the keep voxels left out.
+  std::vector<int> version(n, -1);
+  std::vector<int> body_of_piece;
+  std::vector<char> seen(n, 0);
+  const int version_count = flood_any(
+      grid, seen,
+      [&](std::size_t idx) {
+        const int b = bodies.body_of_voxel[idx];
+        return b >= 0 && !dropped[static_cast<std::size_t>(b)] && !keep_mask[idx];
+      },
+      [&](std::size_t idx, int id) {
+        version[idx] = id;
+        if (static_cast<std::size_t>(id) == body_of_piece.size())
+          body_of_piece.push_back(bodies.body_of_voxel[idx]);
+      });
+  if (version_count < 2) return out;
+  // 2. The drawn part's pieces (keep voxels left out): each version piece's home is the
+  //    first drawn piece the flood meets it in. Only a mark per voxel is kept.
+  std::fill(seen.begin(), seen.end(), 0);
   std::vector<int> home(static_cast<std::size_t>(version_count), -1);
-  for (std::size_t idx = 0; idx < n; ++idx) {
-    const int v = version_label[idx];
-    if (v < 0 || home[static_cast<std::size_t>(v)] >= 0 || drawn_label[idx] < 0) continue;
-    home[static_cast<std::size_t>(v)] = drawn_label[idx];
-  }
-  std::vector<int> per_drawn(static_cast<std::size_t>(drawn_count), 0);
-  for (const int d : home)
-    if (d >= 0) ++per_drawn[static_cast<std::size_t>(d)];
+  (void)flood_any(
+      grid, seen, [&](std::size_t idx) { return drawn[idx] && !keep_mask[idx]; },
+      [&](std::size_t idx, int id) {
+        const int v = version[idx];
+        if (v >= 0 && home[static_cast<std::size_t>(v)] < 0) home[static_cast<std::size_t>(v)] = id;
+      });
+  seen.clear();
+  seen.shrink_to_fit();
+  // 3. A group = (drawn piece, full printed body, keep voxels included). Two pieces of
+  //    one group are one body only through kept voxels: the kept part is the join.
+  std::map<std::pair<int, int>, int> group_size;
+  for (int v = 0; v < version_count; ++v)
+    if (home[static_cast<std::size_t>(v)] >= 0)
+      ++group_size[{home[static_cast<std::size_t>(v)], body_of_piece[static_cast<std::size_t>(v)]}];
   std::vector<char> in_split(static_cast<std::size_t>(version_count), 0);
   bool any = false;
   for (int v = 0; v < version_count; ++v) {
     const int d = home[static_cast<std::size_t>(v)];
-    in_split[static_cast<std::size_t>(v)] = d >= 0 && per_drawn[static_cast<std::size_t>(d)] >= 2;
+    in_split[static_cast<std::size_t>(v)] =
+        d >= 0 && group_size[{d, body_of_piece[static_cast<std::size_t>(v)]}] >= 2;
     any = any || in_split[static_cast<std::size_t>(v)];
   }
   if (!any) return out;
-  const auto stats = piece_stats(grid, version_label, version_count, in_split, keep_mask, basis);
-  // Largest first already: in each split drawn piece the first one met is its largest.
-  std::vector<char> largest_seen(static_cast<std::size_t>(drawn_count), 0);
+  const auto stats = piece_stats(grid, version, version_count, in_split, keep_mask, basis);
+  // Largest first already: in each group the first one met is its largest.
+  std::map<std::pair<int, int>, char> largest_seen;
   const long long total = printed_total(bodies);
   for (const auto& ps : stats) {
-    const int d = home[static_cast<std::size_t>(ps.first)];
-    if (!largest_seen[static_cast<std::size_t>(d)]) {
-      largest_seen[static_cast<std::size_t>(d)] = 1;
+    const std::pair<int, int> g{home[static_cast<std::size_t>(ps.first)],
+                                body_of_piece[static_cast<std::size_t>(ps.first)]};
+    if (!largest_seen[g]) {
+      largest_seen[g] = 1;
       continue;
     }
     if (out.size() < max_listed) out.push_back(as_piece(grid, ps.second, total));

@@ -26,6 +26,8 @@
 //      second kept boss: that arm's smaller piece is listed.
 //  11. E: a kept part on a body reaching no anchor, under applied loads and under self
 //      weight; joined, it is not loose; with no Fixture voxel nothing changes.
+//  12. D: two anchored bodies cut apart, a kept boss joining nothing: no note.
+//  13. E/C: the design's blob in a keep region's air is not a kept part; a part voxel is.
 
 #include "topopt/failure_notice.hpp"
 #include "topopt/mesh.hpp"
@@ -241,7 +243,10 @@ int main() {
     Field f = made({{2, 7, 2, 7, 2, 7}, {12, 14, 2, 4, 2, 4}, {20, 21, 2, 3, 2, 3}});
     f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
     f.g.tags[f.g.index(7, 2, 2)] = VoxelTag::Load;
-    const std::vector<char> keep = keep_voxel_mask(f.g, {keep_of({15, 15, 2, 4, 2, 4})});
+    // The drawn part fills the grid here (a solid block carved down), so the region's
+    // voxels are part voxels: the kept part.
+    const std::vector<char> keep = keep_voxel_mask(
+        f.g, {keep_of({15, 15, 2, 4, 2, 4})}, std::vector<char>(f.g.voxel_count(), 1));
     const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
     const std::vector<char> dropped = dropped_bodies(pb);
     const PieceList l = dropped_piece_list(f.g, pb, dropped, keep, solid);
@@ -293,8 +298,8 @@ int main() {
   }
   {  // 9. D: a bar cut in two under a kept boss
     const Range bar{0, 29, 2, 5, 2, 5}, boss{13, 16, 2, 5, 6, 9};
-    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(boss)});
     const std::vector<char> drawn = printed_mask(made({bar, boss}));
+    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(boss)}, drawn);
     for (int cut = 0; cut < 2; ++cut) {
       Field f = cut ? made({bar, boss}, {{15, 15, 2, 5, 2, 5}}) : made({bar, boss});
       f.g.tags[f.g.index(0, 2, 2)] = VoxelTag::Fixture;
@@ -318,9 +323,9 @@ int main() {
   {  // 10. D: two arms meeting only at a kept boss
     const Range arm1{0, 11, 2, 5, 2, 5}, hub{12, 17, 2, 5, 2, 5}, arm2{18, 29, 2, 5, 2, 5},
         boss2{22, 25, 2, 5, 6, 9};
-    const std::vector<char> keep =
-        keep_voxel_mask(made({}).g, {keep_of(hub), keep_of(boss2)});
     const std::vector<char> drawn = printed_mask(made({arm1, hub, arm2, boss2}));
+    const std::vector<char> keep =
+        keep_voxel_mask(made({}).g, {keep_of(hub), keep_of(boss2)}, drawn);
     for (int cut = 0; cut < 2; ++cut) {
       Field f = cut ? made({arm1, hub, arm2, boss2}, {{23, 23, 2, 5, 2, 5}})
                     : made({arm1, hub, arm2, boss2});
@@ -342,7 +347,8 @@ int main() {
   }
   {  // 11. E: a kept part loose
     const Range body{2, 9, 2, 9, 2, 9}, block{20, 23, 2, 5, 2, 5}, web{10, 19, 2, 3, 2, 3};
-    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(block)});
+    const std::vector<char> keep =
+        keep_voxel_mask(made({}).g, {keep_of(block)}, printed_mask(made({body, web, block})));
     auto loose = [&](bool joined, bool fixture, bool load) {
       Field f = joined ? made({body, web, block}) : made({body, block});
       if (fixture) f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
@@ -359,6 +365,41 @@ int main() {
               "not held: one of your kept parts is not joined to the part" &&
               failure_code_for_rejection(kNotHeldKeptPartLooseReason) == "kept_part_loose",
           "11: the refusal's words and its notice code");
+  }
+
+  {  // 12. stage 6 (review C): two anchored bodies the design cut apart, a kept boss
+     // elsewhere that joins nothing: no note (the pieces are two bodies, not one body
+     // joined through the kept part).
+    const Range bar{0, 29, 2, 5, 2, 5}, boss{2, 5, 2, 5, 6, 9};
+    const std::vector<char> drawn = printed_mask(made({bar, boss}));
+    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(boss)}, drawn);
+    Field f = made({bar, boss}, {{15, 15, 2, 5, 2, 5}});
+    f.g.tags[f.g.index(0, 2, 2)] = VoxelTag::Fixture;
+    f.g.tags[f.g.index(29, 2, 2)] = VoxelTag::Fixture;
+    f.g.tags[f.g.index(29, 5, 5)] = VoxelTag::Load;
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    CHECK(pb.bodies.size() == 2 &&
+              joined_by_kept_part(f.g, pb, dropped_bodies(pb), keep, drawn, solid).empty(),
+          "12: two anchored bodies cut apart, the kept boss joining nothing: no note");
+  }
+  {  // 13. stage 6 (review B): the kept part is the drawn part inside the region, not the
+     // region's air. On a design-box grid the design's own blob floating inside a keep
+     // region, away from every part voxel, is not a kept part (only a dropped piece);
+     // a loose part voxel inside the region is.
+    const Range body{2, 9, 2, 9, 2, 9}, blob{20, 23, 2, 5, 2, 5}, region{18, 25, 0, 7, 0, 7};
+    Field f = made({body, blob});
+    f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
+    f.g.tags[f.g.index(9, 9, 9)] = VoxelTag::Load;
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const std::vector<char> part_body = printed_mask(made({body}));        // drawn: the body
+    const std::vector<char> part_both = printed_mask(made({body, blob}));  // drawn: both
+    const std::vector<char> air = keep_voxel_mask(f.g, {keep_of(region)}, part_body);
+    CHECK(!kept_part_loose(pb, air), "13: the design's blob in the region's air: not refused");
+    const PieceList l = dropped_piece_list(f.g, pb, dropped_bodies(pb), air, solid);
+    CHECK(l.listed.size() == 1 && !l.listed[0].touches_kept_part,
+          "13: it is a dropped piece, touching no kept part");
+    CHECK(kept_part_loose(pb, keep_voxel_mask(f.g, {keep_of(region)}, part_both)),
+          "13: a loose part voxel inside the region: refused");
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,
