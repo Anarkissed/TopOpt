@@ -1,0 +1,160 @@
+// test_carrying_bodies_no_load — release 29, F2: with NO Load voxel (self-weight) the
+// export carries the bodies that reach an anchor, not the single largest shell.
+//
+// Hand-made grids through printed_bodies / carrying_body_shells; no solve.
+//   1. Two anchored bodies and a bigger floating one: both anchored bodies are kept,
+//      the floating one is dropped (the old rule kept the floating one alone).
+//   2. One anchored body that is NOT the largest: it is kept (the old rule kept the
+//      wrong one).
+//   3. No anchored body: "none held"; the mesh stays the largest shell, as before.
+//   4. The largest body is the only anchored one: the same bytes as before
+//      (keep_largest_component), so a one-body part exports what it exported.
+//   5. With Load voxels nothing changed: the values the base build (4ce123c2) gives,
+//      pinned (Load + Fixture: every body holding either is kept; a Load and no
+//      Fixture: the largest shell).
+
+#include "topopt/mesh.hpp"
+#include "topopt/voxel.hpp"
+
+#include <cstdio>
+#include <vector>
+
+using namespace topopt;
+
+static int g_failures = 0;
+static int g_checks = 0;
+
+#define CHECK(cond, msg)                                          \
+  do {                                                            \
+    ++g_checks;                                                   \
+    if (!(cond)) {                                                \
+      ++g_failures;                                               \
+      std::fprintf(stderr, "FAIL (line %d): %s\n", __LINE__, msg); \
+    }                                                             \
+  } while (0)
+
+namespace {
+
+struct Box {
+  int i0, j0, k0, n;  // a cube of n voxels a side
+};
+
+struct Field {
+  VoxelGrid g;
+  std::vector<double> rho;
+};
+
+// A 40 x 12 x 12 grid, every voxel Interior; the boxes printed (density 1), the rest
+// empty material (density 0). `fixture` / `load`: one voxel of that box tagged.
+Field make(const std::vector<Box>& boxes, const std::vector<int>& fixture_box,
+           const std::vector<int>& load_box) {
+  Field f;
+  f.g.nx = 40;
+  f.g.ny = 12;
+  f.g.nz = 12;
+  f.g.spacing = 1.0;
+  f.g.origin = Vec3{0.0, 0.0, 0.0};
+  f.g.tags.assign(static_cast<std::size_t>(f.g.nx) * f.g.ny * f.g.nz, VoxelTag::Interior);
+  f.rho.assign(f.g.voxel_count(), 0.0);
+  for (const Box& b : boxes)
+    for (int k = b.k0; k < b.k0 + b.n; ++k)
+      for (int j = b.j0; j < b.j0 + b.n; ++j)
+        for (int i = b.i0; i < b.i0 + b.n; ++i) f.rho[f.g.index(i, j, k)] = 1.0;
+  for (int bi : fixture_box) {
+    const Box& b = boxes[static_cast<std::size_t>(bi)];
+    f.g.tags[f.g.index(b.i0, b.j0, b.k0)] = VoxelTag::Fixture;
+  }
+  for (int bi : load_box) {
+    const Box& b = boxes[static_cast<std::size_t>(bi)];
+    f.g.tags[f.g.index(b.i0 + b.n - 1, b.j0, b.k0)] = VoxelTag::Load;
+  }
+  return f;
+}
+
+// Does the mesh have a vertex inside box b (grown half a voxel)?
+bool touches(const TriangleMesh& m, const Box& b) {
+  for (const Vec3& p : m.vertices)
+    if (p.x >= b.i0 - 0.5 && p.x <= b.i0 + b.n + 0.5 && p.y >= b.j0 - 0.5 &&
+        p.y <= b.j0 + b.n + 0.5 && p.z >= b.k0 - 0.5 && p.z <= b.k0 + b.n + 0.5)
+      return true;
+  return false;
+}
+
+bool same_mesh(const TriangleMesh& a, const TriangleMesh& b) {
+  if (a.vertices.size() != b.vertices.size() || a.triangles.size() != b.triangles.size())
+    return false;
+  for (std::size_t v = 0; v < a.vertices.size(); ++v)
+    if (a.vertices[v].x != b.vertices[v].x || a.vertices[v].y != b.vertices[v].y ||
+        a.vertices[v].z != b.vertices[v].z)
+      return false;
+  for (std::size_t t = 0; t < a.triangles.size(); ++t)
+    if (a.triangles[t] != b.triangles[t]) return false;
+  return true;
+}
+
+}  // namespace
+
+int main() {
+  // Three bodies, 3 voxels apart: two 3-cubes and a 5-cube (the largest).
+  const Box s1{2, 2, 2, 3}, s2{9, 2, 2, 3}, big{20, 2, 2, 5};
+  const std::vector<Box> three{s1, s2, big};
+
+  {  // 1. two anchored bodies + a bigger floating one
+    const Field f = make(three, {0, 1}, {});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, printed_bodies(f.g, f.rho, 0.5));
+    CHECK(!s.none_held, "1: held");
+    CHECK(s.bodies_exported == 2 && s.specks_dropped == 1 && !s.same_as_largest,
+          "1: both anchored bodies exported, the floating one dropped");
+    CHECK(touches(s.mesh, s1) && touches(s.mesh, s2) && !touches(s.mesh, big),
+          "1: the file holds the two anchored bodies and not the bigger floating one");
+  }
+  {  // 2. one anchored body, not the largest
+    const Field f = make(three, {1}, {});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, printed_bodies(f.g, f.rho, 0.5));
+    CHECK(!s.none_held && s.bodies_exported == 1 && s.specks_dropped == 2,
+          "2: the one anchored body is exported, the other two dropped");
+    CHECK(touches(s.mesh, s2) && !touches(s.mesh, big) && !touches(s.mesh, s1),
+          "2: the anchored body is kept, not the largest (the old rule kept the wrong one)");
+  }
+  {  // 3. no anchored body
+    const Field f = make(three, {}, {});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, pb);
+    CHECK(printed_bodies_none_held(pb) && s.none_held, "3: none held is reported");
+    CHECK(s.same_as_largest && same_mesh(s.mesh, keep_largest_component(raw)),
+          "3: the mesh stays the largest shell, byte for byte (callers that read only it)");
+  }
+  {  // 4. the largest body is the only anchored one: the same bytes as before
+    const Field f = make(three, {2}, {});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, printed_bodies(f.g, f.rho, 0.5));
+    CHECK(!s.none_held && s.same_as_largest &&
+              same_mesh(s.mesh, keep_largest_component(raw)),
+          "4: the largest body alone anchored: exactly keep_largest_component's mesh");
+  }
+  {  // 5a. Load + Fixture (decidable): unchanged. Base pins: 2 exported, 1 speck.
+    const Field f = make(three, {0}, {1});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, pb);
+    CHECK(!printed_bodies_none_held(pb) && !s.none_held, "5a: a Load voxel: never none held");
+    CHECK(s.bodies_exported == 2 && s.specks_dropped == 1 && !s.same_as_largest &&
+              touches(s.mesh, s1) && touches(s.mesh, s2) && !touches(s.mesh, big),
+          "5a: as on the base build: the anchored and the loaded body, not the speck");
+  }
+  {  // 5b. A Load and no Fixture (not decidable): unchanged. Base pins: the largest shell.
+    const Field f = make(three, {}, {0});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, printed_bodies(f.g, f.rho, 0.5));
+    CHECK(!s.none_held && s.same_as_largest && s.bodies_exported == 0 &&
+              s.specks_dropped == 0 && same_mesh(s.mesh, keep_largest_component(raw)),
+          "5b: as on the base build: the largest shell (the gap is reported, not changed)");
+  }
+
+  std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,
+              g_checks);
+  return g_failures == 0 ? 0 : 1;
+}

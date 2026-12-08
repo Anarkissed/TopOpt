@@ -248,8 +248,21 @@ int main() {
   // unheld body. Its re-check cannot solve and the rung is REFUSED; that refusal is the
   // true answer (the old voxeliser's phantom columns fused the pieces and a floating
   // solve read as "no stress"). Exactly the 0.70 and 0.50 rungs are accepted.
+  // RELEASE 29 (F1/F2, "not held"): with no Load voxel (self-weight) the export now
+  // carries the bodies that reach an anchor: at vf 0.30 that is the two pieces at the
+  // fixture holes, and the wall (with every crumb) is dropped. Both hole pieces reach
+  // their anchors on the re-check grid too. The file's right-hand piece also holds a
+  // 27-voxel lump joined to it only by a 0.6 mm skin under the part's top face; the
+  // re-check's voxels (centre inside the file) do not hold that skin, so the lump is
+  // a loaded piece that reaches no anchor and the analysis refuses before any solve
+  // (before release 29 the same file ran the solver to its cap and could not be
+  // re-checked). The rung is refused with that reason, word for word.
   CHECK(run.pipeline.report.variants.size() == 2,
         "report holds exactly the 2 accepted variants (vf 0.30 is refused: not held)");
+  CHECK(run.pipeline.evaluated.size() == 3 &&
+            run.pipeline.evaluated[2].report.rejection_reason ==
+                "not held: a loaded piece reaches no anchor",
+        "vf 0.30 is refused as \"not held: a loaded piece reaches no anchor\"");
   const double expected_vf[3] = {0.7, 0.5, 0.3};
   for (std::size_t i = 0; i < run.pipeline.evaluated.size() && i < 3; ++i) {
     const topopt::MinimizePlasticVariant& ev = run.pipeline.evaluated[i];
