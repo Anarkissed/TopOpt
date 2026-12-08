@@ -3359,7 +3359,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.accepted = false;
       vr.margin_required = options.margin_stop;
       vr.rejection_reason =
-          fea_matfree_load_unheld_count() > load_unheld_before_cert
+          fda.not_held != 0  // release 29 (F1): refused as not held, no solve run
+              ? not_held_reason(fda.not_held)
+          : fea_matfree_load_unheld_count() > load_unheld_before_cert
               ? kLoadUnheldReason
               : kRungNonConvergentReason;
       vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7
@@ -3515,6 +3517,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     if (!variant.accepted)
       vr.rejection_reason = !load_path_ok   ? std::string(kLoadPathNotConnectedReason)
                             : !anchors_kept ? std::string(kAnchorDetachedReason)
+                            // release 29 (F1b): moved more than ten times its size
+                            : fda.not_held != 0 ? std::string(not_held_reason(fda.not_held))
                             : !unheld_scenario.empty()
                                 ? scenario_unheld_reason(unheld_scenario)
                             : fda.contact_held_by_sliding ? std::string(kAnchorsSlidingReason)

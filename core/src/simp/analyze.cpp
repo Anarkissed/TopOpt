@@ -66,6 +66,74 @@ std::array<double, 24> element_dofs(const VoxelGrid& grid, const FeaSolution& so
 
 }  // namespace
 
+// NOT HELD (release 29, F1): see analyze.hpp. A piece is a 26-connected group of the
+// voxels that get an element in this solve (every non-Empty voxel); it reaches an
+// anchor when one of its nodes is in `bcs` (fixed or spring, not released), and it is
+// loaded when one of its nodes carries a non-zero load. In plain words, the exact test
+// for "this solve has no rigid support for what it loads": on a binary design the
+// pieces are the printed pieces; on a density solve the floor elements join the
+// domain, so the optimiser's solves do not change.
+int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
+                        const std::vector<NodalLoad>& loads) {
+  const int node_count = fea_node_count(grid);
+  std::vector<char> anchor(static_cast<std::size_t>(node_count), 0);
+  std::vector<char> loaded(static_cast<std::size_t>(node_count), 0);
+  for (const DirichletBC& b : bcs) {
+    if (b.node < 0 || b.node >= node_count) continue;  // the solve's own check speaks
+    if (b.spring > 0.0 && b.released) continue;         // a released spring holds nothing
+    anchor[static_cast<std::size_t>(b.node)] = 1;
+  }
+  for (const NodalLoad& l : loads) {
+    if (l.node < 0 || l.node >= node_count || l.value == 0.0) continue;
+    loaded[static_cast<std::size_t>(l.node)] = 1;
+  }
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  std::vector<char> seen(grid.voxel_count(), 0);
+  std::vector<std::size_t> stack;
+  int pieces = 0, held_pieces = 0;
+  bool loaded_unheld = false;
+  for (std::size_t seed = 0; seed < grid.voxel_count(); ++seed) {
+    if (seen[seed] || grid.tags[seed] == VoxelTag::Empty) continue;
+    ++pieces;
+    bool held = false, has_load = false;
+    seen[seed] = 1;
+    stack.assign(1, seed);
+    while (!stack.empty()) {
+      const std::size_t idx = stack.back();
+      stack.pop_back();
+      const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) %
+                                     static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) *
+                                            static_cast<std::size_t>(ny)));
+      for (const int n : fea_element_nodes(grid, i, j, k)) {
+        if (anchor[static_cast<std::size_t>(n)]) held = true;
+        if (loaded[static_cast<std::size_t>(n)]) has_load = true;
+      }
+      for (int dk = -1; dk <= 1; ++dk)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int di = -1; di <= 1; ++di) {
+            const int ni = i + di, nj = j + dj, nk = k + dk;
+            if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz) continue;
+            const std::size_t nidx = grid.index(ni, nj, nk);
+            if (seen[nidx] || grid.tags[nidx] == VoxelTag::Empty) continue;
+            seen[nidx] = 1;
+            stack.push_back(nidx);
+          }
+    }
+    if (held) ++held_pieces;
+    else if (has_load) loaded_unheld = true;
+  }
+  if (pieces == 0) return 0;
+  if (held_pieces == 0) return kNotHeldNoAnchor;
+  if (loaded_unheld) return kNotHeldLoadedPiece;
+  return 0;
+}
+
+bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm) {
+  return max_u_mm > kDisplacementSanityRatio * diagonal_mm;
+}
+
 double infill_margin_knockdown(double infill_percent) {
   return infill_margin_knockdown(infill_percent, kKnockdownExponent, kKnockdownFloor);
 }
@@ -278,6 +346,20 @@ FixedDesignAnalysis analyze_fixed_design(
   // cannot resolve is never certified — the caller rejects that rung. Genuine
   // malformed-problem throws (bad index, void-only system) are NOT caught and still
   // propagate.
+  //
+  // NOT HELD (release 29, F1a): a piece is held only when it reaches a support. Before
+  // any solve: when no piece of this solve's elements reaches an anchor, or a loaded
+  // piece reaches none, the solve has no rigid support for what it loads, so it is not
+  // run. The result is exactly a non-convergent one (every caller takes that branch),
+  // with `not_held` naming the rule so the reason can be worded.
+  if (const int rule = solve_not_held_rule(grid, bcs, loads); rule != 0) {
+    std::fprintf(stderr, "[not held] %s: no solve run\n",
+                 rule == kNotHeldNoAnchor ? "the part reaches no anchor"
+                                          : "a loaded piece reaches no anchor");
+    out.non_convergent = true;
+    out.not_held = rule;
+    return out;
+  }
   SimpCompliance sc;
   // REAL BOLTS (bearing anchors, the reviewer's brief of 2026-10-25 20:10): which side
   // of each anchor presses is not known in advance, so solve, release the springs in
@@ -1103,6 +1185,43 @@ FixedDesignAnalysis analyze_fixed_design(
   // REAL BOLTS: anchors that hold the load only through the weak sliding springs are
   // no support at all in that direction, so no margin measured on them is a pass.
   if (out.contact_held_by_sliding) out.accepted = false;
+  // NOT HELD (release 29, F1b), the backstop for a weakly held body: after the
+  // converged solve, the part moving more than kDisplacementSanityRatio times the
+  // diagonal of its printed voxels' box is not held. Numbers in a log line only.
+  {
+    double max_u = 0.0;
+    const std::vector<double>& u = out.displacement_field;
+    for (std::size_t n = 0; n + 2 < u.size(); n += 3)
+      max_u = std::max(max_u, std::sqrt(u[n] * u[n] + u[n + 1] * u[n + 1] + u[n + 2] * u[n + 2]));
+    int lo[3] = {grid_in.nx, grid_in.ny, grid_in.nz}, hi[3] = {-1, -1, -1};
+    for (int k = 0; k < grid_in.nz; ++k)
+      for (int j = 0; j < grid_in.ny; ++j)
+        for (int i = 0; i < grid_in.nx; ++i) {
+          const std::size_t idx = grid_in.index(i, j, k);
+          if (grid_in.tags[idx] == VoxelTag::Empty || !(density_in[idx] > kIso)) continue;
+          const int p[3] = {i, j, k};
+          for (int d = 0; d < 3; ++d) {
+            lo[d] = std::min(lo[d], p[d]);
+            hi[d] = std::max(hi[d], p[d]);
+          }
+        }
+    if (hi[0] >= 0) {
+      double diag2 = 0.0;
+      for (int d = 0; d < 3; ++d) {
+        const double e = static_cast<double>(hi[d] - lo[d] + 1) * grid_in.spacing;
+        diag2 += e * e;
+      }
+      const double diag = std::sqrt(diag2);
+      if (displacement_beyond_sanity(max_u, diag)) {
+        std::fprintf(stderr,
+                     "[not held] the part moves %.4g mm, %.4g times its own size (%.4g mm); "
+                     "the bound is %.4g\n",
+                     max_u, max_u / diag, diag, kDisplacementSanityRatio);
+        out.not_held = kNotHeldMovesTooFar;
+        out.accepted = false;
+      }
+    }
+  }
   return out;
 }
 

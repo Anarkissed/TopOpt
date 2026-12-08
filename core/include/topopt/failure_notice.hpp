@@ -71,6 +71,14 @@ inline constexpr FailureWords kFailureCatalogue[] = {
     {"load_unheld", "Join this piece",
      "This loaded piece stands apart from every anchor.",
      "Join it to the rest of the part, or add an anchor on it.", true},
+    // Release 29 (F1/F2, "not held": a piece is held only when it reaches an anchor).
+    // Neither carries a place yet, so neither offers "Show me".
+    {"not_held", "Anchor this part",
+     "This part stands apart from every anchor.",
+     "Add an anchor on it, or join it to an anchored piece.", false},
+    {"moves_too_far", "Check the anchors",
+     "Under its load this part moves more than ten times its own size.",
+     "Hold it with a larger anchor, or lower the load.", false},
     {"solve_stalled", "Thicken this area",
      "This area is held so loosely that the maths keeps moving.",
      "Thicken it or join it to the rest; an anchor near it also works.", true},
@@ -106,6 +114,10 @@ inline std::string failure_code_for_rejection(const std::string& reason) {
   if (reason == "rung diverging (objective exploded)") return "version_ran_away";
   if (reason == "iteration time budget exceeded") return "version_too_slow";
   if (reason == "the load has no path to a mount") return "load_unheld";
+  if (reason == "not held: the part reaches no anchor") return "not_held";
+  if (reason == "not held: a loaded piece reaches no anchor") return "load_unheld";
+  if (reason == "not held: the part moves more than ten times its own size under the load")
+    return "moves_too_far";
   if (reason.rfind("rung non-convergent", 0) == 0 ||
       reason.find("did not converge") != std::string::npos)
     return "solve_stalled";

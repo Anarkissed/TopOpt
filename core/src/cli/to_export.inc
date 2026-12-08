@@ -427,6 +427,7 @@ FinishRecheck recheck_file(const TriangleMesh& m, const TriangleMesh& raw, const
   rc.margin = fb.margin;
   rc.margin_required = a.margin_required > 0.0 ? a.margin_required : margin_required;
   rc.non_convergent = an.non_convergent;
+  rc.not_held = not_held_reason(an.not_held);  // release 29, F1: "" when held
   rc.anchors_slide = an.contact_held_by_sliding;
   // The file's own gate: accepted = load path && margin (&& not sliding).
   rc.load_path_ok = an.accepted || an.non_convergent || an.contact_held_by_sliding ||

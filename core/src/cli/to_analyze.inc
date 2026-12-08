@@ -1025,8 +1025,11 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   vr.contact_released = a.contact_released;
   vr.contact_load_share = a.contact_load_share;
   vr.scenarios = result.scenarios;  // LOAD SCENARIOS (empty when none)
+  // NOT HELD (release 29, F1) names its own rule first: the solve was not run (or the
+  // part moved more than ten times its size), so no other reason describes it.
   if (!a.accepted)
-    vr.rejection_reason = !load_path_ok ? std::string(kLoadPathNotConnectedReason)
+    vr.rejection_reason = a.not_held != 0 ? std::string(not_held_reason(a.not_held))
+                          : !load_path_ok ? std::string(kLoadPathNotConnectedReason)
                           : !result.unheld_scenario.empty()
                               ? scenario_unheld_reason(result.unheld_scenario)
                           : a.contact_held_by_sliding ? std::string(kAnchorsSlidingReason)
@@ -1065,6 +1068,14 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   fv.mass_grams = a.mass_grams;
   fv.support_volume_voxels = a.support_volume_voxels;
   fv.report = vr;
+  // NOT HELD (release 29, F1): no solve ran, so the analysis carries no field; the
+  // container is written with zero fields of the grid's size (a flat overlay), as
+  // write_fields_file requires of every entry it serves.
+  if (a.not_held != 0 && a.non_convergent) {
+    fv.von_mises_field.assign(design_grid.voxel_count(), 0.0);
+    fv.stress_tensor_field.assign(6 * design_grid.voxel_count(), 0.0);
+    fv.displacement_field.assign(3 * static_cast<std::size_t>(fea_node_count(design_grid)), 0.0);
+  }
   fields_result.evaluated.push_back(std::move(fv));
   result.fields_path = join_path(out_dir, "fields.bin");
   // accepted_only = false: the analyze field is served REGARDLESS of the margin

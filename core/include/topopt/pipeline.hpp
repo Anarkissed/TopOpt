@@ -1127,6 +1127,22 @@ inline constexpr const char* kAnchorDetachedReason = "anchored piece detached";
 // the ladder goes on), with this reason in its place.
 inline constexpr const char* kLoadUnheldReason = "the load has no path to a mount";
 
+// NOT HELD (release 29, F1 + F2; analyze.hpp solve_not_held_rule): a piece is held
+// only when it reaches a support ("anchor" in the user's words). Each a refused
+// version's rejection_reason.
+inline constexpr const char* kNotHeldNoAnchorReason = "not held: the part reaches no anchor";
+inline constexpr const char* kNotHeldLoadedPieceReason =
+    "not held: a loaded piece reaches no anchor";
+inline constexpr const char* kNotHeldMovesTooFarReason =
+    "not held: the part moves more than ten times its own size under the load";
+// The reason for FixedDesignAnalysis::not_held (1, 2 or 3); "" for 0.
+inline const char* not_held_reason(int not_held) {
+  return not_held == kNotHeldNoAnchor      ? kNotHeldNoAnchorReason
+         : not_held == kNotHeldLoadedPiece ? kNotHeldLoadedPieceReason
+         : not_held == kNotHeldMovesTooFar ? kNotHeldMovesTooFarReason
+                                           : "";
+}
+
 // REAL BOLTS (bearing anchors; the reviewer's ruling of 2026-10-25 21:45): more than
 // kAnchorsSlidingShare (analyze.hpp) of the anchors' total reaction is carried by the weak sliding
 // (tangential) springs, so the anchors cannot hold the load in some direction: the
