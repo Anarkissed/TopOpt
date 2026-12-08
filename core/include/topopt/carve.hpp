@@ -127,6 +127,13 @@ struct CarveOptions {
   bool remove_only = false;
   // > 0: the solver's thread count, pinned before the setup, the optimiser and every step.
   int threads = 0;
+  // THE PREVIEW'S PROBE (stage 7 step 6, PlsmOptions::margin_estimate_tol): the run's own strength
+  // readings are estimates solved to the round's own tolerance from the round's own solution; each
+  // step's first one is checked against the full probe (within 10 %, else the full probe every 20
+  // rounds). The shapes do not change (with the settle stop the probe neither stops nor picks).
+  bool probe_estimate = false;
+  // Diagnostic: the full probe beside every estimate, both in the log.
+  bool probe_compare = false;
 };
 
 struct CarveJobResult {

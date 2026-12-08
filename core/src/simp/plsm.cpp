@@ -1183,6 +1183,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
+  // THE PREVIEW'S PROBE (PlsmOptions::margin_estimate_tol): estimates on the cadence, the run's
+  // first probe checked against the full one. Off: probe_every is margin_probe_every, as today.
+  bool estimate_on = margin_rule && plsm.margin_estimate_tol > 0.0 &&
+                     static_cast<bool>(plsm.margin_estimate);
+  bool estimate_checked = false;
+  int probe_every = plsm.margin_probe_every;
   // SHAPE SETTLED (TRIAL, PlsmOptions::settle_cubes): the last analysed shape (it ships), the shape
   // before it (the move is measured against it) and the quiet count. Off: none of it is used.
   const bool settle_on = plsm.settle_cubes > 0.0 && !hooked;
@@ -1197,6 +1203,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
   int settle_quiet = 0, settle_last_iter = -1;
   bool settle_stop_now = false;
+  if (estimate_on && !settle_on) {
+    std::fprintf(stderr, "[probe] the estimate is off: it is only for a run with the settle stop on\n");
+    estimate_on = false;
+  }
+  if (estimate_on)
+    std::fprintf(stderr,
+                 "[probe] estimates: every %d iterations, the reading solved to %.1e from the iteration's own "
+                 "solution%s; the first is checked against the full probe (within %.0f %% or the full probe "
+                 "every %d iterations from then on)\n",
+                 plsm.margin_probe_every, plsm.margin_estimate_tol,
+                 options.scenarios.empty() ? "" : " (load scenarios: started cold)",
+                 plsm.margin_estimate_band * 100.0, 2 * plsm.margin_probe_every);
   // NET MOVE (PlsmOptions::settle_span > 1): the last settle_span counted shapes, oldest first, as
   // the design cells' occupancy (float, in the measure's cell order).
   const bool settle_net = settle_on && plsm.settle_span > 1;
@@ -1637,11 +1655,42 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // meaningless margin; taking the maximum over margins without that guard
     // would make the rule select the worst design in the run. The same is true
     // of a certification solve that did not converge.
-    if (margin_rule && ramp_ship_ok && it % plsm.margin_probe_every == 0) {
+    if (margin_rule && ramp_ship_ok && it % probe_every == 0) {
       // Test P (TOReview's ruling 11-28): with the switch on, the probe starts from
       // this iteration's solution of the same rho (same tolerance); off, it is cold.
-      const PlsmMarginProbe mp = plsm.margin_probe(
-          rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+      PlsmMarginProbe mp;
+      if (!estimate_on) {
+        mp = plsm.margin_probe(rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+      } else {
+        // THE PREVIEW'S PROBE (stage 7 step 6): the estimate; the run's first one (and every one
+        // with the diagnostic) beside the full probe.
+        mp = plsm.margin_estimate(rho, options.scenarios.empty() ? &sc.solution : nullptr);
+        if (!estimate_checked || plsm.margin_estimate_compare_all) {
+          const PlsmMarginProbe full =
+              plsm.margin_probe(rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+          out.margin_probe_wall_s += full.wall_s;
+          const bool both_ok = full.load_path_ok && !full.non_convergent && mp.load_path_ok &&
+                               !mp.non_convergent && full.margin > 0.0;
+          const double off = both_ok ? std::fabs(mp.margin - full.margin) / full.margin : 1.0;
+          std::fprintf(stderr,
+                       "[probe] it %d: estimate %.4f (%.2f s) against the full probe %.4f (%.2f s): %.2f %% "
+                       "off%s\n",
+                       it, mp.margin, mp.wall_s, full.margin, full.wall_s, off * 100.0,
+                       both_ok ? "" : " (one of them has no load path or did not converge)");
+          if (!estimate_checked) {
+            estimate_checked = true;
+            if (!(off <= plsm.margin_estimate_band)) {
+              estimate_on = false;
+              probe_every = 2 * plsm.margin_probe_every;
+              mp = full;
+              std::fprintf(stderr,
+                           "[probe] the estimate is more than %.0f %% off: the full probe from here, every %d "
+                           "iterations\n",
+                           plsm.margin_estimate_band * 100.0, probe_every);
+            }
+          }
+        }
+      }
       out.margin_probe_iterations.push_back(it);
       out.margin_probe_values.push_back(mp.margin);
       out.margin_probe_load_path_ok.push_back(

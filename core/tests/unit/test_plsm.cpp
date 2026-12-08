@@ -726,6 +726,87 @@ void test_net_move_settle() {
   }
 }
 
+// ── ★ THE PREVIEW'S PROBE (stage 7 step 6, PlsmOptions::margin_estimate_tol) ─
+// Stand-in probes count their calls. With the settle stop on and the estimate on:
+//  - within the band (5 % off): every probe is the estimate; the full probe runs once, at the first;
+//  - outside it (50 % off): the first probe's full reading is recorded, and the full probe runs from
+//    then on every 2 x the cadence (20); the estimate is never called again;
+//  - with the settle stop off the estimate is not used at all.
+void test_preview_probe_estimate() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  int full_calls = 0, est_calls = 0;
+  double est_value = 2.1;
+  PlsmOptions p;
+  p.knots = PlsmKnots{2.0, 2.0, 2.0};
+  p.seed = "holes";
+  p.max_iterations = 40;
+  p.settle_cubes = 1e-9;  // never settles: the run goes to 40 iterations
+  p.margin_probe_every = 10;
+  p.margin_estimate_tol = 1e-4;
+  p.margin_probe = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++full_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = 2.0;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  p.margin_estimate = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++est_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = est_value;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 4 && full_calls == 1,
+        "within the band: four estimates (10, 20, 30, 40) and one full probe, beside the first");
+  bool all_est = ra.margin_probe_values.size() == 4;
+  for (const double m : ra.margin_probe_values) all_est = all_est && std::fabs(m - 2.1) < 1e-12;
+  CHECK(all_est, "within the band the run records the estimates");
+
+  full_calls = est_calls = 0;
+  est_value = 3.0;
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 1 && full_calls == 3,
+        "outside the band: one estimate, then the full probe at 10, 20 and 40 (every 20)");
+  CHECK(rb.margin_probe_iterations.size() == 3 && rb.margin_probe_iterations[0] == 10 &&
+            rb.margin_probe_iterations[1] == 20 && rb.margin_probe_iterations[2] == 40 &&
+            std::fabs(rb.margin_probe_values[0] - 2.0) < 1e-12,
+        "outside the band the first probe records the full reading, and the cadence doubles");
+
+  full_calls = est_calls = 0;
+  PlsmOptions q = p;
+  q.settle_cubes = 0.0;
+  (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, q);
+  CHECK(est_calls == 0 && full_calls > 0, "with the settle stop off the estimate is never used");
+}
 }  // namespace
 
 int main() {
@@ -741,6 +822,7 @@ int main() {
   test_fraction_refusals();
   test_calm_skin_measure_and_gradient();
   test_net_move_settle();
+  test_preview_probe_estimate();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

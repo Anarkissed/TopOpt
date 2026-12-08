@@ -351,6 +351,15 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   o.on_variant = nullptr;
   o.progress = nullptr;
   carve_step_end(opt, h, o, json);
+  if (opt.probe_estimate) {
+    // The round's own trajectory tolerance (PlsmOptions::cg_tolerance_loose), else 1e-4.
+    o.plsm.margin_estimate_tol = o.plsm.cg_tolerance_loose > 0.0 ? o.plsm.cg_tolerance_loose : 1e-4;
+    o.plsm.margin_estimate_compare_all = opt.probe_compare;
+    std::fprintf(stderr, "[carve] the preview's probe: strength readings estimated at %.1e from each round's own "
+                         "solution, each step's first one checked against the full probe%s\n",
+                 o.plsm.margin_estimate_tol, opt.probe_compare ? " (and every one, the diagnostic)" : "");
+    json += ", \"probe\": \"estimate\"";
+  }
   // THE PATH'S END (his rule: "going till it breaks or fails is the best way to stop it"): the path ends at the
   // first step that FAILS (its full check under the pass mark, the job's safety margin) or BREAKS (after the
   // rejoin, a kept part not in the one printed body, or a kept cube unprinted); that step is kept, and marked.

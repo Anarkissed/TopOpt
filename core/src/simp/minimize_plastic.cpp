@@ -2532,15 +2532,16 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       PlsmOptions plsm_opts = options.plsm;
       plsm_opts.line_width_mm = options.wall_line_width_mm;  // TO stage 3 (P-03)
       if (plsm_opts.margin_probe_every > 0 && !options.multiscale_lattice) {
-        plsm_opts.margin_probe =
-            [&](const std::vector<double>& density,
-                const FeaSolution* warm) -> PlsmMarginProbe {
+        // One reading at a solve tolerance: the probe at the certification's (kCertTol); the
+        // preview's estimate (stage 7 step 6, PlsmOptions::margin_estimate_tol) at its own.
+        const auto probe_at = [&](const std::vector<double>& density, const FeaSolution* warm,
+                                  double probe_tol) -> PlsmMarginProbe {
           PlsmMarginProbe mp;
           const auto t0 = std::chrono::steady_clock::now();
           mp.load_path_ok = load_path_connected(G, density, kIso);
           const std::unique_ptr<StressView> probe_view = drawn_stress_view(density);
           const FixedDesignAnalysis a = analyze_fixed_design(
-              G, params, density, B, loads, material, build_dir, kCertTol,
+              G, params, density, B, loads, material, build_dir, probe_tol,
               opt.cg_max_iterations, opt.solver, options.margin_stop, knockdown,
               mp.load_path_ok, part_solid, /*lattice=*/nullptr,
               /*score_build_orientation=*/false,
@@ -2566,6 +2567,17 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
                           .count();
           return mp;
         };
+        plsm_opts.margin_probe = [probe_at, kCertTol](const std::vector<double>& density,
+                                                      const FeaSolution* warm) -> PlsmMarginProbe {
+          return probe_at(density, warm, kCertTol);
+        };
+        if (plsm_opts.margin_estimate_tol > 0.0) {
+          const double est_tol = plsm_opts.margin_estimate_tol;
+          plsm_opts.margin_estimate = [probe_at, est_tol](const std::vector<double>& density,
+                                                          const FeaSolution* warm) -> PlsmMarginProbe {
+            return probe_at(density, warm, est_tol);
+          };
+        }
       } else {
         plsm_opts.margin_probe_every = 0;
       }

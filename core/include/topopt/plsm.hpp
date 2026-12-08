@@ -340,6 +340,22 @@ struct PlsmOptions {
   // so a caller can show the run's estimate while the step runs (stage 7 step 3: the carve's frames).
   // It cannot change the design or the rule. Null (the default) changes nothing.
   std::function<void(int iteration, const PlsmMarginProbe& probe)> on_margin_probe;
+  // ── THE PREVIEW'S PROBE (stage 7 step 6; the plan's speed idea 4) ──
+  // > 0: each probe on the cadence is an ESTIMATE, `margin_estimate`: the same reading as
+  // `margin_probe`, its solve stopped at this tolerance and started from the round's own solution
+  // (when the job has no load scenarios). The run's FIRST probe also takes the full probe; if the two
+  // margins differ by more than `margin_estimate_band` of the full one (or either has no load path or
+  // did not converge), the run goes back to the full probe, every 2 x `margin_probe_every` rounds.
+  // Only with the settle stop on (settle_cubes > 0), where a probe neither stops the run nor picks
+  // its shape: the run's own strength readings change, its shapes do not. 0 = off: today's probe.
+  double margin_estimate_tol = 0.0;
+  double margin_estimate_band = 0.10;
+  // Diagnostic: the full probe beside EVERY estimate, both logged ("[probe] ... against the full
+  // probe"); the estimate is still what the run records.
+  bool margin_estimate_compare_all = false;
+  // Set by the driver when margin_estimate_tol > 0; the same signature as margin_probe.
+  std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
+      margin_estimate;
 
   // ★ THE CADENCE, AND ITS COST. A probe is ONE tight cold certification solve.
   // On his part that is about the cost of an iteration, so probing every

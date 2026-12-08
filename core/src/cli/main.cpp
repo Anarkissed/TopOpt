@@ -152,6 +152,7 @@ int usage(const char* argv0) {
                "              (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
                "              --rungs A,B,... [--step-end settled10|quiet3|net10] [--settle S] [--settle-rounds N]\n"
                "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
+               "              [--probe-estimate [--probe-compare]]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
@@ -160,6 +161,8 @@ int usage(const char* argv0) {
                "         per round for N rounds in a row (10), at most --settle-cap rounds (300);\n"
                "         quiet3: under a tenth of S for 3 rounds in a row; net10 (the preview):\n"
                "         within 10 x S of the shape 10 counted rounds earlier.\n"
+               "         --probe-estimate: the strength readings estimated from each round's own\n"
+               "         solve, each step's first checked against the full probe.\n"
                "         The path ends at the first step that fails (its check under the job's\n"
                "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
                "         split is marked. --remove-only: no round adds material; --snap N: a\n"
@@ -397,6 +400,8 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     if (arg == "--remove-only") { o.remove_only = true; continue; }
     if (arg == "--start-only") { o.start_only = true; continue; }
     if (arg == "--start-joined") { o.start_force_joined = true; continue; }  // TEST ONLY (carve.hpp)
+    if (arg == "--probe-estimate") { o.probe_estimate = true; continue; }
+    if (arg == "--probe-compare") { o.probe_compare = true; continue; }
     if (i + 1 >= argc) return usage(argv[0]);
     const std::string val = argv[++i];
     if (arg == "--out") out_dir = val;
