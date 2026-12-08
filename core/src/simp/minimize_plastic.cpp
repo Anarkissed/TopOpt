@@ -3593,6 +3593,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       if (!keep_mask.empty()) {
         vr.joined_by_kept_part = joined_by_kept_part(
             G, pb, dropped, keep_mask, original_part_voxels(grid, domain), basis, 64);
+        variant.kept_part_loose = kept_part_loose(pb, keep_mask);
       }
     }
     vr.scenarios = scenario_reports;  // LOAD SCENARIOS (empty when none)

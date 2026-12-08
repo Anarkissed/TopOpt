@@ -24,13 +24,18 @@
 //   9. D: a bar cut in two under a kept boss: the smaller side is listed; uncut, none.
 //  10. D: two arms meeting only at a kept boss: no note uncut; one arm cut again under a
 //      second kept boss: that arm's smaller piece is listed.
+//  11. E: a kept part on a body reaching no anchor, under applied loads and under self
+//      weight; joined, it is not loose; with no Fixture voxel nothing changes.
 
+#include "topopt/failure_notice.hpp"
 #include "topopt/mesh.hpp"
+#include "topopt/pipeline.hpp"
 #include "topopt/printed_mass.hpp"
 #include "topopt/voxel.hpp"
 
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 using namespace topopt;
@@ -307,6 +312,7 @@ int main() {
                   near3(j[0].box_max_mm, 30, 6, 6) && near(j[0].share, 224.0 / 528.0) &&
                   j[0].touches_kept_part,
               "9: the smaller side (14 x 4 x 4), its share, touching the kept boss");
+      CHECK(!kept_part_loose(pb, keep), "9: the kept boss is on the anchored body");
     }
   }
   {  // 10. D: two arms meeting only at a kept boss
@@ -333,6 +339,26 @@ int main() {
                   near3(j[0].box_max_mm, 23, 6, 6),
               "10: its smaller piece (5 x 4 x 4)");
     }
+  }
+  {  // 11. E: a kept part loose
+    const Range body{2, 9, 2, 9, 2, 9}, block{20, 23, 2, 5, 2, 5}, web{10, 19, 2, 3, 2, 3};
+    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(block)});
+    auto loose = [&](bool joined, bool fixture, bool load) {
+      Field f = joined ? made({body, web, block}) : made({body, block});
+      if (fixture) f.g.tags[f.g.index(2, 2, 2)] = VoxelTag::Fixture;
+      if (load) f.g.tags[f.g.index(9, 9, 9)] = VoxelTag::Load;
+      return kept_part_loose(printed_bodies(f.g, f.rho, 0.5), keep);
+    };
+    CHECK(loose(false, true, true), "11: applied loads: a kept block on no anchored body is loose");
+    CHECK(!loose(true, true, true), "11: applied loads: joined to the anchored body, not loose");
+    CHECK(loose(false, true, false), "11: self weight: the kept block reaches no anchor: loose");
+    CHECK(!loose(false, false, true), "11: no Fixture voxel: nothing changes");
+    CHECK(!kept_part_loose(printed_bodies(made({body, block}).g, made({body, block}).rho, 0.5), {}),
+          "11: no keep regions: nothing changes");
+    CHECK(std::string(kNotHeldKeptPartLooseReason) ==
+              "not held: one of your kept parts is not joined to the part" &&
+              failure_code_for_rejection(kNotHeldKeptPartLooseReason) == "kept_part_loose",
+          "11: the refusal's words and its notice code");
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,

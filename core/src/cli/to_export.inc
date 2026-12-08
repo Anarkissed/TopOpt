@@ -188,6 +188,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
       *fb = finish_block(r);
       fb->keep_clear_cut_mm3 = cut;
       fb->none_held = raw_none_held;  // release 29 (F2)
+      fb->kept_part_loose = variant.kept_part_loose;  // release 29 (E)
     }
     if (unfinished) *unfinished = raw;
     return m;
@@ -511,6 +512,13 @@ VersionFinish finish_and_recheck(const MinimizePlasticVariant& v, const JobDescr
       std::fprintf(stderr, "[not held] version vf %.2f: no printed body reaches an anchor\n",
                    v.requested_volume_fraction);
       return kNotHeldNoAnchorReason;
+    }
+    // A KEPT PART LOOSE (release 29, E; his 12-03 save rule): a printed voxel inside a
+    // keep region lies on a body that reaches no anchor. Refused after "none held".
+    if (out.fb.kept_part_loose) {
+      std::fprintf(stderr, "[not held] version vf %.2f: a kept part reaches no anchor\n",
+                   v.requested_volume_fraction);
+      return kNotHeldKeptPartLooseReason;
     }
     std::error_code mk;
     std::filesystem::create_directories(check_dir, mk);

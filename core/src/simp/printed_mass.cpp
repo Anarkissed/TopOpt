@@ -280,6 +280,16 @@ PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
   return out;
 }
 
+bool kept_part_loose(const PrintedBodies& bodies, const std::vector<char>& keep_mask) {
+  if (keep_mask.empty() || !bodies.any_anchor) return false;
+  for (std::size_t idx = 0; idx < keep_mask.size(); ++idx) {
+    if (!keep_mask[idx]) continue;
+    const int b = bodies.body_of_voxel[idx];
+    if (b >= 0 && bodies.bodies[static_cast<std::size_t>(b)].anchor_voxels == 0) return true;
+  }
+  return false;
+}
+
 std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const PrintedBodies& bodies,
                                               const std::vector<char>& dropped,
                                               const std::vector<char>& keep_mask,

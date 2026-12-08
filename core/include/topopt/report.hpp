@@ -199,6 +199,9 @@ struct FinishBlock {
   // Release 29 (F2): the export's carrying_body_shells found Fixture voxels and no Load
   // voxel but no printed body holding a Fixture voxel (not written).
   bool none_held = false;
+  // Release 29 (E): a printed voxel inside a keep region lies on a body that reaches no
+  // anchor (MinimizePlasticVariant::kept_part_loose; not written).
+  bool kept_part_loose = false;
   double seconds = 0.0;  // the [finish] log line's time (not written: report.json is rerun-identical)
 };
 

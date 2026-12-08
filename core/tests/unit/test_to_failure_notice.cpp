@@ -114,9 +114,18 @@ int main() {
               (std::string("positive words: ") + w.code).c_str());
       }
     }
-    // Release 29 (F1/F2, "not held"): not_held, moves_too_far and anchor_line joined
-    // the 15.
-    CHECK(n == 18 && codes.size() == 18, "18 codes, each once");
+    // Release 29 (F1/F2, "not held"): not_held, moves_too_far, anchor_line and
+    // kept_part_loose joined the 15.
+    CHECK(n == 19 && codes.size() == 19, "19 codes, each once");
+    const FailureWords* kp = failure_words("kept_part_loose");
+    CHECK(kp != nullptr && std::string(kp->title) == "Join your kept part" &&
+              std::string(kp->cause) == "One of your kept parts stands apart from the part." &&
+              std::string(kp->fix) == "Pick a heavier version, or anchor that part." &&
+              !kp->show_me,
+          "kept_part_loose reads as ruled");
+    CHECK(failure_code_for_rejection(
+              "not held: one of your kept parts is not joined to the part") == "kept_part_loose",
+          "the kept-part reason maps to kept_part_loose");
     const FailureWords* al = failure_words("anchor_line");
     CHECK(al != nullptr && std::string(al->title) == "Widen the anchor" &&
               std::string(al->cause) == "This part touches its anchors only along one line." &&

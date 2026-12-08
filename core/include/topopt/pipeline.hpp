@@ -1140,6 +1140,10 @@ inline constexpr const char* kNotHeldLoadedPieceReason =
     "not held: a loaded piece reaches no anchor";
 inline constexpr const char* kNotHeldAnchorLineReason =
     "not held: the part touches its anchors only along a line, so it can turn";
+// Release 29 (E, his 12-03 save rule): a kept part that sits loose in the file. Set at
+// the export (MinimizePlasticVariant::kept_part_loose), refused in the finish re-check.
+inline constexpr const char* kNotHeldKeptPartLooseReason =
+    "not held: one of your kept parts is not joined to the part";
 inline constexpr const char* kNotHeldMovesTooFarReason =
     "not held: the part moves more than ten times its own size under the load";
 // The reason for a not-held rule (analyze.hpp: 1 to 4); "" for 0.
@@ -1305,6 +1309,11 @@ struct MinimizePlasticVariant {
   // The driver appends only accepted variants to the JobReport, and stops after
   // the first rejected (too-weak) rung.
   bool accepted = false;
+  // Release 29 (E): a printed voxel inside one of the job's keep regions lies on a body
+  // that holds no Fixture voxel (on a grid with one): a kept part loose in the file.
+  // Handed to FinishBlock::kept_part_loose by the export; refused in the finish
+  // re-check after "the part reaches no anchor".
+  bool kept_part_loose = false;
 
   // ── THE ANALYTIC DESIGN (task 2026-08-10-plsm-production, S1(d)) ──────────
   //

@@ -18,6 +18,13 @@
 //       sideways at the post's top, re-checked upright (+Z) and lying on its end (+X):
 //       the interlayer margins differ, the overhang areas differ (the post's back
 //       hangs 30 mm over the bed lying down), both reported with a plain reason.
+//   (k) A KEPT PART LOOSE (release 29, E; his 12-03 save rule), under APPLIED loads:
+//       the bar with a block over its middle joined to it by a thin post, the block a
+//       keep region. The design cuts the post, so the kept block sits on a body that
+//       reaches no anchor: the version is refused "not held: one of your kept parts is
+//       not joined to the part" (before release 29 it was offered with the block loose
+//       in the file). With the post and the bar under it kept too, the block is joined
+//       and it is offered.
 
 #include "topopt/face_overrides.hpp"
 #include "topopt/finish.hpp"
@@ -417,6 +424,50 @@ int main() {
       CHECK(std::fabs(tmf - over[1]) < 1e-3 * over[1], "(f) a 3MF version re-checks like its STL");
 #endif
     }
+  }
+
+  // ── (k) a kept part loose ───────────────────────────────────────────────────
+  try {
+    write_stl_file(dir + "/finish_kept.stl",
+                   from_manifold(Manifold::Cube({40.0, 10.6, 10.6}) +
+                                 Manifold::Cube({3.0, 3.0, 8.5}).Translate({18.5, 3.8, 10.0}) +
+                                 Manifold::Cube({8.0, 8.0, 5.0}).Translate({16.0, 1.3, 18.0})));
+    const StepModel kept = import_part(dir + "/finish_kept.stl").model;
+    for (int joined = 0; joined < 2; ++joined) {
+      JobDescription job = bar_job(kept, 0.0);
+      job.model = "finish_kept.stl";
+      job.loads.anchor_face_ids = {face_facing(kept, -1, 0, 0, 0.0, 0)};
+      job.loads.groups[0].face_ids = {face_facing(kept, 1, 0, 0, 40.0, 0)};
+      KeepRegion block;
+      block.min = Vec3{15.5, 0.8, 17.5};
+      block.max = Vec3{24.5, 9.8, 23.5};
+      KeepRegion column;  // the post and the bar's full depth under it
+      column.min = Vec3{18.0, 3.3, -1.0};
+      column.max = Vec3{22.0, 7.3, 18.6};
+      job.keep_regions = joined ? std::vector<KeepRegion>{block, column}
+                                : std::vector<KeepRegion>{block};
+      const RunJobResult r = run_job(job, dir, dir + (joined ? "/finish_kept_j" : "/finish_kept_l"),
+                                     materials, rules, false, RunObservability{});
+      const MinimizePlasticVariant& v = r.pipeline.evaluated.front();
+      std::printf("[finish-run] (k) %s: kept part loose %d, %s%s%s\n",
+                  joined ? "post kept" : "post free", v.kept_part_loose ? 1 : 0,
+                  v.accepted ? "accepted" : "rejected",
+                  v.report.rejection_reason.empty() ? "" : ": ",
+                  v.report.rejection_reason.c_str());
+      if (!joined) {
+        CHECK(v.kept_part_loose && !v.accepted &&
+                  v.report.rejection_reason ==
+                      "not held: one of your kept parts is not joined to the part",
+              "(k) the kept block left on no anchored body is refused, in his words");
+        CHECK(r.report_json.find("\"kept_part_loose\"") != std::string::npos,
+              "(k) its failure notice is kept_part_loose");
+      } else {
+        CHECK(!v.kept_part_loose && v.accepted, "(k) the kept block joined: offered");
+      }
+    }
+  } catch (const std::exception& e) {
+    ++g_failures;
+    std::fprintf(stderr, "FAIL: (k) threw: %s\n", e.what());
   }
 
   if (g_failures == 0) {

@@ -102,6 +102,10 @@ PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
                              const std::vector<char>& dropped, const std::vector<char>& keep_mask,
                              const PieceGramsBasis& basis, std::size_t max_listed = 64);
 
+// Release 29 (E): a grid with a Fixture voxel, and a printed keep voxel on a body that
+// holds no Fixture voxel. False when `keep_mask` is empty or no Fixture voxel is tagged.
+bool kept_part_loose(const PrintedBodies& bodies, const std::vector<char>& keep_mask);
+
 // Release 29 (D): the drawn part (`drawn`, grid-indexed) and the version's kept bodies
 // (those `dropped` does not mark) each flooded 26-connected with the keep voxels left
 // out. For every drawn piece holding two or more version pieces, each of them but the
