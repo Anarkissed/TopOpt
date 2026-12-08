@@ -275,6 +275,8 @@ std::vector<BridgeHoldReport> hold_bridges(
       const LaidBridge& b = bridge.laid[bi];
       double vm = 0.0, tn = 0.0;
       auto read = [&](std::size_t n) {
+        // A stalled solve has no field: nothing to read (its margin is 0 below).
+        if (fa.non_convergent || fa.von_mises_field.size() != G.voxel_count()) return;
         vm = std::max(vm, fa.von_mises_field[n]);
         if (fa.stress_tensor_field.size() == 6 * G.voxel_count()) {
           const double* s = &fa.stress_tensor_field[6 * n];
