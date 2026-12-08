@@ -1048,7 +1048,17 @@ int main(int argc, char** argv) {
               ? ("rejected (" + v.report.rejection_reason + ")").c_str()
               : "rejected (below margin_stop)");
       // CORE LIST item 41 — a file carrying more than one body, or dropped specks.
-      if (v.report.bodies_reported && v.accepted)
+      // Release 29 (C): a bodies block that is there only for the dropped list (a grid
+      // with no Fixture or no Load voxel keeps the largest body, and v3 counts no speck)
+      // says the pieces dropped, not "0 loose speck(s)"; every other block as before.
+      const bool bodies_before = v.report.bodies_exported > 1 || v.report.specks_dropped > 0 ||
+                                 v.report.anchored_pieces_lost > 0 || v.report.bridges > 0;
+      const long long pieces_dropped =
+          static_cast<long long>(v.report.dropped_pieces.size()) + v.report.dropped_more_count;
+      if (v.report.bodies_reported && v.accepted && !bodies_before && pieces_dropped > 0)
+        std::printf("        %d bodies exported, %lld piece(s) dropped\n",
+                    v.report.bodies_exported, pieces_dropped);
+      if (v.report.bodies_reported && v.accepted && bodies_before)
         std::printf("        %d bodies exported, %d loose speck(s) dropped "
                     "(%lld voxels)%s\n",
                     v.report.bodies_exported, v.report.specks_dropped,
