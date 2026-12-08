@@ -24,6 +24,10 @@ bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out) {
     if (out != nullptr) *out = CarveStepEnd::Settled10;
     return true;
   }
+  if (name == "quiet3") {
+    if (out != nullptr) *out = CarveStepEnd::Quiet3;
+    return true;
+  }
   return false;
 }
 
@@ -31,6 +35,8 @@ const char* carve_step_end_name(CarveStepEnd rule) {
   switch (rule) {
     case CarveStepEnd::Settled10:
       return "settled10";
+    case CarveStepEnd::Quiet3:
+      return "quiet3";
   }
   return "settled10";
 }
@@ -39,7 +45,8 @@ namespace {
 
 // HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
 // set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
-// `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes).
+// `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes);
+// quiet3 is the same stop with a tenth of the limit and 3 rounds.
 void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o, std::string& json) {
   switch (opt.step_end) {
     case CarveStepEnd::Settled10:
@@ -55,6 +62,21 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
               std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
               ", \"settle_cap\": " + std::to_string(opt.settle_cap);
       return;
+    case CarveStepEnd::Quiet3: {
+      // The same measure as settled10 (PlsmOptions::settle_cubes), a tenth of its limit, 3 rounds.
+      const double quiet = opt.settle_cubes / 10.0;
+      o.plsm.settle_cubes = quiet;
+      o.plsm.settle_rounds = 3;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end quiet3: a step ends once the skin moves under %.5f of a cube (%.5f mm, a "
+                   "tenth of %.4f) per iteration for 3 iterations in a row, and that last shape is the step's "
+                   "design; at most %d iterations a step\n",
+                   quiet, quiet * h, opt.settle_cubes, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(quiet) + ", \"settle_mm\": " + std::to_string(quiet * h) +
+              ", \"settle_rounds\": 3, \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+    }
   }
 }
 

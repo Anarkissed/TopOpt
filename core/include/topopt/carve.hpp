@@ -58,9 +58,15 @@ enum class CarveStepEnd {
   // rounds that may ship (after the weight ramp has reached the step's weight); that last shape is
   // the step's design. At most `settle_cap` rounds a step.
   Settled10,
+  // "quiet3", Generative Design's rule (stage 7 step 4; the plan's speed idea 3): the same measure,
+  // but a step ends after 3 counted rounds in a row that each move under a TENTH of `settle_cubes`.
+  // A remove-only step carves down to its weight and then cannot move, so it waits 3 still rounds,
+  // not 10 slow ones. At most `settle_cap` rounds a step. `settle_rounds` is not read.
+  Quiet3,
 };
 
-// "settled10" -> CarveStepEnd::Settled10. False for any other name.
+// "settled10" -> CarveStepEnd::Settled10, "quiet3" -> CarveStepEnd::Quiet3. False for any other
+// name.
 bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
 const char* carve_step_end_name(CarveStepEnd rule);
 

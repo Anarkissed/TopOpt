@@ -150,14 +150,15 @@ int usage(const char* argv0) {
   std::fprintf(stderr,
                "       %s carve <job.json> (--out DIR | --runs DIR --run ID)\n"
                "              (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
-               "              --rungs A,B,... [--step-end settled10] [--settle S] [--settle-rounds N]\n"
+               "              --rungs A,B,... [--step-end settled10|quiet3] [--settle S] [--settle-rounds N]\n"
                "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
-               "         optimiser, each step from the one before. --step-end settled10 (the only\n"
-               "         rule today): a step ends once the skin moves under S of a cube (0.023717)\n"
-               "         per round for N rounds in a row (10), at most --settle-cap rounds (300).\n"
+               "         optimiser, each step from the one before. --step-end settled10 (the\n"
+               "         default): a step ends once the skin moves under S of a cube (0.023717)\n"
+               "         per round for N rounds in a row (10), at most --settle-cap rounds (300);\n"
+               "         quiet3: under a tenth of S for 3 rounds in a row.\n"
                "         The path ends at the first step that fails (its check under the job's\n"
                "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
                "         split is marked. --remove-only: no round adds material; --snap N: a\n"
@@ -415,7 +416,7 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     }
     else if (arg == "--step-end") {
       if (!topopt::carve_step_end_from_name(val, &o.step_end)) {
-        std::fprintf(stderr, "topopt-cli: carve: --step-end takes settled10 (the only step rule today), not \"%s\"\n",
+        std::fprintf(stderr, "topopt-cli: carve: --step-end takes settled10 or quiet3, not \"%s\"\n",
                      val.c_str());
         return 2;
       }
