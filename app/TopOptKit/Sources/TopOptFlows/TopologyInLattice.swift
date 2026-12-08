@@ -44,7 +44,7 @@ public enum TopologyViewCopy {
     /// ★ The Topology panel's (i) on Lattice Setup: the two notes that sat inside the panel when a group was switched off
     /// (his "NOTHING cuts into the modal"), word for word.
     public static var panelInfo: String {
-        LatticeSetupCopy.includeInfo + "\n\n" + LatticeSetupCopy.resultKeepsGroups + "\n\n" + LatticeSetupCopy.protectStillApplies
+        LatticeSetupCopy.includeInfo + "\n\n" + LatticeSetupCopy.resultKeepsGroups + "\n\n" + LatticeSetupCopy.keepClearStillApplies
     }
 }
 

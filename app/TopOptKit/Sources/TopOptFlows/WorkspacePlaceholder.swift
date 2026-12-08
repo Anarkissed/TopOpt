@@ -5723,9 +5723,10 @@ public struct WorkspacePlaceholder: View {
             h.combine(g.id)
             for f in g.faces { h.combine(f) }
             for r in g.regionIDs { h.combine(r) }      // ★ a group has TWO memberships
-            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin, a Protect's take it off them
+            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin. ★ release 29 item 1: Protect reaches only
+            // Flexible's lattice (`latticeReadsProtect`), so on the lattice list it bakes nothing again
             h.combine(force.kind(for: g.id).isAnchor)
-            h.combine(force.isProtected(g.id))
+            h.combine(project.latticeReadsProtect(g.id))
         }
         for r in project.faceRegions.regions { h.combine(r.id) }
         let l = project.lattice
@@ -12330,7 +12331,7 @@ public struct WorkspacePlaceholder: View {
             // latticing it — core's `lattice.regions` are geometry predicates and
             // a region is a voxel set (PR 331 §6). Three words, not silence.
             if !project.latticeReachesTheRun(ref), role != nil {
-                Text(LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id)))
+                Text(LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id)))
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(DS.Color.warning.color)
                     .padding(.vertical, 2).padding(.horizontal, 5)
@@ -12654,7 +12655,7 @@ public struct WorkspacePlaceholder: View {
         let removable: Bool = { if case .primitive = ref { return false }; return true }()
         VStack(alignment: .leading, spacing: 0) {
             DSRow(.face, key: "latticeFace-\(ref.key)", name: project.latticeRowName(ref),
-                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id))
+                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id))
                       : value.isEmpty ? nil : value,
                   selected: picked, tag: latticeAlsoIn(ref, g),
                   // ★ B6 N2 — ★ 11-09 (2.1): only where its prism (and so its handle) is drawn
@@ -12888,7 +12889,8 @@ public struct WorkspacePlaceholder: View {
                         .background(DSParts.publish("latticeTopologyLine"))
                     Spacer(minLength: 0)
                     // ★ his iPad notes 11-22 ("NOTHING cuts into the modal"): release (2)'s two notes (a result's re-lattice keeps
-                    // every group; Protect and Keep clear still apply to switched-off groups) are this (i)'s words now
+                    // every group; Keep clear still applies to switched-off groups — release 29: Protect no longer reaches the
+                    // lattice) are this (i)'s words now
                     InfoPopoverButton(text: TopologyViewCopy.panelInfo, id: "latticeTopologyInfo", label: "About these switches")
                         .background(DSParts.publish("latticeTopologyInfo"))
                 }
@@ -13103,7 +13105,7 @@ public struct WorkspacePlaceholder: View {
         let drawer = LatticeRegionDrawer.make(
             card: card,
             depthMM: project.latticeSlabDepthMM(ref, in: g.id),
-            held: force.isProtected(g.id),
+            held: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: the lattice list shows no Protect
             latticeReachesTheRun: project.latticeReachesTheRun(ref),
             perRegionDensity: perRegionDensity,
             densityFirst: aesthetic && project.lattice.singleCellMembers,
@@ -13220,7 +13222,7 @@ public struct WorkspacePlaceholder: View {
         }
         return LatticeFaceRoleGate.block(
             kind: force.kind(for: g.id),
-            protected: force.isProtected(g.id),
+            protected: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: Flexible's alone
             // EXPLICIT only — an anchored bore's AUTO bolt clearance is a derived
             // default, not a declaration, and must not refuse a real anchor.
             keepClearOn: force.keepClearAffix(for: g.id) == .on)
@@ -14736,11 +14738,15 @@ public struct WorkspacePlaceholder: View {
 
     /// ★ B1 (note 38, the app half): an anchor, load or protection holds a piece left with no faces (core would refuse the
     /// job with its own text: "face region 107 …"). One line on the button, before anything is sent.
-    private var emptyRegionRefusal: String? {
+    private var emptyRegionRefusal: String? { emptyRegionRefusal(protect: { force.isProtected($0) }) }
+
+    /// The same, counting Protect where the run sends it: Topology's runs (`force.isProtected`), or ★ release 29 item 1 the
+    /// Lattice stage's own run, which sends no Topology Protect on the lattice list (`latticeReadsProtect`).
+    private func emptyRegionRefusal(protect: (UUID) -> Bool) -> String? {
         guard !FaceRegionSend.empty(project.faceRegions.regions).isEmpty else { return nil }
         for g in selection.groups {
             let k = force.kind(for: g.id)
-            guard k.isAnchor || k.isLoad || force.isProtected(g.id) else { continue }
+            guard k.isAnchor || k.isLoad || protect(g.id) else { continue }
             if g.regionIDs.contains(where: { project.runRegionIDs([$0]).isEmpty }) { return FaceRegionSend.refusalLine }
         }
         return nil
@@ -14880,7 +14886,7 @@ public struct WorkspacePlaceholder: View {
         LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
                                       regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)
             ?? latticeSettingsRefusal
-            ?? emptyRegionRefusal   // ★ B1 (note 38): the lattice run sends the same regions
+            ?? emptyRegionRefusal(protect: { project.latticeReadsProtect($0) })   // ★ B1 (note 38): the regions it sends
             ?? organicButtonRefusal   // ★ Organic cut 1: off until the export install
     }
 
