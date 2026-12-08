@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -67,49 +68,35 @@ std::array<double, 24> element_dofs(const VoxelGrid& grid, const FeaSolution& so
 }  // namespace
 
 // NOT HELD (release 29, F1): see analyze.hpp. A piece is a 26-connected group of the
-// voxels that get an element in this solve (every non-Empty voxel); it reaches an
+// voxels that get an element in the solve (every non-Empty voxel); it reaches an
 // anchor when one of its nodes is in `bcs` (fixed or spring, not released), and it is
-// loaded when one of its nodes carries a non-zero load. In plain words, the exact test
-// for "this solve has no rigid support for what it loads": on a binary design the
-// pieces are the printed pieces; on a density solve the floor elements join the
-// domain, so the optimiser's solves do not change.
-int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
-                        const std::vector<NodalLoad>& loads) {
-  const int node_count = fea_node_count(grid);
-  std::vector<char> anchor(static_cast<std::size_t>(node_count), 0);
-  std::vector<char> loaded(static_cast<std::size_t>(node_count), 0);
-  for (const DirichletBC& b : bcs) {
-    if (b.node < 0 || b.node >= node_count) continue;  // the solve's own check speaks
-    if (b.spring > 0.0 && b.released) continue;         // a released spring holds nothing
-    anchor[static_cast<std::size_t>(b.node)] = 1;
-  }
-  for (const NodalLoad& l : loads) {
-    if (l.node < 0 || l.node >= node_count || l.value == 0.0) continue;
-    loaded[static_cast<std::size_t>(l.node)] = 1;
-  }
+// loaded when one of its nodes carries a non-zero load. Memory: one byte per node
+// (anchor / loaded bits), one per voxel (seen), and a flood stack that grows on
+// demand, of 32-bit voxel indices where the grid allows.
+namespace {
+template <typename Index>
+int not_held_flood(const VoxelGrid& grid, const std::vector<unsigned char>& node_flag) {
   const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
   std::vector<char> seen(grid.voxel_count(), 0);
-  std::vector<std::size_t> stack;
+  std::vector<Index> stack;
   int pieces = 0, held_pieces = 0;
   bool loaded_unheld = false;
   for (std::size_t seed = 0; seed < grid.voxel_count(); ++seed) {
     if (seen[seed] || grid.tags[seed] == VoxelTag::Empty) continue;
     ++pieces;
-    bool held = false, has_load = false;
+    unsigned char reach = 0;  // bit 1: an anchor node, bit 2: a loaded node
     seen[seed] = 1;
-    stack.assign(1, seed);
+    stack.assign(1, static_cast<Index>(seed));
     while (!stack.empty()) {
-      const std::size_t idx = stack.back();
+      const std::size_t idx = static_cast<std::size_t>(stack.back());
       stack.pop_back();
       const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
       const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) %
                                      static_cast<std::size_t>(ny));
       const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) *
                                             static_cast<std::size_t>(ny)));
-      for (const int n : fea_element_nodes(grid, i, j, k)) {
-        if (anchor[static_cast<std::size_t>(n)]) held = true;
-        if (loaded[static_cast<std::size_t>(n)]) has_load = true;
-      }
+      for (const int n : fea_element_nodes(grid, i, j, k))
+        reach |= node_flag[static_cast<std::size_t>(n)];
       for (int dk = -1; dk <= 1; ++dk)
         for (int dj = -1; dj <= 1; ++dj)
           for (int di = -1; di <= 1; ++di) {
@@ -118,16 +105,35 @@ int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& b
             const std::size_t nidx = grid.index(ni, nj, nk);
             if (seen[nidx] || grid.tags[nidx] == VoxelTag::Empty) continue;
             seen[nidx] = 1;
-            stack.push_back(nidx);
+            stack.push_back(static_cast<Index>(nidx));
           }
     }
-    if (held) ++held_pieces;
-    else if (has_load) loaded_unheld = true;
+    if (reach & 1) ++held_pieces;
+    else if (reach & 2) loaded_unheld = true;
   }
   if (pieces == 0) return 0;
   if (held_pieces == 0) return kNotHeldNoAnchor;
   if (loaded_unheld) return kNotHeldLoadedPiece;
   return 0;
+}
+}  // namespace
+
+int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
+                        const std::vector<NodalLoad>& loads) {
+  const int node_count = fea_node_count(grid);
+  std::vector<unsigned char> node_flag(static_cast<std::size_t>(node_count), 0);
+  for (const DirichletBC& b : bcs) {
+    if (b.node < 0 || b.node >= node_count) continue;  // the solve's own check speaks
+    if (b.spring > 0.0 && b.released) continue;         // a released spring holds nothing
+    node_flag[static_cast<std::size_t>(b.node)] |= 1;
+  }
+  for (const NodalLoad& l : loads) {
+    if (l.node < 0 || l.node >= node_count || l.value == 0.0) continue;
+    node_flag[static_cast<std::size_t>(l.node)] |= 2;
+  }
+  return grid.voxel_count() <= std::numeric_limits<std::uint32_t>::max()
+             ? not_held_flood<std::uint32_t>(grid, node_flag)
+             : not_held_flood<std::size_t>(grid, node_flag);
 }
 
 bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm) {
@@ -379,20 +385,6 @@ FixedDesignAnalysis analyze_fixed_design(
   // cannot resolve is never certified — the caller rejects that rung. Genuine
   // malformed-problem throws (bad index, void-only system) are NOT caught and still
   // propagate.
-  //
-  // NOT HELD (release 29, F1a): a piece is held only when it reaches a support. Before
-  // any solve: when no piece of this solve's elements reaches an anchor, or a loaded
-  // piece reaches none, the solve has no rigid support for what it loads, so it is not
-  // run. The result is exactly a non-convergent one (every caller takes that branch),
-  // with `not_held` naming the rule so the reason can be worded.
-  if (const int rule = solve_not_held_rule(grid, bcs, loads); rule != 0) {
-    std::fprintf(stderr, "[not held] %s: no solve run\n",
-                 rule == kNotHeldNoAnchor ? "the part reaches no anchor"
-                                          : "a loaded piece reaches no anchor");
-    out.non_convergent = true;
-    out.not_held = rule;
-    return out;
-  }
   SimpCompliance sc;
   // REAL BOLTS (bearing anchors, the reviewer's brief of 2026-10-25 20:10): which side
   // of each anchor presses is not known in advance, so solve, release the springs in

@@ -142,31 +142,31 @@ struct AnalysisKnobs {
   int thickness_cap_voxels = 32;                    // the member-width transform's reach (width-aware gate, regime guard)
 };
 
-// ── NOT HELD (release 29, F1; the rule of the lattice's load_unheld_share and of the
-// solver's connection rule): a piece is held only when it reaches a support.
+// ── NOT HELD (release 29, F1): a piece is held only when it reaches a support.
+// Applied by analyze_job alone (the CLI `analyze` verb, finish_and_recheck and the
+// other analyze_job callers), right before each certification solve it makes, with
+// that solve's own grid, bcs and loads. analyze_fixed_design, the optimiser and the
+// lattice / organic / bridge callers never apply it.
 //
 // A PIECE is a 26-connected (shared-node) group of the voxels that get an ELEMENT in
-// the solve: every non-Empty voxel of the solve grid (each one carries E > 0, the
-// density being clamped to density_min). A piece REACHES AN ANCHOR when one of its
-// element nodes is in `bcs`: a fixed component or a spring (scenario weak spring,
-// bearing spring), but not an entry marked released. A piece is LOADED when one of
-// its element nodes carries a non-zero entry of `loads` (self-weight loads every
-// node of every piece).
+// that solve: every non-Empty voxel of the grid. On analyze_job's binary design these
+// are exactly the printed pieces. A piece REACHES AN ANCHOR when one of its element
+// nodes is in `bcs`: a fixed component or a spring (scenario weak spring, bearing
+// spring), but not an entry marked released on input. A piece is LOADED when one of
+// its element nodes carries a non-zero entry of `loads`.
 //
 // Refused: (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor.
-// An unloaded piece that reaches no anchor beside a held one is left as it is.
-//
-// In plain words, this is the exact test for "this solve has no rigid support for
-// what it loads". On a binary design (analyze_job: no element on an Empty voxel) the
-// pieces are the printed pieces. On a density solve (the optimiser: every voxel of
-// the domain is an element, void ones at the floor) the floor elements join the
-// domain into one piece, so the optimiser's solves do not change.
+// Under self-weight every node of every piece carries load, so there EVERY piece must
+// reach an anchor: a held part beside one floating crumb of the re-check's voxels is
+// refused by (ii) (base refused such a file too: its solve ran to the CG cap). An
+// unloaded piece that reaches no anchor (external loads only) is left as it is.
 inline constexpr int kNotHeldNoAnchor = 1;
 inline constexpr int kNotHeldLoadedPiece = 2;
 inline constexpr int kNotHeldMovesTooFar = 3;
 // 0 when held, else kNotHeldNoAnchor or kNotHeldLoadedPiece. No solve; one flood
 // fill over the grid. When the grid has no element at all it returns 0 (the
-// solver's own "no stiffness" refusal stays the one that speaks).
+// solver's own "no stiffness" refusal stays the one that speaks). A bcs or loads
+// entry whose node is outside the grid is ignored (the solve's own check speaks).
 int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
                         const std::vector<NodalLoad>& loads);
 // F1b, the backstop for a weakly held body: after a converged solve, refused when
@@ -179,14 +179,16 @@ int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& b
 // Not applied to density solves: there, material joined to the body only through
 // floor elements moves many times the part's size by construction (5.7x on a made
 // held case at base), so the bound would change the optimiser's rungs. It is applied
-// by analyze_job alone, to the converged analysis of the binary re-check (the CLI
-// `analyze` verb and finish_and_recheck); analyze_fixed_design never applies it.
+// by analyze_job alone, to every converged certification solve of its binary design
+// (each scenario's), before the scenario reports and the verdict are built.
 inline constexpr double kDisplacementSanityRatio = 10.0;
 // The bound's decision, alone: true when max_u_mm > kDisplacementSanityRatio x diagonal_mm.
 bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm);
 // The bound on one converged binary analysis: max |u| over `displacement_field` (mm)
 // against the diagonal of the bounding box of `grid`'s printed voxels (non-Empty,
-// density > 0.5). True (with one log line of the numbers) when it is beyond.
+// density > 0.5). analyze_fixed_design zeroes the field on every node that touches
+// no printed voxel, so only printed nodes count. True (with one log line of the
+// numbers) when it is beyond.
 bool moves_more_than_its_size(const VoxelGrid& grid, const std::vector<double>& density,
                               const std::vector<double>& displacement_field);
 
@@ -286,15 +288,6 @@ struct FixedDesignAnalysis {
   double contact_load_share = 0.0;
   int non_convergent_iteration = 0;
   double non_convergent_residual = 0.0;
-  // NOT HELD (release 29, F1; see solve_not_held_rule above). 0 = held.
-  // kNotHeldNoAnchor / kNotHeldLoadedPiece: refused BEFORE the solve, no solve run;
-  // the result is then exactly a non-convergent one (non_convergent true, iteration
-  // and residual 0, every field empty), so every caller takes the branch it takes
-  // for a solve that did not converge. kNotHeldMovesTooFar is set only by analyze_job
-  // (never here): the binary re-check converged but the part moves more than
-  // kDisplacementSanityRatio times its own size; `accepted` is then false and the
-  // fields stay as solved. Written to no report or file itself.
-  int not_held = 0;
 
   // --- Lattice certification (handoff 2026-07-27-lattice-certification) --------
   // All false/zero unless a LatticePosture was applied to this analysis (a nullptr

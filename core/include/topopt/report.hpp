@@ -182,6 +182,9 @@ struct FinishBlock {
   double roughness_before_mm = 0.0, roughness_after_mm = 0.0;
   bool verdict_changed = false;
   std::string verdict_reason;
+  // Release 29 (F2): the export's carrying_body_shells found Fixture voxels and no Load
+  // voxel but no printed body holding a Fixture voxel (not written).
+  bool none_held = false;
   double seconds = 0.0;  // the [finish] log line's time (not written: report.json is rerun-identical)
 };
 

@@ -313,18 +313,21 @@ struct PrintedBody {
 };
 struct PrintedBodies {
   bool decidable = false;
-  // Release 29 (F2): the grid tags at least one Load voxel. With none, the carrying
-  // bodies are the ANCHORED ones (a piece is held only when it reaches an anchor).
+  // Release 29 (F2): the grid tags at least one Load / Fixture voxel. With no Load
+  // voxel and at least one Fixture voxel, the carrying bodies are the ANCHORED ones (a
+  // piece is held only when it reaches an anchor).
   bool any_load = false;
+  bool any_anchor = false;
   std::vector<int> body_of_voxel;   // grid-indexed body id, -1 where not printed
   std::vector<PrintedBody> bodies;  // in order of each body's lowest voxel index
 };
 PrintedBodies printed_bodies(const VoxelGrid& grid,
                              const std::vector<double>& density, double iso);
-// Release 29 (F2): true when the grid tags no Load voxel and no printed body holds an
-// anchor (Fixture) voxel, including when the grid tags no Fixture voxel at all: the
-// design reaches no anchor, so nothing of it is held ("not held: the part reaches no
-// anchor"). False whenever a Load voxel is tagged (that branch is unchanged).
+// Release 29 (F2): true when the grid tags no Load voxel, tags at least one Fixture
+// voxel, and no printed body holds one: the design reaches no anchor, so nothing of it
+// is held ("not held: the part reaches no anchor"). False whenever a Load voxel is
+// tagged, and whenever no Fixture voxel is (anchors that are not Fixture-tagged: both
+// keep today's rule).
 bool printed_bodies_none_held(const PrintedBodies& bodies);
 
 // The shells of a marching-cubes mesh of `grid`'s field (the solve grid's own, or a
@@ -338,14 +341,14 @@ bool printed_bodies_none_held(const PrintedBodies& bodies);
 // field is not decidable), and `mesh` is then keep_largest_component(raw) byte for
 // byte, so every one-body part exports exactly what it exported before.
 //
-// Release 29 (F2): with NO Load voxel in the grid (self-weight), the carrying bodies
-// are the bodies holding an anchor (Fixture) voxel, each kept as above, and the specks
-// are every other body; the old single-largest-shell rule is gone there. When the
-// largest body is the only anchored one, the result is byte for byte as before. When
-// no body holds an anchor, `none_held` is set and `mesh` stays the largest shell, as
-// before, for the callers that only read the mesh; the export refuses that version
-// (finish_and_recheck: "not held: the part reaches no anchor"). With Load voxels
-// nothing changed.
+// Release 29 (F2): with NO Load voxel in the grid and at least one Fixture voxel (a
+// self-weight job), the carrying bodies are the bodies holding a Fixture voxel, each
+// kept as above by the vertex vote, and the specks are every other body; the old
+// single-largest-shell rule is gone there. When no body holds a Fixture voxel,
+// `none_held` is set and `mesh` stays the largest shell, as before, for the callers
+// that only read the mesh; the finish check refuses that version (finish_and_recheck:
+// "not held: the part reaches no anchor"). With Load voxels, or with no Fixture voxel
+// at all, nothing changed.
 struct BodyShells {
   TriangleMesh mesh;
   bool same_as_largest = true;

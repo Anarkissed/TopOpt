@@ -1587,6 +1587,12 @@ struct AnalyzeJobResult {
   // has none; `analysis` is then the worst scenario's), and the first unheld one's name.
   std::vector<ScenarioReport> scenarios;
   std::string unheld_scenario;
+  // NOT HELD (release 29, F1; analyze.hpp solve_not_held_rule): the refused version's
+  // reason, word for word ("" = held). Rules (i) and (ii) refuse before any solve:
+  // `analysis` then stays the default (not accepted, no field) and no fields.bin or
+  // analysis.json is written, only analysis_report.json with this reason. The
+  // ten-times bound (F1b) refuses a converged analysis; its fields stay as solved.
+  std::string not_held;
   bool analyzed_mesh = false;          // true iff a substitute mesh was re-voxelized
   std::string analyzed_mesh_path;      // that mesh's path ("" when analyzing the solid)
   double voxel_mass_grams = 0.0;       // analysis.mass_grams (the re-analyzed voxel mass)

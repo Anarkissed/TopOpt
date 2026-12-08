@@ -156,12 +156,20 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                                        const std::vector<FrozenFaceSet>* frozen = nullptr,
                                        const DesignBox* box = nullptr,
                                        const std::vector<DesignBox>* keep_outs = nullptr,
-                                       const std::vector<ClearanceGeometry>* keep_clears = nullptr) {
+                                       const std::vector<ClearanceGeometry>* keep_clears = nullptr,
+                                       bool* none_held = nullptr) {
+  // Release 29 (F2): `none_held` (when given) is set when the export's
+  // carrying_body_shells found Fixture voxels but no printed body holding one. Only the
+  // routes that call carrying_body_shells set it (the surface from the function, and
+  // smooth_factor > 1); the finished shape hands it on in FinishBlock::none_held.
+  if (none_held) *none_held = false;
   if (fin != nullptr) {  // E1: the finished shape, after CAD projection and exact Protect
+    bool raw_none_held = false;
     const TriangleMesh raw = variant_export_model_mesh(
         variant, out, sg, printed_iso, cad, keeps, nullptr, nullptr, nullptr, &fin->frozen,
         fin->ctx.has_box ? &fin->ctx.box : nullptr, fin->ctx.has_box ? &fin->keep_outs : nullptr,
-        fin->ctx.has_box ? &fin->keep_clears : nullptr);
+        fin->ctx.has_box ? &fin->keep_clears : nullptr, &raw_none_held);
+    if (none_held) *none_held = raw_none_held;
     FinishContext c = fin->ctx;
     // Stage 3: a surface meshed from the function needs no curvature flow.
     if (to_surface_on()) c.flow = false;
@@ -178,6 +186,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
     if (fb) {
       *fb = finish_block(r);
       fb->keep_clear_cut_mm3 = cut;
+      fb->none_held = raw_none_held;  // release 29 (F2)
     }
     if (unfinished) *unfinished = raw;
     return m;
@@ -194,6 +203,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
           variant, sg, cad->drawn_mesh(), std::max(1, out.smooth_factor), printed_iso, &why,
           &fr, frozen, cad, keeps, keep_outs, keep_clears, box, out.neck_floor_mm);
       if (!m.triangles.empty()) {
+        if (none_held) *none_held = fr.none_held;  // release 29 (F2)
         std::fprintf(stderr,
                      "[surface] vf %.2f: from the function: %lld triangles, mesh %.2f s, "
                      "cut %.2f s, %d frozen bodies by distance, %zu keep regions, stamped "
@@ -216,7 +226,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
   if (!keeps.empty() && cad != nullptr)  // item KEEP: exact inside each keep region
     return keep_regions_exact(
         variant_export_model_mesh(variant, out, sg, printed_iso, cad, {}, nullptr, nullptr,
-                                  nullptr, frozen, box),
+                                  nullptr, frozen, box, nullptr, nullptr, none_held),
         cad->drawn_mesh(),
         keeps, sg.spacing * sg.spacing * sg.spacing);
   const int sf = out.smooth_factor;
@@ -238,6 +248,7 @@ TriangleMesh variant_export_model_mesh(const MinimizePlasticVariant& variant,
                    "not carry them.\n",
                    variant.requested_volume_fraction, shells.bodies_without_shell,
                    sf);
+    if (none_held) *none_held = shells.none_held;  // release 29 (F2)
     smooth = std::move(shells.mesh);
   }
   // CAD-FACE PROJECTION (task 2026-08-06-cad-face-projection), DEFAULT OFF.
@@ -427,7 +438,7 @@ FinishRecheck recheck_file(const TriangleMesh& m, const TriangleMesh& raw, const
   rc.margin = fb.margin;
   rc.margin_required = a.margin_required > 0.0 ? a.margin_required : margin_required;
   rc.non_convergent = an.non_convergent;
-  rc.not_held = not_held_reason(an.not_held);  // release 29, F1: "" when held
+  rc.not_held = a.not_held;  // release 29, F1: "" when held
   rc.anchors_slide = an.contact_held_by_sliding;
   // The file's own gate: accepted = load path && margin (&& not sliding).
   rc.load_path_ok = an.accepted || an.non_convergent || an.contact_held_by_sliding ||
@@ -467,15 +478,6 @@ VersionFinish finish_and_recheck(const MinimizePlasticVariant& v, const JobDescr
                                  double margin_required, const StreamedFinish* pre = nullptr) {
   const auto t0 = std::chrono::steady_clock::now();
   VersionFinish out;
-  // NOT HELD (release 29, F2): with no Load voxel the export carries the anchored
-  // bodies only (carrying_body_shells); a design none of whose bodies reaches an anchor
-  // has nothing to carry, so the export refuses the version. No file is made.
-  if (printed_bodies_none_held(printed_bodies(sg, v.optimization.physical_density, iso))) {
-    std::fprintf(stderr, "[not held] version vf %.2f: no printed body reaches an anchor\n",
-                 v.requested_volume_fraction);
-    out.refusal = kNotHeldNoAnchorReason;
-    return out;
-  }
   const RunFinish safe = safe_finish(fin);
   TriangleMesh raw;
   // The finished FILE is re-checked as the solid it is: the job's own analysis, without
@@ -499,6 +501,14 @@ VersionFinish finish_and_recheck(const MinimizePlasticVariant& v, const JobDescr
     return out.mesh;
   };
   auto check = [&](const TriangleMesh& m) -> std::string {
+    // NOT HELD (release 29, F2): the export's own carrying_body_shells found Fixture
+    // voxels and no Load voxel, but no printed body holding a Fixture voxel: nothing of
+    // this version is held. Refused before its file is re-checked.
+    if (out.fb.none_held) {
+      std::fprintf(stderr, "[not held] version vf %.2f: no printed body reaches an anchor\n",
+                   v.requested_volume_fraction);
+      return kNotHeldNoAnchorReason;
+    }
     std::error_code mk;
     std::filesystem::create_directories(check_dir, mk);
     const std::string stl = join_path(check_dir, "v.stl");

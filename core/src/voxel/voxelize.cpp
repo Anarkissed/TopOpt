@@ -1003,14 +1003,16 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
   PrintedBodies pb;
   pb.body_of_voxel.assign(grid.voxel_count(), -1);
   // Decidable exactly when the load-path belt is: BOTH a Load and a Fixture voxel
-  // exist. A self-weight run (no load faces) keeps today's single largest shell.
+  // exist. (Release 29, F2: a self-weight run with Fixture voxels no longer keeps the
+  // single largest shell; carrying_body_shells keeps its anchored bodies.)
   bool any_load = false, any_anchor = false;
   for (const VoxelTag t : grid.tags) {
     if (t == VoxelTag::Load) any_load = true;
     if (t == VoxelTag::Fixture) any_anchor = true;
   }
   pb.decidable = any_load && any_anchor;
-  pb.any_load = any_load;  // release 29 (F2): no Load voxel -> the anchored bodies carry
+  pb.any_load = any_load;  // release 29 (F2): no Load voxel + a Fixture voxel ->
+  pb.any_anchor = any_anchor;  // the anchored bodies carry
   auto printed_at = [&](std::size_t idx) {
     return grid.tags[idx] != VoxelTag::Empty && density[idx] > iso;
   };
@@ -1050,7 +1052,7 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
 }
 
 bool printed_bodies_none_held(const PrintedBodies& bodies) {
-  if (bodies.any_load) return false;
+  if (bodies.any_load || !bodies.any_anchor) return false;
   for (const PrintedBody& b : bodies.bodies)
     if (b.anchor_voxels > 0) return false;
   return true;
@@ -1060,11 +1062,12 @@ BodyShells carrying_body_shells(const TriangleMesh& raw, const VoxelGrid& grid,
                                 const PrintedBodies& bodies) {
   BodyShells out;
   // Release 29 (F2): a piece is held only when it reaches an anchor. With no Load voxel
-  // the carrying bodies are the anchored ones (PrintedBody::carries() is then exactly
-  // anchor_voxels > 0), kept by the same rule as the decidable branch below. When no
-  // body holds an anchor, nothing is held: reported, and the mesh stays as before.
+  // and at least one Fixture voxel, the carrying bodies are the anchored ones
+  // (PrintedBody::carries() is then exactly anchor_voxels > 0), kept by the same rule as
+  // the decidable branch below. When no body holds one, nothing is held: reported, and
+  // the mesh stays as before. With no Fixture voxel at all, today's rule, unchanged.
   out.none_held = printed_bodies_none_held(bodies);
-  const bool anchored_without_loads = !bodies.any_load && !out.none_held;
+  const bool anchored_without_loads = !bodies.any_load && bodies.any_anchor && !out.none_held;
   const TriangleMesh clean = clean_degenerate_triangles(raw);
   if (clean.triangles.empty()) return out;
   int comps = 0;

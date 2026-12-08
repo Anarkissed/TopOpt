@@ -3359,9 +3359,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.accepted = false;
       vr.margin_required = options.margin_stop;
       vr.rejection_reason =
-          fda.not_held != 0  // release 29 (F1): refused as not held, no solve run
-              ? not_held_reason(fda.not_held)
-          : fea_matfree_load_unheld_count() > load_unheld_before_cert
+          fea_matfree_load_unheld_count() > load_unheld_before_cert
               ? kLoadUnheldReason
               : kRungNonConvergentReason;
       vr.failure_place = fea_take_failure_place();  // TO stage 5, section 7

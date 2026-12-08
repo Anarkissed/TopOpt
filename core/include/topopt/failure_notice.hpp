@@ -114,9 +114,16 @@ inline std::string failure_code_for_rejection(const std::string& reason) {
   if (reason == "rung diverging (objective exploded)") return "version_ran_away";
   if (reason == "iteration time budget exceeded") return "version_too_slow";
   if (reason == "the load has no path to a mount") return "load_unheld";
-  if (reason == "not held: the part reaches no anchor") return "not_held";
-  if (reason == "not held: a loaded piece reaches no anchor") return "load_unheld";
-  if (reason == "not held: the part moves more than ten times its own size under the load")
+  // Release 29 (F1/F2): the reason alone, or after a scenario's name
+  // ("Scenario “X”: not held: ...", scenario_not_held_reason).
+  auto ends = [&](const char* tail) {
+    const std::string t(tail);
+    return reason.size() >= t.size() &&
+           reason.compare(reason.size() - t.size(), t.size(), t) == 0;
+  };
+  if (ends("not held: the part reaches no anchor")) return "not_held";
+  if (ends("not held: a loaded piece reaches no anchor")) return "load_unheld";
+  if (ends("not held: the part moves more than ten times its own size under the load"))
     return "moves_too_far";
   if (reason.rfind("rung non-convergent", 0) == 0 ||
       reason.find("did not converge") != std::string::npos)

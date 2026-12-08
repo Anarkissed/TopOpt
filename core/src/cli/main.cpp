@@ -330,12 +330,21 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
                   s.min_feature_limited ? "  [constraint STOPPED smoothing]" : "");
       std::printf("  smoothed mesh: %s\n", r.smoothed_mesh_path.c_str());
     }
-    std::printf("  peak stress: %.4g MPa   worst-case margin: %.4g "
-                "(required %.4g)\n",
-                a.max_von_mises, a.margin.worst_case, r.margin_required);
+    // NOT HELD (release 29, F1): refused before the solve, there is no stress to print.
+    const bool not_solved = !r.not_held.empty() && r.fields_path.empty();
+    if (not_solved)
+      std::printf("  peak stress: none (no solve run)   required margin %.4g\n",
+                  r.margin_required);
+    else
+      std::printf("  peak stress: %.4g MPa   worst-case margin: %.4g "
+                  "(required %.4g)\n",
+                  a.max_von_mises, a.margin.worst_case, r.margin_required);
     std::printf("  load case: %s\n",
                 job.loads.present ? "declared external load" : "self-weight");
-    std::printf("  verdict: %s\n", a.accepted ? "ACCEPTED" : "REJECTED");
+    if (!r.not_held.empty())
+      std::printf("  verdict: REJECTED (%s)\n", r.not_held.c_str());
+    else
+      std::printf("  verdict: %s\n", a.accepted ? "ACCEPTED" : "REJECTED");
     std::printf("  voxel mass: %.4g g", r.voxel_mass_grams);
     if (r.analyzed_mesh)
       std::printf("   mesh mass: %.4g g", r.mesh_mass_grams);
@@ -1034,6 +1043,9 @@ int main(int argc, char** argv) {
           v.accepted ? "accepted"
           : v.report.rejection_reason == topopt::kAnchorDetachedReason
               ? "rejected (anchored piece detached: see the WARNING above)"
+          // Release 29 (F1/F2): a version the finish check refused as not held.
+          : v.report.rejection_reason.find("not held: ") != std::string::npos
+              ? ("rejected (" + v.report.rejection_reason + ")").c_str()
               : "rejected (below margin_stop)");
       // CORE LIST item 41 — a file carrying more than one body, or dropped specks.
       if (v.report.bodies_reported && v.accepted)

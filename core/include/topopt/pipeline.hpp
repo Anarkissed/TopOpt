@@ -1135,12 +1135,17 @@ inline constexpr const char* kNotHeldLoadedPieceReason =
     "not held: a loaded piece reaches no anchor";
 inline constexpr const char* kNotHeldMovesTooFarReason =
     "not held: the part moves more than ten times its own size under the load";
-// The reason for FixedDesignAnalysis::not_held (1, 2 or 3); "" for 0.
+// The reason for a not-held rule (analyze.hpp: 1, 2 or 3); "" for 0.
 inline const char* not_held_reason(int not_held) {
   return not_held == kNotHeldNoAnchor      ? kNotHeldNoAnchorReason
          : not_held == kNotHeldLoadedPiece ? kNotHeldLoadedPieceReason
          : not_held == kNotHeldMovesTooFar ? kNotHeldMovesTooFarReason
                                            : "";
+}
+// The same under one load scenario, named the way scenario_unheld_reason names it:
+// "Scenario “X”: not held: ...".
+inline std::string scenario_not_held_reason(const std::string& name, int not_held) {
+  return "Scenario \u201C" + name + "\u201D: " + not_held_reason(not_held);
 }
 
 // REAL BOLTS (bearing anchors; the reviewer's ruling of 2026-10-25 21:45): more than
