@@ -277,6 +277,8 @@ void emit_variant(std::string& out, const VariantReport& v,
       out += ", \"dropped_pieces_more\": {\"count\": " + std::to_string(v.dropped_more_count) +
              ", \"grams\": " + num_json(v.dropped_more_grams) +
              ", \"share\": " + num_json(v.dropped_more_share) + "}";
+    if (!v.joined_by_kept_part.empty())
+      out += ", \"joined_by_kept_part\": " + pieces(v.joined_by_kept_part);
     out += "}";
   }
   if (!v.scenarios.empty())  // LOAD SCENARIOS: every scenario's certification

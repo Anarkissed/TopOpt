@@ -3590,11 +3590,15 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       vr.dropped_more_count = dl.more_count;
       vr.dropped_more_grams = dl.more_grams;
       vr.dropped_more_share = dl.more_share;
+      if (!keep_mask.empty()) {
+        vr.joined_by_kept_part = joined_by_kept_part(
+            G, pb, dropped, keep_mask, original_part_voxels(grid, domain), basis, 64);
+      }
     }
     vr.scenarios = scenario_reports;  // LOAD SCENARIOS (empty when none)
     vr.bodies_reported = vr.bodies_exported > 1 || vr.specks_dropped > 0 ||
                          vr.anchored_pieces_lost > 0 || vr.bridges > 0 ||
-                         !vr.dropped_pieces.empty();
+                         !vr.dropped_pieces.empty() || !vr.joined_by_kept_part.empty();
     // Edge / corner-only joints in what prints: reported as fragile, not fixed.
     {
       FragileJoints fj = fragile_joints(G, variant.optimization.physical_density, kIso);

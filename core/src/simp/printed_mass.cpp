@@ -220,6 +220,40 @@ long long printed_total(const PrintedBodies& bodies) {
   return t;
 }
 
+// 26-connected pieces of `in` (grid-indexed) with the voxels `out` marks left out.
+std::vector<int> flood_pieces(const VoxelGrid& grid, const std::vector<char>& in,
+                              const std::vector<char>& out, int& count) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  std::vector<int> label(grid.voxel_count(), -1);
+  std::vector<std::size_t> stack;
+  count = 0;
+  auto inside = [&](std::size_t idx) { return in[idx] && !(!out.empty() && out[idx]); };
+  for (std::size_t seed = 0; seed < label.size(); ++seed) {
+    if (label[seed] >= 0 || !inside(seed)) continue;
+    const int id = count++;
+    label[seed] = id;
+    stack.assign(1, seed);
+    while (!stack.empty()) {
+      const std::size_t idx = stack.back();
+      stack.pop_back();
+      const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      for (int dk = -1; dk <= 1; ++dk)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int di = -1; di <= 1; ++di) {
+            const int a = i + di, b = j + dj, c = k + dk;
+            if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz) continue;
+            const std::size_t nidx = grid.index(a, b, c);
+            if (label[nidx] >= 0 || !inside(nidx)) continue;
+            label[nidx] = id;
+            stack.push_back(nidx);
+          }
+    }
+  }
+  return label;
+}
+
 }  // namespace
 
 PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
@@ -242,6 +276,58 @@ PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
     out.more_share += total > 0 ? static_cast<double>(stats[r].second.voxels) /
                                       static_cast<double>(total)
                                 : 0.0;
+  }
+  return out;
+}
+
+std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const PrintedBodies& bodies,
+                                              const std::vector<char>& dropped,
+                                              const std::vector<char>& keep_mask,
+                                              const std::vector<char>& drawn,
+                                              const PieceGramsBasis& basis,
+                                              std::size_t max_listed) {
+  std::vector<DroppedPiece> out;
+  if (keep_mask.empty()) return out;
+  const std::size_t n = grid.voxel_count();
+  int drawn_count = 0, version_count = 0;
+  const std::vector<int> drawn_label = flood_pieces(grid, drawn, keep_mask, drawn_count);
+  std::vector<char> held(n, 0);
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    const int b = bodies.body_of_voxel[idx];
+    held[idx] = b >= 0 && !dropped[static_cast<std::size_t>(b)];
+  }
+  const std::vector<int> version_label = flood_pieces(grid, held, keep_mask, version_count);
+  held.clear();
+  held.shrink_to_fit();
+  // Each version piece's drawn piece: its first voxel that lies in one.
+  std::vector<int> home(static_cast<std::size_t>(version_count), -1);
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    const int v = version_label[idx];
+    if (v < 0 || home[static_cast<std::size_t>(v)] >= 0 || drawn_label[idx] < 0) continue;
+    home[static_cast<std::size_t>(v)] = drawn_label[idx];
+  }
+  std::vector<int> per_drawn(static_cast<std::size_t>(drawn_count), 0);
+  for (const int d : home)
+    if (d >= 0) ++per_drawn[static_cast<std::size_t>(d)];
+  std::vector<char> in_split(static_cast<std::size_t>(version_count), 0);
+  bool any = false;
+  for (int v = 0; v < version_count; ++v) {
+    const int d = home[static_cast<std::size_t>(v)];
+    in_split[static_cast<std::size_t>(v)] = d >= 0 && per_drawn[static_cast<std::size_t>(d)] >= 2;
+    any = any || in_split[static_cast<std::size_t>(v)];
+  }
+  if (!any) return out;
+  const auto stats = piece_stats(grid, version_label, version_count, in_split, keep_mask, basis);
+  // Largest first already: in each split drawn piece the first one met is its largest.
+  std::vector<char> largest_seen(static_cast<std::size_t>(drawn_count), 0);
+  const long long total = printed_total(bodies);
+  for (const auto& ps : stats) {
+    const int d = home[static_cast<std::size_t>(ps.first)];
+    if (!largest_seen[static_cast<std::size_t>(d)]) {
+      largest_seen[static_cast<std::size_t>(d)] = 1;
+      continue;
+    }
+    if (out.size() < max_listed) out.push_back(as_piece(grid, ps.second, total));
   }
   return out;
 }

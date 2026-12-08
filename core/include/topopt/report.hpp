@@ -376,6 +376,10 @@ struct VariantReport {
   long long dropped_more_count = 0;
   double dropped_more_grams = 0.0;
   double dropped_more_share = 0.0;
+  // Release 29 (D): only for a job with keep regions: for each piece of the drawn part
+  // (keep-region voxels left out) the version splits into two or more pieces, every
+  // such piece but the largest (64 at most, largest first). Empty: nothing written.
+  std::vector<DroppedPiece> joined_by_kept_part;
   // LOAD SCENARIOS: every scenario's certification (empty when the job has none).
   std::vector<ScenarioReport> scenarios;
   long long lost_anchor_voxels = 0;

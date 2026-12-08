@@ -102,5 +102,17 @@ PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
                              const std::vector<char>& dropped, const std::vector<char>& keep_mask,
                              const PieceGramsBasis& basis, std::size_t max_listed = 64);
 
+// Release 29 (D): the drawn part (`drawn`, grid-indexed) and the version's kept bodies
+// (those `dropped` does not mark) each flooded 26-connected with the keep voxels left
+// out. For every drawn piece holding two or more version pieces, each of them but the
+// largest (64 at most, largest first). A version piece is placed by its first voxel that
+// lies in a drawn piece (material outside the drawn part, in a design box, is placed by
+// its first voxel inside it; a piece wholly outside is not placed).
+std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const PrintedBodies& bodies,
+                                              const std::vector<char>& dropped,
+                                              const std::vector<char>& keep_mask,
+                                              const std::vector<char>& drawn,
+                                              const PieceGramsBasis& basis,
+                                              std::size_t max_listed = 64);
 
 }  // namespace topopt

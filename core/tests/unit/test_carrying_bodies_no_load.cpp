@@ -21,6 +21,9 @@
 //   7. C: one large anchored body, two unanchored ones, a keep region beside one of
 //      them: the dropped list's centres, boxes, shares, grams and touches flags.
 //   8. C: 70 dropped crumbs: 64 listed, the other 6 summed.
+//   9. D: a bar cut in two under a kept boss: the smaller side is listed; uncut, none.
+//  10. D: two arms meeting only at a kept boss: no note uncut; one arm cut again under a
+//      second kept boss: that arm's smaller piece is listed.
 
 #include "topopt/mesh.hpp"
 #include "topopt/printed_mass.hpp"
@@ -138,6 +141,11 @@ KeepRegion keep_of(const Range& r) {
   k.min = Vec3{r.i0 + 0.25, r.j0 + 0.25, r.k0 + 0.25};
   k.max = Vec3{r.i1 + 0.75, r.j1 + 0.75, r.k1 + 0.75};
   return k;
+}
+std::vector<char> printed_mask(const Field& f) {
+  std::vector<char> m(f.g.voxel_count(), 0);
+  for (std::size_t i = 0; i < m.size(); ++i) m[i] = f.rho[i] > 0.5;
+  return m;
 }
 
 }  // namespace
@@ -277,6 +285,54 @@ int main() {
           "8: 70 crumbs: 64 listed, 6 summed");
     CHECK(near(l.more_grams, 6 * 1e-3 * 1.24) && near(l.more_share, 6.0 / 134.0),
           "8: the summed line's grams and share");
+  }
+  {  // 9. D: a bar cut in two under a kept boss
+    const Range bar{0, 29, 2, 5, 2, 5}, boss{13, 16, 2, 5, 6, 9};
+    const std::vector<char> keep = keep_voxel_mask(made({}).g, {keep_of(boss)});
+    const std::vector<char> drawn = printed_mask(made({bar, boss}));
+    for (int cut = 0; cut < 2; ++cut) {
+      Field f = cut ? made({bar, boss}, {{15, 15, 2, 5, 2, 5}}) : made({bar, boss});
+      f.g.tags[f.g.index(0, 2, 2)] = VoxelTag::Fixture;
+      f.g.tags[f.g.index(29, 2, 2)] = VoxelTag::Load;
+      const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+      const std::vector<char> dropped = dropped_bodies(pb);
+      const std::vector<DroppedPiece> j = joined_by_kept_part(f.g, pb, dropped, keep, drawn, solid);
+      if (!cut) {
+        CHECK(j.empty(), "9: uncut: no note");
+        continue;
+      }
+      CHECK(pb.bodies.size() == 1 && j.size() == 1, "9: cut under the boss: one piece listed");
+      if (j.size() == 1)
+        CHECK(near3(j[0].center_mm, 23.0, 4.0, 4.0) && near3(j[0].box_min_mm, 16, 2, 2) &&
+                  near3(j[0].box_max_mm, 30, 6, 6) && near(j[0].share, 224.0 / 528.0) &&
+                  j[0].touches_kept_part,
+              "9: the smaller side (14 x 4 x 4), its share, touching the kept boss");
+    }
+  }
+  {  // 10. D: two arms meeting only at a kept boss
+    const Range arm1{0, 11, 2, 5, 2, 5}, hub{12, 17, 2, 5, 2, 5}, arm2{18, 29, 2, 5, 2, 5},
+        boss2{22, 25, 2, 5, 6, 9};
+    const std::vector<char> keep =
+        keep_voxel_mask(made({}).g, {keep_of(hub), keep_of(boss2)});
+    const std::vector<char> drawn = printed_mask(made({arm1, hub, arm2, boss2}));
+    for (int cut = 0; cut < 2; ++cut) {
+      Field f = cut ? made({arm1, hub, arm2, boss2}, {{23, 23, 2, 5, 2, 5}})
+                    : made({arm1, hub, arm2, boss2});
+      f.g.tags[f.g.index(0, 2, 2)] = VoxelTag::Fixture;
+      f.g.tags[f.g.index(29, 2, 2)] = VoxelTag::Load;
+      const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+      const std::vector<DroppedPiece> j =
+          joined_by_kept_part(f.g, pb, dropped_bodies(pb), keep, drawn, solid);
+      if (!cut) {
+        CHECK(j.empty(), "10: two arms drawn apart, uncut: no note");
+        continue;
+      }
+      CHECK(j.size() == 1, "10: the arm cut again under a second kept boss: one piece listed");
+      if (j.size() == 1)
+        CHECK(near3(j[0].center_mm, 20.5, 4.0, 4.0) && near3(j[0].box_min_mm, 18, 2, 2) &&
+                  near3(j[0].box_max_mm, 23, 6, 6),
+              "10: its smaller piece (5 x 4 x 4)");
+    }
   }
 
   std::printf("test_carrying_bodies_no_load: %d/%d checks passed\n", g_checks - g_failures,
