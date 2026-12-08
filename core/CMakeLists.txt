@@ -1475,13 +1475,16 @@ if(Eigen3_FOUND)
   add_test(NAME analyze_fixed_design COMMAND test_analyze_fixed_design)
 
   # Release 29, F1 ("not held": a piece is held only when it reaches a support):
-  # analyze_fixed_design refuses, before any solve, a solve whose pieces reach no
-  # anchor or that leaves a loaded piece reaching none; and a converged part that
-  # moves more than ten times its size. Made grids through the production solver.
+  # the rule analyze_job applies before each certification solve (made grids, no
+  # solve), the ten-times bound on a made field, and rule (i) through analyze_job on
+  # the demo job with a made cube away from its anchors.
   add_executable(test_not_held tests/unit/test_not_held.cpp)
   target_link_libraries(test_not_held PRIVATE topopt)
   target_compile_definitions(test_not_held PRIVATE
-    MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json")
+    DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo"
+    MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+    SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
+    CLI_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
   add_test(NAME not_held COMMAND test_not_held)
 
   # Release 29, F2: with no Load voxel the export carries the bodies that reach an

@@ -1,37 +1,30 @@
 // test_not_held — release 29, F1: a piece is held only when it reaches a support.
 //
-// analyze_fixed_design refuses, BEFORE any solve, a solve whose element pieces reach
-// no anchor (i) or that leaves a loaded piece reaching no anchor (ii), and returns
-// exactly a non-convergent result with `not_held` naming the rule. F1b (a part that
-// moves more than kDisplacementSanityRatio times its own size) is applied by
-// analyze_job alone, on the binary re-check; here its decision function is tested
-// alone. Made grids only, at h = 1 mm, through the production solver config
-// (configure_production_options), as analyze_job runs it.
-//
-// The pins of the held cases (A, B, A2, D, E1, K) were read on the base build
-// (4ce123c2, the same made cases in a scratch program, stage 1b of the F1/F2 work):
-// the rule must leave every held solve as it was. K is the guard for the optimiser:
-// a DENSITY solve with a printed crumb joined to the held body only through floor
-// elements, under self-weight. The floor elements join the domain into one piece,
-// so the solve is the same as before, to the bit (K runs first in this process, as
-// it ran first in the base program, so the solver's carried Krylov space is empty
-// for both). The other held cases follow other solves in this process, so they are
-// pinned to 1e-9 relative, not to the bit.
-//
-// What the refusals cost: before the rule, C, E and F ran the CG to its cap (13 to
-// 56 s each, stage 1b) and came out non-convergent. Now no solve runs.
+// 1. The rule itself (solve_not_held_rule, analyze.hpp), on made grids at h = 1 mm:
+//    (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor. No solve.
+// 2. The F1b bound (moves_more_than_its_size) on a made displacement field.
+// 3. The wiring through analyze_job, rule (i): the demo job analysing a made cube that
+//    touches none of the demo's fixture holes is REJECTED with the reason, before any
+//    solve, with no fields.bin. (Rule (ii) through finish_and_recheck is covered by
+//    cli_demo's vf 0.30 version; F1b through analyze_job is not covered: no made held
+//    solve moves more than ten times its size.)
+// analyze_fixed_design itself is unchanged by release 29 (the rule is applied by
+// analyze_job, before it calls it), so it is not exercised here.
 
 #include "topopt/analyze.hpp"
 #include "topopt/fea.hpp"
+#include "topopt/job.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/pipeline.hpp"
-#include "topopt/production.hpp"
-#include "topopt/simp.hpp"
+#include "topopt/settings.hpp"
 #include "topopt/voxel.hpp"
 
-#include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -69,243 +62,161 @@ void clamp_x0(const VoxelGrid& g, std::vector<DirichletBC>& b, int c0, int c1) {
   for (int c = c0; c <= c1; ++c)
     for (int bb = 0; bb <= g.ny; ++bb) clamp_node(b, fea_node_index(g, 0, bb, c));
 }
-std::vector<int> tip_nodes(const VoxelGrid& g, int c0, int c1) {
-  std::vector<int> n;
+// A downward load on the x = nx face's nodes with z index in [c0, c1].
+std::vector<NodalLoad> tip_load(const VoxelGrid& g, int c0, int c1) {
+  std::vector<NodalLoad> l;
   for (int c = c0; c <= c1; ++c)
-    for (int bb = 0; bb <= g.ny; ++bb) n.push_back(fea_node_index(g, g.nx, bb, c));
-  return n;
+    for (int bb = 0; bb <= g.ny; ++bb) l.push_back({fea_node_index(g, g.nx, bb, c), 2, -1.0});
+  return l;
 }
-void tag_layer_x(VoxelGrid& g, int i, VoxelTag t, int k0, int k1) {
+std::vector<NodalLoad> weight(const VoxelGrid& g) {
+  return self_weight_loads(g, 1.24, 9810.0 * 1e-9, Vec3{0.0, 0.0, -1.0});
+}
+void empty_box(VoxelGrid& g, int i0, int i1, int j0, int j1, int k0, int k1) {
   for (int k = k0; k <= k1; ++k)
-    for (int j = 0; j < g.ny; ++j)
-      if (g.tags[g.index(i, j, k)] != VoxelTag::Empty) g.tags[g.index(i, j, k)] = t;
+    for (int j = j0; j <= j1; ++j)
+      for (int i = i0; i <= i1; ++i) g.tags[g.index(i, j, k)] = VoxelTag::Empty;
+}
+// A held block z 0..11, a 2-layer gap, a floating block z 14..25.
+VoxelGrid held_plus_floating() {
+  VoxelGrid g = make_grid(24, 12, 26);
+  empty_box(g, 0, 23, 0, 11, 12, 13);
+  return g;
 }
 
-struct Case {
-  VoxelGrid g;
-  std::vector<DirichletBC> bcs;
-  bool self_weight = false;
-  bool tip = false;
-  double tip_scale = 1.0;
-  std::vector<int> tips;
-  bool density_field = false;  // K
-};
-
-Case cantilever(int nx, int ny, int nz, bool tip, double scale) {
-  Case c;
-  c.g = make_grid(nx, ny, nz);
-  clamp_x0(c.g, c.bcs, 0, nz);
-  tag_layer_x(c.g, 0, VoxelTag::Fixture, 0, nz - 1);
-  if (tip) {
-    c.tip = true;
-    c.tip_scale = scale;
-    c.tips = tip_nodes(c.g, 0, nz);
-    tag_layer_x(c.g, nx - 1, VoxelTag::Load, 0, nz - 1);
-  } else {
-    c.self_weight = true;
+void write_cube_stl(const std::string& path, Vec3 lo, Vec3 hi) {
+  const Vec3 p[8] = {{lo.x, lo.y, lo.z}, {hi.x, lo.y, lo.z}, {hi.x, hi.y, lo.z},
+                     {lo.x, hi.y, lo.z}, {lo.x, lo.y, hi.z}, {hi.x, lo.y, hi.z},
+                     {hi.x, hi.y, hi.z}, {lo.x, hi.y, hi.z}};
+  const int t[12][3] = {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+                        {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}};
+  std::ofstream f(path);
+  f << "solid cube\n";
+  for (const auto& tri : t) {
+    f << " facet normal 0 0 0\n  outer loop\n";
+    for (int v : tri) f << "   vertex " << p[v].x << " " << p[v].y << " " << p[v].z << "\n";
+    f << "  endloop\n endfacet\n";
   }
-  return c;
-}
-
-struct Run {
-  FixedDesignAnalysis a;
-  double ms = 0.0;
-};
-
-struct Env {
-  Material mat;
-  MinimizePlasticOptions options;
-  KnockdownSpec kd;
-};
-
-Run run_case(const Env& env, const Case& cs) {
-  const VoxelGrid& g = cs.g;
-  SimpParams params;
-  params.youngs_modulus = env.mat.youngs_modulus_mpa;
-  params.poisson = env.mat.poisson;
-  params.penalty = 3.0;
-  std::vector<double> density(g.voxel_count(), 0.0);
-  double printed = 0.0;
-  for (int k = 0; k < g.nz; ++k)
-    for (int j = 0; j < g.ny; ++j)
-      for (int i = 0; i < g.nx; ++i) {
-        const std::size_t idx = g.index(i, j, k);
-        if (g.tags[idx] == VoxelTag::Empty) continue;
-        double rho = 1.0;
-        if (cs.density_field) {
-          const bool body = i < 18;
-          const bool crumb = i >= 20 && i <= 21 && j >= 5 && j <= 6 && k >= 5 && k <= 6;
-          rho = (body || crumb) ? 1.0 : 1e-3;
-        }
-        density[idx] = rho;
-        if (rho > 0.5) printed += 1.0;
-      }
-  const bool load_path_ok = load_path_connected(g, density, 0.5);
-  auto loads_for = [&](double tip_total) {
-    std::vector<NodalLoad> l;
-    if (cs.self_weight)
-      l = self_weight_loads(g, env.mat.density_g_cm3, env.options.gravity,
-                            env.options.gravity_direction);
-    if (cs.tip)
-      for (int n : cs.tips)
-        l.push_back({n, 2, -tip_total / static_cast<double>(cs.tips.size())});
-    return l;
-  };
-  auto analyze = [&](const std::vector<NodalLoad>& l) {
-    return analyze_fixed_design(g, params, density, cs.bcs, l, env.mat, Vec3{0.0, 0.0, 1.0},
-                                env.options.simp.cg_tolerance,
-                                env.options.simp.cg_max_iterations, env.options.simp.solver,
-                                env.options.margin_stop, env.kd, load_path_ok, printed);
-  };
-  double tip_total = 0.0;
-  if (cs.tip) {  // the near-margin load: margin_effective 1.6 (stage 1b's calibration)
-    const FixedDesignAnalysis probe = analyze(loads_for(1.0));
-    tip_total = probe.margin_effective / 1.6 * cs.tip_scale;
-  }
-  const std::vector<NodalLoad> l = loads_for(tip_total);
-  Run r;
-  const auto t0 = std::chrono::steady_clock::now();
-  r.a = analyze(l);
-  r.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  return r;
-}
-
-bool near(double a, double b) { return std::fabs(a - b) <= 1e-9 * std::fabs(b); }
-
-void check_refused(const Run& r, int rule, const char* name) {
-  char m[200];
-  std::snprintf(m, sizeof m, "%s: refused as not held, rule %d", name, rule);
-  CHECK(r.a.not_held == rule, m);
-  std::snprintf(m, sizeof m, "%s: refused like a non-convergent solve (accepted false)", name);
-  CHECK(r.a.non_convergent && !r.a.accepted, m);
-  std::snprintf(m, sizeof m, "%s: no solve ran (0 CG iterations, every field empty)", name);
-  CHECK(r.a.solve_iterations == 0 && r.a.non_convergent_iteration == 0 &&
-            r.a.displacement_field.empty() && r.a.von_mises_field.empty(),
-        m);
-  std::snprintf(m, sizeof m, "%s: refused at once (under 2 s; it ran 13-56 s to the CG cap)",
-                name);
-  CHECK(r.ms < 2000.0, m);
-}
-
-void check_held(const Run& r, double margin_pin, const char* name) {
-  char m[200];
-  std::snprintf(m, sizeof m, "%s: held, accepted, margin as on the base build", name);
-  CHECK(r.a.not_held == 0 && !r.a.non_convergent && r.a.accepted &&
-            near(r.a.margin_effective, margin_pin),
-        m);
+  f << "endsolid cube\n";
 }
 
 }  // namespace
 
 int main() {
-  Env env;
-  try {
-    env.mat = load_materials_file(MATERIALS_JSON_PATH).at("PLA");
-  } catch (const std::exception& e) {
-    std::fprintf(stderr, "FAIL: could not load materials.json: %s\n", e.what());
-    return 1;
+  // ── 1. The rule ──────────────────────────────────────────────────────────────
+  {  // C: no BCs, self-weight
+    const VoxelGrid g = make_grid(24, 12, 12);
+    CHECK(solve_not_held_rule(g, {}, weight(g)) == kNotHeldNoAnchor, "C: no BCs, self-weight: (i)");
+    CHECK(solve_not_held_rule(g, {}, {}) == kNotHeldNoAnchor, "C0: no BCs, no load: (i)");
   }
-  configure_production_options(env.options);
-  env.options.gravity = 9810.0 * 1e-9;  // the demo job's gravity, as analyze_job sets it
-  env.options.gravity_direction = Vec3{0.0, 0.0, -1.0};
-  env.kd = knockdown_spec_for(env.options);
-
-  // K FIRST (see the header): the density solve with a crumb joined only through floor
-  // elements is the same solve as on the base build, to the bit.
-  {
-    Case k;
-    k.g = make_grid(24, 12, 12);
-    k.self_weight = true;
-    k.density_field = true;
-    clamp_x0(k.g, k.bcs, 0, 12);
-    tag_layer_x(k.g, 0, VoxelTag::Fixture, 0, 11);
-    const Run r = run_case(env, k);
-    CHECK(r.a.not_held == 0 && !r.a.non_convergent && r.a.accepted,
-          "K: a crumb joined through floor elements: held, accepted (the floor joins it)");
-    CHECK(r.a.margin_effective == 34491.263128381812,
-          "K: margin exactly as on the base build (34491.263128381812)");
-    CHECK(r.a.solve_iterations == 42, "K: 42 CG iterations, as on the base build");
+  {  // F: BCs on the x = 0 face, the body only at x >= 6 (no node shared)
+    VoxelGrid g = make_grid(30, 12, 12);
+    empty_box(g, 0, 5, 0, 11, 0, 11);
+    std::vector<DirichletBC> b;
+    clamp_x0(g, b, 0, 12);
+    CHECK(solve_not_held_rule(g, b, weight(g)) == kNotHeldNoAnchor, "F: BCs away from the body: (i)");
   }
-
-  // (i) no piece reaches an anchor.
-  {
-    Case c;  // C: no BCs at all, self-weight
-    c.g = make_grid(24, 12, 12);
-    c.self_weight = true;
-    check_refused(run_case(env, c), kNotHeldNoAnchor, "C (no BCs, self-weight)");
+  {  // E / E1: held block + floating block
+    const VoxelGrid g = held_plus_floating();
+    std::vector<DirichletBC> b;
+    clamp_x0(g, b, 0, 12);
+    CHECK(solve_not_held_rule(g, b, weight(g)) == kNotHeldLoadedPiece,
+          "E: held + floating block under self-weight: (ii)");
+    CHECK(solve_not_held_rule(g, b, tip_load(g, 0, 12)) == 0,
+          "E1: held + an UNLOADED floating block: held");
+    CHECK(solve_not_held_rule(g, b, tip_load(g, 14, 26)) == kNotHeldLoadedPiece,
+          "E2: the load on the floating block: (ii)");
   }
-  {
-    Case c0;  // C0: no BCs, no load
-    c0.g = make_grid(24, 12, 12);
-    check_refused(run_case(env, c0), kNotHeldNoAnchor, "C0 (no BCs, no load)");
+  {  // A: cantilever, tip load; D: one row of clamped nodes, self-weight
+    const VoxelGrid g = make_grid(24, 12, 12);
+    std::vector<DirichletBC> b;
+    clamp_x0(g, b, 0, 12);
+    CHECK(solve_not_held_rule(g, b, tip_load(g, 0, 12)) == 0, "A: cantilever, tip load: held");
+    std::vector<DirichletBC> d;
+    for (int c = 0; c <= 12; ++c) clamp_node(d, fea_node_index(g, 0, 0, c));
+    CHECK(solve_not_held_rule(g, d, weight(g)) == 0, "D: held on one edge row: held");
   }
-  {
-    Case f;  // F: BCs on the x = 0 face, the printed body only at x >= 6 (no node shared)
-    f.g = make_grid(30, 12, 12);
-    f.self_weight = true;
-    for (int k = 0; k < 12; ++k)
-      for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 6; ++i) f.g.tags[f.g.index(i, j, k)] = VoxelTag::Empty;
-    clamp_x0(f.g, f.bcs, 0, 12);
-    check_refused(run_case(env, f), kNotHeldNoAnchor, "F (BCs away from the body)");
+  {  // A held cantilever beside a one-voxel crumb, under self-weight: (ii), by design
+    // (every piece is loaded under self-weight; analyze.hpp says so).
+    VoxelGrid g = make_grid(24, 12, 12);
+    empty_box(g, 18, 23, 0, 11, 0, 11);
+    g.tags[g.index(21, 5, 5)] = VoxelTag::Interior;
+    std::vector<DirichletBC> b;
+    clamp_x0(g, b, 0, 12);
+    CHECK(solve_not_held_rule(g, b, weight(g)) == kNotHeldLoadedPiece,
+          "crumb: a held part beside a floating one-voxel crumb under self-weight: (ii)");
+    std::vector<NodalLoad> tip;
+    for (int bb = 0; bb <= 12; ++bb) tip.push_back({fea_node_index(g, 18, bb, 6), 2, -1.0});
+    CHECK(solve_not_held_rule(g, b, tip) == 0,
+          "crumb: the same with a load on the held part only: held");
   }
-  // (ii) a loaded piece reaches no anchor; an unloaded one stays.
-  auto held_plus_floating = [](bool weight) {
-    Case e;  // held block z 0..11, a 2-layer gap, a floating block z 14..25
-    e.g = make_grid(24, 12, 26);
-    for (int k = 12; k <= 13; ++k)
-      for (int j = 0; j < 12; ++j)
-        for (int i = 0; i < 24; ++i) e.g.tags[e.g.index(i, j, k)] = VoxelTag::Empty;
-    clamp_x0(e.g, e.bcs, 0, 12);
-    tag_layer_x(e.g, 0, VoxelTag::Fixture, 0, 11);
-    if (weight) {
-      e.self_weight = true;
-    } else {
-      e.tip = true;
-      e.tips = tip_nodes(e.g, 0, 12);
-      tag_layer_x(e.g, 23, VoxelTag::Load, 0, 11);
-    }
-    return e;
-  };
-  check_refused(run_case(env, held_plus_floating(true)), kNotHeldLoadedPiece,
-                "E (held + floating block, self-weight)");
-
-  // Held: unchanged (pins from the base build).
-  const Run a = run_case(env, cantilever(24, 12, 12, true, 1.0));
-  check_held(a, 1.5999999999999988, "A (cantilever, tip load near the margin)");
-  check_held(run_case(env, cantilever(24, 12, 12, false, 1.0)), 34492.472058552725,
-             "B (cantilever, self-weight)");
-  check_held(run_case(env, cantilever(48, 4, 4, true, 1.0)), 1.5999999999994483,
-             "A2 (slender beam, tip load near the margin)");
-  {
-    Case d;  // D: clamped on one row of nodes (the x = 0, y = 0 edge), self-weight
-    d.g = make_grid(24, 12, 12);
-    d.self_weight = true;
-    for (int c = 0; c <= 12; ++c) clamp_node(d.bcs, fea_node_index(d.g, 0, 0, c));
-    check_held(run_case(env, d), 2527.9336451060326, "D (held on one edge row)");
+  {  // Springs: one held, one released, on a node of the body
+    const VoxelGrid g = make_grid(8, 4, 4);
+    DirichletBC s;
+    s.node = fea_node_index(g, 0, 0, 0);
+    s.spring = 1.0;
+    s.spring_tangent = 1.0;
+    std::vector<DirichletBC> held{s};
+    CHECK(solve_not_held_rule(g, held, weight(g)) == 0, "a spring entry is an anchor");
+    held[0].released = true;
+    CHECK(solve_not_held_rule(g, held, weight(g)) == kNotHeldNoAnchor,
+          "a released spring entry is not an anchor");
   }
-  {
-    const Run e1 = run_case(env, held_plus_floating(false));
-    check_held(e1, 1.6000000000000245, "E1 (held + an UNLOADED floating block: stays)");
-    CHECK(near(e1.a.margin_effective, a.a.margin_effective),
-          "E1: the same margin as A (the floating block carries nothing)");
+  {  // Out-of-range entries are ignored, never read
+    const VoxelGrid g = make_grid(8, 4, 4);
+    const int nn = fea_node_count(g);
+    std::vector<DirichletBC> b{{-5, 0, 0.0}, {nn, 0, 0.0}, {nn + 1000, 2, 0.0}};
+    std::vector<NodalLoad> l{{-1, 2, -1.0}, {nn + 7, 2, -1.0}};
+    CHECK(solve_not_held_rule(g, b, l) == kNotHeldNoAnchor,
+          "out-of-range bc / load nodes: ignored, no crash: (i)");
+    std::vector<DirichletBC> b2 = b;
+    clamp_node(b2, fea_node_index(g, 0, 0, 0));
+    CHECK(solve_not_held_rule(g, b2, l) == 0, "the same with one in-range anchor: held");
   }
-  {
-    // A2 x 10: held, converged, fails on stress, and keeps that reason (moves 1.08 x its
-    // size, far under the bound).
-    const Run r = run_case(env, cantilever(48, 4, 4, true, 10.0));
-    CHECK(r.a.not_held == 0 && !r.a.non_convergent && !r.a.accepted &&
-              near(r.a.margin_effective, 0.16000000000180387),
-          "A2x10: not accepted on stress, not refused as not held");
+  {  // No element at all: the solver's own refusal speaks
+    VoxelGrid g = make_grid(4, 4, 4);
+    for (VoxelTag& t : g.tags) t = VoxelTag::Empty;
+    CHECK(solve_not_held_rule(g, {}, {}) == 0, "an empty grid: 0 (the solver's refusal)");
   }
 
-  // F1b, the bound's decision alone. No made solve reaches it: held made parts read
-  // 0.012 to 1.08 times their size (stage 1b), and an unheld body never converges.
-  CHECK(!displacement_beyond_sanity(9.9, 1.0), "F1b: 9.9 times the size is not refused");
-  CHECK(displacement_beyond_sanity(10.1, 1.0), "F1b: 10.1 times the size is refused");
-  CHECK(kDisplacementSanityRatio == 10.0, "F1b: the bound is ten times the size");
+  // ── 2. F1b on a made field ───────────────────────────────────────────────────
+  {
+    // 10 x 4 x 4 printed voxels at h = 1: the diagonal is sqrt(100 + 16 + 16) mm.
+    VoxelGrid g = make_grid(10, 4, 4);
+    std::vector<double> rho(g.voxel_count(), 1.0);
+    std::vector<double> u(3 * static_cast<std::size_t>(fea_node_count(g)), 0.0);
+    const double diag = std::sqrt(132.0);
+    const std::size_t n = 3 * static_cast<std::size_t>(fea_node_index(g, 10, 4, 4));
+    u[n + 2] = -9.9 * diag;
+    CHECK(!moves_more_than_its_size(g, rho, u), "F1b: 9.9 times the diagonal: held");
+    u[n + 2] = -10.1 * diag;
+    CHECK(moves_more_than_its_size(g, rho, u), "F1b: 10.1 times the diagonal: refused");
+    // |u| is the whole vector's length: 6 diagonals on each axis is 6 sqrt(3) = 10.39.
+    u[n] = u[n + 1] = u[n + 2] = 6.0 * diag;
+    CHECK(moves_more_than_its_size(g, rho, u), "F1b: |u| is the length of the whole vector");
+    // Only printed voxels (non-Empty, density > 0.5) make the size: the box shrinks to
+    // 5 x 4 x 4 (diagonal sqrt(57)), so 6 times the old diagonal is beyond.
+    for (int k = 0; k < 4; ++k)
+      for (int j = 0; j < 4; ++j)
+        for (int i = 5; i < 10; ++i) {
+          if (i < 8) rho[g.index(i, j, k)] = 0.3;
+          else g.tags[g.index(i, j, k)] = VoxelTag::Empty;
+        }
+    std::fill(u.begin(), u.end(), 0.0);
+    u[n + 2] = -7.0 * diag;  // 7 x 11.49 = 80.4 mm; 10 x sqrt(57) = 75.5 mm
+    CHECK(moves_more_than_its_size(g, rho, u), "F1b: the size is the printed voxels' box");
+    // The spacing scales the size: at h = 2 the same field is under the bound.
+    g.spacing = 2.0;
+    CHECK(!moves_more_than_its_size(g, rho, u), "F1b: the size is in mm (h = 2)");
+    // No printed voxel: never refused.
+    for (double& r : rho) r = 0.0;
+    CHECK(!moves_more_than_its_size(g, rho, u), "F1b: no printed voxel: not refused");
+  }
+  CHECK(!displacement_beyond_sanity(9.9, 1.0) && displacement_beyond_sanity(10.1, 1.0) &&
+            kDisplacementSanityRatio == 10.0,
+        "F1b: the bound is ten times the size");
 
-  // The reasons, word for word.
+  // ── The reasons, word for word ─────────────────────────────────────────────────
   CHECK(std::string(not_held_reason(kNotHeldNoAnchor)) == "not held: the part reaches no anchor",
         "reason (i)");
   CHECK(std::string(not_held_reason(kNotHeldLoadedPiece)) ==
@@ -314,6 +225,46 @@ int main() {
   CHECK(std::string(not_held_reason(kNotHeldMovesTooFar)) ==
             "not held: the part moves more than ten times its own size under the load",
         "reason (F1b)");
+  CHECK(scenario_not_held_reason("Side load", kNotHeldLoadedPiece) ==
+            "Scenario “Side load”: not held: a loaded piece reaches no anchor",
+        "reason under a scenario names it");
+
+  // ── 3. The wiring through analyze_job, rule (i) ─────────────────────────────────
+#if defined(DEMO_FIXTURE_DIR) && defined(MATERIALS_JSON_PATH) && defined(SETTINGS_RULES_PATH) && \
+    defined(CLI_TMP_DIR)
+  {
+    const std::string dir = DEMO_FIXTURE_DIR;
+    const std::string tmp = std::string(CLI_TMP_DIR) + "/not_held_out";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+    // A cube in the air above the base plate, far from both fixture holes (the holes'
+    // voxels reach z 7.5 mm; the cube starts at z 30).
+    const std::string cube = tmp + "/cube.stl";
+    write_cube_stl(cube, Vec3{18.0, -5.0, 30.0}, Vec3{26.0, 5.0, 40.0});
+    try {
+      const JobDescription job = load_job_file(dir + "/job.json");
+      const MaterialLibrary materials = load_materials_file(MATERIALS_JSON_PATH);
+      const SettingsRules rules = load_settings_rules_file(SETTINGS_RULES_PATH);
+      const AnalyzeJobResult r = analyze_job(job, dir, tmp + "/a", materials, rules, cube, {});
+      CHECK(r.not_held == "not held: the part reaches no anchor",
+            "analyze_job: a cube away from every anchor is refused, rule (i)");
+      CHECK(!r.analysis.accepted && !r.analysis.non_convergent &&
+                r.analysis.solve_iterations == 0 && r.analysis.von_mises_field.empty(),
+            "analyze_job: no solve ran, no stress, not called non-convergent");
+      CHECK(r.fields_path.empty() && !std::filesystem::exists(tmp + "/a/fields.bin"),
+            "analyze_job: no fields.bin for a refused analysis");
+      std::ifstream in(r.report_path);
+      const std::string rep((std::istreambuf_iterator<char>(in)), {});
+      CHECK(rep.find("not held: the part reaches no anchor") != std::string::npos,
+            "analyze_job: analysis_report.json carries the reason");
+    } catch (const std::exception& e) {
+      ++g_checks;
+      ++g_failures;
+      std::fprintf(stderr, "FAIL: analyze_job threw: %s\n", e.what());
+    }
+    std::filesystem::remove_all(tmp);
+  }
+#endif
 
   std::printf("test_not_held: %d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures == 0 ? 0 : 1;

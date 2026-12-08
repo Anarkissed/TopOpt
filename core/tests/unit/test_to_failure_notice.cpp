@@ -133,6 +133,12 @@ int main() {
               failure_code_for_rejection("not held: the part moves more than ten times its "
                                          "own size under the load") == "moves_too_far",
           "the three not-held reasons map to their codes");
+    CHECK(failure_code_for_rejection(
+              "Scenario “Side”: not held: a loaded piece reaches no anchor") ==
+                  "load_unheld" &&
+              failure_code_for_rejection(
+                  "Scenario “Side”: not held: the part reaches no anchor") == "not_held",
+          "a not-held reason under a scenario's name maps to the same code");
     const FailureWords* w = failure_words("load_unheld");
     CHECK(w != nullptr && std::string(w->title) == "Join this piece" &&
               std::string(w->fix) == "Join it to the rest of the part, or add an anchor on it.",

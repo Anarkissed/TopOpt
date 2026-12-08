@@ -1,4 +1,5 @@
-// test_carrying_bodies_no_load — release 29, F2: with NO Load voxel (self-weight) the
+// test_carrying_bodies_no_load — release 29, F2: with NO Load voxel and at least one
+// Fixture voxel (a self-weight job, or any job whose loads are not Load-tagged), the
 // export carries the bodies that reach an anchor, not the single largest shell.
 //
 // Hand-made grids through printed_bodies / carrying_body_shells; no solve.
@@ -6,9 +7,12 @@
 //      the floating one is dropped (the old rule kept the floating one alone).
 //   2. One anchored body that is NOT the largest: it is kept (the old rule kept the
 //      wrong one).
-//   3. No anchored body: "none held"; the mesh stays the largest shell, as before.
-//   4. The largest body is the only anchored one: the same bytes as before
-//      (keep_largest_component), so a one-body part exports what it exported.
+//   3. Fixture voxels, but none in a printed body: "none held"; the mesh stays the
+//      largest shell, as before.
+//   3b. No tag at all (anchors that are not Fixture-tagged): today's rule, unchanged:
+//      not "none held", the largest shell.
+//   4. The largest body is the only anchored one: on this made case the same bytes as
+//      keep_largest_component (measured here, not traced for every field).
 //   5. With Load voxels nothing changed: the values the base build (4ce123c2) gives,
 //      pinned (Load + Fixture: every body holding either is kept; a Load and no
 //      Fixture: the largest shell).
@@ -118,14 +122,26 @@ int main() {
     CHECK(touches(s.mesh, s2) && !touches(s.mesh, big) && !touches(s.mesh, s1),
           "2: the anchored body is kept, not the largest (the old rule kept the wrong one)");
   }
-  {  // 3. no anchored body
-    const Field f = make(three, {}, {});
+  {  // 3. Fixture voxels, none in a printed body
+    Field f = make(three, {}, {});
+    f.g.tags[f.g.index(35, 10, 10)] = VoxelTag::Fixture;  // an anchor no body reaches
     const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
     const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
     const BodyShells s = carrying_body_shells(raw, f.g, pb);
     CHECK(printed_bodies_none_held(pb) && s.none_held, "3: none held is reported");
     CHECK(s.same_as_largest && same_mesh(s.mesh, keep_largest_component(raw)),
           "3: the mesh stays the largest shell, byte for byte (callers that read only it)");
+  }
+  {  // 3b. no tag at all: today's rule
+    const Field f = make(three, {}, {});
+    const TriangleMesh raw = marching_cubes(f.g, f.rho, 0.5);
+    const PrintedBodies pb = printed_bodies(f.g, f.rho, 0.5);
+    const BodyShells s = carrying_body_shells(raw, f.g, pb);
+    CHECK(!printed_bodies_none_held(pb) && !s.none_held,
+          "3b: no Fixture voxel at all: never none held (no refusal)");
+    CHECK(s.same_as_largest && s.bodies_exported == 0 && s.specks_dropped == 0 &&
+              same_mesh(s.mesh, keep_largest_component(raw)),
+          "3b: no Fixture voxel at all: the largest shell, as on the base build");
   }
   {  // 4. the largest body is the only anchored one: the same bytes as before
     const Field f = make(three, {2}, {});
