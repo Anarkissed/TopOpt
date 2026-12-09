@@ -14051,6 +14051,9 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const int f : resolve_selectors(S.model, g.faces, "loads")) L.faces.push_back(f);
       for (const int f : g.face_ids) L.faces.push_back(f);
       L.force = g.force;
+      // Release 29 (the reviewer's ruling (2), 12-09): a load placed beyond its faces (a move that is not zero; a zero
+      // move is the same loads, bit for bit) is not checked by the break check ("point_load", break_check.cpp)
+      L.at_point = g.has_point_offset && (g.point_offset.x != 0.0 || g.point_offset.y != 0.0 || g.point_offset.z != 0.0);
       b.loads.push_back(L);
     }
   } catch (const std::exception& e) {
@@ -14118,7 +14121,7 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const ll::BreakLoad& L : b.loads) {
         key += " [";
         for (const int f : L.faces) key += std::to_string(f) + " ";
-        key += "| " + g17v(L.force) + "]";
+        key += "| " + g17v(L.force) + (L.at_point ? " at a point" : "") + "]";   // release 29: only for such a load
       }
       if (b.anchors_bearing) key += "\nanchors bearing";   // C10: only for such a job, so every other key is as before
       key += "\nmaterial " + g17(b.youngs_mpa) + " " + g17(b.poisson) + " " + g17(b.yield_mpa) + " " + g17(b.z_knockdown) + "\npass " +
