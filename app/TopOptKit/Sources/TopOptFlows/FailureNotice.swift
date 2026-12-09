@@ -95,7 +95,7 @@ public struct FailureNotice: Equatable, Sendable {
         "path_severed": Words(title: "Shrink this keep-clear zone",
                               cause: "This keep-clear zone sits across the only way from the load to an anchor.",
                               fix: "Make it smaller, or move it aside.", showMe: true),
-        "load_unheld": Words(title: "Join this piece", cause: "This loaded piece stands apart from every anchor.",
+        "load_unheld": Words(title: "Join this piece", cause: "This loaded piece doesn't touch any anchor face, so nothing holds it.",
                              fix: "Join it to the rest of the part, or add an anchor on it.", showMe: true),
         // Release 29 (F1/F2, "not held": a piece is held only when it reaches an anchor).
         "not_held": Words(title: "Anchor this part", cause: "This part doesn't touch any anchor face, so nothing holds it.",
