@@ -75,10 +75,10 @@ public struct DroppedPieces: Equatable, Sendable {
 public enum DroppedPiecesWords {
     /// The note's title when pieces fell off (4 words).
     public static let title = "Some pieces fell off"
-    /// The note's title when the version only came apart where the original part is added back (4 words).
-    public static let joinedTitle = "Your part joins it"
-    /// His words (the brief, 12-08), for a version joined again by the part he drew.
-    public static let joinedLine = "It came apart where your original part is added back; that part joins it again."
+    /// The note's title when the version came out in pieces that the protected faces, added back, join (his words 12-09).
+    public static let joinedTitle = "Your protected faces hold it together"
+    /// His words (12-09), for a version joined again by the protected faces added back.
+    public static let joinedLine = "This design came out in pieces. Adding your protected faces joins it into one piece again."
     /// Under the pieces' lines: where to look.
     public static let boxedLine = "Each is boxed on the part."
     /// How many pieces get a line of their own; the rest are summed.
@@ -164,8 +164,8 @@ public enum DroppedPiecesWords {
 extension DroppedPiecesWords {
     /// The check row's line: what fell off in all ("12 g (3 %) in all").
     public static func totalLine(grams g: Double, share: Double) -> String { grams(g) + " (" + percent(share) + ") in all" }
-    /// The check row's line when a kept part joins it (5 words).
-    public static let joinedDetail = "Held by your kept part"
+    /// The check row's line when the protected faces join it (5 words, his 12-09).
+    public static let joinedDetail = "Held by your protected faces"
 
     /// The result's check row: a warning when pieces fell off (their places lit when it opens), a note when a kept part joins
     /// it; the whole note behind its (i).

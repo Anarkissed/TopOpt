@@ -54,14 +54,14 @@ final class FailureNoticeTests: XCTestCase {
 
     func testTheFourNotHeldCodesCarryTheBriefsWords() {
         let want: [String: (String, String, String)] = [
-            "not_held": ("Anchor this part", "This part stands apart from every anchor.",
+            "not_held": ("Anchor this part", "This part doesn't touch any anchor face, so nothing holds it.",
                          "Add an anchor on it, or join it to an anchored piece."),
             "moves_too_far": ("Check the anchors", "Under its load this part moves more than ten times its own size.",
                               "Hold it with a larger anchor, or lower the load."),
             "anchor_line": ("Widen the anchor", "This part touches its anchors only along one line.",
                             "Anchor a face, or add a second anchor."),
-            "kept_part_loose": ("Join your kept part", "One of your kept parts stands apart from the part.",
-                                "Pick a heavier version, or anchor that part."),
+            "kept_part_loose": ("Join your protected face", "One protected face ended up on a piece that doesn't touch any anchor face, so nothing holds it.",
+                                "Pick a heavier version, or add an anchor on that piece."),
         ]
         for (code, w) in want {
             let n = FailureNotice.of(code: code)
@@ -81,9 +81,11 @@ final class FailureNoticeTests: XCTestCase {
             }
         }
         for b in [FailureNoticeWords.showMe, FailureNoticeWords.close, FailureNoticeWords.runAgain, FailureNoticeWords.details,
-                  DroppedPiecesWords.title, DroppedPiecesWords.joinedTitle, DroppedPiecesWords.joinedDetail] {
+                  DroppedPiecesWords.title, DroppedPiecesWords.joinedDetail] {
             XCTAssertLessThanOrEqual(words(b), 5, b)
         }
+        // His one exception (12-09: "6 words is ok, this time. It's an exception"): this title only, pinned word for word.
+        XCTAssertEqual(DroppedPiecesWords.joinedTitle, "Your protected faces hold it together")
     }
 
     // MARK: 2. core's block
@@ -306,7 +308,7 @@ final class FailureNoticeTests: XCTestCase {
         let withBlock: [String: Any] = ["material": "PLA", "variants": [], "rejected_variants": [
             ["volume_fraction": 1, "accepted": false, "margin_required": 1.5,
              "rejection_reason": "not held: the part reaches no anchor",
-             "failure": ["code": "not_held", "title": "Anchor this part", "cause": "This part stands apart from every anchor.",
+             "failure": ["code": "not_held", "title": "Anchor this part", "cause": "This part doesn't touch any anchor face, so nothing holds it.",
                          "fix": "Add an anchor on it, or join it to an anchored piece.", "show_me": false]]]]
         let n = try XCTUnwrap(PrintCheckJobs.reportNotice(analysisReport: JSONSerialization.data(withJSONObject: withBlock)))
         XCTAssertEqual(n.title, "Anchor this part")
