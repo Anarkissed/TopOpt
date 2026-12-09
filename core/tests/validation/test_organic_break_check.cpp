@@ -1073,8 +1073,8 @@ void point_cross_check() {
 
 // M5, THE RESIDUAL CASES: (a) a load whose unheld nodes lie along one line and turn about it: a bar one voxel long
 // (0.2 mm along x), held on -x, loaded on its +y face (its unheld nodes: the line x = 0.2, y = 2), the force along x at a
-// point 0.5 mm beyond the line along y (a turn about z, the line's own direction): "point_load". (b) the cache key carries
-// the point's value (source-level: the key is built inside run_job.cpp's with_break_check).
+// point 0.5 mm beyond the line along y (a turn about z, the line's own direction): "point_load". (b), the cache key
+// carries the point's value, is checked by behaviour in file_job_points (two moves, one cache folder).
 void point_residuals() {
   auto x = made("R30_LINE", {{0, 0, 0, 0.2, 2, 2}}, {1.0, 0, 0}, {-1, 0, 0}, {0, 1, 0});
   x->ask.loads.front().at_point = true;
@@ -1084,19 +1084,16 @@ void point_residuals() {
   check(!r.ok && r.not_checked == "point_load" && r.why.find("load group 1") != std::string::npos &&
             r.json.find("\"reason\": \"point_load\"") != std::string::npos,
         "M5 (a): a load at a point its unheld faces cannot turn about is not checked (\"point_load\")");
-  std::string src = MATERIALS_JSON_PATH;
-  src = src.substr(0, src.rfind("/materials/")) + "/cli/run_job.cpp";
-  const std::string text = slurp(src);
-  check(text.find("(L.at_point ? \" at a point \" + g17v(L.point) : \"\")") != std::string::npos,
-        "M5 (b): the break check's cache key carries the point's three values (source)");
 }
 
 // M1, TRACED AND GROWN through the lattice file job (run_file_job, the real strength check, the break check on the file
 // as written). One made coupon 10 x 10 x 9 mm held on its bottom, 20 N down on its top; the weave region is the top face
 // 6 mm deep under a 2 mm Solid finish. In each mode the same job three ways: no point, a zero move (point_offset_mm
 // [0, 0, 0]), and a move of 2 mm along x: the zero move's break block is the no-point block byte for byte (the clock and
-// memory readings blanked); the moved one is checked (no "point_load") and carries "point_loads". Traced also: a second,
-// zero-force group at a point (the solve gives it no point): "point_load", naming group 2.
+// memory readings blanked); the moved one is checked (no "point_load"), carries "point_loads" and breaks first at a
+// smaller multiple. Then: the modes are what they say (from the results); the print frame ON gives the same model-frame
+// point and turn; the cache keeps two points apart (behaviour); a second, zero-force group at a point (the solve gives it
+// no point): "point_load", naming group 2.
 std::string break_block(const std::string& rep) {
   const std::size_t a = rep.find("\"break\": {");
   if (a == std::string::npos) return {};
@@ -1131,9 +1128,12 @@ void file_job_points() {
     write_tensor_file(w + "/stress.tensor", tf);
   }
   const StrengthCheck check_real = lattice_file_strength_check(MATERIALS_JSON_PATH, SETTINGS_RULES_PATH);
-  const auto run = [&](const std::string& tag, const std::string& mode, const std::string& groups) {
+  // `top_keys`: more of the file job's own top-level keys ("print_frame", "break_cache"); `rep_out`: the whole result
+  const auto run = [&](const std::string& tag, const std::string& mode, const std::string& groups, const std::string& top_keys = "",
+                       std::string* rep_out = nullptr) {
     write(w + "/" + tag + "_job.json",
-          "{\"mode\": \"lattice_file\", \"model\": \"coupon.stl\", \"output\": \"lattice.stl\", \"strength_job\": \"" + tag + "_sj.json\", "
+          "{\"mode\": \"lattice_file\", \"model\": \"coupon.stl\", \"output\": \"lattice.stl\", \"strength_job\": \"" + tag + "_sj.json\", " +
+              top_keys +
           "\"tensor\": \"stress.tensor\", \"layout\": {\"min_strut_lines\": 2, \"region_ids\": [1], \"region_no_lattice\": [0], "
           "\"region_depth_mm\": [8], \"region_expand_mm\": [0], \"region_face_counts\": [1], \"region_faces\": [" + std::to_string(top) +
               "], \"region_finish\": [{\"rim_mm\": 0, \"cover_mm\": 2}], \"topology\": \"octet\", \"algorithm\": \"uniform\", "
@@ -1149,16 +1149,38 @@ void file_job_points() {
     const std::string out = w + "/" + tag;
     std::filesystem::create_directories(out);
     const FileResult fr = run_file_job(w + "/" + tag + "_job.json", out, 1, nullptr, &check_real);
-    const std::string blk = break_block(slurp(out + "/lattice_file.json"));
+    const std::string rep = slurp(out + "/lattice_file.json");
+    const std::string blk = break_block(rep);
+    if (rep_out) *rep_out = rep;
     std::printf("M1 [%s] ok %d code %s %s; peak %.0f MB; break block: %s\n", tag.c_str(), fr.ok, fr.code.c_str(), fr.detail.c_str(),
                 process_memory().peak_rss_mb, blk.substr(0, 160).c_str());
     return blk;
   };
+  // a block's numbers: the one after `key`, and the three of the array after `key`
+  const auto num_at = [](const std::string& b, const std::string& key) {
+    const std::size_t k = b.find(key);
+    return k == std::string::npos ? std::nan("") : std::strtod(b.c_str() + k + key.size(), nullptr);
+  };
+  const auto vec_at = [](const std::string& b, const std::string& key) {
+    const std::size_t k = b.find(key);
+    if (k == std::string::npos) return Vec3{std::nan(""), std::nan(""), std::nan("")};
+    const char* c = b.c_str() + k + key.size();
+    char* e = nullptr;
+    Vec3 v;
+    v.x = std::strtod(c, &e);
+    v.y = std::strtod(e + 1, &e);
+    v.z = std::strtod(e + 1, &e);
+    return v;
+  };
+  const std::string fb = "\"first_break\": {\"multiple\": ";
   const std::string g = "{\"face_ids\": [" + std::to_string(top) + "], \"force\": [0, 0, -20]";
+  std::string moved_of[2], rep_of[2];
+  int mi = 0;
   for (const std::string mode : {"traced", "grown"}) {
     const std::string none = run(mode + "_none", mode, g + "}");
     const std::string zero = run(mode + "_zero", mode, g + ", \"point_offset_mm\": [0, 0, 0]}");
-    const std::string moved = run(mode + "_point", mode, g + ", \"point_offset_mm\": [2, 0, 0]}");
+    const std::string moved = run(mode + "_point", mode, g + ", \"point_offset_mm\": [2, 0, 0]}", "", &rep_of[mi]);
+    moved_of[mi++] = moved;
     const std::size_t pl = moved.find("\"point_loads\": [");
     std::printf("M1 %s: the moved point's block %s; no point %016llx, zero move %016llx\n", mode.c_str(),
                 pl == std::string::npos ? "(no point_loads)" : moved.substr(pl, 120).c_str(), static_cast<unsigned long long>(block_hash(none)),
@@ -1170,6 +1192,54 @@ void file_job_points() {
     check(!moved.empty() && moved.find("\"point_load\"") == std::string::npos && moved.find("\"verdict\": \"not_checked\"") == std::string::npos &&
               pl != std::string::npos && moved.find("\"group\": 1, \"acts_at\": [") != std::string::npos,
           ("M1 " + mode + ": a load at a point is checked and the block carries its point and turn").c_str());
+    // The physics: the 20 N push moved 2 mm off the top's centre is the same push PLUS a turn of 2 mm x 20 N = 40 N mm,
+    // which bends the coupon; bending adds stress on top of the push's own, so the first break comes at a smaller
+    // multiple of the load.
+    const double b0 = num_at(none, fb), b1 = num_at(moved, fb);
+    std::printf("M1 %s: first break with no point %.6g, with the 2 mm move %.6g\n", mode.c_str(), b0, b1);
+    check(std::isfinite(b0) && std::isfinite(b1) && b1 < b0, ("M1 " + mode + ": the 2 mm move lowers the first break (it adds bending)").c_str());
+  }
+  {   // the modes are what they say, from the results themselves: the Grown result reports its strands ("grown":
+      // {"strands": N}, N > 0), the Traced one has no "grown" block; and the two break blocks differ
+    const std::string key = "\"grown\": {\"strands\": ";
+    const std::size_t kg = rep_of[1].find(key);
+    const double strands = kg == std::string::npos ? 0.0 : std::strtod(rep_of[1].c_str() + kg + key.size(), nullptr);
+    std::printf("M1 modes: Grown result strands %.0f; Traced result has a \"grown\" block: %s; the two blocks %s\n", strands,
+                rep_of[0].find(key) == std::string::npos ? "no" : "YES", block_hash(moved_of[0]) != block_hash(moved_of[1]) ? "differ" : "are the SAME");
+    check(strands > 0.0 && rep_of[0].find(key) == std::string::npos && block_hash(moved_of[0]) != block_hash(moved_of[1]),
+          "M1: the Grown run is grown (it reports its strands), the Traced run is not, and their blocks differ");
+  }
+  {   // the print frame ON (the part turned for printing: its x axis up): the same point load. The block's acts_at and
+      // turn_n_mm come back in the MODEL frame, the same as with the frame off; the check is made. The first break is
+      // read on a different grid (the grid follows the turned part), so it is printed beside the frame-off one only.
+    const std::string turned = run("traced_point_turned", "traced", g + ", \"point_offset_mm\": [2, 0, 0]}", "\"print_frame\": {\"up\": [1, 0, 0]}, ");
+    const std::string& flat = moved_of[0];
+    const Vec3 a0 = vec_at(flat, "\"acts_at\": ["), a1 = vec_at(turned, "\"acts_at\": [");
+    const Vec3 t0 = vec_at(flat, "\"turn_n_mm\": ["), t1 = vec_at(turned, "\"turn_n_mm\": [");
+    const double ea = norm3(minus3(a1, a0)) / norm3(a0), et = norm3(minus3(t1, t0)) / norm3(t0);
+    std::printf("M1 print frame on: acts_at (%.9g, %.9g, %.9g) [off: (%.9g, %.9g, %.9g)], off by %.3g; turn (%.6g, %.6g, %.6g) [off: (%.6g, %.6g, "
+                "%.6g)], off by %.3g; verdict %s; first break %.6g (frame off %.6g); grid %s\n",
+                a1.x, a1.y, a1.z, a0.x, a0.y, a0.z, ea, t1.x, t1.y, t1.z, t0.x, t0.y, t0.z, et,
+                turned.substr(turned.find("\"verdict\""), 24).c_str(), num_at(turned, fb), num_at(flat, fb),
+                turned.find("\"grid\": {") == std::string::npos ? "-" : turned.substr(turned.find("\"grid\": {"), 60).c_str());
+    check(!turned.empty() && turned.find("\"verdict\": \"not_checked\"") == std::string::npos && ea <= 1e-9 && et <= 1e-6,
+          "M1 print frame on: the point and its turn come back in the model frame, the same as with the frame off; checked");
+  }
+  {   // the cache, by behaviour: one cache folder, two moves (2 mm along x, then 2 mm along y), then the first again. Each
+      // new move is made (not served from the other's entry) and gives its own block; the repeat is served from the cache.
+    const std::string cache = "\"break_cache\": \"r30_cache\", ";   // a bare folder name (the job's rule), beside the jobs
+    std::string ra, rb, rc;
+    const std::string a = run("cache_x", "traced", g + ", \"point_offset_mm\": [2, 0, 0]}", cache, &ra);
+    const std::string b = run("cache_y", "traced", g + ", \"point_offset_mm\": [0, 2, 0]}", cache, &rb);
+    const std::string c = run("cache_x_again", "traced", g + ", \"point_offset_mm\": [2, 0, 0]}", cache, &rc);
+    const auto made = [](const std::string& x) { return x.rfind("{\"cache\": \"made\"", 0) == 0; };
+    const auto reused = [](const std::string& x) { return x.rfind("{\"cache\": \"reused\"", 0) == 0; };
+    std::printf("M5 (b) cache: x %s, y %s, x again %s; x and y blocks %s\n", made(a) ? "made" : reused(a) ? "reused" : "?",
+                made(b) ? "made" : reused(b) ? "reused" : "?", made(c) ? "made" : reused(c) ? "reused" : "?",
+                block_hash(a) != block_hash(b) ? "differ" : "are the SAME");
+    check(made(a) && made(b) && reused(c) && block_hash(a) != block_hash(b) && a.find("\"acts_at\": [7, 5, 9]") != std::string::npos &&
+              b.find("\"acts_at\": [5, 7, 9]") != std::string::npos,
+          "M5 (b): two different points are two cache entries (each made, its own block); the same point again is reused");
   }
   const std::string nopoint =
       run("traced_nosolvepoint", "traced", g + "}, {\"face_ids\": [" + std::to_string(top) + "], \"force\": [0, 0, 0], \"point_offset_mm\": [1, 0, 0]}");

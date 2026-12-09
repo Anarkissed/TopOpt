@@ -340,7 +340,10 @@ struct LoadGroupReport {
     double pull_n = 0.0;        // N, the outward parts of the nodes that pull
   };
   bool has_point = false;
-  Vec3 point{0.0, 0.0, 0.0};     // mm, as given
+  // mm, where the load ACTS (absolute, the grid's frame): the point as given, or, for a
+  // move from the centre (point_from_centre, the job's point_offset_mm), centroid + move.
+  // Release 30: the Organic break check carries its load at this same point.
+  Vec3 point{0.0, 0.0, 0.0};
   Vec3 centroid{0.0, 0.0, 0.0};  // mm, area-weighted centroid of the loaded nodes
   Vec3 moment{0.0, 0.0, 0.0};    // N mm, (point - centroid) x force
   std::vector<PointFace> point_faces;
