@@ -23,7 +23,9 @@
 //                                   end, "about" in between), pieces, the first split and the path's
 //                                   end; each also as SHOWN (trimmed under his drawn faces, the
 //                                   run's trim zone only); one `FRAME ...` line on stdout for each as
-//                                   it is written;
+//                                   it is written. With check_frames "every_frame" (step 8) every
+//                                   frame's numbers are its own full check (the check's files are
+//                                   deleted once read; its numbers and seconds are in carve.json);
 //   rung<r>.state.bin               remove only: step r's limit (CarveOptions::resume_state), which
 //                                   a run carrying on from step r also needs;
 //   iterations.csv, settle.csv, probes.csv
@@ -80,6 +82,24 @@ enum class CarveStepEnd {
 bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
 const char* carve_step_end_name(CarveStepEnd rule);
 
+// WHEN THE FULL STRENGTH CHECK RUNS (stage 7 step 8, the Setup page's "Full strength check"; the job key
+// `carve.check_frames`, its values spelled as the app saves them). The full check is the check `analyze` runs on a
+// shape's own file (the same check a finished part gets), not the run's own estimate.
+enum class CarveCheckFrames {
+  // "step_ends" (the default): each step's end frame gets it (on the file `run` would ship for that step); the
+  // frames in between carry the run's own estimate, marked "about".
+  StepEnds,
+  // "every_frame": every frame gets it too, on its own as it is written: the frame's own surface (its design at
+  // 0.5, the surface the frame is drawn with) is written and checked in the run's own thread before the frame goes
+  // to frames.bin, so its FRAME line carries the checked numbers; the run waits for each check. The step ends are
+  // checked as with "step_ends". The step designs are the same bytes either way.
+  EveryFrame,
+};
+
+// "step_ends" / "every_frame" -> CarveCheckFrames. False for any other name.
+bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out);
+const char* carve_check_frames_name(CarveCheckFrames rule);
+
 struct CarveOptions {
   // THE START (stage 7 step 2; to_carve_start.inc). -1: the start is the file `fill` (below). 0: the main blob
   // (the convex hull of every kept part, pushed out 1 cube, clipped to the allowed space, lightly settled;
@@ -124,6 +144,8 @@ struct CarveOptions {
   bool frames_stl = false;
   // A frame every this many rounds (and at round 1 and each step's end).
   int snap_every = 5;
+  // When the full strength check runs (CarveCheckFrames above).
+  CarveCheckFrames check_frames = CarveCheckFrames::StepEnds;
   // Every round's shape map stays inside the one before it (no material where the previous round
   // had none), from the start through every step (PlsmOptions::remove_only).
   bool remove_only = false;

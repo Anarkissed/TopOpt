@@ -153,6 +153,7 @@ int usage(const char* argv0) {
                "              --rungs A,B,... [--step-end settled10|quiet3|net10] [--settle S] [--settle-rounds N]\n"
                "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
                "              [--probe-estimate [--probe-compare]] [--resume-state FILE]\n"
+               "              [--check-frames step_ends|every_frame]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
@@ -169,7 +170,9 @@ int usage(const char* argv0) {
                "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
                "         split is marked. --remove-only: no round adds material; --snap N: a\n"
                "         frame every N rounds (5), each written to frames.bin as it is made with\n"
-               "         a FRAME line on stdout. Writes rung<r>.fill.f64, rung<r>.stl, its check,\n"
+               "         a FRAME line on stdout. --check-frames every_frame: every frame also gets\n"
+               "         the full strength check on its own surface as it is written (step_ends,\n"
+               "         the default: each step's end only). Writes rung<r>.fill.f64, rung<r>.stl, its check,\n"
                "         frames.bin and carve.json to --out, or to DIR/ID/start<K>/ with --runs\n"
                "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
                "         --start-seed K makes the start instead of reading\n"
@@ -425,6 +428,13 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else if (arg == "--step-end") {
       if (!topopt::carve_step_end_from_name(val, &o.step_end)) {
         std::fprintf(stderr, "topopt-cli: carve: --step-end takes settled10, quiet3 or net10, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--check-frames") {  // the job key carve.check_frames (stage 7 step 8)
+      if (!topopt::carve_check_frames_from_name(val, &o.check_frames)) {
+        std::fprintf(stderr, "topopt-cli: carve: --check-frames takes step_ends or every_frame, not \"%s\"\n",
                      val.c_str());
         return 2;
       }

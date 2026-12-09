@@ -283,6 +283,8 @@ struct CarveFrame {
   double grams = -1.0;     // printed grams: checked at a step's end, about in between (-1 = none)
   double margin = -1.0;    // strength, x the load: checked at a step's end, the run's estimate in between
   double t = 0.0;          // seconds since the carve began
+  double check_s = -1.0;   // check_frames "every_frame": its own full check's seconds (-1 = none ran on it)
+  std::string check_refused;  // ... and why it gave no reading (empty: it read, or none ran)
   std::uint64_t offset = 0;  // where its record starts in frames.bin
   std::uint32_t bytes = 0;   // its record, header included
 };

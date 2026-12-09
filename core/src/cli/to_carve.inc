@@ -47,7 +47,70 @@ const char* carve_step_end_name(CarveStepEnd rule) {
   return "settled10";
 }
 
+bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out) {
+  CarveCheckFrames r;
+  if (name == "step_ends") r = CarveCheckFrames::StepEnds;
+  else if (name == "every_frame") r = CarveCheckFrames::EveryFrame;
+  else return false;
+  if (out != nullptr) *out = r;
+  return true;
+}
+
+const char* carve_check_frames_name(CarveCheckFrames rule) {
+  switch (rule) {
+    case CarveCheckFrames::StepEnds:
+      return "step_ends";
+    case CarveCheckFrames::EveryFrame:
+      return "every_frame";
+  }
+  return "step_ends";
+}
+
 namespace {
+
+// ONE SHAPE'S FULL CHECK ON ITS OWN SURFACE (stage 7 step 8, "Full strength check: Every frame"): the design `d`'s
+// own surface (its 0.5 crossing on the solve grid, the surface a frame is drawn with; the start's own check reads its
+// fill the same way) written as `<dir>/<name>.stl`, and the check `analyze` runs on it, into `<dir>/<name>_check/`.
+// Both are deleted once the numbers are read: only the numbers stay (in the frame and carve.json). The check re-runs
+// the job's setup, which re-pins the solver's threads: the caller pins them again after.
+struct CarveCheck {
+  double margin = -1.0;  // the check's margin (x the load); -1 = no reading
+  double grams = 0.0;    // printed grams (walls and infill), as the check reads them
+  double solid = 0.0;    // solid grams (the file's enclosed volume)
+  double peak = 0.0;     // MPa
+  double seconds = 0.0;  // the surface, the check and the clean-up
+  std::string refused;   // why there is no reading (empty: read)
+  bool read() const { return refused.empty() && grams > 0.0 && margin >= 0.0; }
+};
+
+CarveCheck carve_check_surface(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                               const SettingsRules& rules, const VoxelGrid& G, const std::vector<double>& d,
+                               const std::string& dir, const std::string& name) {
+  const auto t0 = std::chrono::steady_clock::now();
+  CarveCheck c;
+  const std::string stl = join_path(dir, name + ".stl"), cdir = join_path(dir, name + "_check");
+  const TriangleMesh m = marching_cubes(G, d, 0.5);
+  if (m.empty()) {
+    c.refused = "the shape has no surface";
+  } else {
+    write_stl_file(stl, m);
+    try {
+      const AnalyzeJobResult ar = analyze_job(job, job_dir, cdir, materials, rules, stl, SmoothRequest{});
+      c.margin = ar.analysis.margin_effective;
+      c.peak = ar.analysis.max_von_mises;
+      c.grams = ar.voxel_mass_grams;
+      c.solid = ar.mesh_mass_grams;
+      if (!(c.grams > 0.0)) c.refused = "the check read no material (the file was refused: the lines above say why)";
+    } catch (const std::exception& e) {
+      c.refused = std::string("the check refused: ") + e.what();
+    }
+  }
+  std::error_code ec;
+  std::filesystem::remove(stl, ec);
+  std::filesystem::remove_all(cdir, ec);
+  c.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return c;
+}
 
 // HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
 // set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
@@ -370,6 +433,15 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                "step whose last round is in two or more pieces before the rejoin is marked as the split\n",
                pass_mark);
   json += ", \"pass_mark\": " + std::to_string(pass_mark);
+  // THE FULL STRENGTH CHECK (step 8; carve.hpp, CarveCheckFrames): at each step's end always; with "every_frame"
+  // also every frame, on its own surface, as it is written.
+  const bool check_every = opt.check_frames == CarveCheckFrames::EveryFrame;
+  std::fprintf(stderr, "[carve] full strength check: %s\n",
+               check_every ? "every frame (each frame's own surface, checked as it is written; the run waits for it) "
+                             "and each step's end (the file run would ship)"
+                           : "each step's end (the file run would ship); the frames between carry the run's own "
+                             "estimate (about)");
+  json += ", \"check_frames\": \"" + std::string(carve_check_frames_name(opt.check_frames)) + "\"";
   std::fprintf(stderr, "[carve] optimiser: %s, seed \"%s\", margin stop %.3g, %s basis\n",
                o.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set", o.plsm.seed.c_str(),
                o.margin_stop, o.volume_basis_domain ? "design-space" : "part");
@@ -439,6 +511,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   int end_round = 0;
   double about_af = f_start, about_g = start_grams;  // the last checked shape: the start, then each step's end
   double probe_now = -1.0;                            // this step's latest probe (the run's estimate)
+  double frame_check_s = 0.0;                         // step 8: the frames' own checks, all told
+  int frames_checked = 0, frames_refused = 0;
   auto since = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count(); };
   auto frame_out = [&](CarveFrame& f, const std::vector<double>& d) {
     frames.add(f, d);
@@ -474,6 +548,31 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     f.margin = probe_now;
     if (probe_now >= 0.0) f.flags |= kFrameMarginAbout;
     f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
+    if (check_every) {  // step 8: this frame's own full check, before it is written
+      char nm[48];
+      std::snprintf(nm, sizeof(nm), "frame_s%d_r%d", f.step, f.round);
+      const CarveCheck c = carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm);
+      if (opt.threads > 0) fea_set_matfree_threads(opt.threads);  // the check re-pinned them
+      f.check_s = c.seconds;
+      frame_check_s += c.seconds;
+      if (c.read()) {
+        f.grams = c.grams;
+        f.margin = c.margin;
+        f.flags = (f.flags & ~static_cast<std::uint32_t>(kFrameMarginAbout)) | kFrameGramsChecked | kFrameMarginChecked;
+        about_af = af;
+        about_g = c.grams;
+        ++frames_checked;
+        std::fprintf(stderr, "[carve] frame step %d round %d: the full check on its own surface: %.3fx (peak %.2f MPa), "
+                             "%.1f g printed (%.1f g solid); %.1f s\n",
+                     f.step, f.round, c.margin, c.peak, c.grams, c.solid, c.seconds);
+      } else {
+        f.check_refused = c.refused;
+        ++frames_refused;
+        std::fprintf(stderr, "[carve] frame step %d round %d: the full check gave no reading (%s); the frame keeps the "
+                             "run's estimate; %.1f s\n",
+                     f.step, f.round, c.refused.c_str(), c.seconds);
+      }
+    }
     f.t = since();
     frame_out(f, *ev.density);
   };
@@ -701,9 +800,15 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
             ((f.flags & kFrameMarginChecked) ? "checked" : (f.flags & kFrameMarginAbout) ? "about" : "none") +
             "\", \"pieces\": " + std::to_string(f.pieces) + ", \"flags\": " + std::to_string(f.flags) +
             ", \"t\": " + std::to_string(f.t) + ", \"offset\": " + std::to_string(f.offset) +
-            ", \"bytes\": " + std::to_string(f.bytes) + "}";
+            ", \"bytes\": " + std::to_string(f.bytes) +
+            (f.check_s >= 0.0 ? ", \"check_s\": " + std::to_string(f.check_s) : std::string()) +
+            (f.check_refused.empty() ? std::string() : ", \"check_refused\": " + json_str(f.check_refused)) + "}";
   }
-  json += "\n  ],\n  \"seconds\": " +
+  json += "\n  ]";
+  if (check_every)
+    json += ",\n  \"frame_checks\": {\"checked\": " + std::to_string(frames_checked) + ", \"no_reading\": " +
+            std::to_string(frames_refused) + ", \"seconds\": " + std::to_string(frame_check_s) + "}";
+  json += ",\n  \"seconds\": " +
           std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count()) + "\n}\n";
   const std::string summary = join_path(cdir, "carve.json");
   std::ofstream(summary) << json;
