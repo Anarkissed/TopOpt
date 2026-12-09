@@ -10,6 +10,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -18,12 +19,14 @@
 #include <string>
 #include <vector>
 
+#include "topopt/face_loads.hpp"
 #include "topopt/face_overrides.hpp"
 #include "topopt/fea.hpp"
 #include "topopt/lattice_file_strength.hpp"
 #include "topopt/lattice_layout_break.hpp"
 #include "topopt/lattice_layout_file.hpp"
 #include "topopt/lattice_layout_organic.hpp"
+#include "topopt/loadcase.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/observability.hpp"
 #include "topopt/step.hpp"
@@ -46,6 +49,21 @@ std::string slurp(const std::string& p) {
   return s.str();
 }
 void write(const std::string& p, const std::string& t) { std::ofstream(p) << t; }
+// Release 30, M2: the FNV-1a 64 of a break block with its clock and memory readings blanked to "#": "seconds", "peak_mb"
+// and "bytes_allowed" (40 % of the machine's memory less what the process holds), the only numbers that move run to run.
+std::uint64_t block_hash(const std::string& json) {
+  std::string s = json;
+  for (const std::string key : {"\"seconds\": ", "\"peak_mb\": ", "\"bytes_allowed\": "})
+    for (std::size_t at = s.find(key); at != std::string::npos; at = s.find(key, at + 1)) {
+      const std::size_t a = at + key.size();
+      std::size_t e = a;
+      while (e < s.size() && s[e] != ',' && s[e] != '}') ++e;
+      s.replace(a, e - a, "#");
+    }
+  std::uint64_t h = 1469598103934665603ull;
+  for (const unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
+  return h;
+}
 
 void gate() {
   const int n = 21;
@@ -774,24 +792,37 @@ void review_fixes() {
     const BreakResult r = organic_break_check(x->ask);
     check(r.verdict == "not_checked" && r.not_checked == "bearing_anchors", "review 3: a job on bearing anchors is not checked");
   }
-  {   // release 29, the reviewer's ruling (2): a load placed beyond its faces (its moment is not carried) is not checked; the
-      // same ask with the load on its faces is unchanged
+  {   // release 30 (the reviewer's ruling, 12-09; it replaces release 29's "point_load" skip): a second load group at a
+      // point is now checked, force and turn; a load on its faces keeps today's bytes (M2)
     auto x = made("R29P", {{0, 0, 0, 2, 1, 1}}, {1, 0, 0});
     const BreakResult plain = organic_break_check(x->ask);
     x->ask.loads.push_back(x->ask.loads.front());
     x->ask.loads.back().at_point = true;
+    x->ask.loads.back().point = {2.0, 0.8, 0.5};   // the +x face's centre moved 0.3 mm along +y
     const BreakResult r = organic_break_check(x->ask);
-    std::printf("release 29 point: %s %s (%s); without the point: %s %s, first break %.4f\n", r.verdict.c_str(), r.not_checked.c_str(),
-                r.why.c_str(), plain.verdict.c_str(), plain.not_checked.c_str(), plain.first_resolved.multiple);
-    check(!r.ok && r.verdict == "not_checked" && r.not_checked == "point_load" && r.why.find("load group 2") != std::string::npos &&
-              r.json.find("\"reason\": \"point_load\"") != std::string::npos,
-          "release 29: a load at a point is not checked (\"point_load\", naming its group)");
+    std::printf("release 30 point: %s %s (%s), first break %.4f; without the point: %s %s, first break %.4f\n", r.verdict.c_str(),
+                r.not_checked.c_str(), r.why.c_str(), r.first_resolved.multiple, plain.verdict.c_str(), plain.not_checked.c_str(),
+                plain.first_resolved.multiple);
+    check(r.ok && r.not_checked.empty() && r.verdict != "not_checked" && r.json.find("\"point_loads\": [{\"group\": 2, \"acts_at\": [2, 0.8, 0.5]") != std::string::npos,
+          "release 30: a load at a point is checked (no \"point_load\"), its point and turn in the block");
     x->ask.loads.back().at_point = false;
     x->ask.loads.pop_back();
     const BreakResult again = organic_break_check(x->ask);
+    // M2, today's bytes: the FNV-1a 64 of the block ("seconds", "peak_mb", "bytes_allowed" blanked), recorded at 34dd17f8
+    // (release 29, the library before this change; this test file with only the hash print added), plain and again,
+    // two runs, both f5b7b2356ce46ba2 (agent-scratch/lattice-rebuild/r30-point/logs/base_organic_break_check{2,3}.LastTest.log).
+    constexpr std::uint64_t kTodayBlock = 0xf5b7b2356ce46ba2ull;
+    x->ask.loads.front().point = {5.0, 5.0, 5.0};   // not at a point: the point is never read
+    const BreakResult unread = organic_break_check(x->ask);
+    std::printf("M2: the plain load's block %016llx, again %016llx, with an unread point %016llx (34dd17f8: %016llx)\n",
+                static_cast<unsigned long long>(block_hash(plain.json)), static_cast<unsigned long long>(block_hash(again.json)),
+                static_cast<unsigned long long>(block_hash(unread.json)), static_cast<unsigned long long>(kTodayBlock));
     check(plain.ok && plain.verdict == "pass" && plain.not_checked.empty() && again.ok && again.verdict == plain.verdict &&
               again.first_resolved.multiple == plain.first_resolved.multiple,
           "release 29: a load on its faces is checked as before");
+    check(block_hash(plain.json) == kTodayBlock && block_hash(again.json) == kTodayBlock && block_hash(unread.json) == kTodayBlock &&
+              plain.json.find("point_loads") == std::string::npos,
+          "M2: a load on its faces gives 34dd17f8's block bytes (also with a point left in it, not at a point)");
   }
   {   // 13: the loaded face falls 0.15 voxel into a layer INSIDE the grid (a bar 4.03 long under a plate that runs on to
       // x = 6, so the grid holds the layer 4.0 to 4.2): the face is still found
@@ -948,6 +979,204 @@ void limits(const std::string& job_path) {
               u.strut_upper_mm, u.strut_auto_mm, u.cell_lower_mm, u.cell_upper_mm, u.cell_auto_mm, u.gap_mm, job.settings.bead_mm);
 }
 
+// ── Release 30: a load at a point (force AND turn) in the break check ────────────────────────────────────────────────
+Vec3 cross3(const Vec3& a, const Vec3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double norm3(const Vec3& a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+Vec3 minus3(const Vec3& a, const Vec3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+
+// M3, DIRECTION: a made bar 4 x 2 x 2 mm along x, held on its -x face, pulled 1 N along +x on its +x face. The point is the
+// +x face's centre (4, 1, 1) moved by d along y: the pull now bends the bar about z, more tension on the side the point
+// moved to. The margin (the first break, judged) must fall as |d| grows, the first break must sit on the side of the
+// move, and +d and -d must agree within 2 % (the bar is symmetric). Then the other bending axis: the point moved along z.
+void point_direction() {
+  auto x = made("R30_DIR", {{0, 0, 0, 4, 2, 2}}, {1.0, 0, 0});
+  const BreakResult r0 = organic_break_check(x->ask);
+  const auto at = [&](const Vec3& p) {
+    x->ask.loads.front().at_point = true;
+    x->ask.loads.front().point = p;
+    const BreakResult r = organic_break_check(x->ask);
+    x->ask.loads.front().at_point = false;
+    return r;
+  };
+  const double d1 = 0.5, d2 = 1.0;
+  const BreakResult a = at({4, 1 + d1, 1}), b = at({4, 1 + d2, 1}), c = at({4, 1 - d1, 1}), e = at({4, 1 - d2, 1}), z = at({4, 1, 1 + d2});
+  const auto line = [](const char* name, const BreakResult& r) {
+    std::printf("M3 %s: %s %s; first break %.4f at (%.2f, %.2f, %.2f) %s\n", name, r.verdict.c_str(), r.not_checked.c_str(),
+                r.first_resolved.multiple, r.first_resolved.at.x, r.first_resolved.at.y, r.first_resolved.at.z, r.first_resolved.by.c_str());
+  };
+  line("d = 0 (not at a point)", r0);
+  line("d = +0.5 y", a);
+  line("d = +1.0 y", b);
+  line("d = -0.5 y", c);
+  line("d = -1.0 y", e);
+  line("d = +1.0 z", z);
+  const auto m = [](const BreakResult& r) { return r.first_resolved.multiple; };
+  const bool all_ok = r0.ok && a.ok && b.ok && c.ok && e.ok && z.ok;
+  check(all_ok && m(r0) > m(a) && m(a) > m(b) && m(r0) > m(c) && m(c) > m(e),
+        "M3: the margin falls strictly as the point moves off the centre (d = 0, 0.5, 1.0 mm, both ways)");
+  check(all_ok && a.first_resolved.at.y > 1.0 && b.first_resolved.at.y > 1.0 && c.first_resolved.at.y < 1.0 && e.first_resolved.at.y < 1.0,
+        "M3: the first break sits on the side the point moved to (+y for +d, -y for -d)");
+  check(all_ok && std::fabs(m(a) / m(c) - 1.0) <= 0.02 && std::fabs(m(b) / m(e) - 1.0) <= 0.02, "M3: +d and -d agree within 2 %");
+  check(all_ok && m(z) < m(r0) && z.first_resolved.at.z > 1.0, "M3: the point moved along z (the other bending axis) lowers the margin, the break on +z");
+}
+
+// M4, THE SOLVE'S OWN READING: the same made bar, one load at a point, through build_production_loadcase (the strength
+// job's load case) and through the break check given the solve's acting point (as run_job wires it). Both are "F at the
+// point": their net force and their net moment about (0, 0, 0) agree to 1e-9 (force by |F|, moment by |F| x the bar's
+// diagonal). Control: the check given another point differs by exactly (dp x F).
+void point_cross_check() {
+  auto x = made("R30_SOLVE", {{0, 0, 0, 4, 2, 2}}, {0.8, 0.3, -0.25});
+  const Vec3 F = x->ask.loads.front().force;
+  ProductionLoadCase lc;
+  lc.anchor_face_ids = x->ask.fixed_faces;
+  lc.minimize_plastic = true;
+  ProductionLoadCase::LoadGroup gr;
+  gr.face_ids = x->ask.loads.front().faces;
+  gr.force = F;
+  gr.has_point = true;
+  gr.point = {0.0, 0.45, -0.3};   // the job's form: a move from the centre of the faces
+  gr.point_from_centre = true;
+  lc.load_groups.push_back(gr);
+  const ProductionRunSetup s = build_production_loadcase(x->m, 20, lc);
+  const VoxelGrid& sg = s.grid;
+  Vec3 sf{0, 0, 0}, sm{0, 0, 0};
+  for (const NodalLoad& q : s.options.external_loads) {
+    const int nx1 = sg.nx + 1, ny1 = sg.ny + 1;
+    const Vec3 p{sg.origin.x + sg.spacing * (q.node % nx1), sg.origin.y + sg.spacing * ((q.node / nx1) % ny1),
+                 sg.origin.z + sg.spacing * (q.node / (nx1 * ny1))};
+    const Vec3 f{q.component == 0 ? q.value : 0.0, q.component == 1 ? q.value : 0.0, q.component == 2 ? q.value : 0.0};
+    sf = {sf.x + f.x, sf.y + f.y, sf.z + f.z};
+    const Vec3 t = cross3(p, f);
+    sm = {sm.x + t.x, sm.y + t.y, sm.z + t.z};
+  }
+  const bool rep = s.load_group_reports.size() == 1 && s.load_group_reports[0].has_point &&
+                   s.load_group_reports[0].status == LoadGroupReport::Status::Ok;
+  const Vec3 p = rep ? s.load_group_reports[0].point : Vec3{};
+  x->ask.loads.front().at_point = true;
+  x->ask.loads.front().point = p;
+  const BreakResult r = organic_break_check(x->ask);
+  const Vec3 dp{0.3, -0.2, 0.15};
+  x->ask.loads.front().point = {p.x + dp.x, p.y + dp.y, p.z + dp.z};
+  const BreakResult o = organic_break_check(x->ask);
+  const double fn = norm3(F), diag = std::sqrt(4.0 * 4.0 + 2.0 * 2.0 + 2.0 * 2.0);
+  const double ef = norm3(minus3(r.applied_force, sf)) / fn, em = norm3(minus3(r.applied_moment, sm)) / (fn * diag);
+  const double ep = norm3(minus3(sm, cross3(p, F))) / (fn * diag);
+  const Vec3 want = cross3(dp, F);
+  const double ec = norm3(minus3(minus3(o.applied_moment, r.applied_moment), want)) / (fn * diag);
+  std::printf("M4: the solve's point (%.6f, %.6f, %.6f) (grid %d x %d x %d at %.3f mm); the check: %s %s, %s %s; force off %.3g, moment off %.3g "
+              "(the solve's own moment against p x F: %.3g); another point: the moments differ by dp x F to %.3g (|dp x F| = %.4f N mm)\n",
+              p.x, p.y, p.z, sg.nx, sg.ny, sg.nz, sg.spacing, r.verdict.c_str(), r.not_checked.c_str(), o.verdict.c_str(), o.not_checked.c_str(),
+              ef, em, ep, ec, norm3(want));
+  check(rep && r.ok && o.ok && ef <= 1e-9 && em <= 1e-9, "M4: the check and the solve apply the same net force and moment (1e-9)");
+  check(rep && o.ok && ec <= 1e-9 && norm3(want) / (fn * diag) > 1e-3, "M4 control: another point moves the check's moment by exactly dp x F");
+}
+
+// M5, THE RESIDUAL CASES: (a) a load whose unheld nodes lie along one line and turn about it: a bar one voxel long
+// (0.2 mm along x), held on -x, loaded on its +y face (its unheld nodes: the line x = 0.2, y = 2), the force along x at a
+// point 0.5 mm beyond the line along y (a turn about z, the line's own direction): "point_load". (b) the cache key carries
+// the point's value (source-level: the key is built inside run_job.cpp's with_break_check).
+void point_residuals() {
+  auto x = made("R30_LINE", {{0, 0, 0, 0.2, 2, 2}}, {1.0, 0, 0}, {-1, 0, 0}, {0, 1, 0});
+  x->ask.loads.front().at_point = true;
+  x->ask.loads.front().point = {0.2, 2.5, 1.0};
+  const BreakResult r = organic_break_check(x->ask);
+  std::printf("M5 (a): %s %s (%s)\n", r.verdict.c_str(), r.not_checked.c_str(), r.why.c_str());
+  check(!r.ok && r.not_checked == "point_load" && r.why.find("load group 1") != std::string::npos &&
+            r.json.find("\"reason\": \"point_load\"") != std::string::npos,
+        "M5 (a): a load at a point its unheld faces cannot turn about is not checked (\"point_load\")");
+  std::string src = MATERIALS_JSON_PATH;
+  src = src.substr(0, src.rfind("/materials/")) + "/cli/run_job.cpp";
+  const std::string text = slurp(src);
+  check(text.find("(L.at_point ? \" at a point \" + g17v(L.point) : \"\")") != std::string::npos,
+        "M5 (b): the break check's cache key carries the point's three values (source)");
+}
+
+// M1, TRACED AND GROWN through the lattice file job (run_file_job, the real strength check, the break check on the file
+// as written). One made coupon 10 x 10 x 9 mm held on its bottom, 20 N down on its top; the weave region is the top face
+// 6 mm deep under a 2 mm Solid finish. In each mode the same job three ways: no point, a zero move (point_offset_mm
+// [0, 0, 0]), and a move of 2 mm along x: the zero move's break block is the no-point block byte for byte (the clock and
+// memory readings blanked); the moved one is checked (no "point_load") and carries "point_loads". Traced also: a second,
+// zero-force group at a point (the solve gives it no point): "point_load", naming group 2.
+std::string break_block(const std::string& rep) {
+  const std::size_t a = rep.find("\"break\": {");
+  if (a == std::string::npos) return {};
+  std::size_t e = a + 9;
+  int depth = 0;
+  bool in_str = false;
+  for (; e < rep.size(); ++e) {
+    const char c = rep[e];
+    if (in_str) { if (c == '\\') ++e; else if (c == '"') in_str = false; continue; }
+    if (c == '"') in_str = true;
+    else if (c == '{' || c == '[') ++depth;
+    else if ((c == '}' || c == ']') && --depth == 0) break;
+  }
+  return rep.substr(a + 9, e - a - 8);
+}
+void file_job_points() {
+  const std::string w = std::string(TMP_DIR) + "/organic_break_check/R30_FILE";
+  std::filesystem::remove_all(w);
+  std::filesystem::create_directories(w);
+  write_boxes(w + "/coupon.stl", {{0, 0, 0, 10, 10, 9}});
+  const StepModel m = import_part_file_resolved(w + "/coupon.stl");
+  const int top = face_where(m, {0, 0, 1}, 2, true), bottom = face_where(m, {0, 0, -1}, 2, false);
+  {
+    TensorField tf;
+    tf.spacing = 1.0;
+    tf.origin = {-1.0, -1.0, -1.0};
+    tf.nx = tf.ny = 12;
+    tf.nz = 11;
+    const std::size_t n = static_cast<std::size_t>(tf.nx) * tf.ny * tf.nz;
+    tf.voigt.assign(6 * n, 0.0);
+    for (std::size_t e = 0; e < n; ++e) { tf.voigt[6 * e + 2] = 3.0; tf.voigt[6 * e] = 1.0; }
+    write_tensor_file(w + "/stress.tensor", tf);
+  }
+  const StrengthCheck check_real = lattice_file_strength_check(MATERIALS_JSON_PATH, SETTINGS_RULES_PATH);
+  const auto run = [&](const std::string& tag, const std::string& mode, const std::string& groups) {
+    write(w + "/" + tag + "_job.json",
+          "{\"mode\": \"lattice_file\", \"model\": \"coupon.stl\", \"output\": \"lattice.stl\", \"strength_job\": \"" + tag + "_sj.json\", "
+          "\"tensor\": \"stress.tensor\", \"layout\": {\"min_strut_lines\": 2, \"region_ids\": [1], \"region_no_lattice\": [0], "
+          "\"region_depth_mm\": [8], \"region_expand_mm\": [0], \"region_face_counts\": [1], \"region_faces\": [" + std::to_string(top) +
+              "], \"region_finish\": [{\"rim_mm\": 0, \"cover_mm\": 2}], \"topology\": \"octet\", \"algorithm\": \"uniform\", "
+          "\"cell_max_mm\": 8, \"min_cells_across\": 1, \"region_weave\": [true], \"organic_spacing_min_mm\": 3, "
+          "\"organic_spacing_max_mm\": 5, \"organic_width_mm\": 0.9, \"organic_mode\": \"" + mode + "\"}}");
+    write(w + "/" + tag + "_sj.json",
+          "{\"model\": \"coupon.stl\", \"material\": \"PLA\", \"mode\": \"lattice_part\", \"resolution\": 40, "
+          "\"loads\": {\"minimize_plastic\": true, \"safety_margin\": 1.5, \"build_dir\": [0, 0, 1], \"anchor_face_ids\": [" +
+              std::to_string(bottom) + "], \"groups\": [" + groups + "]}, "
+          "\"lattice\": {\"topology\": \"octet\", \"require_lattice_void_reaches_exterior\": false}, "
+          "\"grading\": {\"topology\": \"octet\", \"cell_mm\": 8, \"min_extrudable_width_mm\": 0.45, \"intent\": \"structural\"}, "
+          "\"output\": {\"report\": \"report.json\", \"mesh_format\": \"stl\", \"mesh_prefix\": \"variant\"}}");
+    const std::string out = w + "/" + tag;
+    std::filesystem::create_directories(out);
+    const FileResult fr = run_file_job(w + "/" + tag + "_job.json", out, 1, nullptr, &check_real);
+    const std::string blk = break_block(slurp(out + "/lattice_file.json"));
+    std::printf("M1 [%s] ok %d code %s %s; peak %.0f MB; break block: %s\n", tag.c_str(), fr.ok, fr.code.c_str(), fr.detail.c_str(),
+                process_memory().peak_rss_mb, blk.substr(0, 160).c_str());
+    return blk;
+  };
+  const std::string g = "{\"face_ids\": [" + std::to_string(top) + "], \"force\": [0, 0, -20]";
+  for (const std::string mode : {"traced", "grown"}) {
+    const std::string none = run(mode + "_none", mode, g + "}");
+    const std::string zero = run(mode + "_zero", mode, g + ", \"point_offset_mm\": [0, 0, 0]}");
+    const std::string moved = run(mode + "_point", mode, g + ", \"point_offset_mm\": [2, 0, 0]}");
+    const std::size_t pl = moved.find("\"point_loads\": [");
+    std::printf("M1 %s: the moved point's block %s; no point %016llx, zero move %016llx\n", mode.c_str(),
+                pl == std::string::npos ? "(no point_loads)" : moved.substr(pl, 120).c_str(), static_cast<unsigned long long>(block_hash(none)),
+                static_cast<unsigned long long>(block_hash(zero)));
+    check(!none.empty() && none.find("\"verdict\": \"not_checked\"") == std::string::npos,
+          ("M1 " + mode + ": the job with no point is checked by the break check").c_str());
+    check(!none.empty() && block_hash(zero) == block_hash(none) && zero.find("point_loads") == std::string::npos,
+          ("M1 " + mode + ": a zero move gives the no-point break block, byte for byte").c_str());
+    check(!moved.empty() && moved.find("\"point_load\"") == std::string::npos && moved.find("\"verdict\": \"not_checked\"") == std::string::npos &&
+              pl != std::string::npos && moved.find("\"group\": 1, \"acts_at\": [") != std::string::npos,
+          ("M1 " + mode + ": a load at a point is checked and the block carries its point and turn").c_str());
+  }
+  const std::string nopoint =
+      run("traced_nosolvepoint", "traced", g + "}, {\"face_ids\": [" + std::to_string(top) + "], \"force\": [0, 0, 0], \"point_offset_mm\": [1, 0, 0]}");
+  check(nopoint.find("\"reason\": \"point_load\"") != std::string::npos && nopoint.find("load group 2") != std::string::npos,
+        "M5 (c): a load at a point the solve gave no point for (a zero force) is not checked (\"point_load\", group 2)");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -973,6 +1202,10 @@ int main(int argc, char** argv) {
   review_fixes();
   g1_necks();
   allowance();
+  point_direction();     // release 30
+  point_cross_check();
+  point_residuals();
+  file_job_points();
   if (argc >= 4 && std::string(argv[1]) == "remake") { remake(argv[2], argv[3]); return 0; }
   if (argc >= 3 && std::string(argv[1]) == "oversize") oversize(argv[2]);
   if (argc >= 5 && std::string(argv[1]) == "size") { size_of(argv[2], argv[3], std::atof(argv[4])); return failures == 0 ? 0 : 1; }

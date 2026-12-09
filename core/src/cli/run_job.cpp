@@ -12509,6 +12509,11 @@ struct StrengthSetup {
   SolvedDesignDomain domain;
   PrintFrame frame;   // P2: the file job's print frame (off: as before); the job and its part were turned through it
   std::vector<Vec3> ups;   // P4: the print-orientation candidates' ups (the job's frame); empty: none judged
+  // Release 30: per job load group (job.loads.groups order = the load case's load_groups order, one LoadGroupReport each,
+  // matched by its index), the solve's own reading: ok (its faces carried a load), whether it shared a point, and the
+  // ABSOLUTE point it acted at (mm, this setup's frame: the print frame when on). The break check reads the same point.
+  struct LoadPoint { bool ok = false, has_point = false; Vec3 point{}; };
+  std::vector<LoadPoint> load_points;
 };
 
 ll::StrengthDone strength_setup(const ll::StrengthAsk& ask, const std::string& materials_path,
@@ -12601,6 +12606,10 @@ ll::StrengthDone strength_setup(const ll::StrengthAsk& ask, const std::string& m
     model_grid = setup.grid;
     bcs = setup.bcs;
     options = setup.options;
+    S.load_points.assign(job.loads.groups.size(), StrengthSetup::LoadPoint{});
+    for (const LoadGroupReport& r : setup.load_group_reports)
+      if (r.index < S.load_points.size())
+        S.load_points[r.index] = {r.status == LoadGroupReport::Status::Ok, r.has_point, r.point};
   } else {
     model_grid = voxelize(model.mesh, job.resolution);
     const std::vector<int> fixture = resolve_selectors(model, job.fixture_faces, "fixture_faces");
@@ -14051,9 +14060,18 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const int f : resolve_selectors(S.model, g.faces, "loads")) L.faces.push_back(f);
       for (const int f : g.face_ids) L.faces.push_back(f);
       L.force = g.force;
-      // Release 29 (the reviewer's ruling (2), 12-09): a load placed beyond its faces (a move that is not zero; a zero
-      // move is the same loads, bit for bit) is not checked by the break check ("point_load", break_check.cpp)
+      // Release 30 (the reviewer's ruling, 12-09): a load placed beyond its faces (a move that is not zero; a zero move is
+      // the same loads, bit for bit, and keeps today's sharing) is carried by the break check, force and turn, at the
+      // solve's own absolute point for this group (StrengthSetup::load_points). No point from the solve: not checked.
       L.at_point = g.has_point_offset && (g.point_offset.x != 0.0 || g.point_offset.y != 0.0 || g.point_offset.z != 0.0);
+      if (L.at_point) {
+        const std::size_t gi = static_cast<std::size_t>(&g - job.loads.groups.data());
+        if (gi >= S.load_points.size() || !S.load_points[gi].ok || !S.load_points[gi].has_point)
+          return refuse("point_load", "load group " + std::to_string(gi + 1) +
+                                          " is placed beyond its faces, and the strength job's own solve gave no point for it, so "
+                                          "the check cannot place its turn");
+        L.point = S.load_points[gi].point;
+      }
       b.loads.push_back(L);
     }
   } catch (const std::exception& e) {
@@ -14121,7 +14139,7 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const ll::BreakLoad& L : b.loads) {
         key += " [";
         for (const int f : L.faces) key += std::to_string(f) + " ";
-        key += "| " + g17v(L.force) + (L.at_point ? " at a point" : "") + "]";   // release 29: only for such a load
+        key += "| " + g17v(L.force) + (L.at_point ? " at a point " + g17v(L.point) : "") + "]";   // release 30: only for such a load
       }
       if (b.anchors_bearing) key += "\nanchors bearing";   // C10: only for such a job, so every other key is as before
       key += "\nmaterial " + g17(b.youngs_mpa) + " " + g17(b.poisson) + " " + g17(b.yield_mpa) + " " + g17(b.z_knockdown) + "\npass " +

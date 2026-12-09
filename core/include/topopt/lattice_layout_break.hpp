@@ -71,11 +71,14 @@ struct BreakPost {
 struct BreakLoad {
   std::vector<int> faces;   // the part's face ids
   Vec3 force{};             // N, shared by area over the faces' voxel faces
-  // Release 29 (the reviewer's ruling (2), 12-09): the force acts at a point beyond the faces (the job's
-  // loads.groups[i].point_offset_mm, a move that is not zero), so its faces carry its moment as well as the force. The
-  // check shares the force by area and carries no moment, so it would check a different load: such a job is not checked
-  // ("point_load") until the check can carry the moment.
+  // Release 30 (the reviewer's ruling, 12-09): the force acts at `point`, beyond the faces (the job's
+  // loads.groups[i].point_offset_mm, a move that is not zero), so its faces carry its turn (moment) as well as its force.
+  // The check shares both over the faces' unheld nodes exactly as the solve does (face_point_loads: the force by area,
+  // the turn by the patch's polar second moment). `point` is the solve's own ABSOLUTE acting point for the group
+  // (LoadGroupReport::point, mm, the frame of `part` and `print`), so the check and the solve read the same load. Not
+  // at_point: today's sharing, and `point` is never read.
   bool at_point = false;
+  Vec3 point{};
 };
 
 struct BreakAsk {
@@ -174,7 +177,13 @@ struct BreakResult {
   bool converged = false;
   double seconds = 0.0, peak_mb = 0.0;
   std::string json;             // the "break" block, an object (also when not checked: then with the reason)
-  std::string not_checked;      // not ok: "too_big", "did_not_settle", "no_load", "stopped", "error", "point_load", ...
+  // not ok: "too_big", "did_not_settle", "no_load", "stopped", "error", "point_load", ... Release 30: "point_load" now only
+  // when a load at a point cannot be carried: its unheld loaded nodes lie along one line and the load turns about it
+  // (here), or the strength job's solve gave no point for the group (run_job.cpp).
+  std::string not_checked;
+  // Release 30 (plain fields for a test; never in the block): the net force (N) and the net moment about the grid
+  // frame's origin (0, 0, 0) (N mm) of ALL the nodal loads the check applied, filled whenever the loads were built.
+  Vec3 applied_force{}, applied_moment{};
   struct UpBreak { Vec3 up{}; double judged = 0.0, all = 0.0; };
   std::vector<UpBreak> by_up;
   // C7, the load-path rule: per post its share of the load and whether its shaft and its two end joints are resolved;

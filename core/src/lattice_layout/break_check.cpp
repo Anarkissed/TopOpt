@@ -12,6 +12,7 @@
 #include <vector>
 #include <unistd.h>
 
+#include "topopt/face_loads.hpp"
 #include "topopt/fea.hpp"
 #include "topopt/observability.hpp"
 #include "topopt/segment.hpp"
@@ -778,13 +779,7 @@ BreakResult organic_break_check(const BreakAsk& ask) {
     return not_checked("bearing_anchors",
                        "the strength job holds the part on bearing anchors (pressing only, free to slide); the check holds a face "
                        "fixed in every direction, so it cannot give this job's answer");
-  // Release 29 (the reviewer's ruling (2), 12-09): a load placed beyond its faces gives them its moment as well as its
-  // force; the check spreads the force over the faces by area and has no moment, so it is not checked until it can
-  for (std::size_t i = 0; i < ask.loads.size(); ++i)
-    if (ask.loads[i].at_point)
-      return not_checked("point_load", "load group " + std::to_string(i + 1) +
-                                           " is placed beyond its faces, so they carry the turn it gives as well as its force; "
-                                           "the check spreads a force over its faces only, so it cannot give this job's answer");
+  // Release 30: a load placed beyond its faces (at_point) is carried, force and turn, as the solve carries it (step 2)
   if (ask.fixed_faces.empty()) return not_checked("no_load", "the strength job holds the part by no face the check can read");
   if (ask.loads.empty()) return not_checked("no_load", "the strength job has no force on a face the check can read");
   try {
@@ -883,6 +878,13 @@ BreakResult organic_break_check(const BreakAsk& ask) {
   // reaction, review 1.3), the shares renormalised so the whole force is applied.
   std::map<int, std::array<double, 3>> nodal;
   Vec3 asked{0.0, 0.0, 0.0};
+  // Release 30: a node's place (mm, the grid's frame), and per load at a point what the sharing gave it
+  const auto node_mm = [&](int n) {
+    const int a = n % (g.nx + 1), b = (n / (g.nx + 1)) % (g.ny + 1), c = n / ((g.nx + 1) * (g.ny + 1));
+    return Vec3{vg.origin.x + h * a, vg.origin.y + h * b, vg.origin.z + h * c};
+  };
+  struct Turned { std::size_t group; PointLoadShare share; double diagonal; std::vector<NodalLoad> loads; };
+  std::vector<Turned> turned;
   for (const BreakLoad& L : ask.loads) {
     asked = {asked.x + L.force.x, asked.y + L.force.y, asked.z + L.force.z};
     std::map<int, double> wgt;
@@ -896,6 +898,34 @@ BreakResult organic_break_check(const BreakAsk& ask) {
     double tw = 0.0;
     for (const auto& [n, w] : wgt) tw += w;
     if (!(tw > 0.0)) return not_checked("no_load", "a load's faces meet no printed material that is not also held");
+    if (L.at_point) {
+      // Release 30: the force at L.point, shared as the solve shares it (face_point_loads, the solve's own absolute
+      // point): each unheld node's area is its weight x h^2 (a voxel face's corner holds a quarter of h^2)
+      const std::size_t gi = static_cast<std::size_t>(&L - ask.loads.data());
+      std::vector<NodeArea> areas;
+      areas.reserve(wgt.size());
+      for (const auto& [n, w] : wgt) areas.push_back({n, w * h * h, Vec3{}});
+      PointLoadShare share;
+      std::vector<NodalLoad> pl;
+      try {
+        pl = face_point_loads(vg, areas, L.force, L.point, &share, /*point_is_move=*/false);
+      } catch (const PointLoadUncarried&) {
+        return not_checked("point_load", "load group " + std::to_string(gi + 1) +
+                                             " is placed beyond its faces, and the part of them that is not held lies along one "
+                                             "line that the load turns about: they cannot carry the turn, so the check cannot give "
+                                             "this job's answer");
+      }
+      for (const NodalLoad& q : pl) nodal[q.node][static_cast<std::size_t>(q.component)] += q.value;
+      // the loaded patch's diagonal (its nodes' box), for the net-moment check below
+      Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+      for (const NodeArea& a : areas) {
+        const Vec3 x = node_mm(a.node);
+        lo = {std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+        hi = {std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+      }
+      turned.push_back({gi, share, std::hypot(std::hypot(hi.x - lo.x, hi.y - lo.y), hi.z - lo.z), std::move(pl)});
+      continue;
+    }
     for (const auto& [n, w] : wgt) {
       auto& v = nodal[n];
       v[0] += L.force.x * w / tw;
@@ -914,6 +944,29 @@ BreakResult organic_break_check(const BreakAsk& ask) {
   const double off_n = std::sqrt((applied.x - asked.x) * (applied.x - asked.x) + (applied.y - asked.y) * (applied.y - asked.y) +
                                  (applied.z - asked.z) * (applied.z - asked.z));
   if (!(off_n <= 1e-9 * std::max(asked_n, 1e-300))) return not_checked("error", "the applied force is not the asked force");
+  // Release 30: for a test, the applied net force and net moment about (0, 0, 0) of all the nodal loads (not in the block)
+  R.applied_force = applied;
+  for (const NodalLoad& q : loads) {
+    const Vec3 x = node_mm(q.node);
+    const double f[3] = {q.component == 0 ? q.value : 0.0, q.component == 1 ? q.value : 0.0, q.component == 2 ? q.value : 0.0};
+    R.applied_moment = {R.applied_moment.x + (x.y * f[2] - x.z * f[1]), R.applied_moment.y + (x.z * f[0] - x.x * f[2]),
+                        R.applied_moment.z + (x.x * f[1] - x.y * f[0])};
+  }
+  // Release 30: each load at a point turns about its own point by nothing: the moment of its nodal loads about its point
+  // is zero to 1e-9 x |F| x the loaded patch's diagonal
+  for (const Turned& t : turned) {
+    Vec3 m{0.0, 0.0, 0.0};
+    for (const NodalLoad& q : t.loads) {
+      const Vec3 x = node_mm(q.node);
+      const Vec3 r{x.x - t.share.point.x, x.y - t.share.point.y, x.z - t.share.point.z};
+      const double f[3] = {q.component == 0 ? q.value : 0.0, q.component == 1 ? q.value : 0.0, q.component == 2 ? q.value : 0.0};
+      m = {m.x + (r.y * f[2] - r.z * f[1]), m.y + (r.z * f[0] - r.x * f[2]), m.z + (r.x * f[1] - r.y * f[0])};
+    }
+    const Vec3& F0 = t.share.force;
+    const double fn = std::sqrt(F0.x * F0.x + F0.y * F0.y + F0.z * F0.z);
+    if (!(std::sqrt(m.x * m.x + m.y * m.y + m.z * m.z) <= 1e-9 * fn * t.diagonal))
+      return not_checked("error", "load group " + std::to_string(t.group + 1) + " at a point: the applied loads do not act at its point");
+  }
   // 3. one solve at the working load (the solver takes no stop and gives no rounds while it runs)
   if (stopped()) return not_checked("stopped", "the job was stopped before the solve");
   say("checking its strength: solving");
@@ -1455,6 +1508,13 @@ BreakResult organic_break_check(const BreakAsk& ask) {
   }
   j += ", \"faces\": [" + faces_json + "], \"force_asked_n\": " + vec_json(model_dir(F, asked)) + ", \"force_applied_n\": " +
        vec_json(model_dir(F, applied));
+  if (!turned.empty()) {   // Release 30: only for a job with a load at a point, so every other block keeps its bytes
+    j += ", \"point_loads\": [";
+    for (std::size_t q = 0; q < turned.size(); ++q)
+      j += std::string(q ? ", " : "") + "{\"group\": " + std::to_string(turned[q].group + 1) + ", \"acts_at\": " +
+           vec_json(model_point(F, turned[q].share.point)) + ", \"turn_n_mm\": " + vec_json(model_dir(F, turned[q].share.moment)) + "}";
+    j += "]";
+  }
   j += ", \"limit\": {\"yield_mpa\": " + num(ask.yield_mpa) + ", \"z_knockdown\": " + num(ask.z_knockdown) + ", \"up\": " + vec_json(model_dir(F, ask.up)) +
        "}, \"grid\": {\"voxel_mm\": " + num(h) + ", \"nx\": " + std::to_string(g.nx) + ", \"ny\": " +
        std::to_string(g.ny) + ", \"nz\": " + std::to_string(g.nz) + ", \"material_voxels\": " + std::to_string(R.size.material_voxels) +
