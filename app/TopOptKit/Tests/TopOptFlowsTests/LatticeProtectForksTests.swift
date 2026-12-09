@@ -4,6 +4,7 @@
 //               Lattice job (his rule: only the loads and anchors pass to the Lattice stage). A Protect + Anchor whole face at
 //               defaults (his Protect 5 mm, the skin's D not 5): the variant's job carries the skin at D and no Protect entry, so
 //               core's tie no longer refuses it. CONTROL: the retained run's protections (as before) are refused by that tie.
+//               Organic Traced and Grown too (LatticeReview 12-09): their variant's job carries no protections at all.
 //   FORK 2 (a) · "Optimize, then lattice" (Topology's own run that carries the lattice) sends release 28's request, byte for
 //               byte: a Protect + Anchor whole face at his Protect depth P, a Protect-only face kept at P — pinned, the pin
 //               recorded by this very test body run on a checkout of 4ce123c2 (release 28). Red at 9de525e5 (before this fix).
@@ -187,74 +188,103 @@ final class LatticeProtectForksTests: XCTestCase {
     // MARK: FORK 1 — "Lattice this variant" carries the skins only
 
     /// ★ FORK 1 (the reviewer 12-09, (a)): a Protect + Anchor whole face at defaults (his Protect 5 mm; the skin's D is not 5),
-    /// retained from Topology's own Optimize (his Protect frozen at 5 there). The variant's job, built as `relatticeJobJSON`
-    /// builds it, carries the skin at D on that face and no Protect entry anywhere — the very protections, and keep regions,
-    /// of the main Lattice job — so core's tie accepts it, and bar Z2's pre-flight finds the load case unchanged.
+    /// retained from Topology's own Optimize (his Protect frozen at 5 there), in every engine (LatticeReview 12-09: his standing
+    /// rule, Organic Traced and Grown as well as Structural). The variant's job is built as `relatticeJobJSON` builds it.
+    /// STRUCTURAL: it carries the skin at D on that face and no Protect entry anywhere — the very protections, and keep
+    /// regions, of the main Lattice job — so core's tie accepts it, and bar Z2's pre-flight finds the load case unchanged.
     /// CONTROL: the retained run's protections (the job as built before this ruling) are refused by core's tie.
+    /// ORGANIC (Traced, Grown): no protections at all, as the Organic main Lattice job — no `loads.face_protections`, no
+    /// `loads.face_protection_depth_mm`, no Protect keep in `keep_regions`. Every engine: the rest of the retained run's job
+    /// travels verbatim.
     func testAVariantJobCarriesTheSkinAtDAndNoProtect() throws {
-        let c = try cube()
-        let p = c.p
-        try protectTheFixedFaceAndFace3(c)
-        XCTAssertEqual(p.force.faceProtectDepthMM, FaceProtection.defaultDepthMM, accuracy: 1e-12, "premise: his Protect at its default")
-        XCTAssertEqual(FaceProtection.defaultDepthMM, 5, accuracy: 1e-12)
-        let d = p.latticeAnchorSkinRule().depthMM(c.anchorFace)
-        XCTAssertGreaterThan(abs(d - 5), 1e-6, "premise: the skin's D (\(d)) is not 5")
-        XCTAssertEqual(p.latticeAnchorSkinFaces().map(\.face), [c.anchorFace], "premise: the fixed face is skinned")
-        let fixed = Int(p.runFaceID(c.anchorFace)), only = Int(p.runFaceID(c.faces[3]))
-        // the retained document: Topology's own Optimize, his Protect frozen at 5 on both faces
-        let original = try RemoteRun.buildJobJSON(try XCTUnwrap(c.app.makeRunRequest(lattice: false)))
-        XCTAssertEqual(protections(try object(original)), [fixed: 5, only: 5], "premise: the retained run froze his Protect")
-        // the variant's job, as relatticeJobJSON builds it (its emission, its spec, its resolution)
-        let e = p.variantLatticeJobRegions()
-        let spec = try XCTUnwrap(p.latticeRunSpec(emission: e))
-        func variantJob(_ protections: RelatticeJobBuilder.Protections?) throws -> Data {
-            try RelatticeJobBuilder.build(original: original, designFingerprint: 1, achievedVolumeFraction: 0.5,
-                                          designFileName: "design.bin", lattice: spec, protections: protections)
+        for engine in Engine.allCases {
+            let key = engine.rawValue
+            let c = try cube()
+            let p = c.p
+            set(engine, on: p)
+            try protectTheFixedFaceAndFace3(c)
+            XCTAssertEqual(p.force.faceProtectDepthMM, FaceProtection.defaultDepthMM, accuracy: 1e-12, "premise (\(key)): his Protect at its default")
+            XCTAssertEqual(FaceProtection.defaultDepthMM, 5, accuracy: 1e-12)
+            var d = 0.0
+            if engine == .structural {
+                d = p.latticeAnchorSkinRule().depthMM(c.anchorFace)
+                XCTAssertGreaterThan(abs(d - 5), 1e-6, "premise (\(key)): the skin's D (\(d)) is not 5")
+                XCTAssertEqual(p.latticeAnchorSkinFaces().map(\.face), [c.anchorFace], "premise (\(key)): the fixed face is skinned")
+            }
+            let fixed = Int(p.runFaceID(c.anchorFace)), only = Int(p.runFaceID(c.faces[3]))
+            // the retained document: Topology's own Optimize, his Protect frozen at 5 on both faces
+            let original = try RemoteRun.buildJobJSON(try XCTUnwrap(c.app.makeRunRequest(lattice: false)))
+            let originalObj = try object(original)
+            XCTAssertEqual(protections(originalObj), [fixed: 5, only: 5], "premise (\(key)): the retained run froze his Protect")
+            // the variant's job, as relatticeJobJSON builds it (its emission, its spec, its resolution)
+            let e = p.variantLatticeJobRegions()
+            let spec = try XCTUnwrap(p.latticeRunSpec(emission: e), "premise (\(key)): the variant's lattice spec")
+            func variantJob(_ protections: RelatticeJobBuilder.Protections?) throws -> Data {
+                try RelatticeJobBuilder.build(original: original, designFingerprint: 1, achievedVolumeFraction: 0.5,
+                                              designFileName: "design.bin", lattice: spec, protections: protections)
+            }
+            let resolution = try XCTUnwrap(RelatticeJobBuilder.resolution(of: original), "\(key)")
+            XCTAssertEqual(resolution, p.quality.resolution, "\(key)")
+            let doc = try variantJob(p.variantJobProtections(emission: e, wholePart: spec.wholePart, resolution: resolution))
+            let obj = try object(doc)
+            let sortedDoc = try sorted(doc)
+            print("FORK1-JOB \(key) \(String(decoding: sortedDoc, as: UTF8.self))")
+            if engine == .structural {
+                XCTAssertEqual(protections(obj).keys.sorted(), [fixed], "★ \(key): the skin alone: no Protect entry (face 3 left out)")
+                XCTAssertEqual(protections(obj)[fixed] ?? 0, d, accuracy: 1e-9, "★ \(key): the fixed face at the skin's D, not his 5 mm")
+                XCTAssertTrue(((obj["loads"] as? [String: Any])?["face_protections"] as? [[String: Any]] ?? []).allSatisfy { $0["region_id"] == nil },
+                              "★ \(key): no region protection")
+                let skin = faceRegions(obj, face: fixed)
+                XCTAssertEqual(skin.map { $0["role"] as? String }, ["exclude"], "premise (\(key)): the skin on the fixed face")
+                XCTAssertEqual(depth(skin.first), d, accuracy: 1e-9, "premise (\(key)): at D")
+                XCTAssertNil(TopOptKit.jobSchemaError(doc), "★ \(key): core's tie accepts the variant's job")
+                XCTAssertEqual(RelatticeJobBuilder.loadCaseDifferences(original, doc), [], "★ \(key): bar Z2's pre-flight: the same load case")
+                // the same protections, and keep regions, as the main Lattice job
+                let main = try object(try RemoteRun.buildJobJSON(try XCTUnwrap(c.app.makeLatticeRunRequest())))
+                XCTAssertEqual(protections(obj), protections(main), "★ \(key): the main Lattice job's protections")
+                func keeps(_ o: [String: Any]) throws -> Data {
+                    try JSONSerialization.data(withJSONObject: o["keep_regions"] ?? [Any](), options: [.sortedKeys])
+                }
+                XCTAssertEqual(try keeps(obj), try keeps(main), "★ \(key): and its keep regions (none of Topology's Protect)")
+                XCTAssertNotEqual(try keeps(obj), try keeps(originalObj), "control (\(key)): the retained run's keep regions were his Protect's")
+            } else {
+                // Organic: no protections at all, as the Organic main Lattice job
+                let loads = obj["loads"] as? [String: Any] ?? [:]
+                XCTAssertNil(loads["face_protections"], "★ \(key): no loads.face_protections")
+                XCTAssertNil(loads["face_protection_depth_mm"], "★ \(key): no loads.face_protection_depth_mm")
+                // the retained run's keep regions are his Protect's alone (AppModel.makeRunRequest: `protectKeepRegions`)
+                func keepEntries(_ o: [String: Any]) throws -> Set<Data> {
+                    Set(try (o["keep_regions"] as? [Any] ?? []).map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) })
+                }
+                let protectKeeps = try keepEntries(originalObj)
+                XCTAssertFalse(protectKeeps.isEmpty, "premise (\(key)): the retained run carried his Protect's keep regions")
+                XCTAssertTrue(try keepEntries(obj).isDisjoint(with: protectKeeps), "★ \(key): no Protect keep in keep_regions")
+            }
+            // everything else the retained run sent travels verbatim
+            func rest(_ o: [String: Any]) throws -> Data {
+                var o = o
+                for k in ["mode", "variant", "lattice", "grading", "keep_regions"] { o[k] = nil }
+                var loads = o["loads"] as? [String: Any] ?? [:]
+                for k in RelatticeJobBuilder.protectionLoadKeys { loads[k] = nil }
+                o["loads"] = loads
+                return try JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
+            }
+            XCTAssertEqual(try rest(originalObj), try rest(obj), "★ \(key): only the protections changed: the rest is verbatim")
+            guard engine == .structural else { continue }
+            // CONTROL: the retained run's protections (no `protections:`, the job as built before) — core's tie refuses his 5 mm
+            // against the skin's D on the Protect + Anchor face
+            let before = try variantJob(nil)
+            XCTAssertEqual(protections(try object(before))[fixed] ?? 0, 5, accuracy: 1e-9, "control (\(key)): his Protect at 5")
+            let why = try XCTUnwrap(TopOptKit.jobSchemaError(before), "control (\(key)): core's tie refuses the retained run's Protect")
+            XCTAssertTrue(why.contains("BOTH protected and a lattice region"), "control (\(key)): the tie's words: \(why)")
+            // the variant's job is built this way (`relatticeJobJSON`)
+            var root = URL(fileURLWithPath: #filePath); for _ in 0..<3 { root.deleteLastPathComponent() }
+            let ws = try String(contentsOf: root.appendingPathComponent("Sources/TopOptFlows/WorkspacePlaceholder.swift"), encoding: .utf8)
+            XCTAssertTrue(ws.contains("protections: project.variantJobProtections("), "★ relatticeJobJSON carries the Lattice stage's protections")
+            // Flexible (not in this item): nil, the retained document's protections as before
+            p.lattice.flexible = FlexibleStageSettings(materialID: "varioshore_tpu", nozzleTempC: 220)
+            XCTAssertFalse(p.usesLatticeList, "premise: Flexible")
+            XCTAssertNil(p.variantJobProtections(emission: e, wholePart: false, resolution: resolution), "control: Flexible keeps them")
         }
-        let resolution = try XCTUnwrap(RelatticeJobBuilder.resolution(of: original))
-        XCTAssertEqual(resolution, p.quality.resolution)
-        let doc = try variantJob(p.variantJobProtections(emission: e, wholePart: spec.wholePart, resolution: resolution))
-        let obj = try object(doc)
-        XCTAssertEqual(protections(obj).keys.sorted(), [fixed], "★ the skin alone: no Protect entry (face 3 left out)")
-        XCTAssertEqual(protections(obj)[fixed] ?? 0, d, accuracy: 1e-9, "★ the fixed face at the skin's D, not his 5 mm")
-        XCTAssertTrue(((obj["loads"] as? [String: Any])?["face_protections"] as? [[String: Any]] ?? []).allSatisfy { $0["region_id"] == nil },
-                      "★ no region protection")
-        let skin = faceRegions(obj, face: fixed)
-        XCTAssertEqual(skin.map { $0["role"] as? String }, ["exclude"], "premise: the skin on the fixed face")
-        XCTAssertEqual(depth(skin.first), d, accuracy: 1e-9, "premise: at D")
-        XCTAssertNil(TopOptKit.jobSchemaError(doc), "★ core's tie accepts the variant's job")
-        XCTAssertEqual(RelatticeJobBuilder.loadCaseDifferences(original, doc), [], "★ bar Z2's pre-flight: the same load case")
-        // the same protections, and keep regions, as the main Lattice job
-        let main = try object(try RemoteRun.buildJobJSON(try XCTUnwrap(c.app.makeLatticeRunRequest())))
-        XCTAssertEqual(protections(obj), protections(main), "★ the main Lattice job's protections")
-        func keeps(_ o: [String: Any]) throws -> Data {
-            try JSONSerialization.data(withJSONObject: o["keep_regions"] ?? [Any](), options: [.sortedKeys])
-        }
-        XCTAssertEqual(try keeps(obj), try keeps(main), "★ and its keep regions (none of Topology's Protect)")
-        XCTAssertNotEqual(try keeps(obj), try keeps(try object(original)), "control: the retained run's keep regions were his Protect's")
-        // everything else the retained run sent travels verbatim
-        func rest(_ o: [String: Any]) throws -> Data {
-            var o = o
-            for k in ["mode", "variant", "lattice", "grading", "keep_regions"] { o[k] = nil }
-            var loads = o["loads"] as? [String: Any] ?? [:]
-            for k in RelatticeJobBuilder.protectionLoadKeys { loads[k] = nil }
-            o["loads"] = loads
-            return try JSONSerialization.data(withJSONObject: o, options: [.sortedKeys])
-        }
-        XCTAssertEqual(try rest(try object(original)), try rest(obj), "★ only the protections changed: the rest is verbatim")
-        // CONTROL: the retained run's protections (no `protections:`, the job as built before) — core's tie refuses his 5 mm
-        // against the skin's D on the Protect + Anchor face
-        let before = try variantJob(nil)
-        XCTAssertEqual(protections(try object(before))[fixed] ?? 0, 5, accuracy: 1e-9, "control: his Protect at 5")
-        let why = try XCTUnwrap(TopOptKit.jobSchemaError(before), "control: core's tie refuses the retained run's Protect")
-        XCTAssertTrue(why.contains("BOTH protected and a lattice region"), "control: the tie's words: \(why)")
-        // the variant's job is built this way (`relatticeJobJSON`)
-        var root = URL(fileURLWithPath: #filePath); for _ in 0..<3 { root.deleteLastPathComponent() }
-        let ws = try String(contentsOf: root.appendingPathComponent("Sources/TopOptFlows/WorkspacePlaceholder.swift"), encoding: .utf8)
-        XCTAssertTrue(ws.contains("protections: project.variantJobProtections("), "★ relatticeJobJSON carries the Lattice stage's protections")
-        // Flexible (not in this item): nil, the retained document's protections as before
-        p.lattice.flexible = FlexibleStageSettings(materialID: "varioshore_tpu", nozzleTempC: 220)
-        XCTAssertFalse(p.usesLatticeList, "premise: Flexible")
-        XCTAssertNil(p.variantJobProtections(emission: e, wholePart: false, resolution: resolution), "control: Flexible keeps them")
     }
 }
