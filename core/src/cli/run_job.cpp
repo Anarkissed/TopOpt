@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <array>
 #include <cassert>
@@ -39,6 +40,9 @@
 #include <utility>
 #include <vector>
 #include <unistd.h>
+#ifdef TOPOPT_HAVE_ZLIB
+#include <zlib.h>  // the carve's frames (to_carve_frames.inc)
+#endif
 
 #include "topopt/analyze.hpp"
 #include "topopt/build_frame.hpp"
@@ -15118,6 +15122,7 @@ namespace {
 
 #include "to_carve_start.inc"  // the carve's starts (carve.hpp CarveOptions::start_seed; stage 7 step 2)
 
+#include "to_carve_frames.inc"  // the carve's frames and his drawn parts (stage 7 step 3)
 #include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
 
 }  // namespace topopt

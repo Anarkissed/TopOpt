@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -147,19 +148,24 @@ int usage(const char* argv0) {
                "         (one plain line says why, printed and in lattice_file.json).\n",
                argv0);
   std::fprintf(stderr,
-               "       %s carve <job.json> --out DIR (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
+               "       %s carve <job.json> (--out DIR | --runs DIR --run ID)\n"
+               "              (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
                "              --rungs A,B,... [--step-end settled10] [--settle S] [--settle-rounds N]\n"
-               "              [--settle-cap N] [--to-split] [--snap N] [--remove-only] [--threads N]\n"
+               "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
                "         optimiser, each step from the one before. --step-end settled10 (the only\n"
                "         rule today): a step ends once the skin moves under S of a cube (0.023717)\n"
                "         per round for N rounds in a row (10), at most --settle-cap rounds (300).\n"
-               "         --to-split stops after the first step that is no longer one body;\n"
-               "         --remove-only: no round adds material; --snap N: a frame every N rounds\n"
-               "         (5). Writes rung<r>.fill.f64, rung<r>.stl, its check, the frames and\n"
-               "         carve.json to --out. --start-seed K makes the start instead of reading\n"
+               "         The path ends at the first step that fails (its check under the job's\n"
+               "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
+               "         split is marked. --remove-only: no round adds material; --snap N: a\n"
+               "         frame every N rounds (5), each written to frames.bin as it is made with\n"
+               "         a FRAME line on stdout. Writes rung<r>.fill.f64, rung<r>.stl, its check,\n"
+               "         frames.bin and carve.json to --out, or to DIR/ID/start<K>/ with --runs\n"
+               "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
+               "         --start-seed K makes the start instead of reading\n"
                "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
                "         any grid); without --ref the steps are shares of its own weight;\n"
                "         --start-only writes the start (start.fill.f32, start.stl, start.json)\n"
@@ -380,18 +386,20 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
               const std::string& rules_default) {
   if (argc < 3) return usage(argv[0]);
   const std::string job_path = argv[2];
-  std::string out_dir, materials_path = materials_default, rules_path = rules_default;
+  std::string out_dir, runs_dir, run_id, materials_path = materials_default, rules_path = rules_default;
   topopt::CarveOptions o;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     // The switches take no value.
-    if (arg == "--to-split") { o.to_split = true; continue; }
+    if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
     if (arg == "--remove-only") { o.remove_only = true; continue; }
     if (arg == "--start-only") { o.start_only = true; continue; }
     if (arg == "--start-joined") { o.start_force_joined = true; continue; }  // TEST ONLY (carve.hpp)
     if (i + 1 >= argc) return usage(argv[0]);
     const std::string val = argv[++i];
     if (arg == "--out") out_dir = val;
+    else if (arg == "--runs") runs_dir = val;
+    else if (arg == "--run") run_id = val;
     else if (arg == "--fill") o.fill = val;
     else if (arg == "--ref") o.ref = val;
     else if (arg == "--rungs") {
@@ -433,6 +441,19 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else return usage(argv[0]);
   }
   const bool made = o.start_seed >= 0;
+  // THE RUNS LAYOUT (B2): a run's files under <runs>/<run>/start<seed>/; the run id is 1-64 of A-Z a-z 0-9 _ -.
+  if (!runs_dir.empty() || !run_id.empty()) {
+    bool ok_id = !run_id.empty() && run_id.size() <= 64;
+    for (const char c : run_id)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+    if (runs_dir.empty() || !ok_id || !out_dir.empty() || !made) {
+      std::fprintf(stderr, "topopt-cli: carve: --runs DIR takes --run ID (1-64 of A-Z a-z 0-9 _ -) and a made start "
+                           "(--start-seed K), and no --out\n");
+      return 2;
+    }
+    o.run_dir = runs_dir + "/" + run_id;
+    out_dir = o.run_dir + "/start" + std::to_string(o.start_seed);
+  }
   if (out_dir.empty() || (made ? !o.fill.empty() : (o.fill.empty() || o.ref.empty())) ||
       (o.rungs.empty() && !(made && o.start_only)) || (o.start_only && !made)) {
     std::fprintf(stderr, "topopt-cli: carve: give --out, the start (--fill FILE with --ref FILE, the weight the "

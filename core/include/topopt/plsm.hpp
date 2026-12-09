@@ -336,6 +336,11 @@ struct PlsmOptions {
   std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
       margin_probe;
 
+  // READ-ONLY: told each probe as it is taken (the round, within this call, and the probe as recorded),
+  // so a caller can show the run's estimate while the step runs (stage 7 step 3: the carve's frames).
+  // It cannot change the design or the rule. Null (the default) changes nothing.
+  std::function<void(int iteration, const PlsmMarginProbe& probe)> on_margin_probe;
+
   // ★ THE CADENCE, AND ITS COST. A probe is ONE tight cold certification solve.
   // On his part that is about the cost of an iteration, so probing every
   // iteration would DOUBLE the run. Every margin curve in this line of work was

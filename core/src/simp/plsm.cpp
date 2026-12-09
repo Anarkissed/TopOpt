@@ -1576,6 +1576,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.margin_probe_load_path_ok.push_back(
           static_cast<char>(mp.load_path_ok && !mp.non_convergent ? 1 : 0));
       out.margin_probe_wall_s += mp.wall_s;
+      if (plsm.on_margin_probe) plsm.on_margin_probe(it, mp);
       if (mp.load_path_ok && !mp.non_convergent) {
         // What the rule watches: the design's own margin when the driver supplies
         // it (stage 1, ledger P-15), else the certified one.

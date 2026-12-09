@@ -9,22 +9,36 @@
 // arithmetic on every path the carve uses is the trial's, as written, so a replay gives the
 // trial's step designs byte for byte. Nothing in `run` calls it.
 //
-// Per run, into the output folder:
+// Per start, into the output folder (`<runs>/<run>/start<seed>/`, or --out):
 //   start_fill.stl, start_check/   the start fill's surface and the check `analyze` runs on it;
 //   rung<r>.stl, rung<r>_check/     the file `run` would ship for step r and its check;
 //   rung<r>.fill.f64 (+ .json)      step r's design exactly (raw little-endian float64, one value
 //                                   per solve voxel; the sidecar names the solve grid). A later
 //                                   run started from it (--fill rung<r>.fill.f64) carries on
 //                                   exactly as this run's next step would have;
-//   snaps/, snaps.csv               the frames: the design every `snap_every` rounds, at round 1
-//                                   and at each step's end;
+//   frames.bin                      THE FRAMES, each written the moment it is made (stage 7 step 3;
+//                                   to_carve_frames.inc): the design every `snap_every` rounds, at
+//                                   round 1 and at each step's end, 8 bits a cube, compressed, with
+//                                   its step, round, weight, grams and strength (checked at a step's
+//                                   end, "about" in between), pieces, the first split and the path's
+//                                   end; each also as SHOWN (trimmed under his drawn faces, the
+//                                   run's trim zone only); one `FRAME ...` line on stdout for each as
+//                                   it is written;
 //   iterations.csv, settle.csv, probes.csv
 //                                   every round's record, the skin's move per round, and the
 //                                   run's own strength probes (the run's estimate);
 //   carve.json                      the steps: weight, strength (the run's and the check's),
 //                                   grams, joined (every kept part in ONE printed body), kept
 //                                   cubes unprinted, bodies holding kept parts, how the step
-//                                   ended, and where the path ended.
+//                                   ended, where the path ended and why, the first split, and
+//                                   every frame.
+// Per run (`<runs>/<run>/`, or --out): drawn_parts.stl, his drawn parts inside the kept zone, one mesh,
+// written by the run's first start (for display: the frames are drawn with it).
+//
+// THE PATH'S END: the path ends at the first step that FAILS (its full check under the job's safety margin,
+// 1.5x when the job does not state one) or BREAKS (after the rejoin, a kept part not in the one printed body,
+// or a kept cube unprinted); that step is kept and marked, and the ladder stops. The first step whose last
+// round is in two or more pieces BEFORE the rejoin is marked as the split; the path goes on past it.
 #pragma once
 
 #include <string>
@@ -86,9 +100,12 @@ struct CarveOptions {
   int settle_rounds = 10;
   int settle_cap = 300;
 
-  // The ladder stops after the first step whose design is no longer one body (kept parts not all in
-  // one printed body, or a kept cube unprinted); that step is kept and marked "split".
-  bool to_split = false;
+  // The run's folder (`<runs>/<run>/`): his drawn parts are written there once per run. Empty: the output
+  // folder itself.
+  std::string run_dir;
+  // TEST ONLY (step 3's decode test): every frame also as the trial's snapshot mesh, and as read back from
+  // frames.bin and meshed (frames_stl/).
+  bool frames_stl = false;
   // A frame every this many rounds (and at round 1 and each step's end).
   int snap_every = 5;
   // Every round's shape map stays inside the one before it (no material where the previous round
