@@ -69,7 +69,7 @@ inline constexpr FailureWords kFailureCatalogue[] = {
      "This keep-clear zone sits across the only way from the load to an anchor.",
      "Make it {mm} mm or smaller, or move it aside.", true},
     {"load_unheld", "Join this piece",
-     "This loaded piece stands apart from every anchor.",
+     "This loaded piece doesn't touch any anchor face, so nothing holds it.",
      "Join it to the rest of the part, or add an anchor on it.", true},
     // Release 29 (F1/F2, "not held": a piece is held only when it reaches an anchor).
     // Neither carries a place yet, so neither offers "Show me".

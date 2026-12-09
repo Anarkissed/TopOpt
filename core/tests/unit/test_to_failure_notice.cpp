@@ -163,6 +163,8 @@ int main() {
           "a not-held reason under a scenario's name maps to the same code");
     const FailureWords* w = failure_words("load_unheld");
     CHECK(w != nullptr && std::string(w->title) == "Join this piece" &&
+              std::string(w->cause) ==
+                  "This loaded piece doesn't touch any anchor face, so nothing holds it." &&
               std::string(w->fix) == "Join it to the rest of the part, or add an anchor on it.",
           "load_unheld reads as he approved it");
     CHECK(failure_words("not_strong_enough") == nullptr,
