@@ -118,9 +118,11 @@ int main() {
     // kept_part_loose joined the 15.
     CHECK(n == 19 && codes.size() == 19, "19 codes, each once");
     const FailureWords* kp = failure_words("kept_part_loose");
-    CHECK(kp != nullptr && std::string(kp->title) == "Join your kept part" &&
-              std::string(kp->cause) == "One of your kept parts stands apart from the part." &&
-              std::string(kp->fix) == "Pick a heavier version, or anchor that part." &&
+    CHECK(kp != nullptr && std::string(kp->title) == "Join your protected face" &&
+              std::string(kp->cause) ==
+                  "One protected face ended up on a piece that doesn't touch any anchor face, "
+                  "so nothing holds it." &&
+              std::string(kp->fix) == "Pick a heavier version, or add an anchor on that piece." &&
               !kp->show_me,
           "kept_part_loose reads as ruled");
     CHECK(failure_code_for_rejection(
@@ -137,7 +139,8 @@ int main() {
           "the hinge reason maps to anchor_line");
     const FailureWords* nh = failure_words("not_held");
     CHECK(nh != nullptr && std::string(nh->title) == "Anchor this part" &&
-              std::string(nh->cause) == "This part stands apart from every anchor." &&
+              std::string(nh->cause) ==
+                  "This part doesn't touch any anchor face, so nothing holds it." &&
               std::string(nh->fix) == "Add an anchor on it, or join it to an anchored piece.",
           "not_held reads as ruled");
     const FailureWords* mf = failure_words("moves_too_far");

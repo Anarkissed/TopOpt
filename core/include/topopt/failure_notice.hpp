@@ -74,14 +74,15 @@ inline constexpr FailureWords kFailureCatalogue[] = {
     // Release 29 (F1/F2, "not held": a piece is held only when it reaches an anchor).
     // Neither carries a place yet, so neither offers "Show me".
     {"not_held", "Anchor this part",
-     "This part stands apart from every anchor.",
+     "This part doesn't touch any anchor face, so nothing holds it.",
      "Add an anchor on it, or join it to an anchored piece.", false},
     {"anchor_line", "Widen the anchor",
      "This part touches its anchors only along one line.",
      "Anchor a face, or add a second anchor.", false},
-    {"kept_part_loose", "Join your kept part",
-     "One of your kept parts stands apart from the part.",
-     "Pick a heavier version, or anchor that part.", false},
+    {"kept_part_loose", "Join your protected face",
+     "One protected face ended up on a piece that doesn't touch any anchor face, "
+     "so nothing holds it.",
+     "Pick a heavier version, or add an anchor on that piece.", false},
     {"moves_too_far", "Check the anchors",
      "Under its load this part moves more than ten times its own size.",
      "Hold it with a larger anchor, or lower the load.", false},
