@@ -897,6 +897,13 @@ struct JobLoadGroup {
   // a group that names no regions is byte-identical).
   std::vector<int> region_ids;
   Vec3 force{0.0, 0.0, 0.0};           // fx, fy, fz in N
+  // A LOAD AT A POINT (release 29; "point_offset_mm", optional, also in a
+  // scenario's groups; spec: docs/design/to-rebuild/stages/stage-5-load-point.md).
+  // His move, in mm in the model frame, from the area centre of the group's faces
+  // and regions as the engine places them: the force acts there. Absent = today's
+  // load, byte for byte; [0, 0, 0] = the same loads, bit for bit.
+  bool has_point_offset = false;
+  Vec3 point_offset{0, 0, 0};
 };
 
 // LOAD SCENARIOS (loads.scenarios): one load case, its groups and the anchors ON in it.

@@ -10162,6 +10162,9 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
       lg.face_ids.push_back(id);
     lg.region_ids = g.region_ids;
     lg.force = g.force;
+    // A LOAD AT A POINT (release 29): the job's point_offset_mm, his move from the
+    // centre of the group's faces. Absent = has_point false = today's loads.
+    lg.has_point = g.has_point_offset; lg.point = g.point_offset; lg.point_from_centre = true;
     return lg;
   };
   for (const JobLoadGroup& g : j_groups) lc.load_groups.push_back(to_group(g));

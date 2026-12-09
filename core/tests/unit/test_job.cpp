@@ -441,6 +441,123 @@ static void test_pad_mm() {
   check_rejects(head + ", \"pad_mm\": \"auto\" } }", "pad_mm: a string refused");
 }
 
+// Release 29 (For #362; docs/design/to-rebuild/stages/stage-5-load-point.md, "Spec
+// for #362"): loads.groups[i].point_offset_mm, a load at a point, also in a
+// scenario's groups. Absent = the group's defaults (today's job); given = exactly
+// the three numbers; [0, 0, 0] = given, zero. Not an array of 3, or a non-number in
+// it, is refused naming the group: "loads.groups[i].point_offset_mm: give three
+// numbers in mm" (a scenario's: "loads.scenarios[k].groups[i]..."). JSON has no
+// NaN, so a NaN in the file is refused by the reader before the key is read.
+static std::string refusal_of(const std::string& text) {
+  try {
+    parse_job(text);
+  } catch (const JobError& e) {
+    return e.what();
+  }
+  return "";
+}
+
+static void test_point_offset_mm() {
+  const std::string head = R"({
+  "model": "part.step", "material": "PLA", "mode": "minimize_plastic", "resolution": 48,
+  "output": { "report": "report.json", "mesh_format": "3mf", "mesh_prefix": "variant" },
+  "loads": { "anchor_face_ids": [8],
+    "groups": [ { "face_ids": [0], "force": [0,0,-50] }, { "face_ids": [1], "force": [0,0,-50])";
+  // `second` goes inside the second group, after its force.
+  auto job_with = [&](const std::string& second) { return head + second + " } ] } }"; };
+
+  // Absent: both groups keep their defaults.
+  const JobDescription absent = parse_job(job_with(""));
+  CHECK(absent.loads.groups.size() == 2, "point_offset_mm: absent, two groups parsed");
+  bool defaults = true;
+  for (const auto& g : absent.loads.groups)
+    defaults = defaults && !g.has_point_offset && g.point_offset.x == 0.0 &&
+               g.point_offset.y == 0.0 && g.point_offset.z == 0.0 &&
+               !std::signbit(g.point_offset.x) && !std::signbit(g.point_offset.y) &&
+               !std::signbit(g.point_offset.z);
+  CHECK(defaults, "point_offset_mm: absent leaves has_point_offset false and [0,0,0]");
+
+  // Given: read exactly, on its own group only.
+  const JobDescription given =
+      parse_job(job_with(", \"point_offset_mm\": [12.5, -3, 0.25]"));
+  CHECK(!given.loads.groups[0].has_point_offset,
+        "point_offset_mm: the group without it keeps its default");
+  CHECK(given.loads.groups[1].has_point_offset, "point_offset_mm: given is flagged");
+  CHECK(given.loads.groups[1].point_offset.x == 12.5 &&
+            given.loads.groups[1].point_offset.y == -3.0 &&
+            given.loads.groups[1].point_offset.z == 0.25,
+        "point_offset_mm: the three numbers are read exactly");
+  CHECK(given.loads.groups[1].force.z == -50.0, "point_offset_mm: the force is unchanged");
+
+  // [0, 0, 0]: given, and zero.
+  const JobDescription zero = parse_job(job_with(", \"point_offset_mm\": [0, 0, 0]"));
+  CHECK(zero.loads.groups[1].has_point_offset &&
+            zero.loads.groups[1].point_offset.x == 0.0 &&
+            zero.loads.groups[1].point_offset.y == 0.0 &&
+            zero.loads.groups[1].point_offset.z == 0.0,
+        "point_offset_mm: [0,0,0] is given, and zero");
+
+  // Refused, naming the group (the second: index 1), word for word.
+  const std::string says =
+      "job.json: loads.groups[1].point_offset_mm: give three numbers in mm";
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": 5")) == says,
+        "point_offset_mm: a number (not an array) refused, naming the group");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": {\"x\": 1}")) == says,
+        "point_offset_mm: an object refused, naming the group");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": null")) == says,
+        "point_offset_mm: null refused, naming the group");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": []")) == says,
+        "point_offset_mm: an empty array refused");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": [1, 2]")) == says,
+        "point_offset_mm: two numbers refused");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": [1, 2, 3, 4]")) == says,
+        "point_offset_mm: four numbers refused");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": [1, \"2\", 3]")) == says,
+        "point_offset_mm: a string in it refused");
+  CHECK(refusal_of(job_with(", \"point_offset_mm\": [1, null, 3]")) == says,
+        "point_offset_mm: a null in it refused");
+  check_rejects(job_with(", \"point_offset_mm\": [1, NaN, 3]"),
+                "point_offset_mm: a NaN refused");
+  check_rejects(job_with(", \"point_offset_mm\": [1, Infinity, 3]"),
+                "point_offset_mm: an Infinity refused");
+  // RED CONTROL: the group still refuses a key it does not know.
+  check_rejects(job_with(", \"point_offset\": [1, 2, 3]"),
+                "point_offset_mm: a misspelt key is still refused");
+
+  // The scenario form: two scenarios (one is ignored as today's job).
+  const std::string sc_head = R"({
+  "model": "part.step", "material": "PLA", "mode": "minimize_plastic", "resolution": 48,
+  "output": { "report": "report.json", "mesh_format": "3mf", "mesh_prefix": "variant" },
+  "loads": { "anchor_face_ids": [8], "groups": [ { "face_ids": [0], "force": [0,0,-50] } ],
+    "scenarios": [
+      { "name": "Down", "anchor_face_ids": [8],
+        "groups": [ { "face_ids": [0], "force": [0,0,-50], "point_offset_mm": [0, 0, 30] } ] },
+      { "name": "Side", "anchor_face_ids": [8],
+        "groups": [ { "face_ids": [0], "force": [50,0,0])";
+  auto sc_with = [&](const std::string& second) { return sc_head + second + " } ] } ] } }"; };
+  const JobDescription sc = parse_job(sc_with(""));
+  CHECK(sc.loads.scenarios.size() == 2, "point_offset_mm: two scenarios parsed");
+  if (sc.loads.scenarios.size() == 2) {
+    const auto& a = sc.loads.scenarios[0].groups[0];
+    const auto& b = sc.loads.scenarios[1].groups[0];
+    CHECK(a.has_point_offset && a.point_offset.x == 0.0 && a.point_offset.y == 0.0 &&
+              a.point_offset.z == 30.0,
+          "point_offset_mm: a scenario group's key is read");
+    CHECK(!b.has_point_offset && b.point_offset.z == 0.0,
+          "point_offset_mm: a scenario group without it keeps its default");
+  }
+  CHECK(!sc.loads.groups[0].has_point_offset,
+        "point_offset_mm: loads.groups is read on its own (no key there)");
+  const std::string sc_says =
+      "job.json: loads.scenarios[1].groups[0].point_offset_mm: give three numbers in mm";
+  CHECK(refusal_of(sc_with(", \"point_offset_mm\": [1, 2]")) == sc_says,
+        "point_offset_mm: a scenario's wrong length refused, naming its path");
+  CHECK(refusal_of(sc_with(", \"point_offset_mm\": \"up\"")) == sc_says,
+        "point_offset_mm: a scenario's non-array refused, naming its path");
+  check_rejects(sc_with(", \"point_offset_mm\": [NaN, 0, 0]"),
+                "point_offset_mm: a scenario's NaN refused");
+}
+
 // Width-aware knockdown slicer metadata crossing the bridge (handoff
 // 2026-07-26-width-aware-knockdown): loads.wall_loops / loads.wall_line_width_mm.
 static void test_wall_loops() {
@@ -1662,6 +1779,7 @@ int main() {
   test_clearances_manual();
   test_wall_loops();
   test_pad_mm();
+  test_point_offset_mm();
   test_lattice_block();
   test_grading_block();
   test_growth_requires_a_stated_layer_height();
