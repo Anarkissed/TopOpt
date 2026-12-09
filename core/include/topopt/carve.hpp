@@ -174,6 +174,7 @@ struct CarveOptions {
     int input_round = -1;      // input.round; -1 = "end"
     double picked_grams = -1.0, picked_margin = -1.0;  // the picked frame's numbers, as the input run wrote them
     std::string picked_grams_is, picked_margin_is;
+    double picked_share = -1.0;  // ... and its weight (a share of the start's), the match's measure when its grams are "about"
   } redo;
 };
 
@@ -197,8 +198,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
 // Design (remove only) run is refused: its frames are final as they go. The input must be on this job's grid (a
 // coarser preview's redo moves its design across grids: step 12b, not here).
 // THE MATCH: a pick at the step's end takes the redone step's end; a pick between step ends takes the redone frame
-// whose printed grams are nearest the picked frame's (every redone frame then gets its own full check, step 8, so
-// its grams are measured). The matched frame is checked; `passes` is false, with the reason, when it holds under the
+// whose printed grams are nearest the picked frame's when those were checked (every redone frame then gets its own
+// full check, step 8, so its grams are measured), else the one whose weight share is nearest (the run's "about"
+// grams read 3-4 % under the check), ties to the nearest round. The matched frame is checked; `passes` is false, with the reason, when it holds under the
 // job's safety margin or its kept parts are not all in one printed body. Writes to
 // `<runs_dir>/<run_id>/start<input.start>/`: the redone step's files (rung<k>.*, numbered as the path's step k),
 // its frames, and carve.json with mode "carve_redo", preview_run = input.run, the input, the match and passes;

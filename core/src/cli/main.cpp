@@ -186,7 +186,8 @@ int usage(const char* argv0) {
                "         --input-step of DIR/RUN/start<K>/ made again the careful way (settled10)\n"
                "         from the step before's exact design, with that run's own recipe, into\n"
                "         DIR/ID/start<K>/; a pick at --input-round R (not the end) matches the\n"
-               "         redone frame of the nearest printed grams. A REDO line on stdout says\n"
+               "         redone frame of the nearest checked grams (of the nearest weight when the\n"
+               "         pick's grams are \"about\"; ties: the nearest round). A REDO line says\n"
                "         the match and whether it passes. Exit 0 = ran.\n",
                argv0, argv0);
   return 2;

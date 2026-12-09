@@ -825,25 +825,37 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       break;
     }
   }
-  // THE REDO'S MATCH (step 7): a pick at the step's end takes the redone step's end; a pick between step ends takes
-  // the redone frame whose printed grams are nearest the picked frame's (every redone frame was checked: step 8),
-  // or, when the picked frame had no grams, the redone frame of the nearest round. It passes when its full check
-  // holds at or over the pass mark and its kept parts are all in one printed body.
+  // THE REDO'S MATCH (step 7): a pick at the step's end takes the redone step's end. A pick between step ends takes
+  // the redone frame of the same weight, like measured with like: when the picked frame's grams were checked, the
+  // redone frame whose printed grams are nearest (every redone frame is checked: step 8); when they were "about" (the
+  // run's estimate, 3-4 % under the check) or none, the redone frame whose weight share is nearest, since the
+  // estimate against checked grams always leans to the lightest frame. Ties go to the nearest round, then to a frame
+  // between step ends. It passes when its full check holds at or over the pass mark and its kept parts are all in one
+  // printed body.
   std::string redo_tail;
   if (redo) {
     if (redo_end_frame >= frame_list.size()) throw JobError("carve: the redo made no step end");
     std::size_t mi = redo_end_frame;
+    const bool by_grams = opt.redo.picked_grams_is == "checked" && opt.redo.picked_grams > 0.0;
     if (opt.redo.input_round >= 0) {
-      double best = std::numeric_limits<double>::infinity();
+      const double inf = std::numeric_limits<double>::infinity();
+      const double tie = by_grams ? 1e-9 : 1e-6;  // carve.json writes the share to 6 decimals
+      double best = inf;
+      int best_dr = std::numeric_limits<int>::max();
+      bool best_end = true;
       for (std::size_t q = 0; q < frame_list.size(); ++q) {
         const CarveFrame& f = frame_list[q];
-        const bool have = (f.flags & kFrameGramsChecked) != 0;
-        const double gap = opt.redo.picked_grams > 0.0
-                               ? (have ? std::fabs(f.grams - opt.redo.picked_grams)
-                                       : std::numeric_limits<double>::infinity())
-                               : std::fabs(static_cast<double>(f.round - opt.redo.input_round));
-        if (gap < best) {
-          best = gap;
+        const double gap = by_grams ? ((f.flags & kFrameGramsChecked) ? std::fabs(f.grams - opt.redo.picked_grams) : inf)
+                           : opt.redo.picked_share >= 0.0 ? std::fabs(f.share - opt.redo.picked_share)
+                                                          : 0.0;
+        const int dr = std::abs(f.round - opt.redo.input_round);
+        const bool e = (f.flags & kFrameStepEnd) != 0;
+        const bool better = gap < best - tie ||
+                            (gap <= best + tie && (dr < best_dr || (dr == best_dr && best_end && !e)));
+        if (better) {
+          best = std::min(best, gap);
+          best_dr = dr;
+          best_end = e;
           mi = q;
         }
       }
@@ -869,11 +881,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                 json_str(opt.redo.input_run) + ", \"start\": " + std::to_string(opt.redo.input_start) +
                 ", \"step\": " + std::to_string(opt.redo.input_step) + ", \"round\": " +
                 (opt.redo.input_round < 0 ? std::string("\"end\"") : std::to_string(opt.redo.input_round)) +
-                "}, \"picked\": {\"grams\": " + num(opt.redo.picked_grams) + ", \"grams_is\": " +
+                "}, \"picked\": {\"share\": " + num(opt.redo.picked_share) + ", \"grams\": " +
+                num(opt.redo.picked_grams) + ", \"grams_is\": " +
                 json_str(opt.redo.picked_grams_is) + ", \"margin\": " + num(opt.redo.picked_margin) +
-                ", \"margin_is\": " + json_str(opt.redo.picked_margin_is) + "}, \"matched\": {\"step\": " +
+                ", \"margin_is\": " + json_str(opt.redo.picked_margin_is) + "}, \"matched_by\": " +
+                json_str(opt.redo.input_round < 0 ? "the step's end" : by_grams ? "printed grams" : "weight share") +
+                ", \"matched\": {\"step\": " +
                 std::to_string(mf.step) + ", \"round\": " + std::to_string(mf.round) + ", \"end\": " +
-                (m_end ? "true" : "false") + ", \"grams\": " + num(mf.grams) + ", \"margin\": " + num(mf.margin) +
+                (m_end ? "true" : "false") + ", \"share\": " + num(mf.share) + ", \"grams\": " + num(mf.grams) + ", \"margin\": " + num(mf.margin) +
                 ", \"checked\": " + (m_checked ? "true" : "false") + ", \"joined\": " +
                 (mf.joined == 1 ? "true" : "false") + ", \"frame\": " + std::to_string(mi) + "}, \"passes\": " +
                 (passes ? "true" : "false") + ", \"reason\": " + json_str(passes ? std::string() : why) + "}";
@@ -960,7 +975,8 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
       if (fj::as_int(fj::require(r, "rung", cj_path), "rung") == k) made = true;
     if (!made || idx < 0 || idx >= static_cast<int>(ladder.arr.size()))
       throw JobError("run " + in.input_run + " start " + std::to_string(in.input_start) + " made no step " + std::to_string(k));
-    // The picked frame: its numbers as the input run wrote them (the match is by its printed grams).
+    // The picked frame: its numbers as the input run wrote them (the match is by its printed grams, or by its weight
+    // share when its grams are the run's estimate).
     bool found = false;
     for (const fj::Value& f : fj::as_array(fj::require(doc, "frames", cj_path), "frames").arr) {
       if (fj::as_int(fj::require(f, "step", cj_path), "step") != k) continue;
@@ -970,6 +986,7 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
       o.redo.picked_grams = fj::as_number(fj::require(f, "grams", cj_path), "grams");
       o.redo.picked_margin = fj::as_number(fj::require(f, "margin", cj_path), "margin");
       o.redo.picked_grams_is = fj::as_string(fj::require(f, "grams_is", cj_path), "grams_is");
+      o.redo.picked_share = fj::as_number(fj::require(f, "share", cj_path), "share");
       o.redo.picked_margin_is = fj::as_string(fj::require(f, "margin_is", cj_path), "margin_is");
       found = true;
     }
