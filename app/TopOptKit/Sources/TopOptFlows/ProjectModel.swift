@@ -201,6 +201,23 @@ public final class ProjectModel: ObservableObject {
     /// set), so it lives outside `lattice`: never an undo step, never a rebake, never a draft (`LibrarySettings.same`).
     @Published public var latticePageManual = false
 
+    /// ★ Release 29 (the reviewer's 12-09 B): the notes seen on this version's results, kept in its project file (`snapshot`).
+    /// Only this version's own count (`VersionNotesSeen.version` == `id`): after a move to the next version (`becomeVersion`),
+    /// or in a copied file, nothing is seen yet. Not published: never a redraw, never an undo step.
+    public var notesSeen: VersionNotesSeen?
+
+    /// The note `key` was seen on this version.
+    public func hasSeenNote(_ key: String) -> Bool { notesSeen?.contains(key, in: id) ?? false }
+
+    /// Mark `key` seen on this version. True the first time (the note is said), false once seen.
+    @discardableResult
+    public func markNoteSeen(_ key: String) -> Bool {
+        guard !hasSeenNote(key) else { return false }
+        let mine = notesSeen.flatMap { $0.version == id ? $0.keys : nil } ?? []
+        notesSeen = VersionNotesSeen(version: id, keys: mine + [key])
+        return true
+    }
+
     /// THE ARTIFACTS A RE-LATTICE NEEDS (task 2026-08-02-lattice-a-variant): the
     /// EXACT job document that produced this project's current results, and that
     /// run's `design.bin` (each variant's own density field).
@@ -412,6 +429,7 @@ public final class ProjectModel: ObservableObject {
         self.projectCADFaces = snapshot.projectCADFaces ?? true
         self.faceRegions = snapshot.faceRegions ?? FaceRegionModel()
         self.latticePageManual = snapshot.latticePageManual ?? false   // ★ 11-10 (img08)
+        self.notesSeen = snapshot.notesSeen   // ★ release 29 (12-09 B): the notes seen (this version's own count only)
         self.newModel = snapshot.newModel   // ★ Upload new version (decision 12): a group that found no face stays until he picks
         self.buildOrientation.plateUp = snapshot.plateUp   // ★ notes27: the face he chose for the bed, kept with the project
         if let lost = snapshot.newModel?.lostGroups, !lost.isEmpty { self.selection.keepWhenEmpty(Set(lost)) }
@@ -4215,7 +4233,9 @@ public final class ProjectModel: ObservableObject {
                                // ★ release 26: Generative, written only when on
                                generative: generative ? true : nil,
                                // ★ release 27: Calm surface, written only when Manual
-                               calmSurface: calmSurface.manual ? calmSurface : nil)
+                               calmSurface: calmSurface.manual ? calmSurface : nil,
+                               // ★ release 29 (12-09 B): the notes seen on this version, written once one is (its own only)
+                               notesSeen: notesSeen.flatMap { $0.version == id && !$0.keys.isEmpty ? $0 : nil })
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

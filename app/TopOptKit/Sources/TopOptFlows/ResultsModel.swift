@@ -888,6 +888,9 @@ public final class ResultsModel: ObservableObject {
     public private(set) var trueLoads = TrueLoadsReport()
     /// ★ TO rebuild: a pad's face or cut piece by its plain name (the workspace's `ProjectModel.padPlaceName`); nil → "A face".
     public var placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)?
+    /// ★ Release 29 (the reviewer's 12-09 B): true the first time a result's note (`DroppedPiecesWords.seenKey`) shows on this
+    /// version, kept in its project file (`AppModel.firstSight(ofNote:in:)`); nil (previews, tests): while the app is open.
+    public var firstSight: (@MainActor (String) -> Bool)?
     public private(set) var reportBlocks: RunReportBlocks?   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — the strengthen cards + bodies (RedesignToStrengthen.swift)
 
     /// THE HEADLINE OF A GROWTH RUN: how much plastic the SELECTED variant adds and

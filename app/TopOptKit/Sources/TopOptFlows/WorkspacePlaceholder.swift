@@ -1939,6 +1939,7 @@ public struct WorkspacePlaceholder: View {
                               chosenFace: !project.buildOrientation.isInferredFromGravity,
                               orientation: printOrientationHost(for: outcome),   // ★ notes27 P6/P7: "Print orientation"
                               placeName: { [project] in project.padPlaceName($0) },   // ★ TO rebuild: each pad's face by its plain name
+                              firstSight: { [project, model] in model.firstSight(ofNote: $0, in: project) },   // ★ release 29 (12-09 B)
                               certify: stage == .lattice ? certifyCard : nil)   // ★ Organic cut 2: his certify wizard (★ notes25: the print file's, in the Lattice stage)
                     .ignoresSafeArea()
                     .onAppear { startCertifyWalk(); model.resultsMounted.mounted = true }   // ★ 11-23

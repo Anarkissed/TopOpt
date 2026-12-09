@@ -177,9 +177,34 @@ extension DroppedPiecesWords {
                             places: p.dropped.map(\.centreMM), more: p.dropped.isEmpty ? nil : boxedLine, info: n.text)
     }
 
-    /// The notes already said (each version's once, while the app is open).
+    /// The notes already said while the app is open — only where no project keeps them (previews, tests); the app keeps them in
+    /// the version's project file (`AppModel.firstSight(ofNote:in:)`, the reviewer's 12-09 B).
     @MainActor static var said: Set<String> = []
     @MainActor static func firstTime(_ key: String) -> Bool { said.insert(key).inserted }
+
+    /// ★ Release 29 (the reviewer's 12-09 B): one result's note, as the version's project file keeps it seen — the accepted
+    /// version it is on (its place in the run's accepted list, the same after a restart) and its pieces (counts and the first
+    /// piece's grams: a re-run result says its own note).
+    public static func seenKey(variant: Int, _ p: DroppedPieces) -> String {
+        "pieces·\(variant)·\(p.dropped.count)·\(p.joined.count)·"
+            + String(format: "%.3f", p.dropped.first?.grams ?? p.joined.first?.grams ?? 0)
+    }
+}
+
+extension AppModel {
+    /// ★ Release 29 (the reviewer's 12-09 B: "Remember 'seen' per version IN THE PROJECT"): true the first time the note `key`
+    /// shows on `project`'s version, and it is kept in that version's project file at once (that one field: its settings and
+    /// any edit not saved yet are left as they are), so a note he closed stays closed after a restart; false once seen. A
+    /// version not saved yet keeps it with its next save.
+    @discardableResult
+    public func firstSight(ofNote key: String, in project: ProjectModel) -> Bool {
+        guard project.markNoteSeen(key) else { return false }
+        if let seen = project.notesSeen, store.holdsProject(id: project.id), var snap = store.snapshot(id: project.id) {
+            snap.notesSeen = seen
+            try? store.save(snap)
+        }
+        return true
+    }
 }
 
 extension DroppedPieces {

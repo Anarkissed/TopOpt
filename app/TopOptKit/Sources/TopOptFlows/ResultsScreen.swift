@@ -191,6 +191,7 @@ public struct ResultsScreen: View {
                 printUp: SIMD3<Float>? = nil, chosenFace: Bool = false,
                 orientation: PrintOrientationHost? = nil,
                 placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)? = nil,   // ★ TO rebuild: a pad's face by its plain name
+                firstSight: (@MainActor (String) -> Bool)? = nil,   // ★ release 29 (12-09 B): a note seen, kept in the version
                 certify: OrganicCertifyCard? = nil) {
         // `resultsModel` is a TEST SEAM (the M7 /app/ house style — the run is tested
         // through an injected scheduler / runner / notifier the same way). The screen
@@ -206,6 +207,7 @@ public struct ResultsScreen: View {
             loadLocations: loadLocations,
             loadDirections: loadDirections, anchorPoints: anchorPoints, solidWallMM: solidWallMM)
             if let placeName { m.placeName = placeName }
+            if let firstSight { m.firstSight = firstSight }
             return m
         }())
         self.liveOutcome = outcome
@@ -1465,12 +1467,12 @@ public struct ResultsScreen: View {
         return [DroppedPiecesWords.check(p, note: n)]
     }
 
-    /// The note opens by itself the first time a version with pieces is shown (once each, while the app is open).
+    /// The note opens by itself the first time a version with pieces is shown — once each, kept in the version's project file
+    /// (★ release 29, the reviewer's 12-09 B: a note he closed stays closed after a restart; another version says its own).
     private func sayPieces() {
-        guard let p = selectedPieces, let n = piecesNote,
-              DroppedPiecesWords.firstTime("\(model.projectName)·\(version ?? "")·\(model.selectedIndex)·\(p.dropped.count)·\(p.joined.count)·"
-                                          + String(format: "%.3f", p.dropped.first?.grams ?? p.joined.first?.grams ?? 0))
-        else { return }
+        guard let p = selectedPieces, let n = piecesNote, let tab = model.selected else { return }
+        let key = DroppedPiecesWords.seenKey(variant: tab.variantIndex, p)
+        guard model.firstSight?(key) ?? DroppedPiecesWords.firstTime("\(model.projectName)·\(version ?? "")·" + key) else { return }
         AppPopups.shared.help(n.title, n.text)
     }
 
