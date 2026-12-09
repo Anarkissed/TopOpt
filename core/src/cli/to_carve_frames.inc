@@ -283,6 +283,8 @@ struct CarveFrame {
   double grams = -1.0;     // printed grams: checked at a step's end, about in between (-1 = none)
   double margin = -1.0;    // strength, x the load: checked at a step's end, the run's estimate in between
   double t = 0.0;          // seconds since the carve began
+  int joined = -1;         // every kept cube in ONE printed body (1) or not (0); -1 = not measured (a frame between
+                           // step ends with check_frames "step_ends")
   double check_s = -1.0;   // check_frames "every_frame": its own full check's seconds (-1 = none ran on it)
   std::string check_refused;  // ... and why it gave no reading (empty: it read, or none ran)
   std::uint64_t offset = 0;  // where its record starts in frames.bin
@@ -431,6 +433,20 @@ class CarveFrameFile {
   std::uint64_t at_ = 0;
   std::vector<unsigned char> raw_, packed_, shown_, packed_shown_;
 };
+
+// JOINED (the step end's rule, carve_job): every kept cube in ONE printed body (26-connected cubes over 0.5, the
+// engine's own bodies) and none unprinted.
+bool carve_joined(const VoxelGrid& G, const std::vector<double>& d, const std::vector<std::size_t>& kept_voxels) {
+  if (d.size() != G.voxel_count()) return false;
+  const PrintedBodies pb = printed_bodies(G, d, 0.5);
+  int body = -1;
+  for (const std::size_t v : kept_voxels) {
+    const int b = v < pb.body_of_voxel.size() ? pb.body_of_voxel[v] : -1;
+    if (b < 0 || (body >= 0 && b != body)) return false;
+    body = b;
+  }
+  return true;
+}
 
 // THE PIECES of a design before the rejoin (the coordinator's 12-05 split test, path_split.py): the bodies
 // of (printed cubes, density over 0.5, OR kept cubes), 26-joined, that hold a kept cube. 2 or more = split.

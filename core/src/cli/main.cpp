@@ -155,6 +155,9 @@ int usage(const char* argv0) {
                "              [--probe-estimate [--probe-compare]] [--resume-state FILE]\n"
                "              [--check-frames step_ends|every_frame]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
+               "       %s carve <job.json> --runs DIR --run ID --input-run RUN [--input-start K]\n"
+               "              --input-step K [--input-round R|end] [--settle S] [--settle-rounds N]\n"
+               "              [--settle-cap N] [--snap N] [--threads N] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
                "         optimiser, each step from the one before. --step-end settled10 (the\n"
@@ -179,8 +182,13 @@ int usage(const char* argv0) {
                "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
                "         any grid); without --ref the steps are shares of its own weight;\n"
                "         --start-only writes the start (start.fill.f32, start.stl, start.json)\n"
-               "         and stops. Exit 0 = ran.\n",
-               argv0);
+               "         and stops. THE REDO (--input-run; \"Exact shape: Picked step only\"): step\n"
+               "         --input-step of DIR/RUN/start<K>/ made again the careful way (settled10)\n"
+               "         from the step before's exact design, with that run's own recipe, into\n"
+               "         DIR/ID/start<K>/; a pick at --input-round R (not the end) matches the\n"
+               "         redone frame of the nearest printed grams. A REDO line on stdout says\n"
+               "         the match and whether it passes. Exit 0 = ran.\n",
+               argv0, argv0);
   return 2;
 }
 
@@ -398,8 +406,17 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
   const std::string job_path = argv[2];
   std::string out_dir, runs_dir, run_id, materials_path = materials_default, rules_path = rules_default;
   topopt::CarveOptions o;
+  // THE REDO (stage 7 step 7; carve.hpp carve_redo_job): --input-run names it. The B2 keys input.run, input.start,
+  // input.step, input.round; carve.settle and carve.snap_every may be set, every other carve key is refused.
+  topopt::CarveRedoAsk redo;
+  bool path_only = false;  // a flag a redo refuses (it takes the input run's own recipe)
+  bool settle_given = false, snap_given = false, threads_given = false, round_given = false;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
+    if (arg == "--remove-only" || arg == "--start-only" || arg == "--start-joined" || arg == "--fill" ||
+        arg == "--ref" || arg == "--rungs" || arg == "--step-end" || arg == "--check-frames" ||
+        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out")
+      path_only = true;
     // The switches take no value.
     if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
     if (arg == "--remove-only") { o.remove_only = true; continue; }
@@ -439,11 +456,32 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
         return 2;
       }
     }
-    else if (arg == "--settle") o.settle_cubes = std::atof(val.c_str());
-    else if (arg == "--settle-rounds") o.settle_rounds = std::atoi(val.c_str());
-    else if (arg == "--settle-cap") o.settle_cap = std::atoi(val.c_str());
-    else if (arg == "--snap") o.snap_every = std::atoi(val.c_str());
-    else if (arg == "--threads") o.threads = std::atoi(val.c_str());
+    else if (arg == "--settle") { o.settle_cubes = std::atof(val.c_str()); settle_given = true; }
+    else if (arg == "--settle-rounds") { o.settle_rounds = std::atoi(val.c_str()); settle_given = true; }
+    else if (arg == "--settle-cap") { o.settle_cap = std::atoi(val.c_str()); settle_given = true; }
+    else if (arg == "--snap") { o.snap_every = std::atoi(val.c_str()); snap_given = true; }
+    else if (arg == "--threads") { o.threads = std::atoi(val.c_str()); threads_given = true; }
+    else if (arg == "--input-run") redo.input.input_run = val;
+    else if (arg == "--input-start" || arg == "--input-step") {
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (end == val.c_str() || *end != '\0' || k < 0 || k > 1000000) {
+        std::fprintf(stderr, "topopt-cli: carve: %s takes a whole number 0 and up, not \"%s\"\n", arg.c_str(), val.c_str());
+        return 2;
+      }
+      (arg == "--input-start" ? redo.input.input_start : redo.input.input_step) = static_cast<int>(k);
+    }
+    else if (arg == "--input-round") {
+      round_given = true;
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (val == "end") redo.input.input_round = -1;
+      else if (end != val.c_str() && *end == '\0' && k >= 1 && k <= 1000000) redo.input.input_round = static_cast<int>(k);
+      else {
+        std::fprintf(stderr, "topopt-cli: carve: --input-round takes a round (1 and up) or end, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+    }
     else if (arg == "--start-seed") {
       char* end = nullptr;
       const long k = std::strtol(val.c_str(), &end, 10);
@@ -459,6 +497,45 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else if (arg == "--materials") materials_path = val;
     else if (arg == "--rules") rules_path = val;
     else return usage(argv[0]);
+  }
+  if (!redo.input.input_run.empty() || redo.input.input_step >= 0 || round_given) {
+    // THE REDO: --runs DIR --run ID --input-run RUN [--input-start K] --input-step K [--input-round R|end]
+    bool ok_id = !run_id.empty() && run_id.size() <= 64 && !redo.input.input_run.empty();
+    for (const char c : run_id + redo.input.input_run)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+    if (runs_dir.empty() || !ok_id || redo.input.input_step < 0 || path_only || run_id == redo.input.input_run) {
+      std::fprintf(stderr, "topopt-cli: carve: a redo takes --runs DIR --run ID --input-run RUN [--input-start K] "
+                           "--input-step K [--input-round R|end] (ID new, not RUN; 1-64 of A-Z a-z 0-9 _ -), and may "
+                           "set --settle, --settle-rounds, --settle-cap, --snap and --threads; nothing else\n");
+      return 2;
+    }
+    if (!(o.settle_cubes > 0.0) || o.settle_cubes >= 1.0 || o.settle_rounds < 1 || o.settle_cap < 1 ||
+        o.snap_every < 1 || o.threads < 0) {
+      std::fprintf(stderr, "topopt-cli: carve: --settle is a share of a cube above 0 and under 1; --settle-rounds, "
+                           "--settle-cap and --snap are 1 or more; --threads is 0 (as set) or more\n");
+      return 2;
+    }
+    redo.runs_dir = runs_dir;
+    redo.run_id = run_id;
+    redo.settle_set = settle_given;
+    redo.settle_cubes = o.settle_cubes;
+    redo.settle_rounds = o.settle_rounds;
+    redo.settle_cap = o.settle_cap;
+    redo.snap_set = snap_given;
+    redo.snap_every = o.snap_every;
+    redo.threads = threads_given ? o.threads : -1;
+    redo.frames_stl = o.frames_stl;
+    try {
+      const topopt::JobDescription job = topopt::load_job_file(job_path);
+      const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+      const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+      const topopt::CarveJobResult r = topopt::carve_redo_job(job, dirname_of(job_path), materials, rules, redo);
+      std::printf("carve: summary %s\n", r.summary_path.c_str());
+      return 0;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "topopt-cli: carve: %s\n", e.what());
+      return 1;
+    }
   }
   const bool made = o.start_seed >= 0;
   // THE RUNS LAYOUT (B2): a run's files under <runs>/<run>/start<seed>/; the run id is 1-64 of A-Z a-z 0-9 _ -.

@@ -163,6 +163,18 @@ struct CarveOptions {
   // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the
   // limit starts from the start fill, as before.
   std::string resume_state;
+
+  // Set by carve_redo_job (below) only; a path leaves them as they are.
+  int step_base = 0;           // the steps are numbered from this (a redo of path step k is step k)
+  bool split_before = false;   // the input path split before this step: no step here is its first split
+  struct Redo {                // the redo's pick (empty input_run: not a redo)
+    std::string input_run;     // input.run
+    int input_start = 0;       // input.start
+    int input_step = -1;       // input.step
+    int input_round = -1;      // input.round; -1 = "end"
+    double picked_grams = -1.0, picked_margin = -1.0;  // the picked frame's numbers, as the input run wrote them
+    std::string picked_grams_is, picked_margin_is;
+  } redo;
 };
 
 struct CarveJobResult {
@@ -174,5 +186,33 @@ struct CarveJobResult {
 CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
                          const std::string& out_dir, const MaterialLibrary& materials,
                          const SettingsRules& rules, const CarveOptions& options);
+
+// THE REDO (stage 7 step 7, "Exact shape: Picked step only"; the job mode `carve_redo`, B2). The input is named
+// by run, start, step and round, never by a file path: the run's files are found under
+// `<runs_dir>/<input.run>/start<input.start>/` (its carve.json, its saved step designs and its frames). ONE step,
+// the careful way (settled10, today's probe): step `input.step` redone at that step's weight, from the step
+// before's end design exactly (rung<k-1>.fill.f64), or from the start for step 0, with the input run's own recipe
+// (its carve.json "recipe": the ladder, the reference, the settle numbers, the frame spacing, the threads).
+// `settle_set` / `snap_set`: the redo's own --settle / --snap numbers in place of the input run's. A Generative
+// Design (remove only) run is refused: its frames are final as they go. The input must be on this job's grid (a
+// coarser preview's redo moves its design across grids: step 12b, not here).
+// THE MATCH: a pick at the step's end takes the redone step's end; a pick between step ends takes the redone frame
+// whose printed grams are nearest the picked frame's (every redone frame then gets its own full check, step 8, so
+// its grams are measured). The matched frame is checked; `passes` is false, with the reason, when it holds under the
+// job's safety margin or its kept parts are not all in one printed body. Writes to
+// `<runs_dir>/<run_id>/start<input.start>/`: the redone step's files (rung<k>.*, numbered as the path's step k),
+// its frames, and carve.json with mode "carve_redo", preview_run = input.run, the input, the match and passes;
+// one `REDO ...` line on stdout. His drawn parts are the input run's (not written again).
+struct CarveRedoAsk {
+  std::string runs_dir, run_id;
+  CarveOptions::Redo input;
+  bool settle_set = false, snap_set = false;
+  double settle_cubes = 0.023717;
+  int settle_rounds = 10, settle_cap = 300, snap_every = 5;
+  int threads = -1;  // -1: the input run's own
+  bool frames_stl = false;  // TEST ONLY
+};
+CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                              const SettingsRules& rules, const CarveRedoAsk& ask);
 
 }  // namespace topopt
