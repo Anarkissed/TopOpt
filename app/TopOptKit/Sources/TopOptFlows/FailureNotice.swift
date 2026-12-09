@@ -205,14 +205,19 @@ public struct FailureNotice: Equatable, Sendable {
     /// The iPad's in-process run: the bridge hands back the engine's text only (bridge.cpp's guard; core's block is written by
     /// the CLI). Named from that text where core's own text says it — out of memory, the 45-minute net, a scenario too light —
     /// else `unknown` ("Send us the report"), the engine's words in `detail` either way.
-    public static func fromEngineMessage(_ message: String) -> FailureNotice {
+    /// ★ Release 29 (the reviewer's 12-09 A, his "agreed"): this is the device's OWN run, so its words name this device —
+    /// "…than this iPad has free." on the iPad (`iPad`: the platform; a test passes either). A run the iPad sent to the Mac keeps
+    /// core's "this Mac": the Mac's memory ran out (core's block, read by `parse`).
+    public static func fromEngineMessage(_ message: String, iPad: Bool = FailureNoticeWords.onIPad) -> FailureNotice {
         let m = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let code: String
         if m.contains("bad_alloc") { code = "out_of_memory" }
         else if m.contains("stopped: the solver did not converge") { code = "solve_stalled" }   // fea.hpp kSolverStoppedMessage
         else if m.contains("Scenario"), m.contains("too light") { code = "scenario_too_light" }   // failure_code_for_message
         else { code = "unknown" }
-        return of(code: code, detail: m) ?? FailureNotice(code: code, detail: m)
+        var n = of(code: code, detail: m) ?? FailureNotice(code: code, detail: m)
+        n.cause = FailureNoticeWords.onThisDevice(n.cause, iPad: iPad)
+        return n
     }
 }
 
@@ -250,6 +255,23 @@ public enum FailureNoticeWords {
     public static let runAgain = "Run it again"
     /// The (i) link (3 words): it opens `detail`.
     public static let details = "Show the details"
+
+    /// ★ Release 29 (the reviewer's 12-09 A): core's catalogue names the Mac (its CLI's run: "…than this Mac has free."); the
+    /// iPad's own run names the iPad. The catalogue stays core's, word for word: the word is swapped where the iPad's run is said.
+    static let thisMac = "this Mac"
+    public static let thisIPad = "this iPad"
+    /// The app runs on an iPad.
+    public static let onIPad: Bool = {
+        #if os(iOS)
+        return true
+        #else
+        return false
+        #endif
+    }()
+    /// `s` said of a run on this device: "this Mac" becomes "this iPad" on the iPad; anything else as it is.
+    public static func onThisDevice(_ s: String, iPad: Bool = onIPad) -> String {
+        iPad ? s.replacingOccurrences(of: thisMac, with: thisIPad) : s
+    }
 }
 
 // MARK: - the pop-up

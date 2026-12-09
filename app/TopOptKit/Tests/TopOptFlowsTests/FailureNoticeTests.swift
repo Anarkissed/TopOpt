@@ -167,6 +167,35 @@ final class FailureNoticeTests: XCTestCase {
                        "never an empty (i)")
     }
 
+    /// ★ Release 29 (the reviewer's 12-09 A, his "agreed"): the iPad's own run out of memory says "this iPad"; core's catalogue,
+    /// the Mac's own run and a run the iPad sent to the Mac (core's block) keep "this Mac".
+    func testTheIPadsOwnRunOutOfMemorySaysThisIPad() throws {
+        let mac = "At this detail level the part needs more memory than this Mac has free."
+        let pad = "At this detail level the part needs more memory than this iPad has free."
+        XCTAssertEqual(FailureNotice.catalogue["out_of_memory"]?.cause, mac, "the catalogue stays core's, word for word")
+        let onIPad = FailureNotice.fromEngineMessage("std::bad_alloc", iPad: true)
+        let onMac = FailureNotice.fromEngineMessage("std::bad_alloc", iPad: false)
+        XCTAssertEqual(onIPad.cause, pad, "★ the iPad's own run")
+        XCTAssertEqual(onMac.cause, mac, "the Mac's own run")
+        XCTAssertEqual(onIPad.code, "out_of_memory")
+        XCTAssertEqual(onIPad.title, onMac.title)
+        XCTAssertEqual(onIPad.fix, onMac.fix)
+        XCTAssertTrue(onIPad.offersRunAgain)
+        XCTAssertFalse(FailureNoticeWords.onIPad, "this test host is the Mac")
+        XCTAssertEqual(FailureNotice.fromEngineMessage("std::bad_alloc").cause, mac, "the platform's word by default")
+        // a run the iPad sent to the Mac ran out of the Mac's memory: core's block, core's words
+        XCTAssertEqual(FailureNotice.parse(block("out_of_memory"))?.cause, mac)
+        // only the device word: every other cause as it is
+        for (code, w) in FailureNotice.catalogue where code != "out_of_memory" {
+            XCTAssertEqual(FailureNoticeWords.onThisDevice(w.cause, iPad: true), w.cause, code)
+        }
+        XCTAssertEqual(FailureNotice.fromEngineMessage("CG did not converge", iPad: true).cause,
+                       FailureNotice.catalogue["unknown"]?.cause)
+        // what the pop-up and the sheet say is the notice's cause
+        XCTAssertEqual(RunFailure.notice(onIPad).message, pad + "\n\nTry this: " + onIPad.fix)
+        XCTAssertEqual(RunFailure.notice(onMac).message, mac + "\n\nTry this: " + onMac.fix)
+    }
+
     // MARK: 5. RunModel
 
     private func request() -> RunRequest {
