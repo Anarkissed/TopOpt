@@ -617,7 +617,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
           (first_split_step >= 0 ? std::to_string(first_split_step) : std::string("null")) +
           ",\n  \"frames_file\": \"frames.bin\", \"frames_bytes\": " + std::to_string(frames.size()) +
           ", \"frames_encoding\": \"" + (CarveFrameFile::compressed() ? "deflate" : "stored") +
-          "\", \"frames_value\": \"q/255\",\n  \"frames\": [";
+          "\", \"frames_value\": \"x = 0.5 + 0.5 s e^2, e = 2q/255 - 1, s its sign\",\n  \"frames\": [";
   for (std::size_t q = 0; q < frame_list.size(); ++q) {
     const CarveFrame& f = frame_list[q];
     json += std::string(q ? "," : "") + "\n    {\"step\": " + std::to_string(f.step) + ", \"round\": " +

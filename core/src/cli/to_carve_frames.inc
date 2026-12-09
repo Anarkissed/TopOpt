@@ -4,8 +4,12 @@
 //
 // FRAMES AS THEY ARE MADE (speed idea 1). Each frame is the design the optimiser holds at that round (its
 // physical density, the field the trial's snapshot meshes were drawn from at 0.5), written to frames.bin the
-// moment it is made: 8 bits a cube (value = q / 255), compressed (zlib deflate; stored as it is where the
-// build has no zlib, and the header says which). Each frame carries two layers:
+// moment it is made: 8 bits a cube, compressed (zlib deflate; stored as it is where the build has no zlib,
+// and the header says which). THE CODE is finer near 0.5, where the surface is: a value x is written as
+// q = round(255 g), g = 0.5 + 0.5 s sqrt|d| (d = 2x - 1, s its sign), and read back as x = 0.5 + 0.5 s e^2
+// (e = 2q/255 - 1, s its sign). Every value keeps its side of 0.5, and next to 0.5 one step is about 1e-5
+// (plain q/255 steps are 0.004 everywhere: at a shallow crossing, two cubes near 0.5, that moved the surface
+// up to 0.07 mm; this code keeps it within 0.05 mm). Each frame carries two layers:
 //   THE DESIGN, every cube, exactly as made (the redo and the finish start from it; it decodes to the trial's
 //     snapshot mesh);
 //   THE FRAME AS SHOWN, trimmed under his drawn faces as it is saved (the plan: "the engine ... trims each frame
@@ -219,6 +223,17 @@ CarveDrawn carve_drawn(const VoxelGrid& G, const std::vector<char>& keptm, const
   return out;
 }
 
+// THE CODE (8 bits, finer near 0.5; the head of this file).
+unsigned char carve_code(double x) {
+  const double d = 2.0 * std::clamp(x, 0.0, 1.0) - 1.0;
+  const double g = 0.5 + 0.5 * (d < 0.0 ? -std::sqrt(-d) : std::sqrt(d));
+  return static_cast<unsigned char>(std::lround(g * 255.0));
+}
+double carve_uncode(unsigned char q) {
+  const double e = 2.0 * q / 255.0 - 1.0;
+  return 0.5 + 0.5 * (e < 0.0 ? -e * e : e * e);
+}
+
 // The frame as shown: the trim zone's values (to_carve_frames.inc's head), from the design `d`.
 void carve_shown(const VoxelGrid& G, const std::vector<char>& keptm, const CarveTrim& T, const std::vector<double>& d,
                  std::vector<unsigned char>& shown) {
@@ -244,7 +259,7 @@ void carve_shown(const VoxelGrid& G, const std::vector<char>& keptm, const Carve
       }
       if (join) x = std::max(x, std::min(rho, 0.65));
     }
-    shown[z] = static_cast<unsigned char>(std::lround(x * 255.0));
+    shown[z] = carve_code(x);
   }
 }
 
@@ -327,10 +342,7 @@ class CarveFrameFile {
   void add(CarveFrame& f, const std::vector<double>& density) {
     if (density.size() != n_) throw JobError("carve: a frame is not on the solve grid");
     raw_.resize(n_);
-    for (std::size_t v = 0; v < n_; ++v) {
-      const double x = std::clamp(density[v], 0.0, 1.0);
-      raw_[v] = static_cast<unsigned char>(std::lround(x * 255.0));
-    }
+    for (std::size_t v = 0; v < n_; ++v) raw_[v] = carve_code(density[v]);
     pack(raw_, packed_);
     carve_shown(G_, keptm_, trim_, density, shown_);
     pack(shown_, packed_shown_);
@@ -377,10 +389,10 @@ class CarveFrameFile {
     in.read(reinterpret_cast<char*>(ss.data()), stored_shown);
     unpack(s, n_, r);
     std::vector<double> d(n_);
-    for (std::size_t v = 0; v < n_; ++v) d[v] = r[v] / 255.0;
+    for (std::size_t v = 0; v < n_; ++v) d[v] = carve_uncode(r[v]);
     if (shown) {
       unpack(ss, trim_.zone.size(), rs);
-      for (std::size_t z = 0; z < trim_.zone.size(); ++z) d[trim_.zone[z]] = rs[z] / 255.0;
+      for (std::size_t z = 0; z < trim_.zone.size(); ++z) d[trim_.zone[z]] = carve_uncode(rs[z]);
     }
     return d;
   }
