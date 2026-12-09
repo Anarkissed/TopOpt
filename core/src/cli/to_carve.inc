@@ -334,7 +334,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // value (load and anchor voxels the mask leaves free included): it is the seed exactly, so a later
   // run carries on as the first run would have.
   if (opt.fill.size() > 4 && opt.fill.compare(opt.fill.size() - 4, 4, ".f64") == 0) fill = fill_in;
-  const double f_start = generative_active_fraction(G, mask, fill);
+  const double f_start = carve_active_fraction(G, mask, fill);
   const double vox = h * h * h;
   std::fprintf(stderr,
                "[carve] carve, the fill %s: the start fills %.4f of the design space (%zu voxels of %.3f mm, "
@@ -375,7 +375,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
       rf[i] = frozen(i) ? 1.0 : std::clamp(ref_in[i], 0.0, 1.0);
     }
-    const double f_ref = generative_active_fraction(G, mask, rf);
+    const double f_ref = carve_active_fraction(G, mask, rf);
     ref_af = f_ref;
     std::vector<double> x = opt.rungs;
     std::sort(x.begin(), x.end(), std::greater<double>());
@@ -399,7 +399,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // `run`'s own additions; one step per call, as the job's strengthen search calls it. ──────────
   const Material& material = materials.find(job.material)->second;
   MinimizePlasticOptions o = setup.options;
-  // The steps are fractions of the DESIGN SPACE (as generative_active_fraction measures them), so
+  // The steps are fractions of the DESIGN SPACE (as carve_active_fraction measures them), so
   // the optimiser's target is too (trial d5a29a18: without it a job with a design box and no
   // "redesign" had each step rescaled to the part's own volume, and the target fell to its floor).
   o.volume_basis_domain = true;
@@ -542,7 +542,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     CarveFrame f;
     f.step = static_cast<int>(rung_now);
     f.round = ev.iteration;
-    const double af = generative_active_fraction(G, mask, *ev.density);
+    const double af = carve_active_fraction(G, mask, *ev.density);
     f.share = ref_af > 0.0 ? af / ref_af : 0.0;
     f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
     f.margin = probe_now;
@@ -663,7 +663,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       f.step = static_cast<int>(r);
       f.round = end_design.size() == n ? end_round : v.optimization.iterations;
       f.flags = kFrameStepEnd;
-      const double af = generative_active_fraction(G, mask, d);
+      const double af = carve_active_fraction(G, mask, d);
       f.share = ref_af > 0.0 ? af / ref_af : 0.0;
       if (chk_grams > 0.0) {
         f.grams = chk_grams;

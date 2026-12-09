@@ -10129,9 +10129,9 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
   (void)j_bottom_solid_layers;
   (void)j_top_solid_mm;
   (void)j_bottom_solid_mm;
-  // NOT CARRIED, on purpose (release 26): `generative` asks the strengthen run for stage 6's search; the
-  // strengthen path reads it from `job.loads` directly (to_run.inc, around strengthen_versions), and no load
-  // case, solve or ladder reads it. Named here so the ledger stays complete.
+  // NOT CARRIED, on purpose (release 26; stage 7 step 10): `generative` asked the strengthen run for stage 6's
+  // search, which is gone; the key is read and ignored (strengthen_versions logs it once), and no load case,
+  // solve or ladder reads it. Named here so the ledger stays complete.
   (void)j_generative;
   // NOT CARRIED, on purpose: `present` answers "was a loads block given at all",
   // which is the CALLER's question (every call site gates on job.loads.present

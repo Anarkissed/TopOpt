@@ -14,12 +14,6 @@ add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
 target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
 add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
-# Release 26: `loads.generative`, stage 6's Generative search asked per job (job.cpp).
-# Parse only, pure C++/std, under a second.
-add_executable(test_generative_job_key tests/unit/test_generative_job_key.cpp)
-target_link_libraries(test_generative_job_key PRIVATE topopt)
-add_test(NAME generative_job_key COMMAND test_generative_job_key)
-
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
 # analyze.cpp, so it is gated on Eigen like test_analyze_fixed_design. Measures
@@ -269,27 +263,4 @@ if(Eigen3_FOUND)
   add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
   target_link_libraries(test_to_stage6_state PRIVATE topopt)
   add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
-  # Stage 6a, test U2: one shape heaviest first on a 16 x 6 x 6 cantilever by the
-  # fallback (plan section 2b), against today's method in miniature on the same
-  # beam. Tiny; about 35 seconds on one thread.
-  add_executable(test_to_stage6_levels tests/unit/test_to_stage6_levels.cpp)
-  target_link_libraries(test_to_stage6_levels PRIVATE topopt)
-  add_test(NAME to_stage6_levels COMMAND test_to_stage6_levels)
-  # Stage 6a first release (plan section 2b): the fallback's descent, hold, raise
-  # and certify rules and the levels heaviest first, on a stand-in for the loop.
-  # No solver; milliseconds.
-  add_executable(test_to_stage6_descent tests/unit/test_to_stage6_descent.cpp)
-  target_link_libraries(test_to_stage6_descent PRIVATE topopt)
-  add_test(NAME to_stage6_descent COMMAND test_to_stage6_descent)
-  # Stage 6a: the fallback, U2's code and settings unchanged, on two more tiny
-  # shapes of a different kind: an L bracket with a notch, and a plate clamped at
-  # both ends carrying two loads at once. Each well under a minute on one thread.
-  # Per level (TOReview 2026-11-29, final): the shipped design certifies at or
-  # above the level, is no heavier than the design the level ended on, and the
-  # shipped or the ended design is within 5 % over.
-  add_executable(test_to_stage6_more_shapes tests/unit/test_to_stage6_more_shapes.cpp)
-  target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
-  add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
-  add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  add_test(NAME to_stage6_U4_shapes COMMAND test_to_stage6_more_shapes shapes L)
 endif()

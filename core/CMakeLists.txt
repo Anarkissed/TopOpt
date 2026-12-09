@@ -365,12 +365,6 @@ if(Eigen3_FOUND)
   # finished design ("continue from a finished design"). Standalone, Eigen-free,
   # listed here beside the stage's other file.
   target_sources(topopt PRIVATE src/simp/shape_recipe.cpp src/simp/design_state.cpp)
-  # TO rebuild stage 6a.2: one shape, heaviest first, through the loop's constraint
-  # hook (plsm.hpp). Called from nothing in the run path yet.
-  target_sources(topopt PRIVATE src/simp/generative.cpp)
-  # Stage 6a first release (plan section 2b): the fallback's descent, hold and
-  # raise rules as plain functions. Eigen-free; called from nothing yet.
-  target_sources(topopt PRIVATE src/simp/generative_descent.cpp)
   # minimize_plastic end-to-end driver (M5.3): self-weight + volume-fraction
   # ladder stopping at margin < 1.5. Drives simp_optimize / simp_compliance, so
   # it is gated on Eigen like simp.cpp. CI has Eigen (DEPS=ON), so it always

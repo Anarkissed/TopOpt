@@ -45,6 +45,20 @@
 
 namespace {
 
+// THE WEIGHT MEASURE the carve's steps and frames are shares of: the mean fill of the Active design voxels
+// (solid, mask Active). Moved here unchanged from the old Generative search's generative.cpp (active_fraction,
+// called as generative_active_fraction) when stage 7 step 10 removed that search: the same sum in the same
+// order, so every carve number is the same bytes.
+double carve_active_fraction(const VoxelGrid& g, const DesignMask& m, const std::vector<double>& fill) {
+  double s = 0.0, n = 0.0;
+  for (std::size_t e = 0; e < fill.size(); ++e)
+    if (g.tags[e] != VoxelTag::Empty && m[e] == MaskValue::Active) {
+      s += fill[e];
+      n += 1.0;
+    }
+  return n > 0.0 ? s / n : 0.0;
+}
+
 constexpr int kCarveStartGrid = 64;  // the start grid: random starts are made on the job's setup at this resolution
 
 // ── THE SPACE: where liquid may be, the kept cubes and the kept parts, on one grid ────────────────────────
@@ -1407,7 +1421,7 @@ CarveStartResult carve_make_start(const JobDescription& job, const StepModel& mo
                 "\"joined_through_2cube_core\": %s, \"keepout_voxels_filled\": %zu, \"seconds\": %.2f,\n"
                 "  \"files\": {\"fill\": \"start.fill.f32\", \"stl\": \"start.stl\"}\n}\n",
                 0.25 * grown_quarters, carve_share_allowed(S, fl), carve_share_free(S, fl),
-                generative_active_fraction(G, mask, res.fill), body_vox, one ? "true" : "false", reached, S.n_cut,
+                carve_active_fraction(G, mask, res.fill), body_vox, one ? "true" : "false", reached, S.n_cut,
                 one26 ? "true" : "false", core2 ? "true" : "false", keepout_filled, secs);
   rec += b;
   std::error_code mk;
