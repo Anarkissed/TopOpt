@@ -16991,13 +16991,10 @@ extension WorkspacePlaceholder {
         }
         let d = FailureSpotPaint.drawing(flatPositions: mesh.flat.positions, flatNormals: mesh.flat.normals, lit: lit, boxes: boxes)
         let b = mesh.bounds
-        var cam = LatticeFileSpot.camera(cameraModel.camera, showing: d.centre, centre: b.center, settle: settleQuat, radius: b.radius)
-        // a lit AREA (a face, the loads and anchors, a box) is shown with the part around it: from its side, a little from
-        // above (or below, for an underside), at the whole part's distance — never one face filling the screen
-        let e = cam.elevation, up: Float = e < -0.05 ? -1 : 1
-        cam.setOrientation(azimuth: cam.azimuth, elevation: up * Swift.min(Swift.max(abs(e), 0.35), 0.95))
-        cam.distance = Swift.max(cameraModel.camera.distance, b.radius * 2.4)
-        cameraModel.adopt(cam)
+        // ★ release 29 (the reviewer's 12-09 C): turned to FACE the place (an underside from below), with the part around it:
+        // from its side, a little from above (or below), at the whole part's distance — never one face filling the screen
+        cameraModel.adopt(FailureSpotPaint.camera(cameraModel.camera, showing: d, centre: b.center, settle: settleQuat,
+                                                  radius: b.radius))
         let run = self.run
         LatticeFileSpot.shared.mark(d.centre, version: project.id, reopen: { run.showAgain(n) }, lit: d)
     }

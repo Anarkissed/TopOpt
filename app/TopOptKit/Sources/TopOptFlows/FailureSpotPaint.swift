@@ -34,6 +34,10 @@ public enum FailureSpotPaint {
         public var centre: SIMD3<Float>
         /// Changes whenever the drawing does (the viewer re-uploads on it).
         public var key: Int
+        /// ★ Release 29 (the reviewer's 12-09 C): the way the lit area faces (model frame) — its triangles' outward sides,
+        /// weighted by area: length 1 when all face one way, near 0 when they face opposite ways (the loads on top, the anchors
+        /// underneath) or nothing is lit (boxes alone).
+        public var facing: SIMD3<Float> = .zero
     }
 
     /// Triangles whose face id (the viewer's own, painted pieces included: `faceIDs`, one per triangle) the run knew as one of
@@ -86,6 +90,7 @@ public enum FailureSpotPaint {
         func push(_ q: SIMD3<Float>, _ col: SIMD4<Float>) { out += [q.x, q.y, q.z, col.x, col.y, col.z, col.w] }
         var count = 0
         var sum = SIMD3<Float>(repeating: 0)
+        var faced = SIMD3<Float>(repeating: 0), area: Float = 0
         for t in 0..<triangles where lit[t] {
             let nn = SIMD3(n[9 * t], n[9 * t + 1], n[9 * t + 2])
             let off = nn.x.isFinite && simd_length(nn) > 0.5 ? simd_normalize(nn) * lift : .zero
@@ -94,6 +99,11 @@ public enum FailureSpotPaint {
                 sum += q
                 push(q + off, c)
             }
+            // its outward side (the mesh's own normal says which way), weighted by its area
+            let a0 = SIMD3(p[9 * t], p[9 * t + 1], p[9 * t + 2])
+            var g = simd_cross(SIMD3(p[9 * t + 3], p[9 * t + 4], p[9 * t + 5]) - a0, SIMD3(p[9 * t + 6], p[9 * t + 7], p[9 * t + 8]) - a0)
+            if off != .zero, simd_dot(g, off) < 0 { g = -g }
+            if g.x.isFinite, g.y.isFinite, g.z.isFinite { faced += g; area += simd_length(g) }
             count += 1
         }
         if count > 0 {
@@ -107,7 +117,8 @@ public enum FailureSpotPaint {
         var h = Hasher()
         h.combine(count); h.combine(out.count); h.combine(triangles); h.combine(boxes.count)
         for b in boxes { h.combine(b.lo.x); h.combine(b.lo.y); h.combine(b.lo.z); h.combine(b.hi.x); h.combine(b.hi.y); h.combine(b.hi.z) }
-        return Drawing(faces: out, litTriangles: count, centre: centre, key: h.finalize())
+        return Drawing(faces: out, litTriangles: count, centre: centre, key: h.finalize(),
+                       facing: area > 0 ? faced / area : .zero)
     }
 
     /// Boxes alone (release 29: where pieces of a result fell off — they are not in its mesh), their edges sized for a part
@@ -121,6 +132,38 @@ public enum FailureSpotPaint {
         for b in boxes { h.combine(b.lo.x); h.combine(b.lo.y); h.combine(b.lo.z); h.combine(b.hi.x); h.combine(b.hi.y); h.combine(b.hi.z) }
         let centre = boxes.isEmpty ? SIMD3<Float>(repeating: 0) : boxes.map(\.centre).reduce(.zero, +) / Float(boxes.count)
         return Drawing(faces: out, litTriangles: 0, centre: centre, key: h.finalize())
+    }
+
+    // MARK: where "Show me" turns the view (★ release 29, the reviewer's 12-09 C)
+
+    /// The lit area faces one way when its `facing` is at least this long (0…1).
+    static let facesOneWay: Float = 0.3
+    /// ... and faces a side (not straight up or down) when this much of it lies across (0…1; 0.2 ≈ 12° off straight up).
+    static let facesASide: Float = 0.2
+    /// RED CONTROL (tests, pictures): the view turns from the part's middle out to the place, as before the reviewer's 12-09 C
+    /// (a place on the underside of an arm above the middle was shown from above, the arm hiding it).
+    @MainActor static var controlFromTheMiddle = false
+
+    /// "Show me": the view turned to FACE the place — along the way the lit area faces (`facing`, turned as the part is drawn by
+    /// `settle`), so a place on the underside is seen from below wherever it is on the part; a place that faces no one way (the
+    /// loads on top and the anchors underneath, a box) is seen from the part's middle out to it. Then a little from above (or
+    /// from below, for an underside) — never edge-on, never straight down or up — at the whole part's distance: the part
+    /// around it. `centre`, `radius`: the part's box (model frame).
+    @MainActor public static func camera(_ c: OrbitCamera, showing d: Drawing, centre: SIMD3<Float>, settle: simd_quatf,
+                                         radius: Float) -> OrbitCamera {
+        var cam = LatticeFileSpot.camera(c, showing: d.centre, centre: centre, settle: settle, radius: radius)
+        if !controlFromTheMiddle, simd_length(d.facing) >= facesOneWay {
+            let f = simd_normalize(settle.act(d.facing))
+            // a place facing (nearly) straight up or down keeps the view's own turn round the part (never a turn picked by a
+            // hair's tilt); one facing a side is seen from that side
+            let aside = (f.x * f.x + f.z * f.z).squareRoot()
+            cam.setOrientation(azimuth: aside >= facesASide ? atan2(f.x, f.z) : c.azimuth,
+                               elevation: asin(Swift.min(Swift.max(f.y, -1), 1)))
+        }
+        let e = cam.elevation, up: Float = e < -0.05 ? -1 : 1
+        cam.setOrientation(azimuth: cam.azimuth, elevation: up * Swift.min(Swift.max(abs(e), 0.35), 0.95))
+        cam.distance = Swift.max(c.distance, radius * 2.4)
+        return cam
     }
 
     /// A box: its six faces faint, its twelve edges as square tubes of radius `r`.

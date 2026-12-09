@@ -163,4 +163,83 @@ final class DroppedPiecesTests: XCTestCase {
                                          boxes: [.init(lo: [8, 8, 8], hi: [10, 10, 10])])
         XCTAssertGreaterThan(d.faces.count, d.litTriangles * 3 * 7, "the lit area, its outline and the box")
     }
+
+    // MARK: where "Show me" turns the view (★ release 29, the reviewer's 12-09 C: "face the place, underside included")
+
+    private static let unturned = simd_quatf(angle: 0, axis: [0, 1, 0])
+
+    /// The cube (drawn unturned: y up) with `faces` lit, and the view "Show me" turns to.
+    private func shown(_ faces: Set<Int>, settle: simd_quatf = unturned) -> (OrbitCamera, FailureSpotPaint.Drawing) {
+        let c = cube()
+        let lit = FailureSpotPaint.lit(faceIDs: c.ids, runFaces: faces, runFaceID: { Int($0) })
+        let d = FailureSpotPaint.drawing(flatPositions: c.p, flatNormals: c.n, lit: lit)
+        let start = OrbitCamera(target: [5, 5, 5], distance: 40, azimuth: 0.6, elevation: 0.5)
+        return (FailureSpotPaint.camera(start, showing: d, centre: [5, 5, 5], settle: settle, radius: 8.66), d)
+    }
+
+    func testShowMeFacesATopPlaceFromAboveAndAnUndersideFromBelow() {
+        // the top (face 3, y = 10)
+        let (top, t) = shown([3])
+        XCTAssertEqual(t.facing.y, 1, accuracy: 1e-4, "the top faces up")
+        XCTAssertGreaterThan(top.elevation, 0.3, "★ a top place: the view from above")
+        XCTAssertGreaterThan(simd_dot(top.direction, [0, 1, 0]), 0.5)
+        XCTAssertEqual(top.target, [5, 10, 5], "on the place")
+        // the underside (face 2, y = 0)
+        let (under, u) = shown([2])
+        XCTAssertEqual(u.facing.y, -1, accuracy: 1e-4, "the underside faces down")
+        XCTAssertLessThan(under.elevation, -0.3, "★ an underside: the view from below")
+        XCTAssertLessThan(simd_dot(under.direction, [0, 1, 0]), -0.5, "the eye under the part, looking up at the place")
+        XCTAssertEqual(under.target, [5, 0, 5], "on the place")
+        // never straight up or down, the view's own turn round the part kept, and the part around it
+        for cam in [top, under] {
+            XCTAssertLessThanOrEqual(abs(cam.elevation), 0.95 + 1e-5)
+            XCTAssertEqual(cam.azimuth, 0.6, accuracy: 1e-5, "a place facing straight up or down keeps the view's turn")
+            XCTAssertGreaterThanOrEqual(cam.distance, 8.66 * 2.4 - 1e-3)
+        }
+        // a side (face 4, x = 10): from that side, a little from above
+        let (side, s) = shown([4])
+        XCTAssertEqual(s.facing.x, 1, accuracy: 1e-4)
+        XCTAssertGreaterThan(simd_dot(side.direction, [1, 0, 0]), 0.8, "from the side it faces")
+        XCTAssertGreaterThan(side.elevation, 0, "a little from above")
+    }
+
+    func testShowMeFacesTheUndersideAsThePartIsDrawn() {
+        // a part drawn on its side (its print up is its own +z): its z = 0 face (face 0) is the underside on the screen
+        let (under, d) = shown([0], settle: PrintDraw.settle(up: [0, 0, 1]))
+        XCTAssertEqual(d.facing.z, -1, accuracy: 1e-4, "facing is the part's own (model frame)")
+        XCTAssertLessThan(under.elevation, -0.3, "★ the underside as it is drawn: from below")
+        // ... and its y = 10 face (face 3) is a side now
+        let (side, _) = shown([3], settle: PrintDraw.settle(up: [0, 0, 1]))
+        XCTAssertGreaterThan(side.elevation, 0)
+        XCTAssertLessThan(side.elevation, 0.5, "from its side")
+    }
+
+    func testAnUndersideAboveThePartsMiddleIsSeenFromBelow() {
+        // the underside of an arm high on the part (a shelf bracket's top arm): the place lies ABOVE the part's middle
+        let d = FailureSpotPaint.Drawing(faces: [], litTriangles: 2, centre: [0, 90, 0], key: 0, facing: [0, -1, 0])
+        let start = OrbitCamera(target: .zero, distance: 300, azimuth: 0.6, elevation: 0.5)
+        let now = FailureSpotPaint.camera(start, showing: d, centre: .zero, settle: Self.unturned, radius: 120)
+        XCTAssertLessThan(now.elevation, -0.3, "★ from below, under the arm")
+        XCTAssertEqual(now.target, [0, 90, 0])
+        XCTAssertEqual(now.azimuth, 0.6, accuracy: 1e-5, "its turn round the part kept")
+        // a hair's tilt (a mesh's rounding) never picks the turn: still the view's own
+        var tilted = d
+        tilted.facing = [1e-4, -1, -2e-4]
+        XCTAssertEqual(FailureSpotPaint.camera(start, showing: tilted, centre: .zero, settle: Self.unturned, radius: 120).azimuth,
+                       0.6, accuracy: 1e-5)
+        // RED CONTROL: from the part's middle out to the place (before 12-09 C) — from above, the arm hiding its underside
+        FailureSpotPaint.controlFromTheMiddle = true
+        defer { FailureSpotPaint.controlFromTheMiddle = false }
+        let before = FailureSpotPaint.camera(start, showing: d, centre: .zero, settle: Self.unturned, radius: 120)
+        XCTAssertGreaterThan(before.elevation, 0.3, "RED CONTROL: the old turn looks down on it")
+    }
+
+    func testAPlaceFacingBothWaysIsSeenFromThePartsMiddleOut() {
+        // the loads on top and the anchors underneath: it faces no one way, so the view turns as before
+        let (both, d) = shown([2, 3])
+        XCTAssertLessThan(simd_length(d.facing), 0.05, "top and underside cancel")
+        XCTAssertEqual(both.elevation, 0.5, accuracy: 1e-5, "the middle is the place's: the view keeps its turn")
+        XCTAssertEqual(FailureSpotPaint.drawing(boxes: [.init(lo: [0, 0, 0], hi: [1, 1, 1])], partDiagonal: 10).facing, .zero,
+                       "boxes alone face no way")
+    }
 }
