@@ -151,7 +151,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   if (job.mode != "minimize_plastic") throw JobError("carve: unsupported mode: " + job.mode);
   if (materials.find(job.material) == materials.end())
     throw JobError("material \"" + job.material + "\" is not in the material library");
-  if (opt.fill.empty() || opt.ref.empty()) throw JobError("carve: give the start (--fill) and the reference (--ref)");
+  if (opt.start_seed < 0 && (opt.fill.empty() || opt.ref.empty()))
+    throw JobError("carve: give the start (--fill) and the reference (--ref), or a made start (--start-seed)");
+  if (opt.start_seed >= 0 && !opt.fill.empty())
+    throw JobError("carve: give one start: a file (--fill) or a made start (--start-seed), not both");
   if (!(opt.settle_cubes > 0.0) || opt.settle_cubes >= 1.0 || opt.settle_rounds < 1 || opt.settle_cap < 1 ||
       opt.snap_every < 1)
     throw JobError("carve: the settle limit is a share of a cube above 0 and under 1; its rounds, its cap and the "
@@ -181,8 +184,24 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (allowed && (mv == MaskValue::FrozenSolid || G.tags[v] == VoxelTag::Load || G.tags[v] == VoxelTag::Fixture))
       kept_voxels.push_back(v);
   }
-  const std::vector<double> fill_in = carve_read_fill(opt.fill, "--fill", G);
-  const std::vector<double> ref_in = carve_read_fill(opt.ref, "--ref", G);
+  // THE START: a file (--fill), or made here (--start-seed; to_carve_start.inc). A made start without --ref
+  // is its own reference: the steps are shares of its own weight.
+  std::vector<double> made_start;
+  std::string fill_name = opt.fill, ref_name = opt.ref;
+  if (opt.start_seed >= 0) {
+    const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, opt, out_dir);
+    if (opt.start_only) {
+      CarveJobResult result;
+      result.summary_path = st.json_path;
+      return result;
+    }
+    made_start = st.fill;
+    fill_name = join_path(out_dir, "start.fill.f32");
+    if (ref_name.empty()) ref_name = fill_name + " (the start itself)";
+  }
+  const std::vector<double> fill_in = opt.start_seed >= 0 ? made_start : carve_read_fill(opt.fill, "--fill", G);
+  const std::vector<double> ref_in =
+      opt.start_seed >= 0 && opt.ref.empty() ? made_start : carve_read_fill(opt.ref, "--ref", G);
   if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
 
   // ── THE START (the trial's grow_carve from here on) ─────────────────────────────────────────
@@ -212,7 +231,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   std::fprintf(stderr,
                "[carve] carve, the fill %s: the start fills %.4f of the design space (%zu voxels of %.3f mm, "
                "%.0f mm^3 of design material)\n",
-               opt.fill.c_str(), f_start, n_active, h, f_start * n_active * vox);
+               fill_name.c_str(), f_start, n_active, h, f_start * n_active * vox);
   const std::string fill_stl = join_path(cdir, "start_fill.stl");
   write_stl_file(fill_stl, marching_cubes(G, fill, 0.5));
   // The start's own check (the check `analyze` runs, on the fill's surface). It also registers the
@@ -229,7 +248,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   }
   std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
                start_margin, start_grams, start_solid_grams);
-  std::string json = "{\n  \"kind\": \"carve\", \"start_from\": \"fill\", \"fill\": " + json_str(opt.fill) +
+  std::string json = "{\n  \"kind\": \"carve\", \"start_from\": \"" +
+                     std::string(opt.start_seed < 0 ? "fill" : opt.start_seed == 0 ? "main_blob" : "random") + "\"" +
+                     (opt.start_seed < 0 ? std::string() : ", \"start_seed\": " + std::to_string(opt.start_seed)) +
+                     ", \"fill\": " + json_str(fill_name) +
                      ", \"step_rule\": \"" + carve_step_end_name(opt.step_end) + "\", \"start_fill\": " +
                      std::to_string(f_start) + ", \"design_voxels\": " + std::to_string(n_active) +
                      ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
@@ -254,8 +276,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         s += (s.empty() ? "" : ", ") + std::to_string(m);
       }
     std::fprintf(stderr, "[carve] rungs measured against %s (its own weight %.6f of the design space): x %s\n",
-                 opt.ref.c_str(), f_ref, s.c_str());
-    json += ", \"ref\": " + json_str(opt.ref) + ", \"ref_fill\": " + std::to_string(f_ref);
+                 ref_name.c_str(), f_ref, s.c_str());
+    json += ", \"ref\": " + json_str(ref_name) + ", \"ref_fill\": " + std::to_string(f_ref);
   }
   if (rungs.empty()) throw JobError("carve: --rungs gives no share above 0 of the reference's weight");
   {

@@ -15116,6 +15116,8 @@ namespace {
 
 #include "to_run.inc"  // TO rebuild stage 0: moved unchanged
 
+#include "to_carve_start.inc"  // the carve's starts (carve.hpp CarveOptions::start_seed; stage 7 step 2)
+
 #include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
 
 }  // namespace topopt

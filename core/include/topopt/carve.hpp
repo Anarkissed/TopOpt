@@ -51,6 +51,21 @@ bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
 const char* carve_step_end_name(CarveStepEnd rule);
 
 struct CarveOptions {
+  // THE START (stage 7 step 2; to_carve_start.inc). -1: the start is the file `fill` (below). 0: the main blob
+  // (the convex hull of every kept part, pushed out 1 cube, clipped to the allowed space, lightly settled;
+  // the "joined" rule when the hull leaves the kept parts in more than one body), made on the job's grid.
+  // 1 and up: a random liquid start (his set Wb), made in millimetres on the start grid (the job's setup at
+  // resolution 64) from this seed and then put on the job's grid, so a seed is the same blob on any grid.
+  // A made start is written as start.fill.f32 (+ sidecar), start.stl and start.json. With a made start and
+  // no `ref`, the steps are shares of the start's own weight.
+  int start_seed = -1;
+  // Make the start, write it and stop (no check, no carve; `rungs` may be empty).
+  bool start_only = false;
+  // TEST ONLY: seed 0 by the "joined" rule even when the hull leaves one body (to test the fallback).
+  bool start_force_joined = false;
+  // TEST ONLY: with a made start, also write the layout the starts read (the grid, the allowed cubes and
+  // the kept parts) in the trial's `grow --dump-layout` format, for the Python references.
+  std::string dump_layout;
   // The start: raw little-endian float32, one value 0..1 per solve voxel (index i + nx (j + ny k)),
   // or raw float64 when the name ends ".f64" (a step this carve saved). Its sidecar (<file>.json,
   // else the name less ".f32", else less ".fill.f32", + ".json") names the grid ("origin", "h",

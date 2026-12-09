@@ -147,10 +147,10 @@ int usage(const char* argv0) {
                "         (one plain line says why, printed and in lattice_file.json).\n",
                argv0);
   std::fprintf(stderr,
-               "       %s carve <job.json> --out DIR --fill FILE --ref FILE --rungs A,B,...\n"
-               "              [--step-end settled10] [--settle S] [--settle-rounds N] [--settle-cap N]\n"
-               "              [--to-split] [--snap N] [--remove-only] [--threads N]\n"
-               "              [--materials PATH] [--rules PATH]\n"
+               "       %s carve <job.json> --out DIR (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
+               "              --rungs A,B,... [--step-end settled10] [--settle S] [--settle-rounds N]\n"
+               "              [--settle-cap N] [--to-split] [--snap N] [--remove-only] [--threads N]\n"
+               "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
                "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
                "         optimiser, each step from the one before. --step-end settled10 (the only\n"
@@ -159,7 +159,11 @@ int usage(const char* argv0) {
                "         --to-split stops after the first step that is no longer one body;\n"
                "         --remove-only: no round adds material; --snap N: a frame every N rounds\n"
                "         (5). Writes rung<r>.fill.f64, rung<r>.stl, its check, the frames and\n"
-               "         carve.json to --out. Exit 0 = ran.\n",
+               "         carve.json to --out. --start-seed K makes the start instead of reading\n"
+               "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
+               "         any grid); without --ref the steps are shares of its own weight;\n"
+               "         --start-only writes the start (start.fill.f32, start.stl, start.json)\n"
+               "         and stops. Exit 0 = ran.\n",
                argv0);
   return 2;
 }
@@ -383,6 +387,8 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     // The switches take no value.
     if (arg == "--to-split") { o.to_split = true; continue; }
     if (arg == "--remove-only") { o.remove_only = true; continue; }
+    if (arg == "--start-only") { o.start_only = true; continue; }
+    if (arg == "--start-joined") { o.start_force_joined = true; continue; }  // TEST ONLY (carve.hpp)
     if (i + 1 >= argc) return usage(argv[0]);
     const std::string val = argv[++i];
     if (arg == "--out") out_dir = val;
@@ -411,13 +417,27 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else if (arg == "--settle-cap") o.settle_cap = std::atoi(val.c_str());
     else if (arg == "--snap") o.snap_every = std::atoi(val.c_str());
     else if (arg == "--threads") o.threads = std::atoi(val.c_str());
+    else if (arg == "--start-seed") {
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (end == val.c_str() || *end != '\0' || k < 0 || k > 1000000) {
+        std::fprintf(stderr, "topopt-cli: carve: --start-seed takes 0 (the main blob) or a seed 1 and up, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+      o.start_seed = static_cast<int>(k);
+    }
+    else if (arg == "--dump-layout") o.dump_layout = val;  // TEST ONLY (carve.hpp)
     else if (arg == "--materials") materials_path = val;
     else if (arg == "--rules") rules_path = val;
     else return usage(argv[0]);
   }
-  if (out_dir.empty() || o.fill.empty() || o.ref.empty() || o.rungs.empty()) {
-    std::fprintf(stderr, "topopt-cli: carve: give --out, --fill (the start), --ref (the weight the steps are "
-                         "measured against) and --rungs (shares of that weight, heaviest first)\n");
+  const bool made = o.start_seed >= 0;
+  if (out_dir.empty() || (made ? !o.fill.empty() : (o.fill.empty() || o.ref.empty())) ||
+      (o.rungs.empty() && !(made && o.start_only)) || (o.start_only && !made)) {
+    std::fprintf(stderr, "topopt-cli: carve: give --out, the start (--fill FILE with --ref FILE, the weight the "
+                         "steps are measured against; or --start-seed K) and --rungs (shares of that weight, "
+                         "heaviest first; not needed with --start-only)\n");
     return 2;
   }
   for (const double r : o.rungs)
