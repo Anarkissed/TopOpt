@@ -157,9 +157,17 @@ struct AnalysisKnobs {
 //
 // Refused: (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor;
 // (iii) a loaded piece whose anchor nodes (each node counted once, whatever its
-// components) all lie on one line of the node grid, one node or two included: it can
-// turn about that line (a hinge). Decided exactly on integer node indices (the cross
-// product of index differences is zero), no tolerance. Checked after (i) and (ii).
+// components) all lie on one line of the node grid, one node or two included, AND
+// whose own loads turn it about that line (a hinge; the reviewer's ruling, 12-09).
+// The line is decided exactly on integer node indices (the cross product of index
+// differences is zero). The turn: in node-index units, M = the sum over the piece's
+// load entries (those on a node of one of its elements, self-weight included) of
+// (node - p0) x load, p0 its first anchor node; on a line along d the turn is
+// |M . d| / |d|, on one node it is |M|. Refused when the turn is above
+// kNotHeldTurnShare x (the sum of |load| over those entries) x the diagonal of the
+// piece's voxel box. A line-held piece whose loads do not turn it (a clamp along a
+// row with the load along that row) goes to the solve as it did before. Checked
+// after (i) and (ii).
 // Under self-weight every node of every piece carries load, so there EVERY piece must
 // reach an anchor: a held part beside one floating crumb of the re-check's voxels is
 // refused by (ii) (base refused such a file too: its solve ran to the CG cap). An
@@ -168,6 +176,13 @@ inline constexpr int kNotHeldNoAnchor = 1;
 inline constexpr int kNotHeldLoadedPiece = 2;
 inline constexpr int kNotHeldMovesTooFar = 3;
 inline constexpr int kNotHeldAnchorLine = 4;  // rule (iii)
+// Rule (iii)'s "small share" (the reviewer's, 12-09): one part in a thousand of the
+// piece's total load times its size. Rounding in the sums is about 1e-12 of that; a
+// load that really turns the piece (across the row, with an arm) reads 0.01 to 1.
+// Between the two the piece goes to the solve as it did at base. Chosen large on
+// purpose: letting a doubtful piece through costs only the older words from the
+// solve; refusing one refuses a part base solved.
+inline constexpr double kNotHeldTurnShare = 1e-3;
 // 0 when held, else kNotHeldNoAnchor, kNotHeldLoadedPiece or kNotHeldAnchorLine
 // (checked in that order). No solve; one flood
 // fill over the grid. When the grid has no element at all it returns 0 (the

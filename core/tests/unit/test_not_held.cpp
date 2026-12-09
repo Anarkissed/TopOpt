@@ -6,7 +6,9 @@
 // 2. The F1b bound (moves_more_than_its_size) on a made displacement field.
 // 3. The wiring through analyze_job, rule (i): the demo job analysing a made cube that
 //    touches none of the demo's fixture holes is REJECTED with the reason, before any
-//    solve, with no fields.bin. (Rule (ii) through finish_and_recheck is covered by
+//    solve, with no fields.bin. Rule (iii) (case 8): a made bar anchored on a thin
+//    chamfer (one row of nodes) is solved when its load runs along the row and
+//    refused when the load turns it. (Rule (ii) through finish_and_recheck is covered by
 //    cli_demo's vf 0.30 version; F1b through analyze_job is not covered: no made held
 //    solve moves more than ten times its size.)
 // analyze_fixed_design itself is unchanged by release 29 (the rule is applied by
@@ -16,11 +18,14 @@
 #include "topopt/fea.hpp"
 #include "topopt/job.hpp"
 #include "topopt/materials.hpp"
+#include "topopt/part.hpp"
 #include "topopt/pipeline.hpp"
 #include "topopt/settings.hpp"
+#include "topopt/step.hpp"
 #include "topopt/voxel.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -101,6 +106,68 @@ void write_cube_stl(const std::string& path, Vec3 lo, Vec3 hi) {
   f << "endsolid cube\n";
 }
 
+// A bar [0, l] x [0, w] x [0, h] mm with its x = 0, z = 0 edge cut by a 45-degree
+// chamfer of leg c: the profile in (x, z) is (c, 0) (l, 0) (l, h) (0, h) (0, c),
+// run along y. Outward-facing triangles.
+void write_chamfered_bar_stl(const std::string& path, double l, double w, double h, double c) {
+  const double px[5] = {c, l, l, 0.0, 0.0}, pz[5] = {0.0, 0.0, h, h, c};
+  std::vector<std::array<Vec3, 3>> tris;
+  // Sides: each profile edge (a -> b, counter-clockwise seen from -y) as a quad.
+  for (int a = 0; a < 5; ++a) {
+    const int b = (a + 1) % 5;
+    const Vec3 a0{px[a], 0.0, pz[a]}, b0{px[b], 0.0, pz[b]}, a1{px[a], w, pz[a]},
+        b1{px[b], w, pz[b]};
+    tris.push_back({a0, a1, b1});
+    tris.push_back({a0, b1, b0});
+  }
+  // The y = 0 cap (normal -y) and the y = w cap (normal +y), fanned from vertex 0.
+  for (int a = 1; a < 4; ++a) {
+    tris.push_back({Vec3{px[0], 0.0, pz[0]}, Vec3{px[a], 0.0, pz[a]}, Vec3{px[a + 1], 0.0, pz[a + 1]}});
+    tris.push_back({Vec3{px[0], w, pz[0]}, Vec3{px[a + 1], w, pz[a + 1]}, Vec3{px[a], w, pz[a]}});
+  }
+  std::ofstream f(path);
+  f << "solid bar\n";
+  for (const auto& t : tris) {
+    f << " facet normal 0 0 0\n  outer loop\n";
+    for (const Vec3& v : t) f << "   vertex " << v.x << " " << v.y << " " << v.z << "\n";
+    f << "  endloop\n endfacet\n";
+  }
+  f << "endsolid bar\n";
+}
+
+int face_facing(const StepModel& model, double nx, double ny, double nz) {
+  for (int f = 0; f < model.face_count; ++f) {
+    const StepFaceInfo& fi = model.faces[static_cast<std::size_t>(f)];
+    const Vec3& n = fi.plane_normal;
+    if (fi.kind == StepSurfaceKind::Plane && n.x * nx + n.y * ny + n.z * nz >= 0.99) return f;
+  }
+  return -1;
+}
+
+// The chamfered bar as an applied-load job: anchored on the chamfer, 10 N on the
+// x = 40 end, along y (the anchor row) or down (-z, across it).
+JobDescription chamfer_hinge_job(int anchor_face, int end_face, bool along_the_row) {
+  JobDescription job;
+  job.model = "bar.stl";
+  job.material = "PLA";
+  job.mode = "minimize_plastic";
+  job.resolution = 20;
+  job.loads.present = true;
+  job.loads.minimize_plastic = true;
+  job.loads.anchor_face_ids = {anchor_face};
+  JobLoadGroup g;
+  g.face_ids = {end_face};
+  g.force = along_the_row ? Vec3{0.0, 10.0, 0.0} : Vec3{0.0, 0.0, -10.0};
+  job.loads.groups.push_back(g);
+  job.loads.build_dir = Vec3{0.0, 0.0, 1.0};
+  job.margin_stop = 1.5;
+  job.bake_build_orientation = "off";
+  job.output.report = "report.json";
+  job.output.mesh_format = "stl";
+  job.output.mesh_prefix = "variant";
+  return job;
+}
+
 }  // namespace
 
 int main() {
@@ -133,31 +200,41 @@ int main() {
     std::vector<DirichletBC> b;
     clamp_x0(g, b, 0, 12);
     CHECK(solve_not_held_rule(g, b, tip_load(g, 0, 12)) == 0, "A: cantilever, tip load: held");
-    // D (stage 1b's case, accepted until rule (iii)): clamped on one edge row, it can
-    // turn about that edge.
+    // D (stage 1b's case): clamped on one edge row, the vertical edge (0, 0, 0..12).
+    // Its weight pulls straight down, ALONG that row, so it has no moment about it:
+    // the weight does not turn it, and it goes to the solve (the reviewer's ruling of
+    // 12-09; it was refused under the first form of rule (iii)).
     std::vector<DirichletBC> d;
     for (int c = 0; c <= 12; ++c) clamp_node(d, fea_node_index(g, 0, 0, c));
-    CHECK(solve_not_held_rule(g, d, weight(g)) == kNotHeldAnchorLine,
-          "D: clamped on one edge row: (iii), it can turn");
+    CHECK(solve_not_held_rule(g, d, weight(g)) == 0,
+          "D: clamped on one vertical edge row, weight along the row: held");
   }
   {  // Rule (iii), the hinge: a bar clamped on one edge row, on one node, on a face
     const VoxelGrid g = make_grid(20, 3, 3);
     std::vector<DirichletBC> hinge;  // the x = 0, z = 0 edge: nodes (0, 0..3, 0)
     for (int bb = 0; bb <= 3; ++bb) clamp_node(hinge, fea_node_index(g, 0, bb, 0));
+    // Kept: the tip load pulls down (-z) at x = 20, across the y row, with a 20-node
+    // arm: it turns the bar about the row.
     CHECK(solve_not_held_rule(g, hinge, tip_load(g, 0, 3)) == kNotHeldAnchorLine,
           "hinge: a bar clamped on one edge row, tip load: (iii)");
+    // Kept: the weight pulls down along the whole bar, across the y row, its centre
+    // 10 nodes out: it turns.
     CHECK(solve_not_held_rule(g, hinge, weight(g)) == kNotHeldAnchorLine,
           "hinge: the same under self-weight: (iii)");
     std::vector<DirichletBC> diag;  // a line across the face, not along an axis
     for (int c = 0; c <= 3; ++c) clamp_node(diag, fea_node_index(g, 0, c, c));
+    // Kept: about d = (0, 1, 1) the weight's moment is w (x - y) summed, the bar's
+    // nodes reach x = 20 and y = 3 at most: it turns.
     CHECK(solve_not_held_rule(g, diag, weight(g)) == kNotHeldAnchorLine,
           "hinge: anchors on a diagonal line of the face: (iii)");
     std::vector<DirichletBC> one;
     clamp_node(one, fea_node_index(g, 0, 1, 1));
+    // Kept: one node, and the weight hangs up to 20 nodes out from it: a moment.
     CHECK(solve_not_held_rule(g, one, weight(g)) == kNotHeldAnchorLine,
           "one anchor node: (iii)");
     std::vector<DirichletBC> one_component{{fea_node_index(g, 0, 1, 1), 2, 0.0},
                                            {fea_node_index(g, 0, 1, 1), 0, 0.0}};
+    // Kept: the same node and the same weight.
     CHECK(solve_not_held_rule(g, one_component, weight(g)) == kNotHeldAnchorLine,
           "one node with two entries counts once: (iii)");
     std::vector<DirichletBC> face;
@@ -177,8 +254,90 @@ int main() {
     clamp_x0(two, mixed, 6, 9);
     CHECK(solve_not_held_rule(two, mixed, tip_load(two, 6, 9)) == 0,
           "an unloaded piece on a line beside a loaded one on a face: held");
+    // Kept: the tip load (-z at x = 20) is across the lower bar's y row, with an arm.
     CHECK(solve_not_held_rule(two, mixed, tip_load(two, 0, 3)) == kNotHeldAnchorLine,
           "the load moved to the piece on the line: (iii)");
+  }
+  {  // Rule (iii) looks at the load (the reviewer's ruling, 12-09)
+    const VoxelGrid g = make_grid(20, 3, 3);
+    std::vector<DirichletBC> row;  // the x = 0, z = 0 edge: nodes (0, 0..3, 0), along y
+    for (int bb = 0; bb <= 3; ++bb) clamp_node(row, fea_node_index(g, 0, bb, 0));
+    auto tip = [&](int component, double value) {
+      std::vector<NodalLoad> l;
+      for (int c = 0; c <= 3; ++c)
+        for (int bb = 0; bb <= 3; ++bb) l.push_back({fea_node_index(g, 20, bb, c), component, value});
+      return l;
+    };
+    // 1.
+    CHECK(solve_not_held_rule(g, row, tip(1, 1.0)) == 0,
+          "1: edge row of anchor nodes, load along the row: held");
+    // 2.
+    CHECK(solve_not_held_rule(g, row, tip(2, -1.0)) == kNotHeldAnchorLine,
+          "2: the same row, load across it with an arm: (iii)");
+    // 3. One anchor node, (0, 1, 1).
+    std::vector<DirichletBC> one;
+    clamp_node(one, fea_node_index(g, 0, 1, 1));
+    CHECK(solve_not_held_rule(g, one, {{fea_node_index(g, 20, 1, 1), 0, 1.0}}) == 0,
+          "3: one anchor node, a load whose line passes through it: held");
+    CHECK(solve_not_held_rule(g, one, {{fea_node_index(g, 20, 1, 1), 2, 1.0}}) ==
+              kNotHeldAnchorLine,
+          "3: the same load turned across, with an arm: (iii)");
+    // 4. Self-weight only: a bar symmetric about y = 2 hung from the row of nodes along
+    // its top centre line (i, 2, 3), along x: the weight has no moment about it.
+    const VoxelGrid h = make_grid(20, 4, 3);
+    std::vector<DirichletBC> top_centre, top_edge;
+    for (int a = 0; a <= 20; ++a) {
+      clamp_node(top_centre, fea_node_index(h, a, 2, 3));
+      clamp_node(top_edge, fea_node_index(h, a, 0, 3));
+    }
+    CHECK(solve_not_held_rule(h, top_centre, weight(h)) == 0,
+          "4: a symmetric bar hung from its top centre line, self-weight: held");
+    CHECK(solve_not_held_rule(h, top_edge, weight(h)) == kNotHeldAnchorLine,
+          "4: the same bar hung from a top edge row (the weight has an arm): (iii)");
+    // 5. Two pieces: bar z 0..2 on a line along y, bar z 6..8 clamped on its x = 0 face.
+    VoxelGrid two = make_grid(20, 3, 9);
+    empty_box(two, 0, 19, 0, 2, 3, 5);
+    std::vector<DirichletBC> mixed;
+    for (int bb = 0; bb <= 3; ++bb) clamp_node(mixed, fea_node_index(two, 0, bb, 0));
+    clamp_x0(two, mixed, 6, 9);
+    std::vector<NodalLoad> across = tip_load(two, 6, 9), along = tip_load(two, 6, 9);
+    for (int c = 0; c <= 3; ++c)
+      for (int bb = 0; bb <= 3; ++bb) {
+        across.push_back({fea_node_index(two, 20, bb, c), 2, -1.0});
+        along.push_back({fea_node_index(two, 20, bb, c), 1, 1.0});
+      }
+    CHECK(solve_not_held_rule(two, mixed, across) == kNotHeldAnchorLine,
+          "5: a piece held on a face beside a line-held piece whose load turns it: (iii)");
+    CHECK(solve_not_held_rule(two, mixed, along) == 0,
+          "5: the same with the line-held piece's load along its row: held");
+    // 6. Batches: 300 one-voxel pieces along x (voxels at even i), each anchored at its
+    // node (2p, 0, 0) and loaded through it: down on that node, and along x at (2p+1, 0,
+    // 0). Candidates are marked 250 at a time, so the last 50 are a second batch; a
+    // mark left over from the first batch would give the far pieces' downward loads an
+    // arm of hundreds of nodes.
+    VoxelGrid beads = make_grid(600, 1, 1);
+    for (int a = 1; a < 600; a += 2) beads.tags[beads.index(a, 0, 0)] = VoxelTag::Empty;
+    std::vector<DirichletBC> pins;
+    std::vector<NodalLoad> through;
+    for (int p = 0; p < 300; ++p) {
+      clamp_node(pins, fea_node_index(beads, 2 * p, 0, 0));
+      through.push_back({fea_node_index(beads, 2 * p, 0, 0), 2, -1.0});
+      through.push_back({fea_node_index(beads, 2 * p + 1, 0, 0), 0, 1.0});
+    }
+    CHECK(solve_not_held_rule(beads, pins, through) == 0,
+          "6: 300 pieces, each loaded through its one anchor node: held");
+    std::vector<NodalLoad> last_turns = through;
+    last_turns[2 * 299] = {fea_node_index(beads, 599, 0, 0), 2, -1.0};
+    CHECK(solve_not_held_rule(beads, pins, last_turns) == kNotHeldAnchorLine,
+          "6: the same with the last piece's downward load given an arm: (iii)");
+    // 7. A two-node anchor (a bolt on a coarse grid): nodes (0, 1, 1) and (0, 2, 1).
+    std::vector<DirichletBC> bolt;
+    clamp_node(bolt, fea_node_index(g, 0, 1, 1));
+    clamp_node(bolt, fea_node_index(g, 0, 2, 1));
+    CHECK(solve_not_held_rule(g, bolt, tip(1, 1.0)) == 0,
+          "7: a two-node anchor, load along the two nodes' line: held");
+    CHECK(solve_not_held_rule(g, bolt, tip(2, -1.0)) == kNotHeldAnchorLine,
+          "7: the same anchor, load across with an arm: (iii)");
   }
   {  // A held cantilever beside a one-voxel crumb, under self-weight: (ii), by design
     // (every piece is loaded under self-weight; analyze.hpp says so).
@@ -313,6 +472,46 @@ int main() {
       ++g_checks;
       ++g_failures;
       std::fprintf(stderr, "FAIL: analyze_job threw: %s\n", e.what());
+    }
+    std::filesystem::remove_all(tmp);
+  }
+  {
+    // 8. Rule (iii) through analyze_job (the reviewer's ruling, 12-09): a made bar
+    // 40 x 10 x 10 mm whose only anchor is a 0.8 mm chamfer along its x = 0, z = 0
+    // edge (the drawn face holds one row of nodes along y at a 2 mm voxel), loaded on
+    // its x = 40 end. (a) The load along the row (+y): no moment about the row, so it
+    // is not refused and the solve converges. (b) The load across (-z, a 40 mm arm):
+    // refused with the reason, no solve.
+    const std::string tmp = std::string(CLI_TMP_DIR) + "/not_held_hinge";
+    std::filesystem::remove_all(tmp);
+    std::filesystem::create_directories(tmp);
+    write_chamfered_bar_stl(tmp + "/bar.stl", 40.0, 10.0, 10.0, 0.8);
+    try {
+      const StepModel bar = import_part(tmp + "/bar.stl").model;
+      const int anchor = face_facing(bar, -std::sqrt(0.5), 0.0, -std::sqrt(0.5));
+      const int end = face_facing(bar, 1.0, 0.0, 0.0);
+      CHECK(anchor >= 0 && end >= 0, "8: the made bar's chamfer and end faces are found");
+      const MaterialLibrary materials = load_materials_file(MATERIALS_JSON_PATH);
+      const SettingsRules rules = load_settings_rules_file(SETTINGS_RULES_PATH);
+      for (const bool along : {true, false}) {
+        const JobDescription job = chamfer_hinge_job(anchor, end, along);
+        const AnalyzeJobResult r = analyze_job(job, tmp, tmp + (along ? "/a" : "/b"), materials, rules);
+        if (along) {
+          CHECK(r.not_held.empty(), "8a: edge row, load along the row: not refused");
+          CHECK(!r.analysis.non_convergent && r.analysis.solve_iterations > 0 &&
+                    !r.analysis.von_mises_field.empty(),
+                "8a: the solve ran and converged");
+        } else {
+          CHECK(r.not_held == kNotHeldAnchorLineReason,
+                "8b: edge row, load across with an arm: refused, rule (iii)");
+          CHECK(!r.analysis.accepted && r.analysis.solve_iterations == 0,
+                "8b: no solve ran");
+        }
+      }
+    } catch (const std::exception& e) {
+      ++g_checks;
+      ++g_failures;
+      std::fprintf(stderr, "FAIL: 8: analyze_job threw: %s\n", e.what());
     }
     std::filesystem::remove_all(tmp);
   }
