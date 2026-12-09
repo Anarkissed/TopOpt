@@ -6,6 +6,7 @@
 #include "topopt/gate_diagnosis_eval.hpp"     // diagnose_gate, for the check's diagnosis
 #include "topopt/strut_strength.hpp"
 #include "../flexible/json.hpp"   // the strength settings (Install 3), read by the always-built reader
+#include "../fea/fea_matfree.hpp"  // RunStateScope: the carve's frame checks solve on their own state (stage 7 step 8)
 #include <sstream>
 #include "topopt/flexible/job_block.hpp"  // refuse_flexible_job
 #include "topopt/lattice_dc.hpp"

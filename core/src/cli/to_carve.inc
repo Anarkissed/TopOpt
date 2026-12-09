@@ -95,6 +95,11 @@ CarveCheck carve_check_surface(const JobDescription& job, const std::string& job
   } else {
     write_stl_file(stl, m);
     try {
+      // ITS OWN SOLVER STATE (fea.hpp SolverRunState): the optimiser is mid-step, and its solves carry state from
+      // one to the next (the multigrid latches, the recycle and GenEO bases); the check's solves run on a fresh
+      // state of their own, so the step goes on exactly as it would without the check.
+      SolverRunState own;
+      const fea_detail::RunStateScope own_scope(&own);
       const AnalyzeJobResult ar = analyze_job(job, job_dir, cdir, materials, rules, stl, SmoothRequest{});
       c.margin = ar.analysis.margin_effective;
       c.peak = ar.analysis.max_von_mises;
