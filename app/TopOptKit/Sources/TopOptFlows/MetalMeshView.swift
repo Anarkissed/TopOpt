@@ -8381,6 +8381,20 @@ extension MetalMeshView {
 #endif
     }
 
+    /// ★ TO stage 5, section 7 (release 29): a failure's "Show me" — its place lit on the part (`FailureSpotPaint`), drawn in
+    /// the spot-faces pass; nil: none.
+    public func failureSpot(_ drawing: FailureSpotPaint.Drawing?) -> MetalMeshView {
+#if canImport(MetalKit)
+        guard let drawing else { return self }
+        var copy = self
+        copy.inputs.spotFaces = drawing.faces
+        copy.inputs.spotKey = drawing.key
+        return copy
+#else
+        self
+#endif
+    }
+
     /// ★ his iPad 10-26 (5): run `action` on a tap that hit empty space (after `onMiss`).
     public func onEmptyTap(_ action: @escaping () -> Void) -> MetalMeshView {
 #if canImport(MetalKit)

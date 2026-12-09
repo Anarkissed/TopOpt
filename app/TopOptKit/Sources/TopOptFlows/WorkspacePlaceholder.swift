@@ -825,6 +825,9 @@ public struct WorkspacePlaceholder: View {
     @State private var aimDragFromTail = true
     /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
     @ObservedObject private var aimPopups = AimPopups.shared
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" marks its place through the same shared spot as the print
+    /// file's refusal (LatticeFileSpot), its lit area with it (a shared holder, not more @State here).
+    @ObservedObject private var fileSpot = LatticeFileSpot.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
@@ -1360,6 +1363,7 @@ public struct WorkspacePlaceholder: View {
                           layoutBars: newEngineDrawn ? newEngine.drawn(stressField: stressViewOn ? latticeStressField : nil,
                                                                        stressKey: latticeStressFieldKey) : nil,   // ★ the new engine's bars, in the old preview's colour key (Install 3)
                           flexibleLattice: flexibleMain.layer(project, stage: stage, pageUp: fullScreenPageUp))   // Flexible (PR #362) H3: the main page's lattice + its squish loop (FlexibleMainStage.swift)
+                .failureSpot(failureSpotLit)   // ★ TO stage 5, section 7: a failure's "Show me" — its place lit while its marker is up
                 .onEmptyTap { emptyTapClears() }   // ★ his iPad 10-26 (5): a tap on empty space clears the selection
                 .latticeGrowth(newEngineDrawn ? newEngine.growth : nil)   // ★ his 11-22: watch the Organic lattice grow
                 .latticeBuild(newEngineDrawn ? newEngine.build : nil)   // ★ notes29: a regular lattice built on screen, floor by floor
@@ -1846,7 +1850,8 @@ public struct WorkspacePlaceholder: View {
                           }
                           project.minimizePlastic = false
                           startRun(lattice: false)
-                      })
+                      },
+                      onShowMe: { showFailurePlace($0) })   // ★ TO stage 5, section 7
                 // ★ notes25: the print file's chain ends while the cards' host is away (a full-screen page up, gravity being set)
                 // — its stop is still said at once in the centred pop-up
                 .onChange(of: run.phase) { ph in
@@ -2477,6 +2482,7 @@ public struct WorkspacePlaceholder: View {
 
     private func startRun(lattice: Bool) {
         guard canOptimize(lattice: lattice) else { return }
+        if LatticeFileSpot.shared.lit != nil { LatticeFileSpot.shared.clear() }   // ★ TO stage 5, section 7: the last failure's place goes
         // ★ B1 (note 4): a remembered Mac that is not found yet is looked for first, never refused as missing
         if compute.wantsRemote, compute.activeRemote == nil { macRetryLattice = lattice; findTheMac { startRun(lattice: lattice) }; return }
         // Pre-flight (099 D3): if EVERY load group is zero-force or on a sub-voxel
@@ -16956,6 +16962,49 @@ extension WorkspacePlaceholder {
         } else {
             AppPopups.shared.show(p.title, p.text, log: log, action: acts.first)
         }
+    }
+
+    /// ★ TO stage 5, section 7 ("Show me", his 10-24: "I don't see face numbers. Show me"): the failure's place on the part as
+    /// drawn — its faces, the job's loads and anchors, or the part inside its box (FailureSpotPaint) — lit, the view turned to
+    /// it, and the marker beside it (its tap raises the pop-up again; its x takes the light away). Never a face number.
+    func showFailurePlace(_ n: FailureNotice) {
+        viewOriginal = true
+        guard let mesh = stageMesh, !mesh.isEmpty else { return }
+        let place = n.place
+        var runFaces = Set(place.faces)
+        if place.loadAndAnchors {   // the job's loads and anchors, as the run knew them
+            let lc = project.loadCase()
+            runFaces.formUnion(lc.anchorFaceIDs)
+            runFaces.formUnion(lc.loadGroups.flatMap(\.faceIDs))
+        }
+        let ids = project.effectivePaintFaceIDs() ?? mesh.faceIDs
+        var lit = ids.count == mesh.triangleCount
+            ? FailureSpotPaint.lit(faceIDs: ids, runFaces: runFaces, runFaceID: { Int(project.runFaceID($0)) })
+            : [Bool](repeating: false, count: mesh.triangleCount)
+        var boxes: [FailureSpotPaint.Box] = []
+        if let b = place.box {
+            let box = FailureSpotPaint.Box(lo: SIMD3<Float>(b.lo), hi: SIMD3<Float>(b.hi))
+            boxes.append(box)
+            for (i, on) in FailureSpotPaint.lit(flatPositions: mesh.flat.positions, inside: box).enumerated()
+            where on && i < lit.count { lit[i] = true }
+        }
+        let d = FailureSpotPaint.drawing(flatPositions: mesh.flat.positions, flatNormals: mesh.flat.normals, lit: lit, boxes: boxes)
+        let b = mesh.bounds
+        var cam = LatticeFileSpot.camera(cameraModel.camera, showing: d.centre, centre: b.center, settle: settleQuat, radius: b.radius)
+        // a lit AREA (a face, the loads and anchors, a box) is shown with the part around it: from its side, a little from
+        // above (or below, for an underside), at the whole part's distance — never one face filling the screen
+        let e = cam.elevation, up: Float = e < -0.05 ? -1 : 1
+        cam.setOrientation(azimuth: cam.azimuth, elevation: up * Swift.min(Swift.max(abs(e), 0.35), 0.95))
+        cam.distance = Swift.max(cameraModel.camera.distance, b.radius * 2.4)
+        cameraModel.adopt(cam)
+        let run = self.run
+        LatticeFileSpot.shared.mark(d.centre, version: project.id, reopen: { run.showAgain(n) }, lit: d)
+    }
+
+    /// The lit place of a failure's "Show me", while its marker is up on this part.
+    var failureSpotLit: FailureSpotPaint.Drawing? {
+        guard let s = fileSpot.spot, s.version == project.id else { return nil }
+        return fileSpot.lit
     }
 
     /// ★ notes25 ("Show me"): the view turns to the spot (the part's own mm) and the spot is marked on the part.

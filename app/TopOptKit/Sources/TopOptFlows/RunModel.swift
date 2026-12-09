@@ -534,6 +534,10 @@ public enum RunFailure: Equatable, Sendable {
     /// as drawn is too weak (the pop-up offers Strengthen), it is too small for the nozzle, or the last version tried cut
     /// the load's path to every anchor. Only when its key is in the report (each is absent unless core's switch is on).
     case trueLoads(TrueLoadsFailure)
+    /// ★ TO stage 5, section 7 (his yes 2026-11-29, "Yes, opens by itself"): core's one reason, in its words (FailureNotice):
+    /// a run that ended on an error (the worker's error event, the iPad's bridge), or every version refused for a reason the
+    /// catalogue words (the LAST refused version's block). RunScreen draws its own pop-up (FailureNoticeCard).
+    case notice(FailureNotice)
 
     /// The strength-margin minimum every accepted variant must clear (core
     /// `MinimizePlasticOptions.margin_stop` default / ROADMAP M5.3).
@@ -587,6 +591,7 @@ public enum RunFailure: Equatable, Sendable {
         case .allRejectedOnMargin: return "Not strong enough to print"
         case .allRefusedAtFinalCheck: return "No print file passed the final check"
         case .trueLoads(let f): return f.title
+        case .notice(let n): return n.title
         }
     }
 
@@ -610,6 +615,8 @@ public enum RunFailure: Equatable, Sendable {
             return body
         case .trueLoads(let f):
             return f.message
+        case .notice(let n):
+            return n.cause + (n.fix.isEmpty ? "" : "\n\n" + FailureNoticeWords.tryThis + " " + n.fix)
         }
     }
 
@@ -1309,6 +1316,8 @@ public final class RunModel: ObservableObject {
                                     _ onVariant: @escaping (OptimizeOutcome) -> Void) throws -> OptimizeOutcome {
         // ★ Core's receipts name the core this app links (#358): stated once, before a run.
         CoreBuildIdentity.state()
+        // ★ TO stage 5, section 7: the iPad's run says its failure in the same pop-up as the Mac's (`onEngineFailure` below)
+        do {
         // ★ THE MODE DECIDES WHICH RUN THIS IS (maintainer, 2026-08-17). Routed
         // HERE, at the one on-device entry point every caller already goes
         // through, so a lattice request cannot reach the optimizer by taking a
@@ -1365,6 +1374,18 @@ public final class RunModel: ObservableObject {
             materialsPath: request.materialsPath, rulesPath: request.rulesPath,
             resolution: request.resolution, calmWeight: calm.weight, calmLengthMM: calm.lengthMM,
             progress: progress, onVariant: onVariant)
+        } catch let e as TopOptError {
+            throw onEngineFailure(e)
+        }
+    }
+
+    /// ★ TO stage 5, section 7: the engine refused the iPad's run. The bridge hands back core's text only (its guard; the
+    /// `failure` block is the CLI's), so the notice is named from that text (FailureNotice.fromEngineMessage) — the same
+    /// centred pop-up the Mac's run opens, the engine's words behind its (i).
+    static func onEngineFailure(_ e: TopOptError) -> FailureNoticeError {
+        let words = e.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let said = words.isEmpty ? RunFailure.unknownSolverError : words
+        return FailureNoticeError(FailureNotice.fromEngineMessage(said), message: said)
     }
 
     // MARK: - Lifecycle
@@ -1613,6 +1634,31 @@ public final class RunModel: ObservableObject {
         restorePreservedOutcome()
     }
 
+    /// ★ TO stage 5, section 7: the failure pop-up raised again (the "Show me" marker's tap): the same notice, as it was. Only
+    /// while no run is going; Close puts everything back exactly as the first Close did.
+    public func showAgain(_ n: FailureNotice) {
+        guard phase != .running else { return }
+        canKeepWaiting = false
+        failureShowsOnButton = false
+        failure = .notice(n)
+        phase = .failed
+    }
+
+    /// ★ TO stage 5, section 7: when every version is refused, the notice the pop-up says, in order —
+    ///   1. release 29 (F1): a Strengthen run whose part as drawn was refused before its solve (it is not held: the reference
+    ///      has no grams), "Anchor this part", never a mass of 0;
+    ///   2. the LAST refused version's own reason, when the catalogue words it.
+    /// nil: today's sheets ("Not strong enough to print", the final check, the nozzle, "Your part needs strengthening").
+    static func refusedNotice(_ reportJSON: Data?) -> FailureNotice? {
+        guard let d = reportJSON, let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        if let s = StrengthenReport.decode(r["strengthen"] as? [String: Any]), s.asDrawnRefused,
+           let n = FailureNotice.of(code: "not_held") {
+            return n
+        }
+        guard let n = FailureNotice.lastRefused(report: r), n.hasWords else { return nil }
+        return n
+    }
+
     /// Put the last completed run's results back when a run ended without producing
     /// any of its own (bar AJ1). A run that produced nothing — refused at pre-flight,
     /// thrown, cancelled before the first variant — must never destroy the run that
@@ -1768,7 +1814,12 @@ public final class RunModel: ObservableObject {
                 let worst = terminal?.worstCaseMargin ?? 0
                 // ★ R-07: when the final check on the print files refused the versions that were strong enough, say THAT,
                 // naming each as it was on screen (`shown`, from the streamed outcome this final one replaced).
-                if let b = o.reportJSON.flatMap(RunReportBlocks.decode(reportJSON:)), !FinalCheckWords.refused(b).isEmpty {
+                if let n = Self.refusedNotice(o.reportJSON) {
+                    // ★ TO stage 5, section 7: the last refused version's own reason, in its words, in place of "Not strong
+                    // enough to print" (which read 0.00× for a version refused for any other reason). A code the catalogue
+                    // does not word (not strong enough, the final check, ...) keeps today's sheets below.
+                    failure = .notice(n)
+                } else if let b = o.reportJSON.flatMap(RunReportBlocks.decode(reportJSON:)), !FinalCheckWords.refused(b).isEmpty {
                     let refused = FinalCheckWords.refused(b)
                     let lastRefused = terminal.map { t in refused.contains { abs($0.volumeFraction - t.requestedVolumeFraction) < 1e-6 } } ?? true
                     failure = .allRefusedAtFinalCheck(
@@ -1806,6 +1857,16 @@ public final class RunModel: ObservableObject {
                 progress = nil
                 phase = .succeeded
                 outcome = outcome.map(stamp)
+            } else if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+                // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"; it replaces B1/O1's button line for a
+                // failure the engine names): the ONE centred pop-up, in plain words — the engine's own text only behind its
+                // (i). An error with no notice (the Mac unreachable, a file that would not fetch) keeps the button line below.
+                diag("run failed: \(n.code): \(n.detail.isEmpty ? n.cause : n.detail)")
+                outcome = nil
+                failure = .notice(n)
+                lastEngineFailureText = n.detail.isEmpty ? n.cause : n.detail
+                lastEngineError = error
+                phase = .failed
             } else {
                 // Surface the core diagnostic — os_log it first so the reason is in
                 // the device log even before the sheet renders, and never leave the

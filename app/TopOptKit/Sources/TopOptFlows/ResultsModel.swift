@@ -1449,6 +1449,13 @@ public final class ResultsModel: ObservableObject {
         guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
         return StrengthenText.piecesFlag(printedFraction: accepted[tab.variantIndex].printedFraction, in: b)
     }
+    /// ★ Release 29 (C, D): the pieces the export of the accepted variant `tab` dropped, or that a kept part joins (its row
+    /// matched as the pieces flag's: by printed fraction); nil: none, or a latticed tab.
+    public func droppedPieces(_ tab: ResultVariantVM) -> DroppedPieces? {
+        guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
+        let pf = accepted[tab.variantIndex].printedFraction
+        return b.rows.first { $0.accepted && abs($0.printedFraction - pf) < 1e-4 }?.bodies?.pieces
+    }
     public func isBridged(_ tab: ResultVariantVM) -> Bool { tab.latticeAlternative == nil && accepted.indices.contains(tab.variantIndex) && reportBlocks.map { StrengthenText.isBridged(printedFraction: accepted[tab.variantIndex].printedFraction, in: $0) } == true }   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — bodies.bridges > 0
 
     // MARK: - the latticed object's geometry (task 2026-08-07-lattice-variants-on-screen)
