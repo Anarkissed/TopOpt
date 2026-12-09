@@ -2588,8 +2588,10 @@ public struct WorkspacePlaceholder: View {
         // AFTER the role tints so it wins: the mesh shader recognises this exact
         // colour and draws a CROSSHATCH over the face ("preserved", distinct from the
         // red clearance VOLUMES that read "forbidden").
+        // ★ release 29 item 1 (his answer 12-09: "remove it"): only Topology's page draws it — the Lattice stage and its preview
+        // draw no Protect colour (`protectColourShows`)
         let p = Self.protectFaceRGB
-        for g in selection.groups where force.isProtected(g.id)
+        for g in selection.groups where protectColourShows(g.id)
                 && !project.groupView.isHidden(g.id) {
             for f in groupTintedFaces(g) {
                 tints[f] = SIMD4<Float>(p.x, p.y, p.z, roleAlpha)
@@ -2610,8 +2612,19 @@ public struct WorkspacePlaceholder: View {
                 }
             }
         }
-        if LatticeSetupHandles.recordLive { LatticeSetupHandles.latticeTinted = lit }
+        if LatticeSetupHandles.recordLive {
+            LatticeSetupHandles.latticeTinted = lit
+            LatticeSetupHandles.protectTinted = Set(tints.filter { $0.value.x == p.x && $0.value.y == p.y && $0.value.z == p.z }.keys)
+        }
         return tints
+    }
+
+    /// ★ release 29 item 1 (his answer 12-09, "remove it"): TOPOLOGY'S PROTECT COLOUR (the mint-teal crosshatch) IS TOPOLOGY'S
+    /// — drawn on Topology's page only. The Lattice stage and its preview (Lattice Setup, its Topology panel, the Lattice page
+    /// and the strut preview's tints, all fed from `roleTints`) draw none: the Lattice stage reads only Topology's loads and
+    /// anchors. Display only. Flexible's lattice still reads Protect (`latticeReadsProtect`), so its stage keeps the colour.
+    private func protectColourShows(_ group: UUID) -> Bool {
+        stage == .topology && !showLatticePage ? force.isProtected(group) : project.latticeReadsProtect(group)
     }
 
     /// ★ EVERY FACE A GROUP CONTAINS — BY EITHER MEMBERSHIP.
@@ -4237,7 +4250,7 @@ public struct WorkspacePlaceholder: View {
         guard let ctx = latticeVariantContext, let art = ctx.artifacts else { return nil }
         // The regions as the stage sends them (bar Z11; ruling a, 2026-09-30): each face wall
         // as its full prism on the original part, face_id included as provenance, so core's
-        // depth tie checks it against the protection this variant's run froze.
+        // depth tie checks it against the protection this job carries (★ release 29 item 1: the skins').
         let emission = given ?? project.variantLatticeJobRegions()
         // ★ RULING (c) (2026-09-30): no include wall ⇒ no document — core would lattice the
         // WHOLE variant. The backstop for all three callers (the forecast, Check sizes, the
@@ -4255,9 +4268,15 @@ public struct WorkspacePlaceholder: View {
         // validates as a fraction in (0, 1]. On the maintainer's growth run the
         // rung is 1.1 and every attempt died at schema validation. Both values
         // now come from the variant itself.
+        // ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): the variant's protections are the main Lattice job's — the
+        // anchors' skins from this emission, never Topology's Protect from the retained run (only the loads and anchors pass
+        // to the Lattice stage)
         guard let spec = project.latticeRunSpec(emission: emission),
               let json = try? RelatticeJobBuilder.build(
-                original: art.jobJSON, variant: ctx, lattice: spec) else { return nil }
+                original: art.jobJSON, variant: ctx, lattice: spec,
+                protections: project.variantJobProtections(
+                    emission: emission, wholePart: spec.wholePart,
+                    resolution: RelatticeJobBuilder.resolution(of: art.jobJSON) ?? project.quality.resolution)) else { return nil }
         // ★ RULING 3 (2026-09-30): core's OWN parser on this very document — the same core the
         // worker runs (RelatticeRun refuses a worker whose fingerprint differs) — so a job core
         // refuses (an old run's protection at another depth than the wall today) is said before

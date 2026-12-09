@@ -380,7 +380,12 @@ public final class AppModel: ObservableObject {
         // ★ ONE emission for the protections AND the lattice regions (ruling 2): a protected,
         // latticed face is protected to the depth its prism emits, so both read the same regions
         let main = project.latticeJobMainRegions()
-        let emission = project.latticeJobRegions(main: main)
+        // ★ release 29 (the reviewer's fork 2, 12-09, (a)): Topology's own Optimize that carries the lattice ("Optimize, then
+        // lattice", the Lattice page's Optimize) is Topology's run, started where his Protect is set — it sends release 28's
+        // request byte for byte (`topologyLatticeJobRegions`: Protect keep and skin as release 28 laid them), so a Protect +
+        // Anchor whole face is protected at his Protect depth there, never the skin's D (LatticeReview's B1)
+        let topologyRun = withLattice && !latticeStage
+        let emission = topologyRun ? project.topologyLatticeJobRegions(main: main) : project.latticeJobRegions(main: main)
         // The lattice block, gated by the core-read certifiable limits (handoff
         // 2026-07-29-lattice-mode-ui). runSpec returns nil unless lattice mode is on and
         // the settings are runnable-as-certified, so a non-lattice project yields the
@@ -408,6 +413,12 @@ public final class AppModel: ObservableObject {
         if latticeStage, project.usesLatticeList {
             jobProtections = latticeSpec.map { project.latticeStageProtections(emission: emission, wholePart: $0.wholePart) }
                 ?? ([], FaceProtection.defaultDepthMM, [], [], [], [])
+        } else if topologyRun {
+            // ★ fork 2: release 28's reading of release 28's emission, as 4ce123c2 sent it
+            let protections = project.faceProtectionSpecs(emission: emission, topologyProtect: true)
+            jobProtections = latticeSpec.map {
+                project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart, topologyProtect: true)
+            } ?? protections
         } else {
             let protections = project.faceProtectionSpecs(emission: latticeSpec == nil ? main : emission)
             jobProtections = latticeSpec.map {

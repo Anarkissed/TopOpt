@@ -23,6 +23,9 @@
 //   ★ release 29 item 1 (LatticeReview's spec, approved 12-01): Topology's Protect plays no part. An Anchor face or piece that
 //     Protect also holds gets the skin at D like any other — no Protect skip, no max(D, Protect depth) — in both engines (the
 //     Lattice stage reads only Topology's loads and anchors: ProjectModel.latticeReadsProtect).
+//   ★ release 29 (the reviewer's fork 2, 12-09, (a)): save Topology's own Optimize that carries the lattice ("Optimize, then
+//     lattice"), which is Topology's run, started where his Protect is set: it reads release 28's plan, byte for byte
+//     (`topologyProtect`: a whole face Protect holds keeps Protect, a piece it holds at max(D, his Protect depth)).
 
 import Foundation
 import TopOptKit
@@ -190,6 +193,16 @@ extension ProjectModel {
         g.regionIDs.filter { rid in faceRegions.region(rid).map { !($0.cuts.isEmpty && $0.parts.isEmpty) } ?? false }
     }
 
+    /// ★ release 29 (the reviewer's fork 2, 12-09, (a)): RELEASE 28'S READING, for Topology's own Optimize that carries the
+    /// lattice only (`topologyProtect`, `ProjectModel.topologyLatticeJobRegions`) — the whole faces Protect holds keep Protect
+    /// (its own keep holds the lattice out, so no second skin). A PIECE Protect holds is not among them: Protect's keep covers
+    /// whole faces only, so the anchor's piece skin still lays there (LatticeReview's ruling, #362 11-30).
+    func anchorSkinHeldFaces() -> Set<FaceID> {
+        var faces = Set<FaceID>()
+        for g in selection.groups where force.isProtected(g.id) { faces.formUnion(anchorSkinWholeFaces(g)) }
+        return faces
+    }
+
     /// Every fixed face the skin covers, once (a face in two anchor groups takes the deeper), in Topology's order. A group
     /// switched off, or left out of the run, gives none; Protect changes nothing (release 29 item 1).
     public func latticeAnchorSkinFaces(main: LatticeRegionEmission.Result? = nil) -> [LatticeAnchorSkinFace] {
@@ -197,11 +210,15 @@ extension ProjectModel {
     }
 
     /// The skin's faces and pieces (#362's review 2: a piece is skinned in BOTH engines), from one depth rule.
-    public func latticeAnchorSkinPlan(main: LatticeRegionEmission.Result? = nil)
+    /// `topologyProtect` (★ release 29, the reviewer's fork 2): release 28's plan, for Topology's own Optimize that carries the
+    /// lattice — a whole face Protect holds is left to Protect, and a piece Protect holds is skinned at the deeper of D and his
+    /// Protect depth. Every Lattice-stage reading leaves it false (Protect changes nothing).
+    public func latticeAnchorSkinPlan(main: LatticeRegionEmission.Result? = nil, topologyProtect: Bool = false)
         -> (faces: [LatticeAnchorSkinFace], pieces: [LatticeAnchorSkinPiece]) {
         guard anchorSkinApplies else { return ([], []) }
         let groups = anchorSkinActiveGroups
         guard !groups.isEmpty else { return ([], []) }
+        let heldFaces = topologyProtect ? anchorSkinHeldFaces() : []
         var rule: LatticeAnchorSkinRule?
         func ruled() -> LatticeAnchorSkinRule {
             if let rule { return rule }
@@ -215,7 +232,7 @@ extension ProjectModel {
         var piece: [RegionID: LatticeAnchorSkinPiece] = [:]
         for g in groups {
             let typed = lattice.anchorSkinDepthMM[g.id]
-            for f in anchorSkinWholeFaces(g) {
+            for f in anchorSkinWholeFaces(g) where !heldFaces.contains(f) {
                 let d = typed ?? ruled().depthMM(f)
                 if let e = at[f] {
                     if d > e.depthMM { at[f] = .init(group: g.id, face: f, depthMM: d) }
@@ -224,11 +241,16 @@ extension ProjectModel {
                     at[f] = .init(group: g.id, face: f, depthMM: d)
                 }
             }
-            // ★ release 29 item 1: a piece Protect also holds is skinned at D like any other (no max with his Protect depth)
+            // ★ release 29 item 1: a piece Protect also holds is skinned at D like any other (no max with his Protect depth) —
+            // save on Topology's own Optimize that carries the lattice (`topologyProtect`), which reads release 28's rule: the
+            // DEEPER of the skin's and his Protect depth (LatticeReview, 11-30 14:41Z)
             for rid in anchorSkinCutRegions(g) {
                 let faces = surfaceResolvedFaces(rid).filter { $0 >= 0 }
                 guard !faces.isEmpty else { continue }
-                let d = typed ?? (faces.map { ruled().depthMM($0) }.max() ?? LatticeAnchorSkin.minDepthMM)
+                var d = typed ?? (faces.map { ruled().depthMM($0) }.max() ?? LatticeAnchorSkin.minDepthMM)
+                if topologyProtect, selection.groups.contains(where: { force.isProtected($0.id) && $0.regionIDs.contains(rid) }) {
+                    d = Swift.max(d, force.faceProtectDepthMM)
+                }
                 if let e = piece[rid] {
                     if d > e.depthMM { piece[rid] = .init(group: g.id, region: rid, depthMM: d) }
                 } else {
@@ -246,8 +268,10 @@ extension ProjectModel {
     /// bolt region, which core does not tie) to its own depth. A face already protected keeps its protection.
     /// `wholePart`: the job's `lattice.whole_part` — core then moves every include out of `regions` before its tie
     /// (job.cpp:2072-2089), so only the regions it keeps count.
+    /// `topologyProtect` (★ release 29, the reviewer's fork 2): the skin plan as release 28 read it, for Topology's own Optimize
+    /// that carries the lattice (`latticeAnchorSkinPlan(topologyProtect:)`).
     public func withAnchorSkin(_ p: FaceProtectionSpecs, emission: LatticeRegionEmission.Result,
-                               wholePart: Bool = false) -> FaceProtectionSpecs {
+                               wholePart: Bool = false, topologyProtect: Bool = false) -> FaceProtectionSpecs {
         guard anchorSkinApplies, !lattice.isOrganic else { return p }
         var out = p
         var seen = Set(p.faceIDs)
@@ -262,7 +286,8 @@ extension ProjectModel {
             let d: Double
             if let deepest { d = deepest } else {
                 if planned == nil {
-                    planned = Dictionary(latticeAnchorSkinFaces().map { ($0.face, $0.depthMM) }, uniquingKeysWith: { Swift.max($0, $1) })
+                    planned = Dictionary(latticeAnchorSkinPlan(topologyProtect: topologyProtect).faces.map { ($0.face, $0.depthMM) },
+                                         uniquingKeysWith: { Swift.max($0, $1) })
                 }
                 d = Swift.max(LatticeAnchorSkin.minDepthMM, planned?[f] ?? LatticeAnchorSkin.minDepthMM)
             }
@@ -283,7 +308,8 @@ extension ProjectModel {
         let piecePrefix = "r:\(LatticeAnchorSkin.groupID.uuidString):"
         guard skinned.contains(where: { $0.hasPrefix(piecePrefix) }) else { return out }
         var seenRegions = Set(p.regionIDs)
-        for s in latticeAnchorSkinPlan().pieces where skinned.contains(LatticeAnchorSkin.key(region: s.region)) {
+        for s in latticeAnchorSkinPlan(topologyProtect: topologyProtect).pieces
+        where skinned.contains(LatticeAnchorSkin.key(region: s.region)) {
             let deepest = emission.regions
                 .filter { $0.kind == .face && LatticeAnchorSkin.names($0.selectableKey, region: s.region)
                     && !(wholePart && $0.role == .include) }

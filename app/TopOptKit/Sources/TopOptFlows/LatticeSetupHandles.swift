@@ -246,6 +246,8 @@ public enum LatticeSetupHandles {
     @MainActor public static var livePick: ((FaceID) -> Void)?
     /// ★ his iPad 11-07: the faces the page last coloured for the Lattice stage's own groups (Pending ones included).
     @MainActor public static var latticeTinted: Set<FaceID> = []
+    /// ★ release 29 item 1 (his answer 12-09, "remove it"): the faces the page last drew in Topology's Protect colour.
+    @MainActor public static var protectTinted: Set<FaceID> = []
     /// ★ his iPad 11-08 (1): the page's tap into nothing, as the viewer calls it (a click offscreen never reaches the 3D view).
     @MainActor public static var liveEmptyTap: (() -> Void)?
     /// ★ his iPad 11-08 (3, 4): the chips the page last laid out on Lattice Setup, by key, where each is drawn.

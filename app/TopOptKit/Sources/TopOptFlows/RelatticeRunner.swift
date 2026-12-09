@@ -16,6 +16,8 @@
 // the protections, the resolution, the material — travels verbatim from the
 // document that produced the variant. That is the whole of bar Z2 on the app
 // side: the load case is not reconstructed, it is re-used.
+// ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): save the protections — a variant's job carries the Lattice stage's own
+// (the anchors' skins, `RelatticeJobBuilder.Protections`), never Topology's Protect from the retained run.
 
 import Foundation
 import simd
@@ -31,6 +33,34 @@ public enum RelatticeJobBuilder {
     public struct BuildError: Error, CustomStringConvertible {
         public let description: String
         init(_ d: String) { description = d }
+    }
+
+    /// ★ release 29 item 1, fork 1 (the reviewer's ruling 12-09, (a)): THE PROTECTIONS A VARIANT'S JOB CARRIES IN PLACE OF THE
+    /// RETAINED RUN'S — the Lattice stage's own (`ProjectModel.variantJobProtections`): the anchors' skins, as the main Lattice
+    /// job sends them, and their keep regions. His rule, word for word: only the loads and anchors pass to the Lattice stage,
+    /// so Topology's Protect (the retained run's `loads.face_protections` and `keep_regions`) stays with Topology's run.
+    /// nil keeps the retained document's (Flexible, not in this item).
+    public struct Protections {
+        public var faceIDs: [Int]
+        public var depthMM: Double
+        public var depthsMM: [Double]
+        public var regionIDs: [RegionID]
+        public var regionDepthsMM: [Double]
+        public var keepRegions: [KeepRegionSpec]
+        public init(faceIDs: [Int], depthMM: Double, depthsMM: [Double], regionIDs: [RegionID], regionDepthsMM: [Double],
+                    keepRegions: [KeepRegionSpec]) {
+            self.faceIDs = faceIDs; self.depthMM = depthMM; self.depthsMM = depthsMM
+            self.regionIDs = regionIDs; self.regionDepthsMM = regionDepthsMM; self.keepRegions = keepRegions
+        }
+    }
+
+    /// The keys of `loads` the protections own (`RemoteRun.writeFaceProtections` writes these and no other). A variant's job
+    /// rewrites them (`Protections`), so the load case is compared without them (`loadCaseDifferences`).
+    public static let protectionLoadKeys = ["face_protections", "face_protection_depth_mm"]
+
+    /// The retained document's `resolution` (the grid the variant was solved on), or nil.
+    public static func resolution(of original: Data) -> Int? {
+        ((try? JSONSerialization.jsonObject(with: original)) as? [String: Any])?["resolution"] as? Int
     }
 
     /// `original` is the exact bytes submitted for the optimize run.
@@ -72,6 +102,9 @@ public enum RelatticeJobBuilder {
                              designFileName: String,
                              lattice: LatticeSpec?,
                              forecastOnly: Bool = false,
+                             /// ★ release 29 item 1, fork 1: the Lattice stage's own protections, in place of the retained
+                             /// run's (`Protections`); nil keeps the retained document's.
+                             protections: Protections? = nil,
                              /// Whether this core's schema takes `lattice.stepped_cells`
                              /// — the launch-time probe by default; a test may force it.
                              steppedCellsWired: Bool = TopOptKit.steppedCellsWired,
@@ -95,6 +128,16 @@ public enum RelatticeJobBuilder {
             variant["achieved_volume_fraction"] = achievedVolumeFraction
         }
         job["variant"] = variant
+        // ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): the variant's protections are the Lattice stage's own — the
+        // anchors' skins, through the ONE writer the optimize job uses — never Topology's Protect from the retained run (so
+        // core's tie no longer sets his Protect depth against a skin's). Everything else in `loads` travels verbatim (bar Z2).
+        if let p = protections, var loads = job["loads"] as? [String: Any] {
+            for k in protectionLoadKeys { loads[k] = nil }
+            RemoteRun.writeFaceProtections(into: &loads, faceIDs: p.faceIDs, depthMM: p.depthMM, depthsMM: p.depthsMM,
+                                           regionIDs: p.regionIDs, regionDepthsMM: p.regionDepthsMM)
+            job["loads"] = loads
+            job["keep_regions"] = p.keepRegions.isEmpty ? nil : p.keepRegions.map(\.json)
+        }
         // The optimize run may or may not have carried a lattice block. Either
         // way the re-lattice job carries the settings the user has NOW — that is
         // the point of the page. The load case is what must not change; the
@@ -190,12 +233,13 @@ public enum RelatticeJobBuilder {
                              variant: LatticeVariantContext,
                              lattice: LatticeSpec?,
                              designFileName: String = "design.bin",
-                             forecastOnly: Bool = false) throws -> Data {
+                             forecastOnly: Bool = false,
+                             protections: Protections? = nil) throws -> Data {
         try build(original: original,
                   designFingerprint: variant.designFingerprint,
                   achievedVolumeFraction: variant.achievedVolumeFraction,
                   designFileName: designFileName, lattice: lattice,
-                  forecastOnly: forecastOnly)
+                  forecastOnly: forecastOnly, protections: protections)
     }
 
     /// The keys that determine the LOAD CASE. Bar Z2's app-side check: the
@@ -212,9 +256,18 @@ public enum RelatticeJobBuilder {
     /// same load case). Used by the test AND by the runner as a pre-flight, so a
     /// document that would certify under a different load case never leaves the
     /// device.
+    /// ★ release 29 item 1, fork 1: `loads` is compared without its protections (`protectionLoadKeys`) — a variant's job
+    /// carries the Lattice stage's own (`Protections`), never Topology's Protect, so they are the lattice question now.
     public static func loadCaseDifferences(_ a: Data, _ b: Data) -> [String] {
-        let da = (try? JSONSerialization.jsonObject(with: a)) as? [String: Any] ?? [:]
-        let db = (try? JSONSerialization.jsonObject(with: b)) as? [String: Any] ?? [:]
+        func doc(_ d: Data) -> [String: Any] {
+            var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+            if var loads = o["loads"] as? [String: Any] {
+                for k in protectionLoadKeys { loads[k] = nil }
+                o["loads"] = loads
+            }
+            return o
+        }
+        let da = doc(a), db = doc(b)
         return loadCaseKeys.filter { key in
             let va = da[key], vb = db[key]
             if va == nil && vb == nil { return false }

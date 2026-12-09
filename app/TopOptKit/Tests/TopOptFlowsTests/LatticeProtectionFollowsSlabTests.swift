@@ -212,7 +212,12 @@ final class LatticeProtectionFollowsSlabTests: XCTestCase {
         // carries the lattice, built once from the lattice groups' own regions (`main`) plus the fixed-face skins. Topology's
         // own Optimize, which sends no lattice block, reads `main` alone: the skins now cover a face Protect holds too (at D),
         // and his Protect depth there is Topology's (M2: release 28's bytes).
-        XCTAssertTrue(app.contains("let emission = project.latticeJobRegions(main: main)"))
+        // ★ RE-PINNED (release 29, the reviewer's fork 2, 12-09): "Optimize, then lattice" (Topology's own run carrying the
+        // lattice) reads release 28's one emission for both, Protect keep included (`topologyLatticeJobRegions`; its bytes are
+        // pinned by LatticeProtectForksTests)
+        XCTAssertTrue(app.contains(
+            "let emission = topologyRun ? project.topologyLatticeJobRegions(main: main) : project.latticeJobRegions(main: main)"))
+        XCTAssertTrue(app.contains("let protections = project.faceProtectionSpecs(emission: emission, topologyProtect: true)"))
         XCTAssertTrue(app.contains("let protections = project.faceProtectionSpecs(emission: latticeSpec == nil ? main : emission)"))
         // B3 s1 (5b5f6bd0): Optimize topology only sends no lattice; when it does, it reads the same emission.
         XCTAssertTrue(app.contains("let latticeSpec = withLattice ? project.latticeRunSpec(emission: emission) : nil"))
