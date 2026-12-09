@@ -149,6 +149,7 @@ final class LatticeE2WiringHostedTests: XCTestCase {
         XCTAssertNil(h.frames.all["latticeProtectStillApplies"], "no Protect is off yet")
         let protected = try XCTUnwrap(p.selection.groups.first { p.force.isProtected($0.id) }, "the pad's Protect (Group D)")
         let protections = try XCTUnwrap(app.makeLatticeRunRequest())
+        XCTAssertFalse(protections.faceProtections.isEmpty, "★ the fixed-face skins reach the job (an empty list passes the subset)")
         XCTAssertTrue(Set(protections.faceProtections).isSubset(of: Set(p.latticeAnchorSkinFaces().map { Int(p.runFaceID($0.face)) })),
                       "★ the job's protections: the fixed-face skins alone, no Protect")
         _ = try h.probe("latticeInclude-\(protected.id.uuidString)", "a hold that carries a Protect has its switch")

@@ -2,10 +2,11 @@
 // spec, approved by the reviewer as written 12-01 08:12Z). On core's STEP cube on Lattice Setup (an Anchor, a Load, a lattice
 // group latticing face 2), with Topology's Protect on the fixed face, on a face no lattice group names, on the latticed face
 // and on Edit faces pieces:
-//   M1 · the checked job (lattice_part) and the print file's job are the same bytes with Protect and without — both engines,
-//        whole faces and pieces; Topology's own request does change (the control: the Protect was really on);
-//   M2 · the plain Topology request is release 28's (4ce123c2) byte for byte, pinned;
-//   M3 · a Protect + Anchor face or piece whose Protect is deeper than D is skinned at D, in both engines;
+//   M1 · the checked job (lattice_part) and the print file's job are the same bytes with Protect and without — Structural,
+//        Organic Traced and Organic Grown, whole faces and pieces; Topology's own request does change (the control: the
+//        Protect was really on);
+//   M2 · the plain Topology request is release 28's (4ce123c2) byte for byte, pinned — all three engines;
+//   M3 · a Protect + Anchor face or piece whose Protect is deeper than D is skinned at D — Structural, Traced and Grown;
 //   M4 · a face Topology protects takes a lattice role and shows like any other face; the Lattice list's own roles read no
 //        Protect (an older project keeps the lattice its run had); Flexible keeps today's reading (not in this item);
 //   M5 · a made part (core's own lattice run, in process): an include at X on the fixed face, its skin at D, Protect deeper —
@@ -209,19 +210,41 @@ final class LatticeReadsNoProtectTests: XCTestCase {
         return h
     }
 
+    /// The engines every test covers (his standing rule: Organic BOTH Grown and Traced).
+    private enum Engine: String, CaseIterable { case structural = "Structural", traced = "Organic Traced", grown = "Organic Grown" }
+    private func set(_ e: Engine, on p: ProjectModel) {
+        guard e != .structural else { return }
+        p.lattice.algorithm = "organic"
+        p.lattice.organicGrowth = e == .grown
+        XCTAssertTrue(p.lattice.isOrganic, "premise: \(e.rawValue)")
+    }
+    /// Whether a job grows: `organic_growth` in its grading block (`gradingDictionary`, written only with a layer height).
+    private func grows(_ doc: Data) -> Bool {
+        let obj = (try? JSONSerialization.jsonObject(with: doc)) as? [String: Any]
+        return ["grading", "lattice"].contains { ((obj?[$0] as? [String: Any])?["organic_growth"] as? Bool) == true }
+    }
+    /// The job's organic grading keys, for a premise's message.
+    private func organicKeys(_ doc: Data) -> String {
+        let obj = (try? JSONSerialization.jsonObject(with: doc)) as? [String: Any]
+        let g = obj?["grading"] as? [String: Any] ?? [:]
+        return g.keys.filter { $0.hasPrefix("organic") || $0 == "algorithm" }.sorted().map { "\($0)=\(g[$0] ?? "")" }.joined(separator: " ")
+    }
+
     // MARK: M1 — the checked job and the print file read no Protect
 
     /// ★ M1: the checked job's request (and its document) and the print file's job are the same bytes with Topology's Protect
-    /// and with it removed — Structural and Organic, whole faces and pieces. Core's own parser accepts the checked job.
-    /// CONTROL: Topology's own plain request does change (the Protect was really on, and Topology still reads it).
+    /// and with it removed — Structural, Organic Traced and Organic Grown, whole faces and pieces. Core's own parser accepts
+    /// the checked job. CONTROL: Topology's own plain request does change (the Protect was really on, and Topology still reads
+    /// it).
     func testTheCheckedJobAndThePrintFileAreTheSameWithProtectAndWithout() throws {
-        for organic in [false, true] {
+        for engine in Engine.allCases {
+            let organic = engine != .structural
             for pieces in [false, true] {
-                let what = "\(organic ? "Organic" : "Structural"), \(pieces ? "pieces" : "whole faces")"
+                let what = "\(engine.rawValue), \(pieces ? "pieces" : "whole faces")"
                 let c = try cube()
                 let p = c.p
                 p.lattice.cellSizeMode = .fixed; p.lattice.cellMM = 3
-                if organic { p.lattice.algorithm = "organic"; XCTAssertTrue(p.lattice.isOrganic, "premise") }
+                set(engine, on: p)
                 let groups: [UUID]
                 if pieces {
                     let made = try protectPieces(c)
@@ -236,6 +259,8 @@ final class LatticeReadsNoProtectTests: XCTestCase {
                 p.force.faceProtectDepthMM = 9
                 XCTAssertEqual(groups.filter { p.force.isProtected($0) }.count, groups.count, "premise: Protect is on")
                 let with = try latticeJobs(c)
+                XCTAssertEqual(grows(with.raw), engine == .grown,
+                               "premise (\(what)): the checked job runs this engine — grading: \(organicKeys(with.raw))")
                 let topoWith = try plainTopology(c)
                 if !organic { XCTAssertNil(TopOptKit.jobSchemaError(with.raw), "★ \(what): core's own parser accepts the checked job") }
                 for g in groups { p.force.setProtected(g, false) }
@@ -251,22 +276,25 @@ final class LatticeReadsNoProtectTests: XCTestCase {
     // MARK: M2 — Topology's own job is release 28's
 
     /// The plain Topology request's sorted job, by engine, as 4ce123c2 (release 28) sends it — recorded there, before this
-    /// change, from this very test.
-    private static let release28Pins: [String: UInt64] = [
-        "structural": 4_565_677_723_366_958_344,   // recorded at 4ce123c2, 12-08 09:22 (the same job in both engines:
-        "organic": 4_565_677_723_366_958_344,      // a plain Topology request carries no lattice)
+    /// change, from this very test (12-08 09:22, Structural and Organic Traced), and proven again for all three engines by
+    /// this test's body run on a detached checkout of 4ce123c2 (12-08 21:16: "fnv 4565677723366958344, 1297 bytes" for each).
+    /// The same job in every engine: a plain Topology request carries no lattice.
+    private static let release28Pins: [Engine: UInt64] = [
+        .structural: 4_565_677_723_366_958_344,
+        .traced: 4_565_677_723_366_958_344,
+        .grown: 4_565_677_723_366_958_344,
     ]
 
     /// ★ M2: Topology's own plain request (no lattice block) is release 28's byte for byte, with Protect on the fixed face, a
     /// face no lattice group names, the latticed face and a piece, his Protect depth 3 mm — in both engines. Each protection
     /// is stated too: the fixed and free faces at his 3 mm, the latticed face at its slab's 4 mm, the piece at 3 mm.
     func testThePlainTopologyRequestIsRelease28s() throws {
-        for organic in [false, true] {
-            let key = organic ? "organic" : "structural"
+        for engine in Engine.allCases {
+            let key = engine.rawValue
             let c = try cube()
             let p = c.p
             p.lattice.cellSizeMode = .fixed; p.lattice.cellMM = 6
-            if organic { p.lattice.algorithm = "organic" }
+            set(engine, on: p)
             _ = try protectWholeFaces(c)
             let piece = try split(p, c.faces[4], named: "Bottom")
             protectPiece(p, piece[0], via: c.faces[5])
@@ -280,7 +308,7 @@ final class LatticeReadsNoProtectTests: XCTestCase {
             XCTAssertEqual(regionProtections(obj)[Int(piece[0])], [3], "\(key): the piece at his depth")
             let h = fnv(doc)
             print("M2-PIN \(key) \(h) \(String(decoding: doc, as: UTF8.self))")
-            XCTAssertEqual(h, Self.release28Pins[key], "★ \(key): Topology's own job is release 28's, byte for byte")
+            XCTAssertEqual(h, Self.release28Pins[engine], "★ \(key): Topology's own job is release 28's, byte for byte")
         }
     }
 
@@ -315,13 +343,15 @@ final class LatticeReadsNoProtectTests: XCTestCase {
         XCTAssertEqual(p.latticeAnchorSkinFaces().first?.depthMM ?? 0, 3, accuracy: 1e-9, "control: Protect 12 mm, D still 3")
         p.lattice.cellMM = 4
         XCTAssertEqual(p.latticeAnchorSkinFaces().first?.depthMM ?? 0, 4, accuracy: 1e-9, "control: the cell moves D")
-        // Organic: the slab default, in the print file only
-        p.lattice.algorithm = "organic"
-        XCTAssertTrue(p.lattice.isOrganic, "premise")
-        let organic = LatticeLayoutPreview.settings(p).protect.filter { $0.faces.contains(Int32(c.anchorFace)) }
-        XCTAssertEqual(organic.count, 1, "★ Organic: the print file skins the fixed face")
-        XCTAssertEqual(organic.first?.depthMM ?? 0, p.lattice.paintDepthMM, accuracy: 1e-9, "★ Organic: at its D, the slab default")
-        XCTAssertLessThan(p.lattice.paintDepthMM, p.force.faceProtectDepthMM, "premise: his Protect is deeper there too")
+        // Organic, Traced and Grown: the slab default, in the print file only
+        for engine in [Engine.traced, .grown] {
+            set(engine, on: p)
+            let organic = LatticeLayoutPreview.settings(p).protect.filter { $0.faces.contains(Int32(c.anchorFace)) }
+            XCTAssertEqual(organic.count, 1, "★ \(engine.rawValue): the print file skins the fixed face")
+            XCTAssertEqual(organic.first?.depthMM ?? 0, p.lattice.paintDepthMM, accuracy: 1e-9,
+                           "★ \(engine.rawValue): at its D, the slab default")
+            XCTAssertLessThan(p.lattice.paintDepthMM, p.force.faceProtectDepthMM, "premise: his Protect is deeper there too")
+        }
     }
 
     /// ★ M3: a fixed PIECE Topology protects deeper (9 mm) than D (the 3 mm cell) is skinned at D in both engines — the checked
@@ -344,18 +374,22 @@ final class LatticeReadsNoProtectTests: XCTestCase {
         let file = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
         XCTAssertEqual(file.count, 1, "★ the print file skins the piece")
         XCTAssertEqual(file.first?.depthMM ?? 0, 3, accuracy: 1e-9, "★ at the checked job's D")
-        p.lattice.algorithm = "organic"
-        let organic = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
-        XCTAssertEqual(organic.count, 1, "★ Organic: the print file skins the piece")
-        XCTAssertEqual(organic.first?.depthMM ?? 0, p.lattice.paintDepthMM, accuracy: 1e-9, "★ Organic: at its D")
+        for engine in [Engine.traced, .grown] {
+            set(engine, on: p)
+            let organic = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
+            XCTAssertEqual(organic.count, 1, "★ \(engine.rawValue): the print file skins the piece")
+            XCTAssertEqual(organic.first?.depthMM ?? 0, p.lattice.paintDepthMM, accuracy: 1e-9, "★ \(engine.rawValue): at its D")
+        }
     }
 
     // MARK: M4 — a protected face takes a lattice role like any face
 
     /// ★ M4: a face Topology protects takes a lattice role on Lattice Setup and is laid like any other face — its role counts,
     /// its prism at its depth, the row's words and the drawer read no Protect (`latticeReadsProtect`), and with Protect removed
-    /// every one is the same. The Lattice list's own roles read no Protect; an older project, its list made once, keeps the
-    /// lattice its run had (a group latticed on a Protect stays, and then its role, not the Protect, counts).
+    /// every one is the same. The Lattice list's own roles read no Protect; an older project keeps the lattice its run had
+    /// through the list's MIGRATION (kept by LatticeReview's ruling: at every load of a snapshot with no list, and the getter
+    /// re-reads live Protect until a list exists) — a group latticed on a Protect stays, and then its role, not the Protect,
+    /// counts.
     /// CONTROL: Flexible keeps today's reading (Protect still counts in its gate).
     func testAFaceTopologyProtectsTakesALatticeRoleLikeAnyFace() throws {
         let c = try cube()
@@ -396,13 +430,17 @@ final class LatticeReadsNoProtectTests: XCTestCase {
         XCTAssertTrue(page.contains("force.protectedGroups(in: groups).filter { project.latticeReadsProtect($0.id) }"),
                       "★ the Lattice page lists no protected group on the lattice list")
         // the Lattice list's own roles read no Protect (Keep clear only): the role above counted with Protect on and off. An
-        // OLDER project's list, made once from the roles its run used, keeps a group that run latticed on a Protect (the one
-        // reading left, LatticeList) — the older project keeps its lattice, and then its group's role, not the Protect, counts
+        // OLDER project's list comes from the MIGRATION (the one reading left, LatticeList's `topologyGatedLatticeRoles`):
+        // until a list exists the getter re-reads live Protect, and the list is made from the roles its run used, keeping a
+        // group that run latticed on a Protect — the older project keeps its lattice, then its group's role, not the Protect
         p.lattice.latticeList = nil
         p.lattice.groupRoles = [pg: .include, c.anchor: .include]
         XCTAssertEqual(Set(p.latticeList.groups.map(\.id)), [c.anchor, pg], "★ an older project keeps the lattice its run had")
+        p.force.setProtected(pg, false)
+        XCTAssertEqual(Set(p.latticeList.groups.map(\.id)), [c.anchor], "★ until a list exists, the getter re-reads live Protect")
+        p.force.setProtected(pg, true)
         p.adoptLatticeListIfNeeded()
-        XCTAssertEqual(Set(try XCTUnwrap(p.lattice.latticeList).groups.map(\.id)), [c.anchor, pg], "★ made once, kept")
+        XCTAssertEqual(Set(try XCTUnwrap(p.lattice.latticeList).groups.map(\.id)), [c.anchor, pg], "★ made, kept")
         p.force.setProtected(pg, false)
         XCTAssertEqual(p.latticeEligibleRoles()[pg], .include, "★ made: its own role counts, the Protect no longer does")
         // CONTROL: Flexible (not in this item) keeps today's reading — Protect counts in its gate

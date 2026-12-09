@@ -99,10 +99,12 @@ extension ProjectModel {
 
     /// Today's gate (task 2026-08-12 §1a/§1d): a lattice role counts only on a group with a Topology role and no Keep clear.
     /// The migration's filter and Flexible's emission gate.
-    /// ★ release 29 item 1: the ONE place the lattice list still reads Topology's Protect, and only to rebuild an older
-    /// project's list from the roles its run used (a group it latticed on a Protect stays latticed — the older project keeps
-    /// its lattice; Protect itself then reaches no job). It reads until the list is made, once; the list's own roles govern
-    /// after (`latticeListRoles`: Keep clear only). Flexible's gate as before (not in this item).
+    /// ★ release 29 item 1: THE MIGRATION — the ONE place the lattice list still reads Topology's Protect (LatticeReview
+    /// ruled: keep it), to build an older project's list from the roles its run used (a group it latticed on a Protect stays
+    /// latticed — the older project keeps its lattice; Protect itself then reaches no job). It runs at every load of a
+    /// snapshot with no list (an older project, an old Library version: `adoptLatticeListIfNeeded`), and until a list exists
+    /// the list's getter (`latticeList`) re-reads live Protect through it; once a list exists, its own roles govern
+    /// (`latticeListRoles`: Keep clear only). Flexible's gate as before (not in this item).
     func topologyGatedLatticeRoles() -> [UUID: LatticeGroupRole] {
         var byID: [UUID: SelectionGroup] = [:]
         for g in selection.groups { byID[g.id] = g }

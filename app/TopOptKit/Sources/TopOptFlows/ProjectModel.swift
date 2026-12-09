@@ -3259,9 +3259,11 @@ public final class ProjectModel: ObservableObject {
     // also holds is skinned at D like any other, LatticeAnchorSkin), so none in the print file or the previews; and the
     // Lattice list, the role gate, the depths and the rows read it only through `latticeReadsProtect`, which is false on the
     // list. Loads, anchors and the auto Keep clear pass through as before. Flexible is not in this item: it keeps today's
-    // reading. Older projects: no migration and no notice (a face protected only in Topology is now latticed like any face);
-    // the one reading left is an older project's list being made (LatticeList's `topologyGatedLatticeRoles`), so a group its
-    // run latticed on a Protect keeps its lattice — the group's own role, never the Protect, reaches the job after.
+    // reading. Older projects: no new migration and no notice (a face protected only in Topology is now latticed like any
+    // face); the one reading left is the lattice list's MIGRATION (LatticeList's `topologyGatedLatticeRoles`, kept by
+    // LatticeReview's ruling): it runs at every load of a snapshot with no list, and the list's getter re-reads live Protect
+    // through it until a list exists, so a group an older run latticed on a Protect keeps its lattice — the group's own role,
+    // never the Protect, reaches the job.
 
     /// Whether the Lattice stage counts Topology's Protect on `group`: never on the lattice list (Structural / Aesthetic /
     /// Organic); Flexible, which still lattices Topology's own groups, as before.
