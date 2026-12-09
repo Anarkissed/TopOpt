@@ -158,6 +158,12 @@ struct CarveOptions {
   bool probe_estimate = false;
   // Diagnostic: the full probe beside every estimate, both in the log.
   bool probe_compare = false;
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse; his 12-09 "yes"): each step's state solves
+  // keep the solver's coarse map between rounds (built afresh at the step's first round, when the shape has moved
+  // past a share of a cube since, and every few rounds). On for the carve, both processes; written into the
+  // recipe, so a redo makes its step as the run did (a run made before step 10b has none: off). false: TEST ONLY
+  // (--map-reuse off), today's solves.
+  bool map_reuse = true;
   // RESUME (stage 7 step 15): with remove only, every step also saves its limit, rung<r>.state.bin
   // (plsm_remove_only_save). A run that carries on from step r (--fill rung<r>.fill.f64, the steps
   // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the

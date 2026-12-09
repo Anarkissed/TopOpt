@@ -54,6 +54,8 @@
 #include <deque>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -319,6 +321,32 @@ std::vector<double> calm_box_max(int nx, int ny, int nz, std::vector<double> f, 
     f.swap(g);
   }
   return f;
+}
+
+// STAGE 7 STEP 10b (PlsmOptions::map_reuse): how far the shape has moved since `then`, in cubes: the volume
+// between the two shapes (the design cells' occupancy) over the skin area (its total variation, |grad f| by
+// central differences, one-sided at the grid's edge), on the design cells: the settle stop's measure of a
+// round's move, here against the shape the coarse map was built on.
+double plsm_map_move_cubes(const VoxelGrid& grid, const DesignMask& eff, int nx, int ny, int nz,
+                           const std::vector<double>& occ, const std::vector<double>& then) {
+  const std::size_t sy = static_cast<std::size_t>(nx),
+                    sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  double moved_cells = 0.0, tv = 0.0;
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t v = plsm_at(nx, ny, i, j, k);
+        if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+        moved_cells += std::fabs(occ[v] - then[v]);
+        const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                          ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+        const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                          ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+        const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                          ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+        tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+      }
+  return tv > 0.0 ? moved_cells / tv : 0.0;
 }
 
 }  // namespace
@@ -1228,6 +1256,22 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  "ramp's held iterations not counted); the limit %.4f of a cube (%.4f mm) is on that net "
                  "move\n",
                  plsm.settle_span, plsm.settle_cubes, plsm.settle_cubes * h);
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse; fea.hpp MgMapKeeper): one keeper for
+  // this step's state solves, so the step's first round always builds; the shape the kept map was built on
+  // (`map_occ`, empty: none yet) and its round. Off: nothing here exists and nothing below changes.
+  if (plsm.map_reuse && (!(plsm.map_move_cubes > 0.0) || plsm.map_every < 1))
+    throw std::invalid_argument("plsm_optimize: map_move_cubes must be > 0 and map_every >= 1");
+  std::unique_ptr<MgMapKeeper> map_keeper;
+  if (plsm.map_reuse) {
+    map_keeper = std::make_unique<MgMapKeeper>();
+    std::fprintf(stderr,
+                 "[map] the coarse map is kept between rounds (its coarse stiffness made again for each solve where "
+                 "cubes changed, exactly as a build): built afresh at the step's first round, when the shape has "
+                 "moved more than %.3f of a cube (%.3f mm) since it was built, and every %d rounds\n",
+                 plsm.map_move_cubes, plsm.map_move_cubes * h, plsm.map_every);
+  }
+  std::vector<double> map_occ;
+  int map_it = 0, map_moved = 0, map_every_n = 0, map_fresh = 0, map_rounds = 0, map_built_rounds = 0;
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1386,6 +1430,31 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // certification solve stay TIGHT and COLD.
     SimpCompliance sc;
     const long long unheld0 = connection_rule ? fea_matfree_load_unheld_count() : 0;
+    // THE COARSE MAP KEPT (stage 7 step 10b): this round's solves run on the kept map unless it is the step's
+    // first round, the shape has moved more than map_move_cubes since the map was built, or map_every rounds
+    // have passed; then the round's first solve builds one. Only these solves see the keeper (its scope ends
+    // with them): the probes, the certification and the checks build their own maps, as without it.
+    std::optional<MgMapKeepScope> map_scope;
+    const char* map_why = nullptr;
+    if (map_keeper) {
+      ++map_rounds;
+      double moved = 0.0;
+      if (map_occ.empty()) {
+        map_why = "the step's first round";
+      } else if (it - map_it >= plsm.map_every) {
+        map_why = "every";
+      } else {
+        moved = plsm_map_move_cubes(grid, eff, nx, ny, nz, occ, map_occ);
+        if (moved > plsm.map_move_cubes) map_why = "moved";
+      }
+      map_scope.emplace(map_keeper.get(), map_why == nullptr);
+      if (map_why != nullptr && map_why[0] == 'm')
+        std::fprintf(stderr, "[map] it %d: a fresh coarse map: the shape moved %.4f of a cube since round %d "
+                     "(the limit %.3f)\n", it, moved, map_it, plsm.map_move_cubes);
+      else if (map_why != nullptr && map_why[0] == 'e')
+        std::fprintf(stderr, "[map] it %d: a fresh coarse map: %d rounds since round %d\n", it, it - map_it,
+                     map_it);
+    }
     try {
       // LOAD SCENARIOS: every scenario, each warm-started, the smooth max governs.
       sc = !options.scenarios.empty()
@@ -1432,6 +1501,17 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       non_convergent_residual = e.residual;
       non_convergent_tolerance = tol_loose;
       break;
+    }
+    if (map_keeper) {  // stage 7 step 10b: a map built this round is now the kept one; this round's shape is its
+      if (map_scope->built() > 0) {
+        map_occ = occ;
+        map_it = it;
+        ++map_built_rounds;
+        if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
+        else if (map_why[0] == 'm') ++map_moved;
+        else if (map_why[0] == 'e') ++map_every_n;
+      }
+      map_scope.reset();
     }
     if (plsm.warm_start) { warm = sc.solution; have_warm = true; }
     if (step_back_on) {  // the design this solve succeeded on, before MMA moves it
@@ -2422,6 +2502,22 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         break;
       }
     }
+  }
+  if (map_keeper) {  // stage 7 step 10b: the step's record; the kept map goes before the step's last solves
+    const MgMapKeeper::Counts mc = map_keeper->counts();
+    std::fprintf(stderr,
+                 "[map] step vf %.4g: %d rounds, %d on a fresh coarse map (the first round, %d as the shape "
+                 "moved, %d every %d rounds, %d as the kept map could not serve); state solves: %d on a kept "
+                 "map (%d made again for new stiffness, %.0f cubes changed and %.0f of %d level-1 columns summed "
+                 "again each on average; %.0f ms a solve), %d built one (%.0f ms a solve); kept maps that did not "
+                 "carry their solve (made again) %d; not usable %d\n",
+                 options.volume_fraction, map_rounds, map_built_rounds, map_moved, map_every_n, plsm.map_every,
+                 map_fresh, mc.kept, mc.updated,
+                 mc.updated > 0 ? static_cast<double>(mc.elements_updated) / mc.updated : 0.0,
+                 mc.updated > 0 ? static_cast<double>(mc.columns_updated) / mc.updated : 0.0, mc.columns,
+                 mc.kept > 0 ? mc.ms_kept / mc.kept : 0.0, mc.built, mc.built > 0 ? mc.ms_built / mc.built : 0.0,
+                 mc.redone, mc.unusable);
+    map_keeper.reset();
   }
 
   out.total_wall_s = steady_s() - t_run0;

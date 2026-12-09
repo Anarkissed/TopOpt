@@ -412,7 +412,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
             json_str(std::filesystem::absolute(ref_file, ae).lexically_normal().string()) + ", \"ladder\": [" + exact +
             "], \"step_base\": " + std::to_string(opt.step_base) + ", \"step_rule\": \"" +
             carve_step_end_name(opt.step_end) + "\", " + st + ", \"remove_only\": " +
-            (opt.remove_only ? "true" : "false") + "}";
+            (opt.remove_only ? "true" : "false") + ", \"map_reuse\": " + (opt.map_reuse ? "true" : "false") + "}";
   }
   if (rungs.empty()) throw JobError("carve: --rungs gives no share above 0 of the reference's weight");
   {
@@ -448,6 +448,12 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                  o.plsm.margin_estimate_tol, opt.probe_compare ? " (and every one, the diagnostic)" : "");
     json += ", \"probe\": \"estimate\"";
   }
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse, carve.hpp): on for the carve, both processes.
+  o.plsm.map_reuse = opt.map_reuse;
+  std::fprintf(stderr, "[carve] coarse map: %s\n",
+               opt.map_reuse ? "kept between rounds within each step (stage 7 step 10b)"
+                             : "built on every solve (--map-reuse off, TEST ONLY)");
+  json += std::string(", \"map_reuse\": ") + (opt.map_reuse ? "true" : "false");
   // THE PATH'S END (his rule: "going till it breaks or fails is the best way to stop it"): the path ends at the
   // first step that FAILS (its full check under the pass mark, the job's safety margin) or BREAKS (after the
   // rejoin, a kept part not in the one printed body, or a kept cube unprinted); that step is kept, and marked.
@@ -1007,6 +1013,10 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
     o.settle_cap = ask.settle_set ? ask.settle_cap : fj::as_int(st.arr[2], "settle");
     o.snap_every = ask.snap_set ? ask.snap_every : fj::as_int(fj::require(*rec, "snap_every", cj_path), "snap_every");
     o.threads = ask.threads >= 0 ? ask.threads : fj::as_int(fj::require(*rec, "threads", cj_path), "threads");
+    // THE COARSE MAP KEPT (step 10b): the run's own setting, so the step is made as the run made it; a run made
+    // before step 10b has none (it built a map on every solve).
+    const fj::Value* mr = fj::find(*rec, "map_reuse");
+    o.map_reuse = mr != nullptr && fj::as_bool(*mr, "map_reuse");
     // A step after the input path's first split is not its first split again.
     const fj::Value* fs = fj::find(doc, "first_split");
     o.split_before = fs != nullptr && fs->is_number() && static_cast<int>(fs->num) < k;

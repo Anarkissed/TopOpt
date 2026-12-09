@@ -140,6 +140,12 @@ add_test(NAME to_solver_settings COMMAND test_to_solver_settings)
 add_executable(test_to_solver_run_state tests/unit/test_to_solver_run_state.cpp)
 target_link_libraries(test_to_solver_run_state PRIVATE topopt)
 add_test(NAME to_solver_run_state COMMAND test_to_solver_run_state)
+# Stage 7 step 10b: the coarse map kept between solves (MgMapKeeper), test K's stated exception: only the
+# keeper's own scope sees it; a fresh map is today's solve byte for byte; a kept one within the tolerance.
+add_executable(test_to_solver_map_keep tests/unit/test_to_solver_map_keep.cpp)
+target_link_libraries(test_to_solver_map_keep PRIVATE topopt)
+target_include_directories(test_to_solver_map_keep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_map_keep COMMAND test_to_solver_map_keep)
 # Stage 5, S-05: the sensitivity loop on all cores; identical bytes at 1/3/6 threads.
 add_executable(test_to_solve_threads tests/unit/test_to_solve_threads.cpp)
 target_link_libraries(test_to_solve_threads PRIVATE topopt)

@@ -434,6 +434,22 @@ struct PlsmOptions {
   double cg_tolerance_loose = 1e-4;  // 0 disables; else used for the trajectory
   bool warm_start = true;            // reuse the previous iterate's displacement
 
+  // ── THE COARSE MAP KEPT (stage 7 step 10b; the plan's speed idea 10, his 12-09 "yes") ──────────────
+  // On: the state solves of a step keep the solver's coarse map (fea.hpp MgMapKeeper) from one round to
+  // the next instead of building it on every solve. It is built afresh at the step's first round (each
+  // step, so a redo of one step starts exactly as the path's step did), when the shape has moved more than
+  // `map_move_cubes` of a cube since the round it was built on (the settle stop's measure: the volume
+  // between this round's shape and that one over the skin area, on the design cells), and every
+  // `map_every` rounds. Every load scenario of a round solves on the round's map. On every solve the kept
+  // map's coarse stiffness is made again for the solve exactly as a build makes it (only where cubes
+  // changed), so every solve is the one a fresh map gives, byte for byte: on and off give the same run,
+  // on sooner. The carve route turns it on (both processes); off (the
+  // default) keeps nothing: every old route, the same bytes. A share of a cube and a count of rounds, so
+  // they mean the same on any part and grid.
+  bool map_reuse = false;
+  double map_move_cubes = 0.25;
+  int map_every = 10;
+
   int threads = 0;  // 0 = hardware concurrency
 
   // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.

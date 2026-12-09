@@ -178,6 +178,8 @@ int usage(const char* argv0) {
                "         the default: each step's end only). Writes rung<r>.fill.f64, rung<r>.stl, its check,\n"
                "         frames.bin and carve.json to --out, or to DIR/ID/start<K>/ with --runs\n"
                "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
+               "         --map-reuse off (TEST ONLY): every solve builds its own coarse map (the\n"
+               "         default, on: each step keeps it between rounds, stage 7 step 10b).\n"
                "         --start-seed K makes the start instead of reading\n"
                "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
                "         any grid); without --ref the steps are shares of its own weight;\n"
@@ -416,7 +418,7 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     const std::string arg = argv[i];
     if (arg == "--remove-only" || arg == "--start-only" || arg == "--start-joined" || arg == "--fill" ||
         arg == "--ref" || arg == "--rungs" || arg == "--step-end" || arg == "--check-frames" ||
-        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out")
+        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse")
       path_only = true;
     // The switches take no value.
     if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
@@ -461,6 +463,13 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else if (arg == "--settle-rounds") { o.settle_rounds = std::atoi(val.c_str()); settle_given = true; }
     else if (arg == "--settle-cap") { o.settle_cap = std::atoi(val.c_str()); settle_given = true; }
     else if (arg == "--snap") { o.snap_every = std::atoi(val.c_str()); snap_given = true; }
+    else if (arg == "--map-reuse") {  // stage 7 step 10b: on (the default), or off (TEST ONLY: today's solves)
+      if (val != "on" && val != "off") {
+        std::fprintf(stderr, "topopt-cli: carve: --map-reuse takes on or off, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+      o.map_reuse = val == "on";
+    }
     else if (arg == "--threads") { o.threads = std::atoi(val.c_str()); threads_given = true; }
     else if (arg == "--input-run") redo.input.input_run = val;
     else if (arg == "--input-start" || arg == "--input-step") {
