@@ -16,6 +16,7 @@
 
 #include "topopt/job.hpp"
 #include "topopt/lattice.hpp"
+#include "topopt/plsm.hpp"  // PlsmOptions: the level-set keys' defaults (stage 7 step 1)
 
 #include <cmath>
 #include <cstdio>
@@ -30,6 +31,7 @@ using topopt::LatticeTopologyChoice;
 using topopt::resolve_lattice_topology;
 using topopt::load_job_file;
 using topopt::parse_job;
+using topopt::PlsmOptions;
 
 static int g_failures = 0;
 static int g_checks = 0;
