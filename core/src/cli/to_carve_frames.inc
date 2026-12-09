@@ -282,6 +282,8 @@ struct CarveFrame {
   double share = 0.0;      // the frame's weight, a share of the start's (the reference's)
   double grams = -1.0;     // printed grams: checked at a step's end, about in between (-1 = none)
   double margin = -1.0;    // strength, x the load: checked at a step's end, the run's estimate in between
+  double estimate = -1.0;  // step 8b: the run's own estimate at this frame (its latest probe this step, read as the
+                           // full check reads it), whatever the check mode; -1 = none yet this step
   double t = 0.0;          // seconds since the carve began
   int joined = -1;         // every kept cube in ONE printed body (1) or not (0); -1 = not measured (a frame between
                            // step ends with check_frames "step_ends")

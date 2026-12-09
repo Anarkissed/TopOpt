@@ -566,7 +566,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (opt.frames_stl) carve_write_frame_stl(sdir, frames, f, G, d);
   };
   o.plsm.on_margin_probe = [&](int, const PlsmMarginProbe& mp) {
-    if (mp.load_path_ok && !mp.non_convergent) probe_now = mp.margin;
+    // Step 8b: the probe read as the full check reads it (its gated margin, the job's infill knockdown in), never
+    // the stop rule's raw worst case (about 2.8x at 50 % infill); a probe without it shows none.
+    if (mp.load_path_ok && !mp.non_convergent) probe_now = mp.effective >= 0.0 ? mp.effective : -1.0;
   };
   o.on_density_snapshot = [&](const DensitySnapshotEvent& ev) {
     if (ev.boundary) {  // the step's design (after the rejoin): written after its check, below
@@ -583,6 +585,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     f.share = ref_af > 0.0 ? af / ref_af : 0.0;
     f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
     f.margin = probe_now;
+    f.estimate = probe_now;
     if (probe_now >= 0.0) f.flags |= kFrameMarginAbout;
     f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
     if (check_every) {  // step 8: this frame's own full check, before it is written
@@ -713,6 +716,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
       }
       f.margin = strength;
+      f.estimate = v.report.margin_effective;  // step 8b: the run's own reading of its end (the certificate's)
       f.flags |= checked ? kFrameMarginChecked : kFrameMarginAbout;
       if (first_split) f.flags |= kFrameFirstSplit;
       if (fails) f.flags |= kFrameFails;
@@ -926,7 +930,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
             ((f.flags & kFrameGramsChecked) ? "checked" : f.grams >= 0.0 ? "about" : "none") +
             "\", \"margin\": " + std::to_string(f.margin) + ", \"margin_is\": \"" +
             ((f.flags & kFrameMarginChecked) ? "checked" : (f.flags & kFrameMarginAbout) ? "about" : "none") +
-            "\", \"pieces\": " + std::to_string(f.pieces) + ", \"flags\": " + std::to_string(f.flags) +
+            "\", \"estimate\": " + std::to_string(f.estimate) +
+            ", \"pieces\": " + std::to_string(f.pieces) + ", \"flags\": " + std::to_string(f.flags) +
             ", \"t\": " + std::to_string(f.t) + ", \"offset\": " + std::to_string(f.offset) +
             ", \"bytes\": " + std::to_string(f.bytes) +
             (f.joined >= 0 ? std::string(", \"joined\": ") + (f.joined ? "true" : "false") : std::string()) +

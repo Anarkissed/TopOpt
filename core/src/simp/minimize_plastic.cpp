@@ -2549,6 +2549,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
               /*auto_apply_build_orientation=*/false, kIso,
               /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, probe_view.get(), warm);
           mp.margin = a.margin.worst_case;
+          mp.effective = a.margin_effective;  // stage 7 step 8b: the reading as the full check reads it (shown only)
           if (to_stage1_on() && a.max_von_mises > 0.0 &&
               a.von_mises_field.size() == G.tags.size()) {
             // Stage 1 (ledger P-15): the margin without the load and anchor voxels,

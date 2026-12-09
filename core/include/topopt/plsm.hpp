@@ -102,6 +102,12 @@ struct PlsmMarginProbe {
                               //   therefore an enormous, meaningless margin
   bool non_convergent = false;  // the certification solve did not converge
   double wall_s = 0.0;          // what this probe cost, measured by the driver
+  // TO stage 7 step 8b (his ruling 12-09: the run's own "about" strength read about 3x the full check): the SAME
+  // analysis read as the full check reads it, the gated `margin_effective` (the worst case with the job's infill
+  // knockdown, f^1.5, and under the width-aware posture its wall rescue). `margin` is the raw worst case, with no
+  // infill knockdown (at 50 % infill 0.5^1.5 = 0.354 of it is left out, hence about 2.8x); it stays what the stop
+  // rule watches, so no decision of the run moves. For showing only. -1 = not supplied by the driver.
+  double effective = -1.0;
 };
 
 // ── THE KNOT LATTICE, PER AXIS, DERIVED FROM THE GRID ───────────────────────
