@@ -223,8 +223,8 @@ int main() {
           "hinge: the same under self-weight: (iii)");
     std::vector<DirichletBC> diag;  // a line across the face, not along an axis
     for (int c = 0; c <= 3; ++c) clamp_node(diag, fea_node_index(g, 0, c, c));
-    // Kept: about d = (0, 1, 1) the weight's moment is w (x - y) summed, the bar's
-    // nodes reach x = 20 and y = 3 at most: it turns.
+    // Kept: about d = (0, 1, 1) the weight's moment is w x summed (the weight is along
+    // z, so only its arm in x counts), and the bar's nodes reach x = 20: it turns.
     CHECK(solve_not_held_rule(g, diag, weight(g)) == kNotHeldAnchorLine,
           "hinge: anchors on a diagonal line of the face: (iii)");
     std::vector<DirichletBC> one;
