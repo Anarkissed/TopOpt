@@ -161,10 +161,11 @@ private struct StageUniforms {
     /// ★ notes28 (his iPad notes on release 18, img 77 against Bambu Studio's img 78: "Looking from below the model makes the
     /// grid look very confusing. It doesn't seem like we are actually looking through a wall"): how far the look has gone over to
     /// the bed SEEN FROM UNDER IT (StageFloor.underWeight) — 0 from above (as before), 1 a little under the bed: the bed a
-    /// see-through tinted plate with its grid, drawn in front of the part (`stage_under_fragment`), the backdrop's own grid gone.
+    /// see-through tinted plate, drawn in front of the part (`stage_under_fragment`; ★ release 29: no grid lines on it).
     var under: Float = 0
     /// ★ notes26 (C4): 1 when the eye is UNDER the floor (the floor is then between the eye and the part, and its grid is drawn
-    /// again over the part by `stage_under_fragment`); 0 from above. Also the 16-byte tail (the MSL twin is 144 bytes).
+    /// again over the part by `stage_under_fragment`); 0 from above. ★ release 29 (the reviewer 12-09): 1 draws no floor grid
+    /// at all. Also the 16-byte tail (the MSL twin is 144 bytes).
     var below: Float = 0
 }
 
@@ -1512,7 +1513,9 @@ fragment float4 stage_fragment(SOut in [[stage_in]], constant StageUniforms& U [
             float dist  = length(xz - U.centerXZ);
             float fade  = 1.0 - smoothstep(U.fadeRadius * 0.35, U.fadeRadius, dist);
             float graze = smoothstep(0.02, 0.22, abs(rd.y));
-            float a = lines * fade * graze * (1.0 - U.under);   // ★ notes28: under the bed the plate draws its grid
+            // ★ release 29 (the reviewer 12-09: "when the camera looks from below the plate, hide the floor grid so it is not
+            // drawn across the part"): none from under the bed, at any view under it; from above, as before
+            float a = lines * fade * graze * (1.0 - U.below);
             col = mix(col, gridCol, clamp(a, 0.0, 1.0));
 
             // ★ §3c CONTACT SHADOW. Right now the part FLOATS. `shadowTex` is the
@@ -1578,8 +1581,10 @@ fragment float4 stage_fragment(SOut in [[stage_in]], constant StageUniforms& U [
 // same ray through the near plane, the same perspective, levels, distance fade and grazing fade as stage_fragment; the plate's
 // tint fades with the distance as its grid does. Its depth is the bed point's own, a hair nearer the eye (the part stands ON the
 // bed: its bottom face is the bed's plane), tested LESS and never written: in front of everything above the bed, behind
-// anything below it. `under` (StageFloor.underWeight) fades it in as the eye crosses the bed's plane; the backdrop's own grid
-// fades out by the same weight, so its lines are never drawn twice.
+// anything below it. `under` (StageFloor.underWeight) fades it in as the eye crosses the bed's plane.
+// ★ release 29 (the reviewer 12-09: "when the camera looks from below the plate, hide the floor grid so it is not drawn across
+// the part"): the plate keeps its see-through tint and draws no grid lines; the backdrop's own grid is off at any view under
+// the bed (`below`). From above, nothing changes.
 struct StageUnderOut {
     float4 color [[color(0)]];
     float  depth [[depth(any)]];
@@ -1587,7 +1592,6 @@ struct StageUnderOut {
 
 fragment StageUnderOut stage_under_fragment(SOut in [[stage_in]], constant StageUniforms& U [[buffer(0)]]) {
     const float PLATE_ALPHA = 0.42;   // the plate's tint at its strongest
-    const float LINE_ALPHA = 0.75;    // its grid lines over the tint
     if (U.under <= 0.001) { discard_fragment(); }
     float2 ndc = in.uv;
     float4 nh = U.invVP * float4(ndc, 0.0, 1.0);
@@ -1597,27 +1601,14 @@ fragment StageUnderOut stage_under_fragment(SOut in [[stage_in]], constant Stage
     float rdy = abs(rd.y) > 1e-5 ? rd.y : -1e-5;
     float t = (U.floorY - ro.y) / rdy;
     float2 xz = (ro + rd * t).xz;
-    float2 xdx = dfdx(xz), xdy = dfdy(xz);
-    float pixelMM = max(max(length(float2(xdx.x, xdy.x)), length(float2(xdx.y, xdy.y))), 1e-9);
     if (abs(rd.y) <= 1e-5 || t <= 0.0) { discard_fragment(); }
-    float l = log10(pixelMM * 8.0 / U.spacing);
-    float n0 = ceil(l);
-    float r0 = n0 - l;
-    float s0 = U.spacing * pow(10.0, n0);
-    float2 fw = abs(xdx) + abs(xdy);
-    float lines = max(levelStrength(r0) * gridMask(xz / s0, fw / s0),
-                      max(levelStrength(r0 + 1.0) * gridMask(xz / (s0 * 10.0), fw / (s0 * 10.0)),
-                          levelStrength(r0 + 2.0) * gridMask(xz / (s0 * 100.0), fw / (s0 * 100.0))));
     float dist  = length(xz - U.centerXZ);
     float fade  = 1.0 - smoothstep(U.fadeRadius * 0.35, U.fadeRadius, dist);
     float graze = smoothstep(0.02, 0.22, abs(rd.y));
-    float plate = PLATE_ALPHA * fade * graze * U.under;
-    float lineA = clamp(lines * 2.0, 0.0, 1.0) * LINE_ALPHA * fade * graze * U.under;
-    float3 tint = float3(0.30, 0.33, 0.38);       // a cool grey plate (Bambu's, on our charcoal-blue stage)
-    float3 gridCol = float3(0.62, 0.74, 0.92);    // its lines, lighter than the plate
-    // premultiplied: the lines OVER the plate, the two OVER what is behind
-    float3 rgb = gridCol * lineA + tint * plate * (1.0 - lineA);
-    float a = lineA + plate * (1.0 - lineA);
+    // ★ release 29 (the reviewer 12-09: "when the camera looks from below the plate, hide the floor grid so it is not drawn
+    // across the part"): the plate's see-through tint alone, no grid lines on it
+    float a = PLATE_ALPHA * fade * graze * U.under;
+    float3 rgb = float3(0.30, 0.33, 0.38) * a;   // premultiplied: a cool grey plate (Bambu's) OVER what is behind
     // the bed point's depth, a hair nearer the eye. Clip space is linear along the pixel's ray, so from the near plane's point
     // (depth 0) and the point at depth ½ (never the far plane's: its w cancels, StageFloorGridTests) the depth at s along that
     // segment (s past 1 too) is ½·s·w½ / ((1−s)·w_near + s·w½)
