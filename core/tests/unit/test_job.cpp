@@ -273,6 +273,29 @@ static void test_malformed() {
   check_rejects(mutate("\"margin_stop\": 1.5,", "\"margin_stop\": 1.5"),
                 "missing comma rejected");
 
+  // A number a double cannot hold is the parser's JobError, not a crash
+  // (std::stod's out_of_range used to escape; the reviewer's ruling (3),
+  // 2026-12-09). Anything other than JobError is caught here and counted, so a
+  // regression fails this check instead of terminating the test.
+  for (const char* huge : {"1e999", "-1e999"}) {
+    bool job_error = false;
+    bool other = false;
+    std::string why;
+    try {
+      (void)parse_job(mutate("\"margin_stop\": 1.5", std::string("\"margin_stop\": ") + huge));
+    } catch (const JobError& e) {
+      job_error = true;
+      why = e.what();
+    } catch (...) {
+      other = true;
+    }
+    CHECK(job_error && !other, "an out-of-range number is a JobError, not a crash");
+    CHECK(why.find("parse error at offset") != std::string::npos &&
+              why.find("out of range") != std::string::npos &&
+              why.find(huge) != std::string::npos,
+          "the out-of-range JobError names the offset and the number");
+  }
+
   bool threw = false;
   try {
     load_job_file(std::string(DEMO_FIXTURE_DIR) + "/does_not_exist_98765.json");

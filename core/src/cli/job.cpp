@@ -205,7 +205,21 @@ class JsonParser {
     }
     JsonValue v;
     v.type = JsonValue::Type::Number;
-    v.num = std::stod(s_.substr(start, pos_ - start));
+    // std::stod throws on a number a double cannot hold (1e999 overflows; a
+    // tiny one such as 1e-999 underflows and is reported the same way). The
+    // grammar above has already checked the text, so invalid_argument is not
+    // expected, but both become the parser's own JobError rather than escaping
+    // as a crash (the reviewer's ruling (3), 2026-12-09).
+    const std::string text = s_.substr(start, pos_ - start);
+    try {
+      v.num = std::stod(text);
+    } catch (const std::out_of_range&) {
+      pos_ = start;
+      fail("number out of range: " + text);
+    } catch (const std::invalid_argument&) {
+      pos_ = start;
+      fail("invalid number: " + text);
+    }
     return v;
   }
 
