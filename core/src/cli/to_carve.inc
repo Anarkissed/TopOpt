@@ -254,17 +254,24 @@ void carve_write_frame_stl(const std::string& sdir, const CarveFrameFile& frames
 
 }  // namespace
 
-CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
+CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job_dir, const std::string& out_dir,
                          const MaterialLibrary& materials, const SettingsRules& rules, const CarveOptions& opt) {
   const auto t_all = std::chrono::steady_clock::now();
   const bool redo = !opt.redo.input_run.empty();  // a redo (carve_redo_job): one step of a path, redone
+  // STEP 12B: the job as it runs. Its resolution is the one asked, or with carve.resolution_fallback the one the
+  // preview's grid used (carve_setup_on_grid below), so the run and every check it makes are on one grid.
+  JobDescription job = job_asked;
+  {
+    const std::string why = carve_grid_keys_refusal(opt.role, job.resolution, opt.resolution_fallback);
+    if (!why.empty()) throw JobError("carve: " + why);
+  }
   // ── THE JOB'S OWN SETUP (the trial's grow_job, its --carve-fill branch) ──────────────────────
   if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
   refuse_flexible_job(job, "carve_job");
   if (job.mode != "minimize_plastic") throw JobError("carve: unsupported mode: " + job.mode);
   if (materials.find(job.material) == materials.end())
     throw JobError("material \"" + job.material + "\" is not in the material library");
-  if (opt.start_seed < 0 && (opt.fill.empty() || opt.ref.empty()))
+  if (opt.start_seed < 0 && (opt.fill.empty() || (opt.ref.empty() && !opt.move_only)))
     throw JobError("carve: give the start (--fill) and the reference (--ref), or a made start (--start-seed)");
   if (opt.start_seed >= 0 && !opt.fill.empty())
     throw JobError("carve: give one start: a file (--fill) or a made start (--start-seed), not both");
@@ -279,8 +286,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   } catch (const PartError& e) {
     throw JobError(std::string("cannot import model \"") + job.model + "\": " + e.what());
   }
-  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's.
-  JobSetup setup = build_job_setup(job, model, model_is_mesh, materials);
+  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's. With carve.resolution_fallback
+  // (a preview; step 12b, to_carve_grid.inc) one step finer at a time until a load or kept region clears the floor.
+  CarveGridWalk grid_walk;
+  JobSetup setup = carve_setup_on_grid(job, model, model_is_mesh, materials, opt, &grid_walk);
   const SolvedDesignDomain domain = resolve_design_domain(setup.grid, setup.bcs, setup.options);
   const DesignMask mask = design_domain_mask(domain, setup.options);
   const VoxelGrid& G = domain.grid;
@@ -312,9 +321,65 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     fill_name = join_path(out_dir, "start.fill.f32");
     if (ref_name.empty()) ref_name = fill_name + " (the start itself)";
   }
-  const std::vector<double> fill_in = opt.start_seed >= 0 ? made_start : carve_read_fill(opt.fill, "--fill", G);
-  const std::vector<double> ref_in =
-      opt.start_seed >= 0 && opt.ref.empty() ? made_start : carve_read_fill(opt.ref, "--ref", G);
+  // STEP 12B, THE MOVE ACROSS GRIDS (a redo from a coarser preview; to_carve_grid.inc): a start file on another grid
+  // is moved onto this one with this grid's own kept zone; a start on this grid is read exactly as before.
+  CarveMoved moved_fill, moved_ref;
+  bool ref_made_here = false;
+  auto start_file_in = [&](const std::string& path, const std::string& flag, const std::string& name,
+                           CarveMoved* rec) -> std::vector<double> {
+    if (opt.move_across_grids) {
+      VoxelGrid from;
+      const std::vector<double> vals = carve_read_fill_any(path, flag, &from);
+      if (!carve_grid_is(from, G)) {
+        if (from.spacing < G.spacing - 1e-9)
+          throw JobError("carve " + flag + ": " + path + " is on a finer grid (" + std::to_string(from.spacing) +
+                         " mm cubes) than this job's (" + std::to_string(G.spacing) +
+                         " mm): a design moves to the same or a finer grid");
+        std::vector<char> allowed_c(n, 0), kept_c(n, 0);
+        for (std::size_t v = 0; v < n; ++v) {
+          const MaskValue mv = mask.size() == n ? mask[v] : MaskValue::Active;
+          allowed_c[v] = G.tags[v] != VoxelTag::Empty && mv != MaskValue::FrozenVoid;
+          kept_c[v] = allowed_c[v] && (mv == MaskValue::FrozenSolid || G.tags[v] == VoxelTag::Load ||
+                                       G.tags[v] == VoxelTag::Fixture);
+        }
+        return carve_move_fill_file(path, flag, from, vals, G, allowed_c, kept_c, out_dir, name, rec);
+      }
+    }
+    return carve_read_fill(path, flag, G);
+  };
+  if (opt.move_only) {  // TEST ONLY: the move alone
+    if (opt.fill.empty() || !opt.move_across_grids) throw JobError("carve: --move-only takes --fill");
+    start_file_in(opt.fill, "--fill", "moved", &moved_fill);
+    if (!moved_fill.moved) throw JobError("carve: --move-only: " + opt.fill + " is already on this job's grid");
+    const std::string mj = join_path(out_dir, "moved.json.record");
+    std::ofstream(mj) << moved_fill.json << "\n";
+    CarveJobResult result;
+    result.summary_path = mj;
+    return result;
+  }
+  const std::vector<double> fill_in =
+      opt.start_seed >= 0 ? made_start : start_file_in(opt.fill, "--fill", "moved", &moved_fill);
+  const std::vector<double> ref_in = [&]() -> std::vector<double> {
+    if (opt.start_seed >= 0 && opt.ref.empty()) return made_start;
+    if (moved_fill.moved && opt.move_ref_seed >= 0) {
+      // The input run's own start, made on THIS grid from its seed (the same blob on both grids): a step's weight
+      // here is the share of it the final path's step would carve to.
+      CarveOptions so = opt;
+      so.start_seed = opt.move_ref_seed;
+      so.start_only = false;
+      so.dump_layout.clear();
+      std::fprintf(stderr, "[carve] the reference on this grid: the input run's start (seed %d), made here\n",
+                   opt.move_ref_seed);
+      const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, so, out_dir);
+      ref_made_here = true;
+      ref_name = join_path(out_dir, "start.fill.f32") + " (the input run's start, seed " +
+                 std::to_string(opt.move_ref_seed) + ", made on this grid)";
+      return st.fill;
+    }
+    return start_file_in(opt.ref, "--ref", "ref_moved", &moved_ref);
+  }();
+  if (moved_fill.moved) fill_name = moved_fill.file + " (moved from " + opt.fill + ")";
+  if (moved_ref.moved) ref_name = moved_ref.file + " (moved from " + opt.ref + ")";
   if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
 
   // ── THE START (the trial's grow_carve from here on) ─────────────────────────────────────────
@@ -372,6 +437,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                      ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
                      std::to_string(start_margin) + ", \"start_printed_grams\": " + std::to_string(start_grams) +
                      ", \"start_solid_grams\": " + std::to_string(start_solid_grams);
+  // STEP 12B: the grid (role, resolution asked and used, the fallback), and a start moved across grids.
+  json += ",\n  " + carve_grid_json(opt, grid_walk).substr(2);
+  if (moved_fill.moved) json += ",\n  \"moved\": " + moved_fill.json;
+  if (moved_ref.moved) json += ",\n  \"ref_moved\": " + moved_ref.json;
+  if (ref_made_here) json += ",\n  \"ref_made_here\": {\"seed\": " + std::to_string(opt.move_ref_seed) + "}";
   // ── THE STEPS: the reference's own weight (measured as the start's: kept parts solid, keep-outs
   // and the space outside the part empty) times each --rungs share; those are the steps exactly. ──
   std::vector<double> rungs;
@@ -402,8 +472,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // start file, the reference file, the ladder's shares as given, the step rule's numbers, the frame spacing, the
     // threads); carve_redo_job reads it. Paths are absolute; a made start's files are this folder's start.fill.f32.
     std::error_code ae;
-    const std::string start_file = opt.start_seed >= 0 ? join_path(out_dir, "start.fill.f32") : opt.fill;
-    const std::string ref_file = opt.ref.empty() ? start_file : opt.ref;
+    // Step 12b: a start moved across grids is its moved file; a reference made or moved here is that one.
+    const std::string start_file = opt.start_seed >= 0 ? join_path(out_dir, "start.fill.f32")
+                                   : moved_fill.moved  ? moved_fill.file
+                                                       : opt.fill;
+    const std::string ref_file = ref_made_here    ? join_path(out_dir, "start.fill.f32")
+                                 : moved_ref.moved ? moved_ref.file
+                                 : opt.ref.empty() ? start_file
+                                                   : opt.ref;
     char st[160];
     std::snprintf(st, sizeof(st), "\"settle\": [%.17g, %d, %d], \"snap_every\": %d, \"threads\": %d", opt.settle_cubes,
                   opt.settle_rounds, opt.settle_cap, opt.snap_every, opt.threads);
@@ -512,7 +588,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   for (const std::size_t v : kept_voxels) keptm[v] = 1;
   // HIS DRAWN PARTS, one mesh per run, written by the run's first start; and the trim zone every frame is shown
   // with (to_carve_frames.inc).
-  const std::string dp_path = join_path(opt.run_dir.empty() ? cdir : opt.run_dir, "drawn_parts.stl");
+  // Step 12b: a design moved across grids is shown with drawn parts made on this grid's kept cubes (its own run's).
+  const std::string dp_path = join_path(moved_fill.moved && !opt.move_run_dir.empty() ? opt.move_run_dir
+                                        : opt.run_dir.empty()                       ? cdir
+                                                                                    : opt.run_dir,
+                                        "drawn_parts.stl");
   std::error_code dp_ec;
   const bool dp_have = std::filesystem::exists(dp_path, dp_ec);
   const CarveDrawn drawn = carve_drawn(G, keptm, model.drawn_mesh(), job.keep_regions, !dp_have);
@@ -1037,6 +1117,20 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
     o.fill = idx == 0 ? fj::as_string(fj::require(*rec, "start_file", cj_path), "start_file")
                       : join_path(in_dir, "rung" + std::to_string(k - 1) + ".fill.f64");
     o.ref = fj::as_string(fj::require(*rec, "ref_file", cj_path), "ref_file");
+    // STEP 12B: THE TARGET GRID IS THIS JOB'S (its root resolution, the chosen Quality's). When the preview ran
+    // coarser, the step before's design is moved onto this grid (CarveOptions::move_across_grids), and the step's
+    // weight is a share of the run's own start made on this grid from its seed, when the run measured its steps
+    // against that start (a made start, no separate reference), else of its reference file moved the same way.
+    o.move_across_grids = true;
+    o.move_run_dir = join_path(ask.runs_dir, ask.run_id);
+    {
+      const fj::Value* sf = fj::find(doc, "start_from");
+      const fj::Value* ss = fj::find(doc, "start_seed");
+      const std::string start_file = fj::as_string(fj::require(*rec, "start_file", cj_path), "start_file");
+      if (sf != nullptr && ss != nullptr && ss->is_number() && fj::as_string(*sf, "start_from") != "fill" &&
+          o.ref == start_file)
+        o.move_ref_seed = static_cast<int>(ss->num);
+    }
     o.rungs = {fj::as_number(ladder.arr[static_cast<std::size_t>(idx)], "ladder")};
     o.step_base = k;
     const fj::Value& st = fj::as_array(fj::require(*rec, "settle", cj_path), "settle");
@@ -1075,12 +1169,5 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
                in.input_run.c_str(), in.input_start, k,
                in.input_round < 0 ? "a pick at its end" : ("a pick at round " + std::to_string(in.input_round)).c_str(),
                o.fill.c_str(), o.rungs.front(), out_dir.c_str());
-  try {
-    return carve_job(job, job_dir, out_dir, materials, rules, o);
-  } catch (const JobError& e) {
-    const std::string w = e.what();
-    if (w.find("is not this job's solve grid") != std::string::npos)
-      throw JobError(w + " (a redo from a coarser preview moves its design across grids: step 12b)");
-    throw;
-  }
+  return carve_job(job, job_dir, out_dir, materials, rules, o);
 }
