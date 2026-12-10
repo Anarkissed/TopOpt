@@ -52,12 +52,8 @@ public struct LatticePage: View {
     let variantContext: LatticeVariantContext?
     /// The strut-preview toggle, owned by the workspace (the stage layer is its).
     @Binding var previewOn: Bool
-    /// Base Optimize enablement + summary from the workspace (same rules as page one).
-    let baseCanOptimize: Bool
-    let baseSummary: String
-    let onOptimize: () -> Void
-    /// LATTICE THIS VARIANT — the `lattice_variant` job. Distinct from
-    /// `onOptimize`, which re-runs the whole ladder.
+    /// LATTICE THIS VARIANT — the `lattice_variant` job. ★ Release 30, stage 7 step 22 (his 12-10 "Definitely A"): the
+    /// page's own Optimize ("Optimize from scratch", the old ladder then the lattice in one job) is gone; this is its one run.
     let onRelattice: () -> Void
     let onClose: () -> Void
     /// Back to Setup (closes the page; the workspace is the setup surface).
@@ -102,8 +98,6 @@ public struct LatticePage: View {
                 variantField: LatticeDemandField? = nil,
                 variantContext: LatticeVariantContext? = nil,
                 previewOn: Binding<Bool>,
-                baseCanOptimize: Bool, baseSummary: String,
-                onOptimize: @escaping () -> Void,
                 onRelattice: @escaping () -> Void = {},
                 onClose: @escaping () -> Void,
                 onBackToSetup: @escaping () -> Void,
@@ -125,9 +119,6 @@ public struct LatticePage: View {
         self.variantField = variantField
         self.variantContext = variantContext
         self._previewOn = previewOn
-        self.baseCanOptimize = baseCanOptimize
-        self.baseSummary = baseSummary
-        self.onOptimize = onOptimize
         self.onRelattice = onRelattice
         self.onClose = onClose
         self.onBackToSetup = onBackToSetup
@@ -199,37 +190,12 @@ public struct LatticePage: View {
     private var banner: LatticePageBanner? {
         LatticePageBanner.derive(simPhase: sim.phase, simStale: simStale,
                                  optimizing: optimizing, runFailure: runFailureText,
-                                 // ★ ruling 3: said before any tap, with one tap to Optimize again
-                                 variantJobRefusal: variantJobCoreRefusal,
-                                 optimizeEnabled: actions.optimize.enabled)
+                                 // ★ ruling 3: said before any tap (★ step 22: its one tap to Optimize again went with the page's Optimize)
+                                 variantJobRefusal: variantJobCoreRefusal)
     }
     private var simGate: LatticeSimGate {
         LatticeSimGate.compute(latticeOn: project.lattice.enabled,
                                optimizing: optimizing, simRunning: sim.phase == .running)
-    }
-    private var optimizeSurface: LatticeOptimizeSurface {
-        LatticeOptimizeSurface.compute(
-            baseCanOptimize: baseCanOptimize, baseSummary: baseSummary,
-            latticeEnabled: project.lattice.enabled,
-            densityMode: project.lattice.densityMode,
-            topologyDisplayName: topologyDisplayName,
-            cellMM: project.lattice.cellMM,
-            bounds: project.lattice.enabled ? bounds : nil,
-            running: optimizing,
-            // The STRUT width (see `bounds` above), so the panel summary row quotes
-            // the width the run will actually use.
-            lineWidthMM: project.printParams.strutLineWidthMM,
-            cellSummary: cellSummaryText,
-            designBoxActive: project.designBox.isActive,
-            organic: project.lattice.isOrganic,
-            // a type with no band has no per-region density to refuse (Q2): its own line leads
-            densityRefusals: typeLine == nil
-                ? LatticeSectorDensity.refusals(project.latticeSectorDensityRows()) : [],
-            // ★ ruling 4 (item 5): the ONE definition, on the emission the run would send
-            includeRefusal: LatticeJobIncludeGate.optimizeRefusal(
-                latticeEnabled: project.lattice.enabled, regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)
-                // ★★ and Structural Stepped (2026-10-08): blocked, in the gate's words
-                ?? LatticeStructuralSteppedGate.refusal(project.lattice))
     }
 
     private var clearanceCount: Int { project.clearanceSpecs().count }
@@ -581,9 +547,8 @@ public struct LatticePage: View {
             sim.run(model.makeLatticeSimContexts())
         case .optimizing: run.cancel()
         case .failed: page.go(nil)
-        // ★ ruling 3: the one tap — the SAME path as "Optimize from scratch", replace-results
-        // confirmation included; offered only while that path is open
-        case .variantJobRefused: if actions.optimize.enabled { onOptimize() }
+        // ★ step 22: the page's Optimize is gone, so its refusal banner offers no tap (its words say what to do)
+        case .variantJobRefused: break
         // The smoothing-stale banner is not a LATTICE-page state; it is derived
         // and shown by the smoothing page. Listed for exhaustiveness so a future
         // kind cannot be added without a decision here.
@@ -2029,14 +1994,11 @@ public struct LatticePage: View {
         .frame(minHeight: 34)
     }
 
-    /// The action row. BAR Z7: entered from a variant there are TWO genuinely
-    /// different jobs here — lattice THIS variant (minutes, no ladder) and re-run
-    /// the whole ladder from the original part (hours) — and they get two
-    /// buttons that each say which one they are. Entered from the workspace
-    /// there is only Optimize, exactly as before.
+    /// The action row: "Lattice this variant". ★ Release 30, stage 7 step 22 (his 12-10 "Definitely A"): the second job
+    /// it used to offer ("Optimize from scratch": the old ladder, then the lattice) is gone; a shape comes here by Send to
+    /// Lattice.
     private var actions: LatticePageActions {
         LatticePageActions.compute(variant: variantContext,
-                                   optimizeSurface: optimizeSurface,
                                    running: optimizing,
                                    forecast: forecast.forecast(for: forecastJob),
                                    jobRefusal: variantJobRefusal ?? variantJobCoreRefusal)
@@ -2059,7 +2021,6 @@ public struct LatticePage: View {
             if let re = a.relattice {
                 actionButton(re, action: onRelattice)
             }
-            actionButton(a.optimize, action: onOptimize)
         }
     }
 

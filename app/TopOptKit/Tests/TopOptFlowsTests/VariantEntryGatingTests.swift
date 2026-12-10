@@ -334,27 +334,7 @@ final class VariantEntryGatingTests: XCTestCase {
         XCTAssertTrue(why.contains("lays its struts before"), "it says WHY, not just no")
         XCTAssertFalse(why.contains("doubled"), "the app's names, not core's: " + why)
 
-        // The lattice page's own Optimize surface carries it, disabled — on AUTO
-        // density with the organic lattice, which is what core refuses.
-        let surface = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-            latticeEnabled: true, densityMode: .sim,
-            topologyDisplayName: "Octet", cellMM: 5, bounds: nil, running: false,
-            lineWidthMM: 0.4, designBoxActive: true, organic: true)
-        XCTAssertFalse(surface.enabled,
-                       "failure B: the button that would submit a refused job is off")
-        XCTAssertEqual(surface.sub, why)
-
-        // …and a graded Default Grade lattice, or UNIFORM density, under the same box
-        // is offered, because core runs both.
-        for mode in [LatticeDensityMode.sim, .uniform] {
-            let ok = LatticeOptimizeSurface.compute(
-                baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-                latticeEnabled: true, densityMode: mode,
-                topologyDisplayName: "Octet", cellMM: 5, bounds: nil, running: false,
-                lineWidthMM: 0.4, designBoxActive: true)
-            XCTAssertTrue(ok.enabled, "\(mode): " + ok.sub)
-        }
+        // (★ release 30, stage 7 step 22: the Lattice page's own Optimize, whose button carried this refusal, is gone.)
     }
 
     /// THE GATE MIRRORS CORE, AND SAYS SO — IN BOTH DIRECTIONS.

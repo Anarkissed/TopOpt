@@ -4612,11 +4612,8 @@ public struct WorkspacePlaceholder: View {
                             }
                             if on, strutScene == nil { buildStrutScene() }
                         }),
-                    baseCanOptimize: canOptimize(lattice: true),
-                    baseSummary: force.optimizeSummary(
-                        in: selection.groups,
-                        latticeRoleGroups: latticeRoleGroupIDs),
-                    onOptimize: { requestRun(lattice: true) },
+                    // ★ release 30, stage 7 step 22 (his 12-10 "Definitely A"): the page's own Optimize (the old ladder,
+                    // then the lattice, in one job) is gone; a shape comes here by Send to Lattice (`sendToLattice`)
                     onRelattice: { startRelatticeRun() },
                     onClose: { closeLatticePage() },
                     onBackToSetup: { closeLatticePage() },
@@ -16727,8 +16724,9 @@ extension WorkspacePlaceholder {
         if model.saveAsNewProjectForLattice(id: project.id) == nil { model.toast = RerunCard.copyFailedToast }
     }
 
-    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) its five, in the design's order: Lattice the original
-    /// part · Optimize, then lattice · Lattice an optimized result › · Preview only · Export…
+    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) in the design's order: Lattice the original part ·
+    /// Lattice an optimized result › · Preview only · Export… (★ release 30, stage 7 step 22, his 12-10 "Definitely A": its
+    /// "Optimize, then lattice" went with the Lattice page's Optimize)
     var latticeSplit: some View {
         HStack(spacing: DSParts.cornerGap) {   // §4.18, 12 pt apart
             // ★ Organic cut 2 (his certify wizard): once every pop-up has gone through, his re-check question is asked here
@@ -16743,7 +16741,6 @@ extension WorkspacePlaceholder {
 
     /// The Lattice ⌃'s rows (★ his 11-22: its drawer's — the menu's items, gates and taps, in its order).
     var latticeMoreItems: [CornerMoreItem] {
-        let thenLattice = optimizeThenLatticeOK
         let results = latticeResultChoices
         // ★ B2 (Q3 (c)) → B6: what the lattice builds on ("on −35 %") is ⌃'s to say now, under the result it came from
         let builtOn = LatticeStageCopy.builtOn(achievedVolumeFraction: latticeVariantContext?.achievedVolumeFraction)
@@ -16755,10 +16752,6 @@ extension WorkspacePlaceholder {
         }
         items.append(.action(LatticeSetupCopy.original, line: latticeThisSummary, enabled: canLatticeThis, id: "lattice-split-core") {
             requestLatticeRun()
-        })
-        items.append(.action(TopologyRunCopy.optimizeThenLattice, line: optimizeThenLatticeLine, enabled: thenLattice,
-                             id: "lattice-split-optimize") {
-            if thenLattice { macNotAnswering = false; runCouldntFinish = false; requestRun(lattice: true) }
         })
         // no results yet: a greyed line; with results, "›" opens them in place
         items.append(.list(LatticeSetupCopy.optimizedResult,

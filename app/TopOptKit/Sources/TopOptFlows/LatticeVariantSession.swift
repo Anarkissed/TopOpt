@@ -439,23 +439,14 @@ public struct LatticeVariantContext: Equatable {
     }
 }
 
-// MARK: - the two actions (bar Z7)
+// MARK: - the action (bar Z7)
 
-/// What a lattice page's action row offers.
+/// What a lattice page's action row offers: `.relattice` — lattice THIS variant. No optimization ladder runs; the stored
+/// design is re-certified, graded from its own field, latticed and exported. Minutes.
 ///
-/// BAR Z7: from a variant these are TWO genuinely different jobs, and the page
-/// must never present one button that silently does the surprising one.
-///
-///   * `.relattice` — lattice THIS variant. No optimization ladder runs; the
-///     stored design is re-certified, graded from its own field, latticed and
-///     exported. Minutes.
-///   * `.optimize`  — run the WHOLE ladder again from the original part, with
-///     lattice settings applied to whatever it produces. This is the pre-existing
-///     behaviour, and it keeps existing when it is what the user wants — but it
-///     is now labelled as what it is.
-///
-/// From the workspace entry (no variant) there is only `.optimize`, exactly as
-/// before, and this type's output is the pre-existing single-button surface.
+/// ★ Release 30, stage 7 step 22 (his 12-10 "Definitely A"): the page's second job, `.optimize` ("Optimize from scratch":
+/// the WHOLE old ladder again from the original part, then the lattice, in one job) is gone, its gate and words with it.
+/// A shape comes to the Lattice stage by Send to Lattice (`WorkspacePlaceholder.sendToLattice`).
 public struct LatticePageActions: Equatable, Sendable {
     public struct Action: Equatable, Sendable {
         public let label: String
@@ -470,31 +461,20 @@ public struct LatticePageActions: Equatable, Sendable {
 
     /// Lattice the finished variant. nil when the page was not opened from one.
     public let relattice: Action?
-    /// Run the ladder from the original part.
-    public let optimize: Action
 
     /// `forecast` is the PRE-FLIGHT FORECAST of the `lattice_variant` job this
     /// page's primary button submits (task 2026-08-03-variant-postprocessing-fix,
     /// bar F3). It belongs on THIS action and no other: it was computed from this
     /// variant's stored design under these settings, which is exactly what
-    /// "Lattice this variant" runs and exactly what "Optimize from scratch" does
-    /// not. Absent ⇒ the button says what it always said.
+    /// "Lattice this variant" runs. Absent ⇒ the button says what it always said.
     public static func compute(variant: LatticeVariantContext?,
-                               optimizeSurface: LatticeOptimizeSurface,
                                running: Bool,
                                forecast: LatticeForecast? = nil,
                                // ★ ruling (c) (2026-09-30): why this variant's job may not be
                                // written (`ProjectModel.variantLatticeJobRefusal()`); nil ⇒ it may.
                                jobRefusal: String? = nil) -> LatticePageActions {
-        guard let v = variant else {
-            // No variant: the pre-existing single Optimize button, verbatim.
-            return LatticePageActions(
-                relattice: nil,
-                optimize: Action(label: optimizeSurface.label,
-                                 sub: optimizeSurface.sub,
-                                 enabled: optimizeSurface.enabled, primary: true,
-                                 marksWalls: optimizeSurface.marksWalls))
-        }
+        // No variant: no action (the page is opened only on a variant now)
+        guard let v = variant else { return LatticePageActions(relattice: nil) }
         let pct = Int((v.requestedVolumeFraction * 100).rounded())
         let re: Action
         if running {
@@ -556,16 +536,7 @@ public struct LatticePageActions: Equatable, Sendable {
                 sub: "certifies and exports variant \(v.variantIndex + 1) (\(pct)%) — no ladder re-runs",
                 enabled: true, primary: true)
         }
-        // The ladder action keeps its own gate and reason, and gains the clause
-        // that makes it distinguishable at a glance: it does NOT lattice this
-        // variant, it starts over.
-        let opt = Action(
-            label: "Optimize from scratch",
-            sub: "re-runs the whole ladder from the original part · " +
-                 optimizeSurface.sub,
-            enabled: optimizeSurface.enabled && !running, primary: false,
-            marksWalls: optimizeSurface.marksWalls && !running)
-        return LatticePageActions(relattice: re, optimize: opt)
+        return LatticePageActions(relattice: re)
     }
 }
 

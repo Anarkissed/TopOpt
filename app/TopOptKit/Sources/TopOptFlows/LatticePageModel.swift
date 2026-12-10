@@ -135,10 +135,9 @@ public struct LatticePageBanner: Equatable, Sendable {
 
     public static func derive(simPhase: LatticeSimModel.Phase, simStale: Bool,
                               optimizing: Bool, runFailure: String?,
-                              // ★ ruling 3: core's refusal of the variant's job, and whether the
-                              // Optimize path is open for the one tap
-                              variantJobRefusal: String? = nil,
-                              optimizeEnabled: Bool = false) -> LatticePageBanner? {
+                              // ★ ruling 3: core's refusal of the variant's job (★ release 30 step 22: its one tap
+                              // to Optimize again went with the page's Optimize)
+                              variantJobRefusal: String? = nil) -> LatticePageBanner? {
         // Optimizing outranks sim states (the page dims and gates on it).
         if optimizing {
             return LatticePageBanner(kind: .optimizing, title: "Optimizing",
@@ -152,7 +151,7 @@ public struct LatticePageBanner: Equatable, Sendable {
         // ★ ruling 3: below a running sim (its Cancel is never hidden), above the sim's results
         if let why = variantJobRefusal, simPhase != .running {
             return LatticePageBanner(kind: .variantJobRefused, title: "Can’t lattice this variant",
-                                     body: why, actionLabel: optimizeEnabled ? "Optimize again" : nil,
+                                     body: why, actionLabel: nil,
                                      showsProgress: false)
         }
         switch simPhase {
@@ -228,116 +227,8 @@ public struct LatticeAutoDensityGate: Equatable, Sendable {
     }
 }
 
-// MARK: - Optimize gating + sub-label (bars B2 / B6)
-
-public struct LatticeOptimizeSurface: Equatable, Sendable {
-    public let enabled: Bool
-    public let label: String
-    public let sub: String
-    /// ★ ruling 4 (item 6): refused for want of an include wall — the tap goes to the walls
-    public var marksWalls: Bool = false
-
-    /// `designBoxActive` is the project's CURRENT design box and `organic` whether the
-    /// lattice runs core's organic algorithm. A graded ORGANIC lattice job with a box is
-    /// refused by core before any solve (`run_job.cpp`), so the button that would submit
-    /// it is disabled with that reason instead of letting the user configure a whole page
-    /// and discover it at the end (task 2026-08-03-variant-entry-gating-and-retention,
-    /// failure B). A graded Default Grade / Stepped lattice runs with a box (4e7648d8).
-    public static func compute(baseCanOptimize: Bool, baseSummary: String,
-                               latticeEnabled: Bool, densityMode: LatticeDensityMode,
-                               topologyDisplayName: String, cellMM: Double,
-                               bounds: LatticeBounds?, running: Bool,
-                               lineWidthMM: Double = 0,
-                               cellSummary: String? = nil,
-                               designBoxActive: Bool = false,
-                               organic: Bool = false,
-                               // ★ Regions whose dialled density core will refuse
-                               // (task 2026-08-16-per-sector-density-override).
-                               // Empty by default, so every existing call site and
-                               // every project that dials nothing is unchanged.
-                               densityRefusals: [(name: String, why: String)] = [],
-                               // ★★ ruling 4 (item 5, 2026-09-30): lattice on and no include
-                               // wall (`LatticeJobIncludeGate.optimizeRefusal`) — nil ⇒ none
-                               includeRefusal: String? = nil) -> LatticeOptimizeSurface {
-        // The cell phrase the button claims. In AUTO / SWEPT cell mode there is no
-        // single target cell to name — the page passes the mode's own summary
-        // ("Auto 4.6 mm", "Swept 4.6–8.0 mm") so the button never states a target the
-        // job does not carry (core REFUSES cell_mm in those modes). Absent ⇒ the
-        // fixed-cell phrasing, exactly as before.
-        let cellText = cellSummary ?? String(format: "%.1f mm", cellMM)
-        if running {
-            return LatticeOptimizeSurface(enabled: false, label: "Optimize", sub: "a job is already running")
-        }
-        guard latticeEnabled else {
-            return LatticeOptimizeSurface(enabled: baseCanOptimize, label: "Optimize",
-                                          sub: "topology only · \(baseSummary)")
-        }
-        // ★★ RULING 4 (item 5): nothing set to lattice ⇒ refused on the button, before the run
-        // starts, in the stage's words — core would lattice every variant WHOLE. First among the
-        // lattice refusals: with no wall there is no lattice for the others to be about.
-        if let why = includeRefusal {
-            return LatticeOptimizeSurface(enabled: false, label: "Optimize", sub: why,
-                                          marksWalls: LatticeJobIncludeGate.opensWallMarking(why))
-        }
-        // The core refusal, surfaced BEFORE the configuration rather than after it.
-        if let why = LatticeCoreCapability.liveConflict(
-            latticeEnabled: true, designBoxActive: designBoxActive,
-            // Core refuses the graded ORGANIC lattice with a design box, not the box
-            // itself; auto density is what ships a `grading` block (LatticeSettings.runSpec).
-            graded: densityMode == .sim, organic: organic) {
-            return LatticeOptimizeSurface(enabled: false, label: "Optimize", sub: why)
-        }
-        // AUTO density rides the optimize job now (task lattice-page-core-hookup
-        // stage 4: core's run_job grades each accepted variant from that
-        // variant's OWN final field). The one remaining requirement is the
-        // stated line width — core's grading schema requires it (the
-        // printability floor's input) — so ONLY that is gated, with the reason.
-        //
-        // THE REASON NAMES THE STRUT WIDTH, not the outer wall bead (task
-        // strut-line-width-field). It used to say "outer line width", which told the
-        // user to go and edit a WALL setting to change a LATTICE floor — the exact
-        // conflation this task separated, and the one that also corrupts the wall
-        // ring the width-aware gate sizes. The strut width resolves from the two
-        // wall beads by rule, so "set them in print settings" is still the action.
-        // ★ A DIALLED DENSITY CORE WILL REFUSE (task 2026-08-16-per-sector-
-        // density-override). Same argument as the design-box refusal above, and
-        // the same shape: core refuses this job, so the button that would submit
-        // it says so with the REGION'S NAME rather than letting the user start a
-        // run and meet the refusal at the other end. Core's own refusal is fast
-        // (it lands before the solve) but "fast" is not "here".
-        if let first = densityRefusals.first {
-            let more = densityRefusals.count > 1
-                ? " (and \(densityRefusals.count - 1) more)" : ""
-            return LatticeOptimizeSurface(
-                enabled: false, label: "Optimize",
-                sub: "\(first.name): \(first.why)\(more)")
-        }
-        if densityMode == .sim && lineWidthMM <= 0 {
-            return LatticeOptimizeSurface(
-                enabled: false, label: "Optimize",
-                sub: "auto density needs a strut line width (the grading printability floor) — set your wall line widths in print settings")
-        }
-        if let b = bounds, !b.runnableAsCertified {
-            // core's readiness words first (Q2, 2026-10-05): every type core does not call live is
-            // also not certifiable now, and the app's "certifies, but…" line is wrong for BCCZ
-            let why = b.topologyReason ?? b.generatableReason ?? b.cellReason ?? "settings not certifiable"
-            return LatticeOptimizeSurface(enabled: false, label: "Optimize", sub: why)
-        }
-        // THE FORECAST IS NOT SHOWN HERE — see LatticePageActions. It describes the
-        // `lattice_variant` job (this stored design, these settings), and THIS
-        // button re-runs the whole ladder from the ORIGINAL part, which will not use
-        // that design at all. Putting the forecast on this button would state a
-        // prediction about a job it does not start.
-        if densityMode == .sim {
-            return LatticeOptimizeSurface(
-                enabled: baseCanOptimize, label: "Optimize",
-                sub: "topology + graded \(topologyDisplayName.lowercased()) lattice (from this run's own field) · target \(cellText)")
-        }
-        return LatticeOptimizeSurface(
-            enabled: baseCanOptimize, label: "Optimize",
-            sub: "topology + \(topologyDisplayName.lowercased()) lattice · \(cellText)")
-    }
-}
+// ★ Release 30, stage 7 step 22 (his 12-10 "Definitely A"): `LatticeOptimizeSurface` (the gate and the words of the
+// Lattice page's own Optimize, which ran the old ladder and then the lattice in one job) went with that button.
 
 // MARK: - primitive sizing lanes (bar B4)
 

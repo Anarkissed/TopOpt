@@ -74,16 +74,7 @@ final class SectorDensityEvidenceGen: XCTestCase {
             lines.append("  \(label.padding(toLength: 16, withPad: " ", startingAt: 0))"
                          + "\"\(LatticeSectorDensity.summary(rows))\"")
         }
-        lines.append("")
-        lines.append("--- and the Optimize button, with a refusable density present ---")
-        let blocked = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "PLA · 128", latticeEnabled: true,
-            densityMode: .sim, topologyDisplayName: "Octet", cellMM: 2.728,
-            bounds: nil, running: false, lineWidthMM: width,
-            densityRefusals: [("Sector 1",
-                               "0.27 mm strut, under the profile's extrusion width")])
-        lines.append("  enabled: \(blocked.enabled)")
-        lines.append("  sub:     \"\(blocked.sub)\"")
+        // (★ release 30, stage 7 step 22: the Lattice page's own Optimize button this printed is gone.)
 
         // ★ THE CROSS-CHECK LIVES HERE, NOT APPENDED TO THE FILE BY HAND. The
         // first version of this analysis was echoed onto the file after the fact
