@@ -16,12 +16,12 @@
   "bake_build_orientation": "off",
   "design_box": {
     "min": [
-      -15.0,
+      -25.0,
       0.0,
       0.0
     ],
     "max": [
-      15.0,
+      25.0,
       70.0,
       70.0
     ]

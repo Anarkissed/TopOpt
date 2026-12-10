@@ -5,7 +5,8 @@ Track "TO Settings page" (plan: docs/design/to-settings-page/plan.md, his ruling
   * the UPRIGHT plate carries the screw holes; the holes are FIXED (the anchors, as if screwed to a wall);
   * the ARM sticks out from the upright's top and carries the load, SPREAD over the arm's top face (never a tip load);
   * both plates are PROTECTED (kept as drawn);
-  * Grow here = the space under the arm, between the two plates, where the tendrils grow.
+  * Grow here = the space under the arm, between the two plates, where the tendrils grow; 50 mm wide against the
+    part's 30 (his ruling of 2026-12-10).
 
 Writes, beside this script:
   bracket.stl   the part (binary STL, millimetres, Z up, the wall at y = 0, the arm along +y);
@@ -44,7 +45,11 @@ HOLE_CELL = 6.0       # half-size of the square cell drawn round each hole
 SEGMENTS = 24         # facets round a hole: 15 degrees each, so the bore is one pseudo-face (< 35)
 LOAD_N = 100.0        # the shelf's load, newtons, straight down, over the arm's whole top face
 
+BOX_WIDTH = 50.0      # Grow here's width (x): wider than the part, so no plastic lies flat on the box's sides
+                      # (his ruling 2026-12-10: "Yes, 50 mm"; at grid 32 and 25 N it held 5.30x against 5.08x at 30 mm)
+
 X0, X1 = -WIDTH / 2, WIDTH / 2
+BX0, BX1 = -BOX_WIDTH / 2, BOX_WIDTH / 2
 
 
 class Mesh:
@@ -314,8 +319,9 @@ def job(faces):
                    "project_cad_faces": True},
         "plsm": {"enabled": True},
         "bake_build_orientation": "off",
-        # Grow here: the bracket's whole box, so the space under the arm between the plates may fill
-        "design_box": {"min": [X0, 0.0, 0.0], "max": [X1, L, H]},
+        # Grow here: the bracket's height and reach, 50 mm wide (the part is 30), so the space under the arm may fill
+        # without plastic lying flat on the box's sides
+        "design_box": {"min": [BX0, 0.0, 0.0], "max": [BX1, L, H]},
         # both plates kept as drawn
         "keep_regions": [
             {"shape": "box", "min": [X0, 0.0, 0.0], "max": [X1, T, H]},
