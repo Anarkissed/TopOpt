@@ -339,10 +339,15 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
   // Inside, beyond the band: the EXACT distance (MeshDistance), as the Python's open3d query gives it. The closest
   // point carried from the band is off by up to half a millimetre where two skins are about equally near, and that
   // is the ridge of the inside distance the tube re-skin's member finder reads.
+  // STAGE 7 STEP 12 FIX: outside too, as far as the even shift reaches (kShiftSearchMm, and the band for the carried
+  // distance's own error). Carried from the band, the outside distance is a patchwork of the nearest cells' closest
+  // points, and a skin the shift sets a millimetre or more out (the stand's cut: -1.9 mm) drew that patchwork as fine
+  // diagonal ridges, a wood grain.
   if (!m.triangles.empty()) {
+    const float reach = static_cast<float>(kShiftSearchMm + band);
     std::vector<std::size_t> far;
     for (std::size_t c = 0; c < N; ++c)
-      if (inside[c] && !site[c]) far.push_back(c);
+      if (!site[c] && (inside[c] || f[c] <= reach)) far.push_back(c);
     const int nt = std::max(1, std::min(nthreads(), static_cast<int>(far.size() / 4096) + 1));
     if (!far.empty())
       par(nt, [&](int t) {
@@ -352,7 +357,8 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
           const int i = static_cast<int>(c % static_cast<std::size_t>(G.nx));
           const int j = static_cast<int>((c / static_cast<std::size_t>(G.nx)) % static_cast<std::size_t>(G.ny));
           const int k = static_cast<int>(c / (static_cast<std::size_t>(G.nx) * static_cast<std::size_t>(G.ny)));
-          f[c] = -static_cast<float>(md.unsigned_distance(Vec3{G.x(i), G.y(j), G.z(k)}));
+          const float d = static_cast<float>(md.unsigned_distance(Vec3{G.x(i), G.y(j), G.z(k)}));
+          f[c] = inside[c] ? -d : d;
         }
       });
   }
@@ -918,9 +924,65 @@ int repair_windows(Field& phi, const Field& p0, const Grid& G, const Mask& may_f
   }
   long long na = 0, nc = 0;
   const float s = static_cast<float>(G.s);
+  Field hard = phi;
   for (std::size_t c = 0; c < N; ++c) {
-    if (add[c]) phi[c] = std::min(phi[c], -0.25f * s), ++na;
-    if (cut[c]) phi[c] = std::max(phi[c], 0.25f * s), ++nc;
+    if (add[c]) hard[c] = std::min(hard[c], -0.25f * s), ++na;
+    if (cut[c]) hard[c] = std::max(hard[c], 0.25f * s), ++nc;
+  }
+  phi = hard;
+  // STAGE 7 STEP 12 FIX: an edit drawn as cells is a block of steps and notches on the skin. Within three cells of
+  // an edited cell the map is blended toward the repaired cell set's own distance, smoothed by a Gaussian of one
+  // cell (full on the edited cells and the next, none from three cells). A block where that has more windows, pieces
+  // or sealed voids than the cells keeps the cells there; if that does not settle in three rounds, every edit stays
+  // as cells.
+  if (na + nc > 0) {
+    Mask notE(N), Ih(N);
+    for (std::size_t c = 0; c < N; ++c) notE[c] = !(add[c] || cut[c]), Ih[c] = hard[c] < 0;
+    const std::vector<float> dE = edt(notE, G);
+    const Field sm = gaussian(mask_sdf(Ih, G), G, 1.0);
+    Field soft = hard;
+    std::vector<float> w(N, 0.0f);
+    for (std::size_t c = 0; c < N; ++c) {
+      w[c] = static_cast<float>(std::min(1.0, std::max(0.0, (3.0 - dE[c]) / 2.0)));
+      if (w[c] > 0) soft[c] = (1 - w[c]) * hard[c] + w[c] * sm[c];
+    }
+    bool settled = false;
+    for (int round = 0; round < 3 && !settled; ++round) {
+      std::vector<char> bad(blocks.size(), 0);
+      par(static_cast<int>(blocks.size()), [&](int t) {
+        const Block& b = blocks[static_cast<std::size_t>(t)];
+        bool near = false;
+        for (int k = 0; k < b.bz && !near; ++k)
+          for (int j = 0; j < b.by && !near; ++j)
+            for (int i = 0; i < b.bx; ++i)
+              if (w[G.at(b.i0 + i, b.j0 + j, b.k0 + k)] > 0) { near = true; break; }
+        if (!near) return;
+        Mask ms(static_cast<std::size_t>(b.bx) * b.by * b.bz), mh(ms.size());
+        for (int k = 0; k < b.bz; ++k)
+          for (int j = 0; j < b.by; ++j)
+            for (int i = 0; i < b.bx; ++i) {
+              const std::size_t q = (static_cast<std::size_t>(k) * b.by + j) * b.bx + i, c = G.at(b.i0 + i, b.j0 + j, b.k0 + k);
+              ms[q] = soft[c] < 0, mh[q] = hard[c] < 0;
+            }
+        if (ms == mh) return;
+        const Topo ts = topo(ms, b.bx, b.by, b.bz), th = topo(mh, b.bx, b.by, b.bz);
+        if (ts.windows > th.windows || ts.pieces > th.pieces || ts.sealed_voids > th.sealed_voids) bad[static_cast<std::size_t>(t)] = 1;
+      });
+      settled = true;
+      for (std::size_t t = 0; t < blocks.size(); ++t) {
+        if (!bad[t]) continue;
+        settled = false;
+        const Block& b = blocks[t];
+        for (int k = 0; k < b.bz; ++k)
+          for (int j = 0; j < b.by; ++j)
+            for (int i = 0; i < b.bx; ++i) {
+              const std::size_t c = G.at(b.i0 + i, b.j0 + j, b.k0 + k);
+              soft[c] = hard[c], w[c] = 0.0f;
+            }
+      }
+    }
+    if (settled) phi.swap(soft);
+    if (r) r->windows_smooth = settled ? 1 : 0;
   }
   if (r) {
     r->windows_blocks += fixed;

@@ -277,11 +277,13 @@ double WallCut::cut_cell(std::size_t c, double shift, const Field* add) const {
   double f = a_ext_[c] + shift * wc;
   const double pz = S.phiZ[c];
   if (!(pz < 0)) f = std::min(f, static_cast<double>(phiE_[c]) + kL1GuardMm);
-  const double mx = std::max(f, -pz);
+  // STAGE 7 STEP 12 FIX: the zone's crease rounded at kCreaseCells fine cells where the rim's own round is off
+  const double rc = kCreaseCells * S.G.s;
+  const double mx = round_max(f, -pz, rc);
   double g = mx + wR_[c] * (round_max(f, -pz, kRimMm) - mx);
   if (add) {
     const double a = (*add)[c];
-    if (a < g) g = std::max(a, -pz);
+    if (a < g) g = round_max(a, -pz, rc);
   }
   return g;
 }
@@ -303,7 +305,7 @@ double WallCut::final_cell(std::size_t c, double shift, const Field* add) const 
 }
 
 double WallCut::shift_for(const Field* add, double PT) const {
-  double lo = -3.0, hi = 3.0;
+  double lo = -kShiftSearchMm, hi = kShiftSearchMm;
   for (int it = 0; it < 40; ++it) {
     const double mid = 0.5 * (lo + hi);
     const double P = printed_of(S_, [&](std::size_t c) { return final_cell(c, mid, add); });
@@ -395,13 +397,21 @@ Field WallCut::run(double factor, PassReport* r) const {
     }
   }
   const Field* add = has_add ? &ADD : nullptr;
-  const double cst = has_add ? shift_for(add, PT) : c1;
-  Field phi(N);
-  par(G.nz, [&](int k) {
-    const std::size_t b = G.at(0, 0, k), e = b + static_cast<std::size_t>(G.nx) * G.ny;
-    for (std::size_t c = b; c < e; ++c) phi[c] = static_cast<float>(final_cell(c, cst, add));
-  });
-  if (r) r->shift_mm = cst, r->shift_first_mm = c1;
+  double cst = has_add ? shift_for(add, PT) : c1;
+  // STAGE 7 STEP 12 FIX: softened before it is meshed, at the pass's grams
+  const double cst_hard = cst;
+  Field phi = soften_at(
+      S, p0_, PT, &cst,
+      [&](double sh) {
+        Field f(N);
+        par(G.nz, [&](int k) {
+          const std::size_t b = G.at(0, 0, k), e = b + static_cast<std::size_t>(G.nx) * G.ny;
+          for (std::size_t c = b; c < e; ++c) f[c] = static_cast<float>(final_cell(c, sh, add));
+        });
+        return f;
+      },
+      [&](double target) { return shift_for(add, target); });
+  if (r) r->shift_mm = cst, r->shift_first_mm = c1, r->shift_soft_mm = cst - cst_hard;
   // 7b kept parts stay connected: a piece holding kept cells apart from the body gets the shipped material around it
   // back (6 then 12 of the mesher's steps)
   int nrec = 0;
@@ -477,11 +487,14 @@ Field WallCut::run(double factor, PassReport* r) const {
     r->proxy_out = printed(phi, S);
     r->seconds = now_s() - t0;
     say(r, "[finish] wall cut: shift %+.4f mm (%+.4f before the thin skins), printed proxy %.3f -> %.3f cm3 (aim %.3f); "
-           "thin skins %lld points (gaps %.1f mm3, swept %.1f mm3); kept pieces rejoined %d; windows: %d blocks "
-           "repaired (%d put back as shipped), %d not; voids filled %d (%.1f mm3); specks %d (%.2f mm3); pieces %d, "
+           "softened (%+.4f mm of the shift); thin skins %lld points (gaps %.1f mm3, swept %.1f mm3); kept pieces "
+           "rejoined %d; windows: %d blocks "
+           "repaired (%d put back as shipped; %s), %d not; voids filled %d (%.1f mm3); specks %d (%.2f mm3); pieces %d, "
            "sealed voids %d, windows %d (input %d); %.1f s",
-        cst, c1, P0_ / 1000, r->proxy_out / 1000, PT / 1000, r->thin_points, r->thin_gaps_mm3, r->thin_swept_mm3,
-        r->kept_pieces_rejoined, r->windows_blocks, r->windows_put_back, r->windows_blocks_left, r->voids_filled,
+        cst, c1, P0_ / 1000, r->proxy_out / 1000, PT / 1000, r->shift_soft_mm, r->thin_points, r->thin_gaps_mm3, r->thin_swept_mm3,
+        r->kept_pieces_rejoined, r->windows_blocks, r->windows_put_back,
+        r->windows_smooth > 0 ? "drawn smooth" : r->windows_smooth == 0 ? "kept as cells" : "no edits",
+        r->windows_blocks_left, r->voids_filled,
         r->voids_mm3, r->specks, r->speck_mm3, r->topo_out.pieces, r->topo_out.sealed_voids, r->topo_out.windows,
         r->topo_in.windows, r->seconds);
   }
@@ -625,23 +638,34 @@ Field RoundBox::run(double factor, PassReport* r) const {
   const Space& S = S_;
   const Grid& G = S.G;
   const double PT = P0_ * factor;
-  double lo = -3.0, hi = 3.0;
-  for (int it = 0; it < 40; ++it) {
-    const double mid = 0.5 * (lo + hi);
-    if (printed_of(S, [&](std::size_t c) { return final_cell(c, mid); }) > PT) lo = mid;
-    else hi = mid;
-  }
-  const double cst = 0.5 * (lo + hi);
-  Field phi(G.size());
-  par(G.nz, [&](int k) {
-    const std::size_t b = G.at(0, 0, k), e = b + static_cast<std::size_t>(G.nx) * G.ny;
-    for (std::size_t c = b; c < e; ++c) phi[c] = static_cast<float>(final_cell(c, cst));
-  });
+  auto search = [&](double target) {
+    double lo = -kShiftSearchMm, hi = kShiftSearchMm;
+    for (int it = 0; it < 40; ++it) {
+      const double mid = 0.5 * (lo + hi);
+      if (printed_of(S, [&](std::size_t c) { return final_cell(c, mid); }) > target) lo = mid;
+      else hi = mid;
+    }
+    return 0.5 * (lo + hi);
+  };
+  double cst = search(PT);
+  // STAGE 7 STEP 12 FIX: softened before it is meshed, at the pass's grams
+  const double cst_hard = cst;
+  Field phi = soften_at(
+      S, p0_, PT, &cst,
+      [&](double sh) {
+        Field f(G.size());
+        par(G.nz, [&](int k) {
+          const std::size_t b = G.at(0, 0, k), e = b + static_cast<std::size_t>(G.nx) * G.ny;
+          for (std::size_t c = b; c < e; ++c) f[c] = static_cast<float>(final_cell(c, sh));
+        });
+        return f;
+      },
+      search);
   if (r) {
     r->name = "rounded edges";
     r->round_mm = R_;
     r->faces = all_ ? "walls" : "floor";
-    r->shift_mm = cst;
+    r->shift_mm = cst, r->shift_soft_mm = cst - cst_hard;
     r->proxy_in = P0_, r->proxy_target = PT;
     r->floor_cubes_before = floor_cubes(p0_, S);
     r->floor_cubes_after = floor_cubes(phi, S);
@@ -652,10 +676,11 @@ Field RoundBox::run(double factor, PassReport* r) const {
   if (r) {
     r->proxy_out = printed(phi, S);
     r->seconds = now_s() - t0;
-    say(r, "[finish] rounded edges (%s, radius %.2f mm, pull %.2f mm): shift %+.4f mm, printed proxy %.3f -> %.3f cm3; "
+    say(r, "[finish] rounded edges (%s, radius %.2f mm, pull %.2f mm): shift %+.4f mm (softened: %+.4f mm of it), "
+           "printed proxy %.3f -> %.3f cm3; "
            "floor %lld -> %lld cubes (%.1f -> %.1f cm2); specks %d; pieces %d, sealed voids %d, windows %d (input %d); "
            "%.1f s",
-        r->faces.c_str(), R_, D_, cst, P0_ / 1000, r->proxy_out / 1000, r->floor_cubes_before, r->floor_cubes_after,
+        r->faces.c_str(), R_, D_, cst, r->shift_soft_mm, P0_ / 1000, r->proxy_out / 1000, r->floor_cubes_before, r->floor_cubes_after,
         r->floor_cm2_before, r->floor_cm2_after, r->specks, r->topo_out.pieces, r->topo_out.sealed_voids,
         r->topo_out.windows, r->topo_in.windows, r->seconds);
   }

@@ -38,6 +38,14 @@ inline constexpr double kKeptBlendMm = 1.5;       // kept cubes restored from th
 inline constexpr double kShiftOffMm = 2.0;        // the even shift is off within this of a kept cube ...
 inline constexpr double kShiftFullMm = 6.0;       // ... and full from this
 inline constexpr double kBoxBlendMm = 1.5;        // the design box planes as shipped, blended over this
+inline constexpr double kShiftSearchMm = 3.0;     // the even shift is searched within +-this (the bisection's bounds)
+// STAGE 7 STEP 12 FIX: the mesher draws a sharp crease that the grid does not follow as a saw-tooth one cell deep.
+// Where the wall cut meets the zone's wall the crease is rounded at kCreaseCells fine cells (half a cube), and the
+// last pass's map is softened at kSoftenCells fine cells before it is meshed (fine_finish_internal.hpp, soften: twice
+// a Gaussian less a Gaussian of 1.41 x it): a flat face stays where it is, a curved one all but stays, a crease gets a
+// round about a cell wide and a wiggle a cell or two long goes.
+inline constexpr double kCreaseCells = 2.0;
+inline constexpr double kSoftenCells = 1.0;
 
 // ── The grid ────────────────────────────────────────────────────────────────────────────────────────────────────
 struct Grid {
@@ -73,8 +81,9 @@ void set_threads(int n);
 
 // ── Distances ───────────────────────────────────────────────────────────────────────────────────────────────────
 // The exact signed distance of a closed mesh at every fine cell (sm_lib.phi0 / mesh_sdf): inside by the engine's own
-// +Z winding rule (voxelize_onto_grid, the check's rule), the distance exact within two cells of the surface and,
-// further out, the distance to the exact nearest surface point of the nearest such cell (a feature transform).
+// +Z winding rule (voxelize_onto_grid, the check's rule), the distance exact inside, and outside within the shift's
+// reach (kShiftSearchMm and two cells) of the surface; further out, the distance to the exact nearest surface point of
+// the nearest cell within two cells of it (a feature transform). The Python's open3d query is exact everywhere.
 Field mesh_sdf(const TriangleMesh& m, const Grid& G);
 // The signed distance of a cell set (sm_lib.sdf): (edt(~m) - edt(m)) s, the zero half a cell off the cell faces.
 Field mask_sdf(const Mask& m, const Grid& G);
@@ -152,11 +161,13 @@ double printed(const Field& phi, const Space& S);
 struct PassReport {
   std::string name;
   double shift_mm = 0.0, shift_first_mm = 0.0, proxy_in = 0.0, proxy_target = 0.0, proxy_out = 0.0;
+  double shift_soft_mm = 0.0;  // the part of the shift that puts back what the softening took
   long long thin_points = 0;
   double thin_gaps_mm3 = 0.0, thin_swept_mm3 = 0.0;
   int kept_pieces_rejoined = 0;
   int windows_blocks = 0, windows_blocks_left = 0, windows_put_back = 0;
   double windows_added_mm3 = 0.0, windows_taken_mm3 = 0.0;
+  int windows_smooth = -1;  // the window edits drawn smooth: 1, kept as cells: 0, none made: -1
   int voids_filled = 0;
   double voids_mm3 = 0.0;
   int specks = 0;

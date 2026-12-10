@@ -76,20 +76,21 @@ int main() {
   const double V = mesh_volume(m), Vt = 4.0 / 3.0 * M_PI * r * r * r;
   std::printf("ball: %zu triangles, volume %.2f mm3 (true %.2f)\n", m.triangles.size(), V, Vt);
   check(std::fabs(V / Vt - 1) < 0.01, "the mesher: a ball's volume to 1 %, wound outward");
-  // 1 its distance: exact inside and within two cells outside (the mesh's own chords off the true ball); past two
-  //   cells outside, the closest point carried from the band (within half a cell)
+  // 1 its distance: exact inside and outside as far as the even shift reaches (kShiftSearchMm and two cells: the
+  //   mesh's own chords off the true ball). STAGE 7 STEP 12 FIX: past two cells out it was the closest point carried
+  //   from the band (within half a cell), and a skin set there drew that patchwork as a wood grain.
   const fine::Field d = fine::mesh_sdf(m, G);
   double w_in = 0, w_band = 0, w_far = 0;
   for (std::size_t c = 0; c < G.size(); ++c) {
     const double e = std::fabs(static_cast<double>(d[c]) - b[c]);
     if (b[c] < 0) w_in = std::max(w_in, e);
     else if (b[c] < 2 * s) w_band = std::max(w_band, e);
-    else if (b[c] < 4.0) w_far = std::max(w_far, e);
+    else if (b[c] < fine::kShiftSearchMm) w_far = std::max(w_far, e);
   }
   std::printf("distance of the ball's mesh against the true distance: inside worst %.4f mm, outside within two cells "
-              "%.4f mm, two cells to 4 mm out %.4f mm\n", w_in, w_band, w_far);
+              "%.4f mm, two cells to the shift's reach (%.1f mm) out %.4f mm\n", w_in, w_band, fine::kShiftSearchMm, w_far);
   check(w_in < 0.05 && w_band < 0.05, "the mesh's distance inside and near the skin within 0.05 mm of the true ball's (its chords)");
-  check(w_far < 0.5 * s, "the distance farther out within half a cell (the carried closest point)");
+  check(w_far < 0.05, "the distance out to the shift's reach within 0.05 mm of the true ball's (exact, its chords)");
   // 3 the topology
   fine::Mask in(G.size()), hollow(G.size()), ring(G.size());
   for (int k = 0; k < G.nz; ++k)
@@ -195,6 +196,33 @@ int main() {
                 g1.nx, g1.ny, g1.nz);
     check(!holds(g0, 18, 17, 16) && holds(g1, 18, 17, 16) && g1.o.x == g0.o.x && g1.o.y == g0.o.y && g1.o.z == g0.o.z,
           "the fine grid holds a kept cube far from the file (the same cells where the file is)");
+  }
+  // 9 the window repair's edits drawn smooth (STAGE 7 STEP 12 FIX): the ball with a hole 1.2 mm across drilled through
+  //   it along z (a window the shipped ball has not); the repair closes it, and no cell is left at the cells' own value
+  {
+    fine::Field f = b;
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const std::size_t c = G.at(i, j, k);
+          f[c] = std::max(f[c], static_cast<float>(0.6 - std::sqrt(G.x(i) * G.x(i) + G.y(j) * G.y(j))));
+        }
+    fine::Mask in0(G.size()), all(G.size(), 1);
+    for (std::size_t c = 0; c < G.size(); ++c) in0[c] = f[c] < 0;
+    const int w0 = fine::topo(in0, G.nx, G.ny, G.nz).windows;
+    fine::PassReport rep;
+    fine::repair_windows(f, b, G, all, nullptr, nullptr, &rep);
+    fine::Mask in1(G.size());
+    long long cells_value = 0;
+    for (std::size_t c = 0; c < G.size(); ++c) {
+      in1[c] = f[c] < 0;
+      cells_value += f[c] == -0.25f * static_cast<float>(s) ? 1 : 0;
+    }
+    const int w1 = fine::topo(in1, G.nx, G.ny, G.nz).windows;
+    std::printf("window repair: windows %d -> %d, %d block(s) repaired, edits %s, %lld cell(s) at the cells' value\n", w0, w1,
+                rep.windows_blocks, rep.windows_smooth > 0 ? "drawn smooth" : "as cells", cells_value);
+    check(w0 == 1 && w1 == 0 && rep.windows_blocks >= 1 && rep.windows_smooth == 1 && cells_value == 0,
+          "the window repair closes the new window, its edit drawn smooth");
   }
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;
