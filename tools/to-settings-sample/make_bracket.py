@@ -16,8 +16,10 @@ pseudo-face segmenter (core/include/topopt/segment.hpp: seeds in ascending trian
 dihedral) numbers the faces in the order written. `segment()` below repeats that first stage and the script refuses
 to write a job whose face ids it cannot confirm.
 
-Not in the job, on purpose (the plan does not ask for them; noted for 362): a keep-clear on the screw paths, and a
-bearing face against the wall. Nothing here is tuned to any of his parts: it is a sample only.
+Each screw path has a Keep clear (his ask, 2026-12-10: "the screw holes do not have a 'Keep clear' in front of them"):
+a bolt clearance on each bore, the app's default 2.5 mm margin (a 5 mm radius tunnel), running 70 mm out past the box.
+Still not in the job, on purpose: a bearing face against the wall. Nothing here is tuned to any of his parts: it is a
+sample only.
 
 Run: python3 -I tools/to-settings-sample/make_bracket.py   (no engine, no heavy work; writes two small files)
      ... --placeholder   also writes the app's PLACEHOLDER pool (the plain bracket) until make_pool.py has run.
@@ -333,6 +335,9 @@ def job(faces):
             "top_solid_mm": 0.8,
             "bottom_solid_layers": 4,
             "bottom_solid_mm": 0.8,
+            # Keep clear: each screw path stays open so the screw can go in (the app's default bolt margin)
+            "clearances": [{"face_id": b, "kind": "bolt", "concentric_margin_mm": 2.5, "axial_clearance_mm": L}
+                           for b in bores],
         },
     }
 
