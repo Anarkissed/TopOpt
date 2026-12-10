@@ -1118,6 +1118,71 @@ struct JobBox {
 // The Flexible stage's job block (topopt/flexible/job_block.hpp).
 struct JobFlexible;
 
+// THE CARVE'S JOB KEYS (stage 7 step 9; docs/design/to-rebuild/stages/stage-7-app-plan.md, section B2, the
+// table TOSolver wrote for this parser). Three modes run the carve (carve.hpp): "carve_path" (a path down the
+// weight steps, one start after another), "carve_redo" ("Exact shape: Picked step only": one step of a
+// Topology Optimization preview made again the careful way) and "carve_finish" (the finish on a picked frame).
+// Each takes the job's root keys as minimize_plastic does, with the same meaning, and three root blocks of its
+// own: "carve", "input" and "finish". A key B2 knows but that does not apply to the job's mode, role or process
+// is refused, and the message names the key and the reason; an unknown key is refused as everywhere.
+//
+// Values are spelled as the app saves them (TopologySettings CarveSettings): process "topology_optimization" /
+// "generative_design", check_frames "step_ends" / "every_frame", exact "pick" / "alongside". `present` is false
+// for every other mode, and nothing below is read then: an old job parses to the same description as before.
+//
+// The hidden values (step rule, weight steps, settle limit, frame spacing) keep a `_stated` flag: when a job
+// does not state one, the engine's own default (CarveOptions) is used, never a second copy typed here.
+struct JobCarve {
+  bool present = false;  // mode is carve_path, carve_redo or carve_finish
+
+  // ── the "carve" block ──
+  std::string run;                             // carve.run: 1-64 of A-Z a-z 0-9 _ -; required in every mode
+  std::string role = "final";                  // carve.role (carve_path): "preview" | "final"
+  std::string preview_run;                     // carve.preview_run (a final only); empty = a final with no preview
+  std::string process = "topology_optimization";  // carve.process (carve_path): or "generative_design"
+  int starts = 1;                              // carve.starts (Generative Design: 1-5, default 3); TO runs 1
+  std::vector<int> start_seeds;                // carve.start_seeds, resolved: TO [0]; GD default [0 .. starts-1]
+  std::string check_frames = "step_ends";      // carve.check_frames: "step_ends" | "every_frame"
+  bool soft_floor = false;                     // carve.soft_floor (TO only; needs a design_box)
+  bool soft_floor_stated = false;
+  std::string exact = "pick";                  // carve.exact (TO only): "pick" | "alongside"
+  std::string step_end;                        // carve.step_end, resolved: "preview10" | "settled10" | "quiet3"
+  bool step_end_stated = false;
+  std::vector<double> rungs;                   // carve.rungs, resolved (B2's ladder when not stated)
+  bool rungs_stated = false;
+  bool settle_stated = false;                  // carve.settle {cubes, rounds, cap}
+  double settle_cubes = 0.0;
+  int settle_rounds = 0;
+  int settle_cap = 0;
+  bool snap_every_stated = false;              // carve.snap_every: 1-50
+  int snap_every = 0;
+  int resolution_fallback = 0;                 // carve.resolution_fallback (a preview only); 0 = absent
+
+  // ── the "input" block (carve_redo, carve_finish): the frame, named by run, start, step and round ──
+  std::string input_run;
+  int input_start = 0;
+  int input_step = -1;
+  int input_round = -1;                        // -1 = "end" (the step's last frame)
+
+  // ── the "finish" block (carve_finish) ──
+  bool keep_as_is = false;
+  int grid_resolution = 0;                     // 0 = absent: the job's root resolution
+  bool tubes = false;
+  std::string round_box = "floor";             // "floor" | "walls" | "off"
+  bool has_mirror = false;
+  std::string mirror_plane;                    // "x" | "y" | "z"
+  std::string mirror_keep;                     // "low" | "high"
+
+  // THE SETUP, AS TEXT, FOR ITS FINGERPRINT (B2, "One fingerprint of the setup"): the job's root, every
+  // object's keys in byte order and every comment key ('_') left out, without the keys the fingerprint leaves
+  // out (mode, resolution, the carve block, input, finish) and without "model" (job_setup_hash reads the
+  // model's own bytes in its place). job_setup_hash() turns it into `setup_hash`.
+  std::string setup_text;
+};
+
+// B2's default weight steps (carve.rungs): shares of the start's own weight.
+const std::vector<double>& carve_default_rungs();
+
 // A parsed, schema-valid job.json.
 struct JobDescription {
   std::string model;     // model file path; relative paths resolve against the
@@ -1139,6 +1204,8 @@ struct JobDescription {
   // but "minimize_plastic" (it never optimizes a job that did not ask to be
   // optimized), while analyze_job accepts "minimize_plastic" and "analyze"
   // (re-certifying an optimize job's model is the existing receipt flow).
+  // Stage 7 step 9 adds "carve_path", "carve_redo" and "carve_finish" (JobCarve below), run by
+  // `topopt-cli run <job> --runs DIR` through carve_mode_job (carve.hpp).
   std::string mode;
   int resolution = 0;    // voxelizer resolution along the longest axis, >= 1
   std::vector<JobFaceSelector> fixture_faces;  // self-weight path: all matches
@@ -1339,7 +1406,19 @@ struct JobDescription {
   // part kept EXACTLY. The part's own material inside each is frozen solid, and the
   // export carries the part's CAD geometry there (pipeline: keep_regions).
   std::vector<KeepRegion> keep_regions;
+
+  // The carve's own keys (JobCarve above); `carve.present` only for the three carve modes.
+  JobCarve carve;
 };
+
+// THE SETUP FINGERPRINT, `setup_hash` (B2; stage 7 step 9): FNV-1a (64 bits, 16 hex digits) over the job's
+// setup text (JobCarve::setup_text), the bytes of its model file (`job.model` beside `job_dir`) and of the
+// model's face-overrides sidecar (`<model>.faces`) when there is one, and the run's soft floor (`soft_floor`:
+// the job's own on a carve_path, the input run's when a redo or a finish takes it). So the model is fingerprinted
+// by what it is, not by the name a worker or the iPad gave the file. Every carve result records it; a carve_redo,
+// a carve_finish and a final naming its preview are refused when theirs differs from their input run's. Throws
+// JobError when the model cannot be read.
+std::string job_setup_hash(const JobDescription& job, const std::string& job_dir, bool soft_floor);
 
 // Parse and schema-validate a job document. Throws JobError on malformed JSON,
 // an unknown (non-underscore) key at any level, a missing required key, or a

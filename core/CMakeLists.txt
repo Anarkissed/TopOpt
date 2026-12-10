@@ -899,6 +899,13 @@ target_link_libraries(test_job PRIVATE topopt)
 target_compile_definitions(test_job PRIVATE
   DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
 add_test(NAME job_schema COMMAND test_job)
+# The carve's job keys (stage 7 step 9; stage-7-app-plan.md section B2): carve_path, carve_redo, carve_finish and
+# their blocks, the refusals, the keys not in this build, old jobs unchanged, the setup fingerprint. Pure C++/std.
+add_executable(test_job_carve tests/unit/test_job_carve.cpp)
+target_link_libraries(test_job_carve PRIVATE topopt)
+target_compile_definitions(test_job_carve PRIVATE
+  DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
+add_test(NAME job_schema_carve COMMAND test_job_carve)
 
 # Surface-resample smoothing (handoff 086). Pure C++/std (no OCCT, no Eigen, no
 # lib3mf): resample_field / marching_cubes_resampled live in the always-built
