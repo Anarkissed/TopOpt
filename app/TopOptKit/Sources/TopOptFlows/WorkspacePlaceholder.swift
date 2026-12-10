@@ -2573,7 +2573,13 @@ public struct WorkspacePlaceholder: View {
         // underneath reads through, which is the whole point of turning the
         // view on.
         let roleAlpha: Float = stressViewOn ? Self.stressUnderlayAlpha : 1
-        for g in selection.groups where !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
+        // ★ release 29 (his 12-09: "You should see only the topology colours when the topology selections modal is open"; the
+        // reviewer's reading 12-09): on Lattice Setup the faces wear ONE stage's colours — Topology's (Protect included) while
+        // its Topology panel is open, the Lattice stage's own (the last loop) while it is closed. Display only; Flexible keeps
+        // Topology's list and is unchanged.
+        let latticeColoursOnly = latticeSetupUp && !latticeTopologyOpen && project.usesLatticeList
+        var topologyLit: Set<FaceID> = []
+        for g in selection.groups where !latticeColoursOnly && !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
             let c = force.tint(for: g)
             var v = SIMD4<Float>(Float(c.r), Float(c.g), Float(c.b), roleAlpha)
             // ★ an anchor switched off in the open scenario is drawn DIMMED (addendum 03:32), never hidden
@@ -2582,14 +2588,16 @@ public struct WorkspacePlaceholder: View {
             for f in groupTintedFaces(g) where SelectionArrowRule.pieceDrawn(group: g.id, piece: Int(f), hidden: hiddenPieces) {
                 // ★ his ask 2026-10-26: one piece picked — it keeps the group's colour, the group's other faces fade
                 tints[f] = picked == nil || picked == Int(f) ? v : SIMD4<Float>(v.x, v.y, v.z, v.w * 0.35)
+                topologyLit.insert(f)
             }
         }
         // Handoff 124 — a protected face gets the UNIQUE protect mint-teal, applied
         // AFTER the role tints so it wins: the mesh shader recognises this exact
         // colour and draws a CROSSHATCH over the face ("preserved", distinct from the
         // red clearance VOLUMES that read "forbidden").
-        // ★ release 29 item 1 (his answer 12-09: "remove it"): only Topology's page draws it — the Lattice stage and its preview
-        // draw no Protect colour (`protectColourShows`)
+        // ★ release 29 item 1 (his answer 12-09: "remove it"): Topology's page draws it, and Lattice Setup while its Topology
+        // panel is open (his 12-09, above); the rest of the Lattice stage and its preview draw no Protect colour
+        // (`protectColourShows`)
         let p = Self.protectFaceRGB
         for g in selection.groups where protectColourShows(g.id)
                 && !project.groupView.isHidden(g.id) {
@@ -2614,17 +2622,21 @@ public struct WorkspacePlaceholder: View {
         }
         if LatticeSetupHandles.recordLive {
             LatticeSetupHandles.latticeTinted = lit
+            LatticeSetupHandles.topologyTinted = topologyLit
             LatticeSetupHandles.protectTinted = Set(tints.filter { $0.value.x == p.x && $0.value.y == p.y && $0.value.z == p.z }.keys)
         }
         return tints
     }
 
     /// ★ release 29 item 1 (his answer 12-09, "remove it"): TOPOLOGY'S PROTECT COLOUR (the mint-teal crosshatch) IS TOPOLOGY'S
-    /// — drawn on Topology's page only. The Lattice stage and its preview (Lattice Setup, its Topology panel, the Lattice page
-    /// and the strut preview's tints, all fed from `roleTints`) draw none: the Lattice stage reads only Topology's loads and
-    /// anchors. Display only. Flexible's lattice still reads Protect (`latticeReadsProtect`), so its stage keeps the colour.
+    /// — drawn on Topology's page, and (his 12-09: "You should see only the topology colours when the topology selections
+    /// modal is open") on Lattice Setup while its Topology panel is open. The rest of the Lattice stage and its preview
+    /// (Lattice Setup with the panel closed, the Lattice page and the strut preview's tints, all fed from `roleTints`) draw
+    /// none: the Lattice stage reads only Topology's loads and anchors. Display only. Flexible's lattice still reads Protect
+    /// (`latticeReadsProtect`), so its stage keeps the colour.
     private func protectColourShows(_ group: UUID) -> Bool {
-        stage == .topology && !showLatticePage ? force.isProtected(group) : project.latticeReadsProtect(group)
+        (stage == .topology && !showLatticePage) || (latticeSetupUp && latticeTopologyOpen)
+            ? force.isProtected(group) : project.latticeReadsProtect(group)
     }
 
     /// ★ EVERY FACE A GROUP CONTAINS — BY EITHER MEMBERSHIP.
