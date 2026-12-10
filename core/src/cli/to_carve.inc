@@ -1,0 +1,1086 @@
+// to_carve.inc -- THE CARVE (carve.hpp; stage 7, step 1 "Port"). Included at the end of run_job.cpp,
+// inside `namespace topopt`, after to_run.inc: it uses the same job setup the run uses
+// (build_job_setup, resolve_design_domain, design_domain_mask), so the kept parts, keep-outs and
+// keep-clears are the run's own, and the same finish and check `run` and `analyze` use. Nothing in
+// `run` calls it.
+//
+// Ported from the trial's `grow --carve --carve-fill` route: grow_job's --carve-fill branch and
+// grow_carve in to_grow.inc (local/s7-pathb 23397990; the route's commits dd4348f7, 39308b99,
+// 4edf085b, 4e29a719, d5a29a18, bd509973, 253cfeed). Left out, because the fill route never reaches
+// them: the grower (with a fill start nothing is grown, drawn, melted or knifed), the hole-array
+// start (--carve-baseline), the start-only check (--carve-dry) and the ladder made from the start's
+// own weight (a run without a reference).
+//
+// ★ BYTE FOR BYTE. The replays of the trial's paths must give its step designs (rung<r>.fill.f64)
+// bit for bit. So every expression on the carve's path is the trial's, AS WRITTEN, and every call
+// with an effect on the process runs in the trial's order: the solver's threads are pinned where the
+// trial pinned them (the checks re-run the job's setup, which re-pins them), the start's check runs
+// before the optimiser's options are taken (it registers the job's analysis switches), and each
+// step's check runs before the next step. Do not reorder or precompute an expression here: arm64
+// clang fuses `a - b * c` into one rounding, and a changed expression changes the last bit.
+
+bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out) {
+  if (name == "settled10") {
+    if (out != nullptr) *out = CarveStepEnd::Settled10;
+    return true;
+  }
+  if (name == "quiet3") {
+    if (out != nullptr) *out = CarveStepEnd::Quiet3;
+    return true;
+  }
+  if (name == "net10") {
+    if (out != nullptr) *out = CarveStepEnd::Net10;
+    return true;
+  }
+  return false;
+}
+
+const char* carve_step_end_name(CarveStepEnd rule) {
+  switch (rule) {
+    case CarveStepEnd::Settled10:
+      return "settled10";
+    case CarveStepEnd::Quiet3:
+      return "quiet3";
+    case CarveStepEnd::Net10:
+      return "net10";
+  }
+  return "settled10";
+}
+
+bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out) {
+  CarveCheckFrames r;
+  if (name == "step_ends") r = CarveCheckFrames::StepEnds;
+  else if (name == "every_frame") r = CarveCheckFrames::EveryFrame;
+  else return false;
+  if (out != nullptr) *out = r;
+  return true;
+}
+
+const char* carve_check_frames_name(CarveCheckFrames rule) {
+  switch (rule) {
+    case CarveCheckFrames::StepEnds:
+      return "step_ends";
+    case CarveCheckFrames::EveryFrame:
+      return "every_frame";
+  }
+  return "step_ends";
+}
+
+namespace {
+
+// ONE SHAPE'S FULL CHECK ON ITS OWN SURFACE (stage 7 step 8, "Full strength check: Every frame"): the design `d`'s
+// own surface (its 0.5 crossing on the solve grid, the surface a frame is drawn with; the start's own check reads its
+// fill the same way) written as `<dir>/<name>.stl`, and the check `analyze` runs on it, into `<dir>/<name>_check/`.
+// Both are deleted once the numbers are read: only the numbers stay (in the frame and carve.json). The check re-runs
+// the job's setup, which re-pins the solver's threads: the caller pins them again after.
+struct CarveCheck {
+  double margin = -1.0;  // the check's margin (x the load); -1 = no reading
+  double grams = 0.0;    // printed grams (walls and infill), as the check reads them
+  double solid = 0.0;    // solid grams (the file's enclosed volume)
+  double peak = 0.0;     // MPa
+  double seconds = 0.0;  // the surface, the check and the clean-up
+  std::string refused;   // why there is no reading (empty: read)
+  bool read() const { return refused.empty() && grams > 0.0 && margin >= 0.0; }
+};
+
+CarveCheck carve_check_surface(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                               const SettingsRules& rules, const VoxelGrid& G, const std::vector<double>& d,
+                               const std::string& dir, const std::string& name) {
+  const auto t0 = std::chrono::steady_clock::now();
+  CarveCheck c;
+  const std::string stl = join_path(dir, name + ".stl"), cdir = join_path(dir, name + "_check");
+  const TriangleMesh m = marching_cubes(G, d, 0.5);
+  if (m.empty()) {
+    c.refused = "the shape has no surface";
+  } else {
+    write_stl_file(stl, m);
+    try {
+      // ITS OWN SOLVER STATE (fea.hpp SolverRunState): the optimiser is mid-step, and its solves carry state from
+      // one to the next (the multigrid latches, the recycle and GenEO bases); the check's solves run on a fresh
+      // state of their own, so the step goes on exactly as it would without the check.
+      SolverRunState own;
+      const fea_detail::RunStateScope own_scope(&own);
+      const AnalyzeJobResult ar = analyze_job(job, job_dir, cdir, materials, rules, stl, SmoothRequest{});
+      c.margin = ar.analysis.margin_effective;
+      c.peak = ar.analysis.max_von_mises;
+      c.grams = ar.voxel_mass_grams;
+      c.solid = ar.mesh_mass_grams;
+      if (!(c.grams > 0.0)) c.refused = "the check read no material (the file was refused: the lines above say why)";
+    } catch (const std::exception& e) {
+      c.refused = std::string("the check refused: ") + e.what();
+    }
+  }
+  std::error_code ec;
+  std::filesystem::remove(stl, ec);
+  std::filesystem::remove_all(cdir, ec);
+  c.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return c;
+}
+
+// HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
+// set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
+// `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes);
+// quiet3 is the same stop with a tenth of the limit and 3 rounds; net10 measures the net move over
+// 10 counted rounds (PlsmOptions::settle_span) against 10 x the limit.
+void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o, std::string& json) {
+  switch (opt.step_end) {
+    case CarveStepEnd::Settled10:
+      o.plsm.settle_cubes = opt.settle_cubes;
+      o.plsm.settle_rounds = opt.settle_rounds;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end settled10: a step ends once the skin moves under %.4f of a cube (%.4f mm) "
+                   "per iteration for %d iterations in a row, and that last shape is the step's design; at most "
+                   "%d iterations a step\n",
+                   opt.settle_cubes, opt.settle_cubes * h, opt.settle_rounds, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(opt.settle_cubes) + ", \"settle_mm\": " +
+              std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
+              ", \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+    case CarveStepEnd::Quiet3: {
+      // The same measure as settled10 (PlsmOptions::settle_cubes), a tenth of its limit, 3 rounds.
+      const double quiet = opt.settle_cubes / 10.0;
+      o.plsm.settle_cubes = quiet;
+      o.plsm.settle_rounds = 3;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end quiet3: a step ends once the skin moves under %.5f of a cube (%.5f mm, a "
+                   "tenth of %.4f) per iteration for 3 iterations in a row, and that last shape is the step's "
+                   "design; at most %d iterations a step\n",
+                   quiet, quiet * h, opt.settle_cubes, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(quiet) + ", \"settle_mm\": " + std::to_string(quiet * h) +
+              ", \"settle_rounds\": 3, \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+    }
+    case CarveStepEnd::Net10: {
+      // The net move over 10 counted rounds (PlsmOptions::settle_span), under 10 x the limit, once.
+      const double net = opt.settle_cubes * 10.0;
+      o.plsm.settle_cubes = net;
+      o.plsm.settle_rounds = 1;
+      o.plsm.settle_span = 10;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr,
+                   "[carve] step end net10 (the preview): a step ends once the shape is within %.4f of a cube "
+                   "(%.4f mm, 10 x %.4f) of the shape 10 counted iterations earlier, and that last shape is the "
+                   "step's design; at most %d iterations a step\n",
+                   net, net * h, opt.settle_cubes, opt.settle_cap);
+      json += ", \"settle_cubes\": " + std::to_string(net) + ", \"settle_mm\": " + std::to_string(net * h) +
+              ", \"settle_rounds\": 1, \"settle_span\": 10, \"settle_cap\": " + std::to_string(opt.settle_cap);
+      return;
+    }
+  }
+}
+
+// One fill file (--fill, --ref; carve.hpp, CarveOptions::fill): raw float32 per solve voxel, or
+// float64 when the name ends ".f64" (a carve's saved step); its sidecar must name `g`, the job's
+// solve grid, voxel for voxel. The trial's reader (grow_job's read_fill), unchanged.
+std::vector<double> carve_read_fill(const std::string& path, const std::string& flag, const VoxelGrid& g) {
+  const std::size_t n = g.voxel_count();
+  const double h = g.spacing;
+  // The sidecar: <file>.json, else the name less ".f32", else less ".fill.f32" (x.fill.f32 -> x.json).
+  std::string side = path + ".json";
+  for (const char* ext : {".f32", ".fill.f32"}) {
+    const std::string e(ext);
+    if (!std::filesystem::exists(side) && path.size() > e.size() &&
+        path.compare(path.size() - e.size(), e.size(), e) == 0)
+      side = path.substr(0, path.size() - e.size()) + ".json";
+  }
+  std::ifstream sj(side);
+  if (!sj) throw JobError("carve " + flag + ": no sidecar for " + path + " (origin, h, n)");
+  const std::string text((std::istreambuf_iterator<char>(sj)), std::istreambuf_iterator<char>());
+  try {
+    const flexible::json::Value doc = flexible::json::parse(text, side);
+    const flexible::json::Value& jo = flexible::json::as_array(flexible::json::require(doc, "origin", side), "origin");
+    const flexible::json::Value& jn = flexible::json::as_array(flexible::json::require(doc, "n", side), "n");
+    const double jh = flexible::json::as_number(flexible::json::require(doc, "h", side), "h");
+    if (jo.arr.size() != 3 || jn.arr.size() != 3) throw JobError("origin and n take three numbers");
+    const double ox = flexible::json::as_number(jo.arr[0], "origin"), oy = flexible::json::as_number(jo.arr[1], "origin"),
+                 oz = flexible::json::as_number(jo.arr[2], "origin");
+    const int nx = flexible::json::as_int(jn.arr[0], "n"), ny = flexible::json::as_int(jn.arr[1], "n"),
+              nz = flexible::json::as_int(jn.arr[2], "n");
+    if (nx != g.nx || ny != g.ny || nz != g.nz || std::fabs(jh - h) > 1e-4 || std::fabs(ox - g.origin.x) > 1e-4 ||
+        std::fabs(oy - g.origin.y) > 1e-4 || std::fabs(oz - g.origin.z) > 1e-4) {
+      char why[512];
+      std::snprintf(why, sizeof(why),
+                    "the fill's grid (%d x %d x %d at %.6f mm from %.6f %.6f %.6f) is not this job's solve grid "
+                    "(%d x %d x %d at %.6f mm from %.6f %.6f %.6f)",
+                    nx, ny, nz, jh, ox, oy, oz, g.nx, g.ny, g.nz, h, g.origin.x, g.origin.y, g.origin.z);
+      throw JobError(why);
+    }
+  } catch (const JobError& e) {
+    throw JobError("carve " + flag + ": " + e.what());
+  } catch (const std::exception& e) {
+    throw JobError("carve " + flag + ": " + side + ": " + e.what());
+  }
+  std::ifstream ff(path, std::ios::binary);
+  if (!ff) throw JobError("carve " + flag + ": cannot read " + path);
+  const bool f64 = path.size() > 4 && path.compare(path.size() - 4, 4, ".f64") == 0;
+  std::vector<double> out(n);
+  if (f64) {
+    ff.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(n * sizeof(double)));
+    if (static_cast<std::size_t>(ff.gcount()) != n * sizeof(double) || ff.peek() != std::char_traits<char>::eof())
+      throw JobError("carve " + flag + ": " + path + " is not " + std::to_string(n) + " float64 values");
+  } else {
+    std::vector<float> raw(n);
+    ff.read(reinterpret_cast<char*>(raw.data()), static_cast<std::streamsize>(n * sizeof(float)));
+    if (static_cast<std::size_t>(ff.gcount()) != n * sizeof(float) || ff.peek() != std::char_traits<char>::eof())
+      throw JobError("carve " + flag + ": " + path + " is not " + std::to_string(n) + " float32 values");
+    for (std::size_t v = 0; v < n; ++v) out[v] = static_cast<double>(raw[v]);
+  }
+  for (std::size_t v = 0; v < n; ++v)
+    if (!std::isfinite(out[v])) throw JobError("carve " + flag + ": a value is not a number at voxel " + std::to_string(v));
+  return out;
+}
+
+// WHEN A FRAME IS DUE (the plan's "snapshots every 5 rounds plus each step's end", the trial's timing): round 1
+// (the start as the level set holds it), every `every` rounds, and each step's end. The frames themselves are
+// to_carve_frames.inc's (frames.bin, FRAME lines).
+bool carve_frame_due(const DensitySnapshotEvent& ev, int every) {
+  return ev.boundary || ev.iteration == 1 || ev.iteration % every == 0;
+}
+
+// TEST ONLY (--frames-stl; step 3's decode test): the trial's snapshot mesh of a frame, the design's
+// marching-cubes surface at 0.5 (frames_stl/r<step>_i<round>[_end].stl, the trial's names), and beside it
+// the same frame read back from frames.bin on disk and meshed the same way (..._q8.stl), and the frame as
+// shown, read back the same way (..._shown.stl).
+void carve_write_frame_stl(const std::string& sdir, const CarveFrameFile& frames, const CarveFrame& f,
+                           const VoxelGrid& G, const std::vector<double>& density) {
+  char nm[64];
+  std::snprintf(nm, sizeof(nm), "r%d_i%04d%s", f.step, f.round, (f.flags & kFrameStepEnd) ? "_end" : "");
+  write_stl_file(join_path(sdir, std::string(nm) + ".stl"), marching_cubes(G, density, 0.5));
+  write_stl_file(join_path(sdir, std::string(nm) + "_q8.stl"), marching_cubes(G, frames.read_back(f, false), 0.5));
+  write_stl_file(join_path(sdir, std::string(nm) + "_shown.stl"), marching_cubes(G, frames.read_back(f, true), 0.5));
+}
+
+}  // namespace
+
+CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
+                         const MaterialLibrary& materials, const SettingsRules& rules, const CarveOptions& opt) {
+  const auto t_all = std::chrono::steady_clock::now();
+  const bool redo = !opt.redo.input_run.empty();  // a redo (carve_redo_job): one step of a path, redone
+  // ── THE JOB'S OWN SETUP (the trial's grow_job, its --carve-fill branch) ──────────────────────
+  if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
+  refuse_flexible_job(job, "carve_job");
+  if (job.mode != "minimize_plastic") throw JobError("carve: unsupported mode: " + job.mode);
+  if (materials.find(job.material) == materials.end())
+    throw JobError("material \"" + job.material + "\" is not in the material library");
+  if (opt.start_seed < 0 && (opt.fill.empty() || opt.ref.empty()))
+    throw JobError("carve: give the start (--fill) and the reference (--ref), or a made start (--start-seed)");
+  if (opt.start_seed >= 0 && !opt.fill.empty())
+    throw JobError("carve: give one start: a file (--fill) or a made start (--start-seed), not both");
+  if (!(opt.settle_cubes > 0.0) || opt.settle_cubes >= 1.0 || opt.settle_rounds < 1 || opt.settle_cap < 1 ||
+      opt.snap_every < 1)
+    throw JobError("carve: the settle limit is a share of a cube above 0 and under 1; its rounds, its cap and the "
+                   "frame spacing are 1 or more");
+  const bool model_is_mesh = part_format_for_path(job.model) != PartFormat::Step;
+  StepModel model;
+  try {
+    model = import_part_file_resolved(join_path(job_dir, job.model));
+  } catch (const PartError& e) {
+    throw JobError(std::string("cannot import model \"") + job.model + "\": " + e.what());
+  }
+  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's.
+  JobSetup setup = build_job_setup(job, model, model_is_mesh, materials);
+  const SolvedDesignDomain domain = resolve_design_domain(setup.grid, setup.bcs, setup.options);
+  const DesignMask mask = design_domain_mask(domain, setup.options);
+  const VoxelGrid& G = domain.grid;
+  const std::size_t n = G.voxel_count();
+  const double h = G.spacing;
+  // The kept cubes (the joined check): the voxels the design mask pins solid, and the load and
+  // anchor voxels, inside the allowed space. (The trial grouped them into 26-connected islands
+  // first; the check reads only their union, so the answer is the same.)
+  std::vector<std::size_t> kept_voxels;
+  for (std::size_t v = 0; v < n; ++v) {
+    const bool solid = G.tags[v] != VoxelTag::Empty;
+    const MaskValue mv = mask.size() == n ? mask[v] : MaskValue::Active;
+    const bool allowed = solid && mv != MaskValue::FrozenVoid;
+    if (allowed && (mv == MaskValue::FrozenSolid || G.tags[v] == VoxelTag::Load || G.tags[v] == VoxelTag::Fixture))
+      kept_voxels.push_back(v);
+  }
+  // THE START: a file (--fill), or made here (--start-seed; to_carve_start.inc). A made start without --ref
+  // is its own reference: the steps are shares of its own weight.
+  std::vector<double> made_start;
+  std::string fill_name = opt.fill, ref_name = opt.ref;
+  if (opt.start_seed >= 0) {
+    const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, opt, out_dir);
+    if (opt.start_only) {
+      CarveJobResult result;
+      result.summary_path = st.json_path;
+      return result;
+    }
+    made_start = st.fill;
+    fill_name = join_path(out_dir, "start.fill.f32");
+    if (ref_name.empty()) ref_name = fill_name + " (the start itself)";
+  }
+  const std::vector<double> fill_in = opt.start_seed >= 0 ? made_start : carve_read_fill(opt.fill, "--fill", G);
+  const std::vector<double> ref_in =
+      opt.start_seed >= 0 && opt.ref.empty() ? made_start : carve_read_fill(opt.ref, "--ref", G);
+  if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
+
+  // ── THE START (the trial's grow_carve from here on) ─────────────────────────────────────────
+  const std::string cdir = out_dir;
+  const std::string sdir = join_path(cdir, "frames_stl");  // TEST ONLY (--frames-stl)
+  std::error_code mk;
+  std::filesystem::create_directories(cdir, mk);
+  if (opt.frames_stl) std::filesystem::create_directories(sdir, mk);
+  auto frozen = [&](std::size_t i) {
+    return mask[i] == MaskValue::FrozenSolid || G.tags[i] == VoxelTag::Load || G.tags[i] == VoxelTag::Fixture;
+  };
+  // THE START FILL: the file's values clamped to 0..1 on design voxels; kept parts solid, keep-outs
+  // and the space outside the part empty.
+  std::vector<double> fill(n, 0.0);
+  std::size_t n_active = 0;
+  for (std::size_t i = 0; i < n; ++i) {
+    if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
+    if (frozen(i)) { fill[i] = 1.0; continue; }
+    fill[i] = std::clamp(fill_in[i], 0.0, 1.0);
+    if (mask[i] == MaskValue::Active) ++n_active;
+  }
+  // A saved step (--fill rung<r>.fill.f64) is the design the run's next step starts from, value for
+  // value (load and anchor voxels the mask leaves free included): it is the seed exactly, so a later
+  // run carries on as the first run would have.
+  if (opt.fill.size() > 4 && opt.fill.compare(opt.fill.size() - 4, 4, ".f64") == 0) fill = fill_in;
+  const double f_start = carve_active_fraction(G, mask, fill);
+  const double vox = h * h * h;
+  std::fprintf(stderr,
+               "[carve] carve, the fill %s: the start fills %.4f of the design space (%zu voxels of %.3f mm, "
+               "%.0f mm^3 of design material)\n",
+               fill_name.c_str(), f_start, n_active, h, f_start * n_active * vox);
+  const std::string fill_stl = join_path(cdir, "start_fill.stl");
+  write_stl_file(fill_stl, marching_cubes(G, fill, 0.5));
+  // The start's own check (the check `analyze` runs, on the fill's surface). It also registers the
+  // job's analysis switches before the optimiser runs: keep it here, before the options are taken.
+  double start_margin = -1.0, start_grams = 0.0, start_solid_grams = 0.0;
+  try {
+    const AnalyzeJobResult ar =
+        analyze_job(job, job_dir, join_path(cdir, "start_check"), materials, rules, fill_stl, SmoothRequest{});
+    start_margin = ar.analysis.margin_effective;
+    start_grams = ar.voxel_mass_grams;
+    start_solid_grams = ar.mesh_mass_grams;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[carve] the start's check refused: %s\n", e.what());
+  }
+  std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
+               start_margin, start_grams, start_solid_grams);
+  std::string json = "{\n  \"kind\": \"carve\", \"mode\": \"" + std::string(redo ? "carve_redo" : "carve_path") +
+                     "\", \"start_from\": \"" +
+                     std::string(opt.start_seed < 0 ? "fill" : opt.start_seed == 0 ? "main_blob" : "random") + "\"" +
+                     (opt.start_seed < 0 ? std::string() : ", \"start_seed\": " + std::to_string(opt.start_seed)) +
+                     ", \"fill\": " + json_str(fill_name) +
+                     ", \"step_rule\": \"" + carve_step_end_name(opt.step_end) + "\", \"start_fill\": " +
+                     std::to_string(f_start) + ", \"design_voxels\": " + std::to_string(n_active) +
+                     ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
+                     std::to_string(start_margin) + ", \"start_printed_grams\": " + std::to_string(start_grams) +
+                     ", \"start_solid_grams\": " + std::to_string(start_solid_grams);
+  // ── THE STEPS: the reference's own weight (measured as the start's: kept parts solid, keep-outs
+  // and the space outside the part empty) times each --rungs share; those are the steps exactly. ──
+  std::vector<double> rungs;
+  double ref_af = 0.0;  // the reference's own weight (a share of the design space): the frames' shares are of it
+  {
+    std::vector<double> rf(n, 0.0);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
+      rf[i] = frozen(i) ? 1.0 : std::clamp(ref_in[i], 0.0, 1.0);
+    }
+    const double f_ref = carve_active_fraction(G, mask, rf);
+    ref_af = f_ref;
+    std::vector<double> x = opt.rungs;
+    std::sort(x.begin(), x.end(), std::greater<double>());
+    std::string s, exact;
+    for (double m : x)
+      if (m > 0.0) {
+        rungs.push_back(m * f_ref);
+        s += (s.empty() ? "" : ", ") + std::to_string(m);
+        char e[40];
+        std::snprintf(e, sizeof(e), "%.17g", m);
+        exact += (exact.empty() ? "" : ", ") + std::string(e);
+      }
+    std::fprintf(stderr, "[carve] rungs measured against %s (its own weight %.6f of the design space): x %s\n",
+                 ref_name.c_str(), f_ref, s.c_str());
+    json += ", \"ref\": " + json_str(ref_name) + ", \"ref_fill\": " + std::to_string(f_ref);
+    // THE RECIPE, EXACTLY (step 7): what a redo of one of these steps needs to make the step again bit for bit (the
+    // start file, the reference file, the ladder's shares as given, the step rule's numbers, the frame spacing, the
+    // threads); carve_redo_job reads it. Paths are absolute; a made start's files are this folder's start.fill.f32.
+    std::error_code ae;
+    const std::string start_file = opt.start_seed >= 0 ? join_path(out_dir, "start.fill.f32") : opt.fill;
+    const std::string ref_file = opt.ref.empty() ? start_file : opt.ref;
+    char st[160];
+    std::snprintf(st, sizeof(st), "\"settle\": [%.17g, %d, %d], \"snap_every\": %d, \"threads\": %d", opt.settle_cubes,
+                  opt.settle_rounds, opt.settle_cap, opt.snap_every, opt.threads);
+    json += ",\n  \"recipe\": {\"start_file\": " +
+            json_str(std::filesystem::absolute(start_file, ae).lexically_normal().string()) + ", \"ref_file\": " +
+            json_str(std::filesystem::absolute(ref_file, ae).lexically_normal().string()) + ", \"ladder\": [" + exact +
+            "], \"step_base\": " + std::to_string(opt.step_base) + ", \"step_rule\": \"" +
+            carve_step_end_name(opt.step_end) + "\", " + st + ", \"remove_only\": " +
+            (opt.remove_only ? "true" : "false") + ", \"map_reuse\": " + (opt.map_reuse ? "true" : "false") + "}";
+  }
+  if (rungs.empty()) throw JobError("carve: --rungs gives no share above 0 of the reference's weight");
+  {
+    std::string s;
+    for (double r : rungs) s += (s.empty() ? "" : ", ") + std::to_string(r);
+    std::fprintf(stderr, "[carve] rungs (fractions of the design space): %s\n", s.c_str());
+  }
+  // ── THE JOB'S OWN OPTIMISER: the options build_job_setup made for this job (as `run` does), with
+  // `run`'s own additions; one step per call, as the job's strengthen search calls it. ──────────
+  const Material& material = materials.find(job.material)->second;
+  MinimizePlasticOptions o = setup.options;
+  // The steps are fractions of the DESIGN SPACE (as carve_active_fraction measures them), so
+  // the optimiser's target is too (trial d5a29a18: without it a job with a design box and no
+  // "redesign" had each step rescaled to the part's own volume, and the target fell to its floor).
+  o.volume_basis_domain = true;
+  o.top_skin_mm = job.loads.top_solid_mm;
+  o.bottom_skin_mm = job.loads.bottom_solid_mm;
+  o.pocket_lattice_posture = job.lattice.present;
+  if (opt.threads > 0) {
+    fea_set_matfree_threads(opt.threads);
+    if (o.plsm.mode == PlsmMode::Parametric) o.plsm.threads = opt.threads;
+  }
+  if (o.simp.use_solver_settings) o.simp.solver_settings = fea_current_solver_settings();
+  o.on_variant = nullptr;
+  o.progress = nullptr;
+  carve_step_end(opt, h, o, json);
+  if (opt.probe_estimate) {
+    // The round's own trajectory tolerance (PlsmOptions::cg_tolerance_loose), else 1e-4.
+    o.plsm.margin_estimate_tol = o.plsm.cg_tolerance_loose > 0.0 ? o.plsm.cg_tolerance_loose : 1e-4;
+    o.plsm.margin_estimate_compare_all = opt.probe_compare;
+    std::fprintf(stderr, "[carve] the preview's probe: strength readings estimated at %.1e from each round's own "
+                         "solution, each step's first one checked against the full probe%s\n",
+                 o.plsm.margin_estimate_tol, opt.probe_compare ? " (and every one, the diagnostic)" : "");
+    json += ", \"probe\": \"estimate\"";
+  }
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse, carve.hpp): on for the carve, both processes.
+  o.plsm.map_reuse = opt.map_reuse;
+  std::fprintf(stderr, "[carve] coarse map: %s\n",
+               opt.map_reuse ? "kept between rounds within each step (stage 7 step 10b)"
+                             : "built on every solve (--map-reuse off, TEST ONLY)");
+  json += std::string(", \"map_reuse\": ") + (opt.map_reuse ? "true" : "false");
+  // THE PATH'S END (his rule: "going till it breaks or fails is the best way to stop it"): the path ends at the
+  // first step that FAILS (its full check under the pass mark, the job's safety margin) or BREAKS (after the
+  // rejoin, a kept part not in the one printed body, or a kept cube unprinted); that step is kept, and marked.
+  const double pass_mark = o.margin_stop > 0.0 ? o.margin_stop : 1.5;
+  std::fprintf(stderr,
+               "[carve] path end: the path ends at the first step that fails (its check under %.2fx, the job's "
+               "safety margin) or breaks (a kept part loose or a kept cube unprinted after the rejoin); the first "
+               "step whose last round is in two or more pieces before the rejoin is marked as the split\n",
+               pass_mark);
+  json += ", \"pass_mark\": " + std::to_string(pass_mark);
+  // THE FULL STRENGTH CHECK (step 8; carve.hpp, CarveCheckFrames): at each step's end always; with "every_frame"
+  // also every frame, on its own surface, as it is written.
+  const bool check_every = opt.check_frames == CarveCheckFrames::EveryFrame;
+  std::fprintf(stderr, "[carve] full strength check: %s\n",
+               check_every ? "every frame (each frame's own surface, checked as it is written; the run waits for it) "
+                             "and each step's end (the file run would ship)"
+                           : "each step's end (the file run would ship); the frames between carry the run's own "
+                             "estimate (about)");
+  json += ", \"check_frames\": \"" + std::string(carve_check_frames_name(opt.check_frames)) + "\"";
+  std::fprintf(stderr, "[carve] optimiser: %s, seed \"%s\", margin stop %.3g, %s basis\n",
+               o.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set", o.plsm.seed.c_str(),
+               o.margin_stop, o.volume_basis_domain ? "design-space" : "part");
+  // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
+  if (opt.remove_only) {
+    o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
+    if (!opt.resume_state.empty()) {
+      std::string err;
+      if (!plsm_remove_only_load(o.plsm.remove_only.get(), opt.resume_state, &err))
+        throw JobError("carve: the resume state: " + err);
+      std::fprintf(stderr, "[carve] resume: the remove-only limit of the step before, from %s (%zu samples, %zu "
+                           "grid values)\n",
+                   opt.resume_state.c_str(), o.plsm.remove_only->last_samples.size(),
+                   o.plsm.remove_only->last_grid.size());
+      json += ", \"resume_state\": \"" + opt.resume_state + "\"";
+    }
+    std::fprintf(stderr,
+                 "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
+                 "where the previous iteration had none), from the start through every rung; kept parts as they "
+                 "are\n");
+    json += ", \"remove_only\": true";
+  }
+  IterationCsvWriter csv(join_path(cdir, "iterations.csv"));
+  // Every step's skin move per iteration (settle.csv) and the run's own strength probes (probes.csv,
+  // the run's estimate, every margin_probe_every iterations).
+  std::ofstream settle_csv(join_path(cdir, "settle.csv"));
+  settle_csv << "rung,iter,symdiff_mm3,skin_mm2,moved_mm,moved_cubes,quiet\n";
+  std::ofstream probes_csv(join_path(cdir, "probes.csv"));
+  probes_csv << "rung,iter,run_margin_estimate,load_path_ok\n";
+  std::size_t rung_now = 0;
+  o.on_iteration = [&](std::size_t, std::size_t, const SimpIterationObservation& ob) { csv.append(rung_now, ob); };
+  // ── THE FRAMES, AS THEY ARE MADE (to_carve_frames.inc): frames.bin and one FRAME line each on stdout. ──
+  // Between a step's ends a frame's grams are ABOUT (the last checked shape's grams scaled by weight) and its
+  // strength is the run's own latest probe this step (the run's estimate), or none yet; a step's end frame is
+  // written after its full check, with the checked numbers.
+  std::vector<char> keptm(n, 0);
+  for (const std::size_t v : kept_voxels) keptm[v] = 1;
+  // HIS DRAWN PARTS, one mesh per run, written by the run's first start; and the trim zone every frame is shown
+  // with (to_carve_frames.inc).
+  const std::string dp_path = join_path(opt.run_dir.empty() ? cdir : opt.run_dir, "drawn_parts.stl");
+  std::error_code dp_ec;
+  const bool dp_have = std::filesystem::exists(dp_path, dp_ec);
+  const CarveDrawn drawn = carve_drawn(G, keptm, model.drawn_mesh(), job.keep_regions, !dp_have);
+  if (!dp_have) {
+    if (!drawn.mesh.triangles.empty()) {
+      write_stl_file(dp_path + ".part", drawn.mesh);
+      std::filesystem::rename(dp_path + ".part", dp_path, dp_ec);
+    }
+    std::fprintf(stderr,
+                 "[carve] his drawn parts: %zu triangles (his part inside the kept cubes and keep regions, on a "
+                 "grid of %.3f mm; %lld samples, %lld measured to his surface) -> %s\n",
+                 drawn.mesh.triangles.size(), drawn.sample_mm, drawn.samples, drawn.measured, dp_path.c_str());
+  } else {
+    std::fprintf(stderr, "[carve] his drawn parts: already written for this run (%s)\n", dp_path.c_str());
+  }
+  std::fprintf(stderr, "[carve] the frames' trim zone: %zu cubes (shown trimmed under his drawn faces); %.1f s\n",
+               drawn.trim.zone.size(), drawn.seconds);
+  json += ", \"drawn_parts\": {\"file\": " + json_str(dp_path) + ", \"written_here\": " +
+          (dp_have ? "false" : "true") + ", \"triangles\": " + std::to_string(drawn.mesh.triangles.size()) +
+          ", \"trim_zone_cubes\": " + std::to_string(drawn.trim.zone.size()) + ", \"seconds\": " +
+          std::to_string(drawn.seconds) + "}";
+  CarveFrameFile frames(join_path(cdir, "frames.bin"), G, keptm, drawn.trim);
+  // A redo's frames are its input start's (start<K>): they carry K.
+  const std::string start_label = redo                 ? std::to_string(opt.redo.input_start)
+                                  : opt.start_seed >= 0 ? std::to_string(opt.start_seed)
+                                                        : std::string("file");
+  std::vector<CarveFrame> frame_list;
+  std::vector<int> piece_lab;
+  std::vector<double> last_round, end_design;
+  int end_round = 0;
+  double about_af = f_start, about_g = start_grams;  // the last checked shape: the start, then each step's end
+  double probe_now = -1.0;                            // this step's latest probe (a frame's estimate when it has none)
+  double estimate_s = 0.0, last_estimate_s = 0.0;    // step 8b: the frames' own estimates, all told; the last one
+  int estimates = 0;
+  double frame_check_s = 0.0;                         // step 8: the frames' own checks, all told
+  int frames_checked = 0, frames_refused = 0;
+  // A REDO (carve_redo_job): its end frame and how that step ended, for the match below.
+  std::size_t redo_end_frame = static_cast<std::size_t>(-1);
+  bool redo_end_fails = false, redo_end_breaks = false;
+  auto since = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count(); };
+  auto frame_out = [&](CarveFrame& f, const std::vector<double>& d) {
+    frames.add(f, d);
+    frame_list.push_back(f);
+    const char* g_is = (f.flags & kFrameGramsChecked) ? "checked" : f.grams >= 0.0 ? "about" : "none";
+    const char* m_is = (f.flags & kFrameMarginChecked) ? "checked" : (f.flags & kFrameMarginAbout) ? "about" : "none";
+    std::printf("FRAME start=%s step=%d round=%d end=%d share=%.4f grams=%.1f grams_is=%s margin=%.3f margin_is=%s "
+                "pieces=%d split=%d fails=%d breaks=%d path_end=%d t=%.1f offset=%llu bytes=%u\n",
+                start_label.c_str(), f.step, f.round, (f.flags & kFrameStepEnd) ? 1 : 0, f.share, f.grams, g_is,
+                f.margin, m_is, f.pieces, (f.flags & kFrameFirstSplit) ? 1 : 0, (f.flags & kFrameFails) ? 1 : 0,
+                (f.flags & kFrameBreaks) ? 1 : 0, (f.flags & kFramePathEnd) ? 1 : 0, f.t,
+                static_cast<unsigned long long>(f.offset), f.bytes);
+    std::fflush(stdout);
+    if (opt.frames_stl) carve_write_frame_stl(sdir, frames, f, G, d);
+  };
+  o.plsm.on_margin_probe = [&](int, const PlsmMarginProbe& mp) {
+    // Step 8b: the probe read as the full check reads it (its gated margin, the job's infill knockdown in), never
+    // the stop rule's raw worst case (about 2.8x at 50 % infill); a probe without it shows none.
+    if (mp.load_path_ok && !mp.non_convergent) probe_now = mp.effective >= 0.0 ? mp.effective : -1.0;
+  };
+  // STEP 8b: A FRAME'S OWN ESTIMATE between step ends, its design read as the full check reads it
+  // (DensitySnapshotEvent::estimate: every load case on the run's own grid, no file); the step's latest probe when
+  // the run gives none. None at a step's end: the full check runs there.
+  auto own_estimate = [&](const DensitySnapshotEvent& ev) -> double {
+    if (!(ev.estimate && *ev.estimate)) return probe_now;
+    const auto te = std::chrono::steady_clock::now();
+    const double e = (*ev.estimate)(*ev.density);
+    last_estimate_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - te).count();
+    estimate_s += last_estimate_s;
+    ++estimates;
+    return e;
+  };
+  o.on_density_snapshot = [&](const DensitySnapshotEvent& ev) {
+    if (ev.boundary) {  // the step's design (after the rejoin): written after its check, below
+      end_design = *ev.density;
+      end_round = ev.iteration;
+      return;
+    }
+    last_round = *ev.density;  // the step's last round, as made (before the rejoin)
+    if (!carve_frame_due(ev, opt.snap_every)) return;
+    CarveFrame f;
+    f.step = static_cast<int>(rung_now);
+    f.round = ev.iteration;
+    const double af = carve_active_fraction(G, mask, *ev.density);
+    f.share = ref_af > 0.0 ? af / ref_af : 0.0;
+    f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
+    const double est = own_estimate(ev);
+    f.margin = est;
+    f.estimate = est;
+    if (est >= 0.0) f.flags |= kFrameMarginAbout;
+    f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
+    if (check_every) {  // step 8: this frame's own full check, before it is written
+      char nm[48];
+      std::snprintf(nm, sizeof(nm), "frame_s%d_r%d", f.step, f.round);
+      const CarveCheck c = carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm);
+      if (opt.threads > 0) fea_set_matfree_threads(opt.threads);  // the check re-pinned them
+      f.check_s = c.seconds;
+      frame_check_s += c.seconds;
+      f.joined = carve_joined(G, *ev.density, kept_voxels) ? 1 : 0;
+      if (c.read()) {
+        f.grams = c.grams;
+        f.margin = c.margin;
+        f.flags = (f.flags & ~static_cast<std::uint32_t>(kFrameMarginAbout)) | kFrameGramsChecked | kFrameMarginChecked;
+        about_af = af;
+        about_g = c.grams;
+        ++frames_checked;
+        std::fprintf(stderr, "[carve] frame step %d round %d: the full check on its own surface: %.3fx (peak %.2f MPa), "
+                             "%.1f g printed (%.1f g solid); %.1f s; the run's own estimate %.3fx (%.1f s)\n",
+                     f.step, f.round, c.margin, c.peak, c.grams, c.solid, c.seconds, f.estimate, last_estimate_s);
+      } else {
+        f.check_refused = c.refused;
+        ++frames_refused;
+        std::fprintf(stderr, "[carve] frame step %d round %d: the full check gave no reading (%s); the frame keeps the "
+                             "run's estimate; %.1f s\n",
+                     f.step, f.round, c.refused.c_str(), c.seconds);
+      }
+    }
+    f.t = since();
+    frame_out(f, *ev.density);
+  };
+  std::printf("PATH start=%s pass_mark=%.3f frames=%s cubes=%dx%dx%d h=%.6f\n", start_label.c_str(), pass_mark,
+              frames.path().c_str(), G.nx, G.ny, G.nz, h);
+  std::fflush(stdout);
+  int first_split_step = -1;
+  std::shared_ptr<const KeepClearCut> keep_cut_once;
+  std::vector<double> seed_design = fill;
+  json += ",\n  \"rungs\": [\n";
+  std::string path_tail;  // where and why the path ended
+  for (std::size_t r = 0; r < rungs.size(); ++r) {
+    const std::size_t rs = r + static_cast<std::size_t>(opt.step_base);  // the path's step number (a redo's own)
+    rung_now = rs;
+    probe_now = -1.0;
+    last_round.clear();
+    end_design.clear();
+    o.volume_fraction_ladder = {rungs[r]};
+    o.initial_design = seed_design;
+    // The check below re-runs the job's setup, which re-pins the solver's threads: --threads again.
+    if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
+    const auto t0 = std::chrono::steady_clock::now();
+    MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
+    const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(rs) + " made no design");
+    const MinimizePlasticVariant& v = res.evaluated.front();
+    const VoxelGrid& sg = res.solved_grid;
+    std::string stop = v.plsm_stop_reason;
+    std::replace(stop.begin(), stop.end(), '"', '\'');
+    const std::vector<double>& rho = v.optimization.physical_density;
+    // Joined: every kept cube in ONE printed body (26-connected voxels over 0.5, the engine's own bodies).
+    std::set<int> held_by;
+    long long kept_unprinted = 0;
+    int bodies_carrying = 0, specks = 0;
+    if (rho.size() == sg.voxel_count() && sg.voxel_count() == n) {
+      const PrintedBodies pb = printed_bodies(sg, rho, 0.5);
+      for (std::size_t vv : kept_voxels) {
+        const int b = vv < pb.body_of_voxel.size() ? pb.body_of_voxel[vv] : -1;
+        if (b >= 0) held_by.insert(b); else ++kept_unprinted;
+      }
+      for (const PrintedBody& b : pb.bodies) (b.carries() ? bodies_carrying : specks) += 1;
+    }
+    const bool joined = held_by.size() == 1 && kept_unprinted == 0;
+    // The file `run` would ship for this design (its finish), and the check `analyze` runs on it.
+    const RunFinish fin = make_run_finish(job, o, &model, sg, &keep_cut_once);
+    TriangleMesh m = variant_export_model_mesh(v, job.output, sg, run_printed_iso(o), &model, job.keep_regions, &fin);
+    // STAGE 7 STEP 8 FIX (3): HIS KEEP REGIONS IN THE STEP'S FILE, as the finish welds them (to_carve_finish.inc,
+    // keep_regions_exact). Where a keep region's face is his part's own face and the design meets it there (a
+    // bracket's screw plate, the carved body against its inner face), the export's surface leaves the region's
+    // part as a shell of its own beside the body, and the export keeps each carrying body's largest shell only: the
+    // plate went, the file had no material under a load on it, and the check refused it. Welded here, the check
+    // reads the shape that will ship. A job with no keep region is untouched.
+    if (!m.empty() && fin.part != nullptr && !job.keep_regions.empty())
+      m = weld_as_written(keep_regions_exact(m, *fin.part, job.keep_regions, sg.spacing * sg.spacing * sg.spacing));
+    const std::string rp = join_path(cdir, "rung" + std::to_string(rs) + ".stl");
+    double chk_margin = -1.0, chk_grams = 0.0, chk_solid = 0.0, chk_peak = 0.0;
+    if (!m.empty()) {
+      write_stl_file(rp, m);
+      try {
+        const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
+                                                materials, rules, rp, SmoothRequest{});
+        chk_margin = ar.analysis.margin_effective;
+        chk_peak = ar.analysis.max_von_mises;
+        chk_grams = ar.voxel_mass_grams;
+        chk_solid = ar.mesh_mass_grams;
+        if (!(chk_grams > 0.0)) {
+          // STAGE 7 STEP 8 FIX (3): a refused file is no reading (as a check that throws), never a checked 0.000x
+          chk_margin = -1.0;
+          std::fprintf(stderr, "[carve] rung %zu: the check read no material (the file was refused: the line above says why)\n", rs);
+        }
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[carve] rung %zu: the check refused: %s\n", rs, e.what());
+      }
+    }
+    const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    std::fprintf(stderr,
+                 "[carve] carve rung %zu: target %.4f, reached %.4f of the design space; compliance %.6g; %d "
+                 "iterations (%s); run's own margin %.3f (%s); the check: margin %.3f (peak %.2f MPa), %.1f g "
+                 "printed (%.1f g solid); kept parts %s (%zu bodies hold them, %lld kept voxels unprinted; %d "
+                 "carrying bodies, %d specks); optimiser %.0f s, with export and check %.0f s\n",
+                 rs, rungs[r], v.optimization.volume_fraction, v.optimization.compliance,
+                 v.optimization.iterations, v.plsm_stop_reason.c_str(), v.report.margin_effective,
+                 v.accepted ? "accepted" : "not accepted", chk_margin, chk_peak, chk_grams, chk_solid,
+                 joined ? "ALL JOINED" : "NOT ALL JOINED", held_by.size(), kept_unprinted, bodies_carrying, specks,
+                 opt_s, all_s);
+    std::fflush(stderr);
+    // THE STEP'S END: split (its last round, before the rejoin), fails, breaks, and the end frame.
+    const int pieces_last = carve_pieces(G, last_round.empty() ? rho : last_round, keptm, kept_voxels, piece_lab);
+    const bool split_here = pieces_last >= 2;
+    // A redo of a step after the input path's first split marks none (opt.split_before).
+    const bool first_split = split_here && first_split_step < 0 && !opt.split_before;
+    if (first_split) first_split_step = static_cast<int>(rs);
+    const bool checked = chk_margin >= 0.0;
+    const double strength = checked ? chk_margin : v.report.margin_effective;
+    const bool fails = strength < pass_mark;
+    const bool breaks = !joined;
+    const bool last = fails || breaks || r + 1 == rungs.size();  // the ladder stops after this step
+    const bool path_end = last && !redo;                         // a redo is one step of a path, not its end
+    {
+      const std::vector<double>& d = end_design.size() == n ? end_design : rho;
+      CarveFrame f;
+      f.step = static_cast<int>(rs);
+      f.round = end_design.size() == n ? end_round : v.optimization.iterations;
+      f.flags = kFrameStepEnd;
+      const double af = carve_active_fraction(G, mask, d);
+      f.share = ref_af > 0.0 ? af / ref_af : 0.0;
+      if (chk_grams > 0.0) {
+        f.grams = chk_grams;
+        f.flags |= kFrameGramsChecked;
+      } else {
+        f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
+      }
+      f.margin = strength;
+      f.estimate = -1.0;  // step 8b: none at a step's end, where the full check runs (main 12-09: no extra solve)
+      f.flags |= checked ? kFrameMarginChecked : kFrameMarginAbout;
+      if (first_split) f.flags |= kFrameFirstSplit;
+      if (fails) f.flags |= kFrameFails;
+      if (breaks) f.flags |= kFrameBreaks;
+      if (path_end) f.flags |= kFramePathEnd;
+      f.pieces = carve_pieces(G, d, keptm, kept_voxels, piece_lab);
+      f.joined = joined ? 1 : 0;
+      f.t = since();
+      frame_out(f, d);
+      if (chk_grams > 0.0) {
+        about_af = af;
+        about_g = chk_grams;
+      }
+    }
+    // This step's skin moves and probes to their files, and its record's path fields.
+    for (std::size_t q = 0; q < v.plsm_settle_iterations.size(); ++q)
+      settle_csv << rs << "," << v.plsm_settle_iterations[q] << "," << v.plsm_settle_symdiff_mm3[q] << ","
+                 << v.plsm_settle_skin_mm2[q] << "," << v.plsm_settle_move_mm[q] << "," << v.plsm_settle_move_mm[q] / h
+                 << "," << v.plsm_settle_quiet[q] << "\n";
+    settle_csv.flush();
+    int best_it = 0;
+    double best_probe = 0.0;
+    for (std::size_t q = 0; q < v.plsm_margin_probe_iterations.size(); ++q) {
+      const bool ok = q < v.plsm_margin_probe_load_path_ok.size() && v.plsm_margin_probe_load_path_ok[q] != 0;
+      probes_csv << rs << "," << v.plsm_margin_probe_iterations[q] << "," << v.plsm_margin_probe_values[q] << ","
+                 << (ok ? 1 : 0) << "\n";
+      if (ok && (best_it == 0 || v.plsm_margin_probe_values[q] > best_probe)) {
+        best_it = v.plsm_margin_probe_iterations[q];
+        best_probe = v.plsm_margin_probe_values[q];
+      }
+    }
+    probes_csv.flush();
+    std::string last10;
+    const std::size_t nm = v.plsm_settle_move_mm.size();
+    for (std::size_t q = nm > 10 ? nm - 10 : 0; q < nm; ++q)
+      last10 += (last10.empty() ? "" : ", ") + std::to_string(v.plsm_settle_move_mm[q]);
+    const std::string end = v.plsm_stop_reason == "settled"             ? "settled"
+                            : v.plsm_stop_reason == "iteration-ceiling" ? "cap"
+                                                                        : stop;
+    const std::string path_json =
+        ", \"step_end\": \"" + end + "\", \"settled_round\": " + std::to_string(v.plsm_settle_iteration) +
+        ", \"kept_round\": " + std::to_string(v.optimization.iterations) + ", \"strongest_round\": " +
+        std::to_string(best_it) + ", \"strongest_probe\": " + std::to_string(best_probe) +
+        ", \"plateau_peak_round\": " + std::to_string(v.plsm_margin_peak_iteration) +
+        ", \"last10_moved_mm\": [" + last10 + "], \"carrying_bodies\": " + std::to_string(bodies_carrying) +
+        ", \"last_round_pieces\": " + std::to_string(pieces_last) + ", \"split\": " +
+        (split_here ? "true" : "false") + ", \"first_split\": " + (first_split ? "true" : "false") +
+        ", \"bridges\": " + std::to_string(v.report.bridges) + ", \"bridge_voxels\": " +
+        std::to_string(v.report.bridge_voxels) + ", \"fails\": " + (fails ? "true" : "false") +
+        ", \"breaks\": " + (breaks ? "true" : "false") + ", \"path_end\": " + (path_end ? "true" : "false");
+    std::fprintf(stderr,
+                 "[carve] path: rung %zu ended %s after %d iterations (settled at %d); kept iteration %d; strongest "
+                 "probe %.3f at iteration %d (the run's estimate); last round in %d piece%s before the rejoin%s%s%s\n",
+                 rs, end.c_str(), v.optimization.iterations, v.plsm_settle_iteration, v.optimization.iterations,
+                 best_probe, best_it, pieces_last, pieces_last == 1 ? "" : "s",
+                 first_split ? " (THE FIRST SPLIT, marked)" : "",
+                 fails ? "; FAILS: under the pass mark" : "",
+                 breaks ? "; BREAKS: kept parts not all joined after the rejoin" : "");
+    if (end == "cap")
+      std::fprintf(stderr, "[carve] path: rung %zu reached the cap (%d iterations) without settling\n", rs,
+                   opt.settle_cap);
+    json += std::string(r ? ",\n" : "") + "    {\"rung\": " + std::to_string(rs) + ", \"target\": " +
+            std::to_string(rungs[r]) + ", \"reached\": " + std::to_string(v.optimization.volume_fraction) +
+            ", \"compliance\": " + std::to_string(v.optimization.compliance) + ", \"iterations\": " +
+            std::to_string(v.optimization.iterations) + ", \"stop\": \"" + stop +
+            "\", \"run_margin\": " + std::to_string(v.report.margin_effective) + ", \"accepted\": " +
+            (v.accepted ? "true" : "false") + ", \"check_margin\": " + std::to_string(chk_margin) +
+            ", \"check_peak_mpa\": " + std::to_string(chk_peak) + ", \"printed_grams\": " +
+            std::to_string(chk_grams) + ", \"solid_grams\": " + std::to_string(chk_solid) +
+            ", \"joined\": " + (joined ? "true" : "false") + ", \"bodies_holding_kept\": " +
+            std::to_string(held_by.size()) + ", \"kept_voxels_unprinted\": " + std::to_string(kept_unprinted) +
+            ", \"specks\": " + std::to_string(specks) + ", \"optimiser_s\": " + std::to_string(opt_s) +
+            ", \"total_s\": " + std::to_string(all_s) + ", \"stl\": \"rung" + std::to_string(rs) + ".stl\"" + path_json +
+            "}";
+    seed_design = rho;  // the next step starts from this one (the ladder's own warm start)
+    // That design, saved exactly: rung<r>.fill.f64 (raw little-endian float64, one value per solve
+    // voxel) and its sidecar rung<r>.fill.f64.json (the solve grid). `--fill rung<r>.fill.f64` starts a
+    // later run from it as the next step here would start; with --ref and --rungs that run carries on down.
+    if (rho.size() == n) {
+      const std::string fp = join_path(cdir, "rung" + std::to_string(rs) + ".fill.f64");
+      std::ofstream(fp, std::ios::binary)
+          .write(reinterpret_cast<const char*>(rho.data()), static_cast<std::streamsize>(n * sizeof(double)));
+      char side[256];
+      std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n",
+                    G.origin.x, G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
+      std::ofstream(fp + ".json") << side;
+    }
+    // Remove only: the limit the next step starts inside (stage 7 step 15, resume), saved before the
+    // path-end check below so the path's last step has its state too.
+    if (opt.remove_only && o.plsm.remove_only) {
+      std::string err;
+      const std::string sp = join_path(cdir, "rung" + std::to_string(r) + ".state.bin");
+      if (!plsm_remove_only_save(*o.plsm.remove_only, sp, &err))
+        std::fprintf(stderr, "[carve] rung %zu: the resume state was not saved: %s\n", r, err.c_str());
+    }
+    // The path's end: the step that fails or breaks is kept above (its file, check, saved design and
+    // frame) and the ladder stops there; else the ladder's last step. A redo's one step is not a path's end.
+    if (last && redo) {
+      redo_end_frame = frame_list.size() - 1;
+      redo_end_fails = fails;
+      redo_end_breaks = breaks;
+      break;
+    }
+    if (path_end) {
+      const std::string why = fails && breaks ? "fails and breaks" : fails ? "fails" : breaks ? "breaks" : "ladder";
+      path_tail = ",\n  \"path_end\": {\"rung\": " + std::to_string(rs) + ", \"why\": \"" + why +
+                  "\", \"strength\": " + std::to_string(strength) + ", \"strength_checked\": " +
+                  (checked ? "true" : "false") + ", \"joined\": " + (joined ? "true" : "false") + "}";
+      std::fprintf(stderr, "[carve] path end: rung %zu (%s): strength %.3fx%s (pass mark %.2fx), kept parts %s\n", rs,
+                   why == "ladder" ? "the ladder's last step" : why.c_str(), strength, checked ? "" : " (the run's own)",
+                   pass_mark, joined ? "all joined" : "NOT all joined");
+      std::printf("PATH_END start=%s step=%zu why=%s strength=%.3f joined=%d first_split=%d\n", start_label.c_str(), rs,
+                  why == "fails and breaks" ? "fails_and_breaks" : why.c_str(), strength, joined ? 1 : 0,
+                  first_split_step);
+      std::fflush(stdout);
+      break;
+    }
+  }
+  // THE REDO'S MATCH (step 7): a pick at the step's end takes the redone step's end. A pick between step ends takes
+  // the redone frame of the same weight, like measured with like: when the picked frame's grams were checked, the
+  // redone frame whose printed grams are nearest (every redone frame is checked: step 8); when they were "about" (the
+  // run's estimate, 3-4 % under the check) or none, the redone frame whose weight share is nearest, since the
+  // estimate against checked grams always leans to the lightest frame. Ties go to the nearest round, then to a frame
+  // between step ends. It passes when its full check holds at or over the pass mark and its kept parts are all in one
+  // printed body.
+  std::string redo_tail;
+  if (redo) {
+    if (redo_end_frame >= frame_list.size()) throw JobError("carve: the redo made no step end");
+    std::size_t mi = redo_end_frame;
+    const bool by_grams = opt.redo.picked_grams_is == "checked" && opt.redo.picked_grams > 0.0;
+    if (opt.redo.input_round >= 0) {
+      const double inf = std::numeric_limits<double>::infinity();
+      const double tie = by_grams ? 1e-9 : 1e-6;  // carve.json writes the share to 6 decimals
+      double best = inf;
+      int best_dr = std::numeric_limits<int>::max();
+      bool best_end = true;
+      for (std::size_t q = 0; q < frame_list.size(); ++q) {
+        const CarveFrame& f = frame_list[q];
+        const double gap = by_grams ? ((f.flags & kFrameGramsChecked) ? std::fabs(f.grams - opt.redo.picked_grams) : inf)
+                           : opt.redo.picked_share >= 0.0 ? std::fabs(f.share - opt.redo.picked_share)
+                                                          : 0.0;
+        const int dr = std::abs(f.round - opt.redo.input_round);
+        const bool e = (f.flags & kFrameStepEnd) != 0;
+        const bool better = gap < best - tie ||
+                            (gap <= best + tie && (dr < best_dr || (dr == best_dr && best_end && !e)));
+        if (better) {
+          best = std::min(best, gap);
+          best_dr = dr;
+          best_end = e;
+          mi = q;
+        }
+      }
+    }
+    const CarveFrame& mf = frame_list[mi];
+    const bool m_end = (mf.flags & kFrameStepEnd) != 0;
+    const bool m_checked = (mf.flags & kFrameMarginChecked) != 0;
+    const bool m_fails = m_end ? redo_end_fails : !(m_checked && mf.margin >= pass_mark);
+    const bool m_breaks = m_end ? redo_end_breaks : mf.joined != 1;
+    std::string why;
+    if (m_fails)
+      why = m_checked ? "it holds " + std::to_string(mf.margin) + "x, under the pass mark " + std::to_string(pass_mark) + "x"
+                      : "its full check gave no reading" +
+                            (mf.check_refused.empty() ? std::string() : " (" + mf.check_refused + ")");
+    if (m_breaks) why += std::string(why.empty() ? "" : "; ") + "its kept parts are not all in one printed body";
+    const bool passes = !m_fails && !m_breaks;
+    auto num = [](double x) {
+      char t[40];
+      std::snprintf(t, sizeof(t), "%.6f", x);
+      return std::string(t);
+    };
+    redo_tail = ",\n  \"redo\": {\"preview_run\": " + json_str(opt.redo.input_run) + ", \"input\": {\"run\": " +
+                json_str(opt.redo.input_run) + ", \"start\": " + std::to_string(opt.redo.input_start) +
+                ", \"step\": " + std::to_string(opt.redo.input_step) + ", \"round\": " +
+                (opt.redo.input_round < 0 ? std::string("\"end\"") : std::to_string(opt.redo.input_round)) +
+                "}, \"picked\": {\"share\": " + num(opt.redo.picked_share) + ", \"grams\": " +
+                num(opt.redo.picked_grams) + ", \"grams_is\": " +
+                json_str(opt.redo.picked_grams_is) + ", \"margin\": " + num(opt.redo.picked_margin) +
+                ", \"margin_is\": " + json_str(opt.redo.picked_margin_is) + "}, \"matched_by\": " +
+                json_str(opt.redo.input_round < 0 ? "the step's end" : by_grams ? "printed grams" : "weight share") +
+                ", \"matched\": {\"step\": " +
+                std::to_string(mf.step) + ", \"round\": " + std::to_string(mf.round) + ", \"end\": " +
+                (m_end ? "true" : "false") + ", \"share\": " + num(mf.share) + ", \"grams\": " + num(mf.grams) + ", \"margin\": " + num(mf.margin) +
+                ", \"checked\": " + (m_checked ? "true" : "false") + ", \"joined\": " +
+                (mf.joined == 1 ? "true" : "false") + ", \"frame\": " + std::to_string(mi) + "}, \"passes\": " +
+                (passes ? "true" : "false") + ", \"reason\": " + json_str(passes ? std::string() : why) + "}";
+    std::fprintf(stderr,
+                 "[carve] redo: run %s start %d step %d %s, picked at %.1f g (%s); matched the redone %s (round %d): "
+                 "%.3fx, %.1f g printed (%s); %s\n",
+                 opt.redo.input_run.c_str(), opt.redo.input_start, opt.redo.input_step,
+                 opt.redo.input_round < 0 ? "its end" : ("round " + std::to_string(opt.redo.input_round)).c_str(),
+                 opt.redo.picked_grams, opt.redo.picked_grams_is.c_str(), m_end ? "step's end" : "frame", mf.round,
+                 mf.margin, mf.grams, m_checked ? "checked" : "no full check", passes ? "PASSES" : ("DOES NOT PASS: " + why).c_str());
+    std::printf("REDO run=%s start=%d step=%d round=%s matched_round=%d matched_end=%d grams=%.1f margin=%.3f passes=%d\n",
+                opt.redo.input_run.c_str(), opt.redo.input_start, opt.redo.input_step,
+                opt.redo.input_round < 0 ? "end" : std::to_string(opt.redo.input_round).c_str(), mf.round, m_end ? 1 : 0,
+                mf.grams, mf.margin, passes ? 1 : 0);
+    std::fflush(stdout);
+  }
+  // Every frame as written (the FRAME lines), and where the file is.
+  json += "\n  ]" + path_tail + redo_tail + ",\n  \"first_split\": " +
+          (first_split_step >= 0 ? std::to_string(first_split_step) : std::string("null")) +
+          ",\n  \"frames_file\": \"frames.bin\", \"frames_bytes\": " + std::to_string(frames.size()) +
+          ", \"frames_encoding\": \"" + (CarveFrameFile::compressed() ? "deflate" : "stored") +
+          "\", \"frames_value\": \"x = 0.5 + 0.5 s e^2, e = 2q/255 - 1, s its sign\",\n  \"frames\": [";
+  for (std::size_t q = 0; q < frame_list.size(); ++q) {
+    const CarveFrame& f = frame_list[q];
+    json += std::string(q ? "," : "") + "\n    {\"step\": " + std::to_string(f.step) + ", \"round\": " +
+            std::to_string(f.round) + ", \"end\": " + ((f.flags & kFrameStepEnd) ? "true" : "false") +
+            ", \"share\": " + std::to_string(f.share) + ", \"grams\": " + std::to_string(f.grams) +
+            ", \"grams_is\": \"" +
+            ((f.flags & kFrameGramsChecked) ? "checked" : f.grams >= 0.0 ? "about" : "none") +
+            "\", \"margin\": " + std::to_string(f.margin) + ", \"margin_is\": \"" +
+            ((f.flags & kFrameMarginChecked) ? "checked" : (f.flags & kFrameMarginAbout) ? "about" : "none") +
+            "\", \"estimate\": " + std::to_string(f.estimate) +
+            ", \"pieces\": " + std::to_string(f.pieces) + ", \"flags\": " + std::to_string(f.flags) +
+            ", \"t\": " + std::to_string(f.t) + ", \"offset\": " + std::to_string(f.offset) +
+            ", \"bytes\": " + std::to_string(f.bytes) +
+            (f.joined >= 0 ? std::string(", \"joined\": ") + (f.joined ? "true" : "false") : std::string()) +
+            (f.check_s >= 0.0 ? ", \"check_s\": " + std::to_string(f.check_s) : std::string()) +
+            (f.check_refused.empty() ? std::string() : ", \"check_refused\": " + json_str(f.check_refused)) + "}";
+  }
+  json += "\n  ]";
+  if (check_every)
+    json += ",\n  \"frame_checks\": {\"checked\": " + std::to_string(frames_checked) + ", \"no_reading\": " +
+            std::to_string(frames_refused) + ", \"seconds\": " + std::to_string(frame_check_s) + "}";
+  // Step 8b: the frames' own estimates, how many and their seconds all told.
+  json += ",\n  \"estimates\": {\"count\": " + std::to_string(estimates) + ", \"seconds\": " + std::to_string(estimate_s) + "}";
+  std::fprintf(stderr, "[carve] the frames' own estimates: %d, %.1f s all told\n", estimates, estimate_s);
+  json += ",\n  \"seconds\": " +
+          std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count()) + "\n}\n";
+  const std::string summary = join_path(cdir, "carve.json");
+  std::ofstream(summary) << json;
+  CarveJobResult result;
+  result.summary_path = summary;
+  return result;
+}
+
+// THE REDO (carve.hpp, carve_redo_job; stage 7 step 7, "Exact shape: Picked step only"): the input run's own files
+// and recipe are read, and carve_job runs the one step again from the step before's exact design.
+CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                              const SettingsRules& rules, const CarveRedoAsk& ask) {
+  namespace fj = flexible::json;
+  const CarveOptions::Redo& in = ask.input;
+  const int k = in.input_step;
+  if (in.input_run.empty() || k < 0 || in.input_start < 0)
+    throw JobError("carve redo: name the input by run, start and step (step 0 and up)");
+  const std::string in_run_dir = join_path(ask.runs_dir, in.input_run);
+  const std::string in_dir = join_path(in_run_dir, "start" + std::to_string(in.input_start));
+  const std::string cj_path = join_path(in_dir, "carve.json");
+  std::ifstream cj(cj_path);
+  if (!cj) throw JobError("carve redo: run " + in.input_run + " has no start " + std::to_string(in.input_start) + " (" + cj_path + ")");
+  const std::string text((std::istreambuf_iterator<char>(cj)), std::istreambuf_iterator<char>());
+  CarveOptions o;
+  o.redo = in;
+  try {
+    const fj::Value doc = fj::parse(text, cj_path);
+    const fj::Value* rec = fj::find(doc, "recipe");
+    if (rec == nullptr)
+      throw JobError("run " + in.input_run + " has no recipe (a run made before step 7): its steps cannot be made again "
+                     "exactly");
+    if (fj::as_bool(fj::require(*rec, "remove_only", cj_path), "remove_only"))
+      throw JobError("run " + in.input_run + " is a Generative Design run (remove only): its frames are final as they "
+                     "go, so a step is never redone");
+    const int base = fj::as_int(fj::require(*rec, "step_base", cj_path), "step_base");
+    const fj::Value& ladder = fj::as_array(fj::require(*rec, "ladder", cj_path), "ladder");
+    const int idx = k - base;
+    // The step must be one this run made (its carve.json lists it).
+    bool made = false;
+    for (const fj::Value& r : fj::as_array(fj::require(doc, "rungs", cj_path), "rungs").arr)
+      if (fj::as_int(fj::require(r, "rung", cj_path), "rung") == k) made = true;
+    if (!made || idx < 0 || idx >= static_cast<int>(ladder.arr.size()))
+      throw JobError("run " + in.input_run + " start " + std::to_string(in.input_start) + " made no step " + std::to_string(k));
+    // The picked frame: its numbers as the input run wrote them (the match is by its printed grams, or by its weight
+    // share when its grams are the run's estimate).
+    bool found = false;
+    for (const fj::Value& f : fj::as_array(fj::require(doc, "frames", cj_path), "frames").arr) {
+      if (fj::as_int(fj::require(f, "step", cj_path), "step") != k) continue;
+      const bool end = fj::as_bool(fj::require(f, "end", cj_path), "end");
+      if (in.input_round < 0 ? !end : (end || fj::as_int(fj::require(f, "round", cj_path), "round") != in.input_round))
+        continue;
+      o.redo.picked_grams = fj::as_number(fj::require(f, "grams", cj_path), "grams");
+      o.redo.picked_margin = fj::as_number(fj::require(f, "margin", cj_path), "margin");
+      o.redo.picked_grams_is = fj::as_string(fj::require(f, "grams_is", cj_path), "grams_is");
+      o.redo.picked_share = fj::as_number(fj::require(f, "share", cj_path), "share");
+      o.redo.picked_margin_is = fj::as_string(fj::require(f, "margin_is", cj_path), "margin_is");
+      found = true;
+    }
+    if (!found)
+      throw JobError("run " + in.input_run + " start " + std::to_string(in.input_start) + " step " + std::to_string(k) +
+                     " wrote no frame " + (in.input_round < 0 ? std::string("at its end") : "at round " + std::to_string(in.input_round)));
+    // THE STEP BEFORE: its end design exactly, or the start for the run's first step.
+    o.fill = idx == 0 ? fj::as_string(fj::require(*rec, "start_file", cj_path), "start_file")
+                      : join_path(in_dir, "rung" + std::to_string(k - 1) + ".fill.f64");
+    o.ref = fj::as_string(fj::require(*rec, "ref_file", cj_path), "ref_file");
+    o.rungs = {fj::as_number(ladder.arr[static_cast<std::size_t>(idx)], "ladder")};
+    o.step_base = k;
+    const fj::Value& st = fj::as_array(fj::require(*rec, "settle", cj_path), "settle");
+    if (st.arr.size() != 3) throw JobError("the recipe's settle takes three numbers");
+    o.step_end = CarveStepEnd::Settled10;  // the careful way, whatever rule the input run used
+    o.settle_cubes = ask.settle_set ? ask.settle_cubes : fj::as_number(st.arr[0], "settle");
+    o.settle_rounds = ask.settle_set ? ask.settle_rounds : fj::as_int(st.arr[1], "settle");
+    o.settle_cap = ask.settle_set ? ask.settle_cap : fj::as_int(st.arr[2], "settle");
+    o.snap_every = ask.snap_set ? ask.snap_every : fj::as_int(fj::require(*rec, "snap_every", cj_path), "snap_every");
+    o.threads = ask.threads >= 0 ? ask.threads : fj::as_int(fj::require(*rec, "threads", cj_path), "threads");
+    // THE COARSE MAP KEPT (step 10b): the run's own setting, so the step is made as the run made it; a run made
+    // before step 10b has none (it built a map on every solve).
+    const fj::Value* mr = fj::find(*rec, "map_reuse");
+    o.map_reuse = mr != nullptr && fj::as_bool(*mr, "map_reuse");
+    // A step after the input path's first split is not its first split again.
+    const fj::Value* fs = fj::find(doc, "first_split");
+    o.split_before = fs != nullptr && fs->is_number() && static_cast<int>(fs->num) < k;
+  } catch (const JobError& e) {
+    throw JobError(std::string("carve redo: ") + e.what());
+  } catch (const std::exception& e) {
+    throw JobError("carve redo: " + cj_path + ": " + e.what());
+  }
+  std::error_code ec;
+  if (!std::filesystem::exists(o.fill, ec))
+    throw JobError("carve redo: the step before's design is gone (" + o.fill + ")");
+  // Between step ends every redone frame gets its own full check (step 8), so the match is by measured grams.
+  o.check_frames = in.input_round >= 0 ? CarveCheckFrames::EveryFrame : CarveCheckFrames::StepEnds;
+  o.frames_stl = ask.frames_stl;
+  // His drawn parts: the input run's (its files never change); written for the redo's own run only when it has none.
+  o.run_dir = std::filesystem::exists(join_path(in_run_dir, "drawn_parts.stl"), ec) ? in_run_dir
+                                                                                     : join_path(ask.runs_dir, ask.run_id);
+  const std::string out_dir = join_path(join_path(ask.runs_dir, ask.run_id), "start" + std::to_string(in.input_start));
+  std::fprintf(stderr,
+               "[carve] redo: run %s start %d step %d (%s), the careful way (settled10), from %s at the step's own "
+               "weight (x %.6f of the reference); into %s\n",
+               in.input_run.c_str(), in.input_start, k,
+               in.input_round < 0 ? "a pick at its end" : ("a pick at round " + std::to_string(in.input_round)).c_str(),
+               o.fill.c_str(), o.rungs.front(), out_dir.c_str());
+  try {
+    return carve_job(job, job_dir, out_dir, materials, rules, o);
+  } catch (const JobError& e) {
+    const std::string w = e.what();
+    if (w.find("is not this job's solve grid") != std::string::npos)
+      throw JobError(w + " (a redo from a coarser preview moves its design across grids: step 12b)");
+    throw;
+  }
+}

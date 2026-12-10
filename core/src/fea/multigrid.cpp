@@ -1335,6 +1335,72 @@ struct MfHierarchy {
   int levels() const { return 1 + static_cast<int>(coarse.size()); }
 };
 
+}  // namespace
+
+// STAGE 7 STEP 10b: THE KEPT MAP (fea.hpp MgMapKeeper). The halved map a solve ran on, between solves: its fine
+// level's pointer is stale until the solve that takes it re-points it; the grid, the kept-DOF set and the element
+// list it was built on decide whether a solve may take it, and `factors` says which stiffness its levels hold.
+// What summing level 1's stiffness again needs, made once per kept map (mg_a1_parts): each element's coarse DOFs
+// (sorted), each coarse DOF's elements (in element order), and each element's Galerkin block S = W^T Ke W in its
+// sorted coarse order: one block per colour for the generic cubes (all 24 coarse DOFs kept, every fine DOF kept:
+// the same W for every cube of a colour, as the build's colour cache), each other cube its own.
+struct A1Parts {
+  std::vector<int> e_off, e_cds;  // element e's coarse DOFs: e_cds[e_off[e] .. e_off[e+1])
+  std::vector<int> c_off, c_el;   // coarse DOF j's elements: c_el[c_off[j] .. c_off[j+1]), rising
+  std::vector<long long> s_at;    // element e's block: s_color + s_at[e] (generic, s_at < 0: -1 - colour * 576) or
+                                  // s_own + s_at[e]
+  std::vector<double> s_color, s_own;
+};
+
+struct MgMapKeeper::Impl {
+  MfHierarchy H;                // the halved map; its coarse stiffness is that of `factors`
+  A1Parts parts;                // for summing level 1 again where cubes changed
+  std::vector<double> factors;  // the element factors H's level-1 stiffness holds
+  std::vector<int> elem_dof0;   // each element's first DOF: the element list the map was built on
+  bool have = false;
+  int nnx = 0, nny = 0, nnz = 0;
+  std::vector<int> kept_global;
+  MgMapKeeper::Counts counts;
+  void drop() {
+    H = MfHierarchy{};
+    parts = A1Parts{};
+    std::vector<double>().swap(factors);
+    std::vector<int>().swap(elem_dof0);
+    have = false;
+    std::vector<int>().swap(kept_global);
+  }
+};
+MgMapKeeper::MgMapKeeper() : impl_(new Impl()) {}
+MgMapKeeper::~MgMapKeeper() = default;
+bool MgMapKeeper::has_map() const { return impl_->have; }
+void MgMapKeeper::clear() { impl_->drop(); }
+MgMapKeeper::Counts MgMapKeeper::counts() const { return impl_->counts; }
+
+namespace {
+thread_local MgMapKeepScope* g_mg_keep = nullptr;  // the innermost scope on this thread; null: none
+}  // namespace
+
+MgMapKeepScope::MgMapKeepScope(MgMapKeeper* keeper, bool reuse) {
+  if (keeper == nullptr) return;
+  keeper_ = keeper;
+  reuse_ = reuse;
+  on_ = true;
+  prev_ = g_mg_keep;
+  g_mg_keep = this;
+}
+MgMapKeepScope::~MgMapKeepScope() {
+  if (on_) g_mg_keep = prev_;
+}
+
+// The solve's side of the scope (fea.hpp declares it a friend).
+struct MgMapKeepAccess {
+  static MgMapKeeper::Impl& keeper(MgMapKeepScope& s) { return *s.keeper_->impl(); }
+  static bool& reuse(MgMapKeepScope& s) { return s.reuse_; }
+  static int& built(MgMapKeepScope& s) { return s.built_; }
+};
+
+namespace {
+
 // Preallocated scratch for the matrix-free V-cycle + MG-CG, sized once per solve
 // and reused across every iteration so the numerically-hot path performs NO
 // per-iteration heap allocation (handoff 079's named lever). Every buffer is
@@ -2967,6 +3033,264 @@ void loose_record(const IslandScan& s) {
   if (w.solves >= kLooseLogEvery) loose_log_flush_window();
 }
 
+// STAGE 7 STEP 10b (fea.hpp MgMapKeeper): WHAT SUMMING LEVEL 1 AGAIN NEEDS, from a freshly built halved map's P0
+// and the operator it was built on (mg_keep_put). The blocks are the build's own (galerkin_a1_from_prolong: the same
+// W, Ke W and W^T Ke W sums; a cube's coarse DOFs met in another order only permute its block, and every generic cube
+// of a colour has the same block, which is what the build's colour cache rests on). False: not kept (no colours).
+bool mg_a1_parts(const MatfreeReduced& m, const SpMat& P0, A1Parts& out) {
+  constexpr int kDof = Hex8Stiffness::kDof;  // 24
+  constexpr int kNc = fea_detail::kNumColors;
+  if (m.has_cubic || static_cast<int>(m.color_offsets.size()) != kNc + 1) return false;
+  const SpMat P0t = SpMat(P0.transpose());  // column k: the coarse weights of kept fine DOF k (rows sorted)
+  const int nc = static_cast<int>(P0.cols());
+  std::vector<int> active(static_cast<std::size_t>(m.ndof), -1);
+  for (int kg = 0; kg < m.ng; ++kg)
+    active[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(kg)])] = kg;
+  const int nel = static_cast<int>(m.elems.size());
+  A1Parts P;
+  P.e_off.assign(static_cast<std::size_t>(nel) + 1, 0);
+  P.e_cds.reserve(static_cast<std::size_t>(nel) * kDof);
+  P.s_at.assign(static_cast<std::size_t>(nel), 0);
+  P.s_color.assign(static_cast<std::size_t>(kNc) * kDof * kDof, 0.0);
+  std::vector<char> color_done(kNc, 0);
+  const int* Po = P0t.outerIndexPtr();
+  const int* Pi = P0t.innerIndexPtr();
+  const double* Pv = P0t.valuePtr();
+  std::vector<int> cds;
+  std::vector<double> W, KW, S;
+  int kg[kDof];
+  int color = 0;
+  for (int e = 0; e < nel; ++e) {
+    while (color + 1 < kNc && e >= m.color_offsets[static_cast<std::size_t>(color) + 1]) ++color;
+    const MfElem& el = m.elems[static_cast<std::size_t>(e)];
+    cds.clear();
+    bool all_kept = true;
+    for (int r = 0; r < kDof; ++r) {
+      kg[r] = active[static_cast<std::size_t>(el.edof[r])];
+      if (kg[r] < 0) { all_kept = false; continue; }
+      for (int q = Po[kg[r]]; q < Po[kg[r] + 1]; ++q)
+        if (std::find(cds.begin(), cds.end(), Pi[q]) == cds.end()) cds.push_back(Pi[q]);
+    }
+    std::sort(cds.begin(), cds.end());
+    const int mloc = static_cast<int>(cds.size());
+    for (int c : cds) P.e_cds.push_back(c);
+    P.e_off[static_cast<std::size_t>(e) + 1] = static_cast<int>(P.e_cds.size());
+    const bool generic = all_kept && mloc == kDof;
+    if (generic) P.s_at[static_cast<std::size_t>(e)] = -1 - static_cast<long long>(color) * kDof * kDof;
+    if (mloc == 0 || (generic && color_done[static_cast<std::size_t>(color)])) continue;
+    W.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
+    KW.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
+    S.assign(static_cast<std::size_t>(mloc) * mloc, 0.0);
+    for (int r = 0; r < kDof; ++r) {
+      if (kg[r] < 0) continue;
+      for (int q = Po[kg[r]]; q < Po[kg[r] + 1]; ++q) {
+        const int idx = static_cast<int>(std::lower_bound(cds.begin(), cds.end(), Pi[q]) - cds.begin());
+        W[static_cast<std::size_t>(r) * mloc + idx] += Pv[q];
+      }
+    }
+    for (int r = 0; r < kDof; ++r)
+      for (int cl = 0; cl < mloc; ++cl) {
+        double sum = 0.0;
+        for (int c = 0; c < kDof; ++c) sum += m.Ke(r, c) * W[static_cast<std::size_t>(c) * mloc + cl];
+        KW[static_cast<std::size_t>(r) * mloc + cl] = sum;
+      }
+    for (int cl = 0; cl < mloc; ++cl)
+      for (int dl = 0; dl < mloc; ++dl) {
+        double sum = 0.0;
+        for (int r = 0; r < kDof; ++r)
+          sum += W[static_cast<std::size_t>(r) * mloc + cl] * KW[static_cast<std::size_t>(r) * mloc + dl];
+        S[static_cast<std::size_t>(cl) * mloc + dl] = sum;
+      }
+    if (generic) {
+      std::copy(S.begin(), S.end(), P.s_color.begin() + static_cast<std::ptrdiff_t>(color) * kDof * kDof);
+      color_done[static_cast<std::size_t>(color)] = 1;
+    } else {
+      P.s_at[static_cast<std::size_t>(e)] = static_cast<long long>(P.s_own.size());
+      P.s_own.insert(P.s_own.end(), S.begin(), S.end());
+    }
+  }
+  P.c_off.assign(static_cast<std::size_t>(nc) + 1, 0);
+  for (int c : P.e_cds) ++P.c_off[static_cast<std::size_t>(c) + 1];
+  for (int j = 0; j < nc; ++j) P.c_off[static_cast<std::size_t>(j) + 1] += P.c_off[static_cast<std::size_t>(j)];
+  P.c_el.assign(P.e_cds.size(), 0);
+  std::vector<int> cur(P.c_off.begin(), P.c_off.end() - 1);
+  for (int e = 0; e < nel; ++e)
+    for (int k = P.e_off[static_cast<std::size_t>(e)]; k < P.e_off[static_cast<std::size_t>(e) + 1]; ++k)
+      P.c_el[static_cast<std::size_t>(cur[static_cast<std::size_t>(P.e_cds[static_cast<std::size_t>(k)])]++)] = e;
+  out = std::move(P);
+  return true;
+}
+
+// STAGE 7 STEP 10b (fea.hpp MgMapKeeper): LEVEL 1's STIFFNESS MADE AGAIN FOR THIS SOLVE'S ELEMENT FACTORS, EXACTLY
+// AS A BUILD MAKES IT. The build sums each entry of A1 from zero over the elements in their order
+// (galerkin_a1_from_prolong, its numeric pass: factor_e x S_e, a zero term skipped). Only the columns a changed
+// cube touches can change (a few % of the cubes change a round), so only they are summed again: from zero, over
+// their elements in element order, the same terms. Every entry is then the build's, byte for byte, and so is every
+// level below (mf_refresh_levels makes them as the build does): the solve is the one a fresh map gives. Returns the
+// elements whose factor changed, or -1 (the caller builds afresh) if an entry is not in A1's pattern.
+int mf_a1_update(const MatfreeReduced& m, const A1Parts& P, std::vector<double>& factors, SpMat& A1,
+                 long long* columns) {
+  constexpr int kDof = Hex8Stiffness::kDof;
+  const int nel = static_cast<int>(m.elems.size());
+  if (static_cast<int>(factors.size()) != nel || static_cast<int>(P.s_at.size()) != nel) return -1;
+  const int nc = static_cast<int>(A1.cols());
+  if (static_cast<int>(P.c_off.size()) != nc + 1) return -1;
+  std::vector<char> col(static_cast<std::size_t>(nc), 0);
+  int changed = 0;
+  for (int e = 0; e < nel; ++e) {
+    if (m.elems[static_cast<std::size_t>(e)].factor == factors[static_cast<std::size_t>(e)]) continue;
+    ++changed;
+    for (int k = P.e_off[static_cast<std::size_t>(e)]; k < P.e_off[static_cast<std::size_t>(e) + 1]; ++k)
+      col[static_cast<std::size_t>(P.e_cds[static_cast<std::size_t>(k)])] = 1;
+  }
+  if (changed == 0) return 0;
+  for (int j = 0; j < nc; ++j) *columns += col[static_cast<std::size_t>(j)];
+  const int* Ao = A1.outerIndexPtr();
+  const int* Ai = A1.innerIndexPtr();
+  double* Av = A1.valuePtr();
+  std::vector<int> rowpos(static_cast<std::size_t>(nc), -1);
+  for (int j = 0; j < nc; ++j) {
+    if (!col[static_cast<std::size_t>(j)]) continue;
+    for (int k = Ao[j]; k < Ao[j + 1]; ++k) {
+      rowpos[static_cast<std::size_t>(Ai[k])] = k;
+      Av[k] = 0.0;
+    }
+    for (int q = P.c_off[static_cast<std::size_t>(j)]; q < P.c_off[static_cast<std::size_t>(j) + 1]; ++q) {
+      const int e = P.c_el[static_cast<std::size_t>(q)];
+      const double f = m.elems[static_cast<std::size_t>(e)].factor;
+      const int b = P.e_off[static_cast<std::size_t>(e)];
+      const int mloc = P.e_off[static_cast<std::size_t>(e) + 1] - b;
+      const int* cds = &P.e_cds[static_cast<std::size_t>(b)];
+      const long long sa = P.s_at[static_cast<std::size_t>(e)];
+      const double* S = sa < 0 ? &P.s_color[static_cast<std::size_t>(-1 - sa)] : &P.s_own[static_cast<std::size_t>(sa)];
+      const int dl = static_cast<int>(std::lower_bound(cds, cds + mloc, j) - cds);
+      for (int cl = 0; cl < mloc; ++cl) {
+        const double v = f * S[static_cast<std::size_t>(cl) * mloc + dl];
+        if (v == 0.0) continue;
+        const int at = rowpos[static_cast<std::size_t>(cds[cl])];
+        if (at < 0) return -1;
+        Av[at] += v;
+      }
+    }
+    for (int k = Ao[j]; k < Ao[j + 1]; ++k) rowpos[static_cast<std::size_t>(Ai[k])] = -1;
+  }
+  (void)kDof;
+  for (int e = 0; e < nel; ++e) factors[static_cast<std::size_t>(e)] = m.elems[static_cast<std::size_t>(e)].factor;
+  return changed;
+}
+
+// STAGE 7 STEP 10b: the levels below level 1 made again from level 1's stiffness (made again) on the map's own
+// prolongators, exactly as the build makes them (the same frugal P^T A P, level by level), every level's
+// diagonal, and the bottom factored again; the smoother bounds are left to the caller (set per solve, as for a
+// built map). False (the caller builds afresh) if the bottom will not factor.
+bool mf_refresh_levels(MfHierarchy& H) {
+  for (std::size_t l = 0; l < H.coarse.size(); ++l) {
+    Level& L = H.coarse[l];
+    if (l > 0) {
+      SpMat A = galerkin_pt_a_p_frugal(H.coarse[l - 1].A, H.coarse[l - 1].P);
+      A.makeCompressed();
+      if (A.rows() != L.n || A.cols() != L.n) return false;
+      L.A = std::move(A);
+    }
+    L.Dinv = inverse_diagonal(L.A);
+    L.lambda = 0.0;
+    if (L.coarsest) {
+      L.chol = std::make_shared<Eigen::SimplicialLDLT<SpMat>>();
+      L.chol->compute(L.A);
+      if (L.chol->info() != Eigen::Success) return false;
+    }
+  }
+  H.fine_lambda = 0.0;
+  return true;
+}
+
+// STAGE 7 STEP 10b (fea.hpp MgMapKeeper). TAKE: the kept halved map, for this solve, when the scope allows it (a
+// scope that asked for a fresh map has its first solve build one) and the map was built on this grid, this
+// kept-DOF set and this element list; its level-1 stiffness is then made again for this solve's element factors
+// (mf_a1_update), the levels below made again (mf_refresh_levels), and its fine level re-pointed to `m` (the
+// diagonal; the smoother bounds are set by the caller as for a built map). Any other case drops the kept map
+// first, so a fresh build never sits beside it.
+bool mg_keep_take(MgMapKeepScope& s, const MatfreeReduced& m, int nnx, int nny, int nnz, MfHierarchy& H) {
+  MgMapKeeper::Impl& k = MgMapKeepAccess::keeper(s);
+  if (!k.have) return false;
+  if (!MgMapKeepAccess::reuse(s) && MgMapKeepAccess::built(s) == 0) {
+    k.drop();
+    return false;
+  }
+  bool usable = k.nnx == nnx && k.nny == nny && k.nnz == nnz && !m.has_cubic &&
+                k.kept_global == m.kept_global && k.elem_dof0.size() == m.elems.size();
+  for (std::size_t e = 0; usable && e < m.elems.size(); ++e) usable = k.elem_dof0[e] == m.elems[e].edof[0];
+  if (!usable) {
+    k.drop();
+    ++k.counts.unusable;
+    return false;
+  }
+  H = std::move(k.H);
+  k.have = false;  // the map is this solve's now; its put (or a drop) settles the keeper
+  long long cols = 0;
+  const int changed = H.coarse.empty() ? -1 : mf_a1_update(m, k.parts, k.factors, H.coarse[0].A, &cols);
+  if (changed < 0 || (changed > 0 && !mf_refresh_levels(H))) {
+    H = MfHierarchy{};
+    k.drop();
+    ++k.counts.unusable;
+    return false;
+  }
+  if (changed > 0) {
+    ++k.counts.updated;
+    k.counts.elements_updated += changed;
+    k.counts.columns_updated += cols;
+  }
+  k.counts.columns = static_cast<int>(H.coarse[0].A.cols());
+  H.m = &m;
+  H.fine_dinv = Eigen::Map<const Vec>(m.invdiag.data(), static_cast<Eigen::Index>(m.invdiag.size()));
+  record_hierarchy_dims(m, H.coarse);
+  ++k.counts.kept;
+  return true;
+}
+
+// PUT: the halved map this solve ran on (kept, or built by it; also when the solve went on to switch to the
+// part-following map, which is never kept) stays in the keeper when the shipped MG-CG carried the solve and the
+// map is the plain shipped one (scalar smoothers); otherwise the keeper is left empty and the next solve builds.
+void mg_keep_put(MgMapKeepScope& s, MfHierarchy&& H, const MatfreeReduced& m, int nnx, int nny, int nnz,
+                 bool ok, bool was_kept) {
+  MgMapKeeper::Impl& k = MgMapKeepAccess::keeper(s);
+  A1Parts parts;
+  std::vector<double> factors;
+  if (was_kept) {
+    parts = std::move(k.parts);
+    factors.swap(k.factors);
+  }
+  k.drop();
+  bool plain = ok && H.m == &m && !m.has_cubic && m.springs.empty() && H.fine_pbd.empty() &&
+               H.fine_dl1inv.size() == 0 && !H.coarse.empty() && H.P0.rows() == m.ng && H.P0.cols() > 0 &&
+               H.coarse[0].A.cols() == H.P0.cols();
+  for (const Level& L : H.coarse)
+    if (L.Dl1inv.size() != 0 || !L.pbd.empty()) plain = false;
+  if (!plain) return;
+  if (!was_kept) {
+    const double t0 = fea_detail::mf_steady_ms();
+    const bool made = mg_a1_parts(m, H.P0, parts);
+    k.counts.ms_built += fea_detail::mf_steady_ms() - t0;
+    if (!made) return;
+    factors.resize(m.elems.size());
+    for (std::size_t e = 0; e < m.elems.size(); ++e) factors[e] = m.elems[e].factor;
+  }
+  k.elem_dof0.resize(m.elems.size());
+  for (std::size_t e = 0; e < m.elems.size(); ++e) k.elem_dof0[e] = m.elems[e].edof[0];
+  k.H = std::move(H);
+  k.parts = std::move(parts);
+  k.factors.swap(factors);
+  k.have = true;
+  k.nnx = nnx;
+  k.nny = nny;
+  k.nnz = nnz;
+  k.kept_global = m.kept_global;
+  if (!was_kept) {
+    ++k.counts.built;
+    ++MgMapKeepAccess::built(s);
+  }
+}
+
 // Matrix-free MG-CG solve, falling back to the exact matrix-free Jacobi-CG when
 // a hierarchy is not applicable or MG does not converge. Mirrors
 // solve_reduced_mgcg's fallback discipline and scatter, but the FINE level is
@@ -3129,7 +3453,25 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     const bool safe_direct = mgs().latched && safe_ok;
     const bool try_mg = !mgs().latched || safe_direct;
     const double t_h0 = fea_detail::mf_steady_ms();
-    const bool have_h = try_mg && build_mf_hierarchy(m, nnx, nny, nnz, H);
+    // STAGE 7 STEP 10b (fea.hpp MgMapKeeper): inside a keeper's scope, and only while the shipped path is not
+    // latched off, the map kept from an earlier solve is taken instead of building one (mg_keep_take says when).
+    // No scope (every solve but the carve route's state solves): `keep` is null, and the line reads as before.
+    // Only the shipped halved map is kept: not with the opt-in algebraic level 1, a coarse-space hook (tests)
+    // or cubic lattice terms.
+    MgMapKeepScope* const keep =
+        (g_mg_keep != nullptr && !(so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1) &&
+         !g_mg_coarse_hook && !m.has_cubic)
+            ? g_mg_keep
+            : nullptr;
+    bool map_kept = false;
+    MfHierarchy Hhalved;  // a keeper's solve that switches: its halved map, held for the put
+    if (keep != nullptr && !mgs().latched)
+      map_kept = mg_keep_take(*keep, m, nnx, nny, nnz, H);
+    const bool have_h = map_kept || (try_mg && build_mf_hierarchy(m, nnx, nny, nnz, H));
+    diag.mg_map_kept = map_kept;
+    if (keep != nullptr && have_h)  // stage 7 step 10b: the keeper's record of where the map's time went
+      (map_kept ? MgMapKeepAccess::keeper(*keep).counts.ms_kept : MgMapKeepAccess::keeper(*keep).counts.ms_built) +=
+          fea_detail::mf_steady_ms() - t_h0;
     // 0 when the latch short-circuited the build — which is exactly the reading
     // a latched rung needs: the hierarchy cost is NOT where its wall time went.
     diag.t_mg_build_ms = try_mg ? fea_detail::mf_steady_ms() - t_h0 : 0.0;
@@ -3208,6 +3550,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     // twice; the report ACCUMULATES them so the charged cost is honest.
     fea_detail::RecycleReport rec;
     bool solved = false;
+    bool shipped_ok = false;  // solved by the shipped MG-CG (stage 7 step 10b: only such a map is kept)
     const double t_mg0 = fea_detail::mf_steady_ms();
     int shipped_it = 0;
     double shipped_res = 0.0;
@@ -3245,6 +3588,10 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       // uses this solve only: no run state (test K). Not when the hierarchy is
       // already algebraic (the opt-in level 1) or the system carries cubic
       // lattice terms the algebraic builder does not take.
+      // THE STATED EXCEPTION (stage 7 step 10b, fea.hpp MgMapKeeper): inside a
+      // keeper's scope the halved map may be run state, kept from an earlier
+      // solve of the same scope's run (its stiffness made again for this solve);
+      // the decisions here still read this solve only.
       const bool switch_on = stage5 && !m.has_cubic &&
                              (so != nullptr ? so->mg_coarse_switch : g_mg_coarse_switch) &&
                              !(so != nullptr ? so->mg_algebraic_level1 : g_mg_alg_level1);
@@ -3254,6 +3601,7 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
       if (switch_on && (switch_auto || switch_k < mg_cap)) {
         MfHierarchy Halg;
         SwitchProbe probe;
+
         probe.window = switch_auto ? g_mg_tuning.coarse_switch_window : switch_k;
         probe.auto_mode = switch_auto;
         probe.min_remaining = switch_auto ? g_mg_tuning.coarse_switch_min_remaining : 0.0;
@@ -3272,7 +3620,8 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
         if (probe.switched) {
           const Vec xk = xg;
           const int used = it;
-          H = std::move(Halg);  // the halved hierarchy is freed here
+          if (keep != nullptr) Hhalved = std::move(H);  // stage 7 step 10b: held for the keeper
+          H = std::move(Halg);  // the halved hierarchy is freed here (a keeper's solve: held above)
           diag.coarse_switched = true;
           scratch.resize(m.ng, static_cast<int>(H.P0.cols()));
           int it2 = 0;
@@ -3297,8 +3646,36 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
         diag.used_multigrid = true;
         diag.mg_levels = H.levels();
         solved = true;
+        shipped_ok = true;
       }
       // MG did not converge / broke down -> fall through to the exact fallback.
+    }
+    // STAGE 7 STEP 10b (fea.hpp MgMapKeeper): a KEPT map that did not carry this solve is dropped, and the solve
+    // is made again from the start on a fresh map, exactly as without the keeper: its attempt counts toward no
+    // latch, and nothing it did is kept.
+    if (map_kept && !solved) {
+      ++MgMapKeepAccess::keeper(*keep).counts.redone;
+      std::fprintf(stderr,
+                   "[map] a kept coarse map did not carry this solve (%d cycles, rel res %.3e): made again on a "
+                   "fresh map\n",
+                   shipped_it, shipped_res);
+      H = MfHierarchy{};
+      struct Fresh {  // the solve below builds afresh; the scope's own setting comes back after it
+        MgMapKeepScope& s;
+        bool reuse;
+        int built;
+        explicit Fresh(MgMapKeepScope& k)
+            : s(k), reuse(MgMapKeepAccess::reuse(k)), built(MgMapKeepAccess::built(k)) {
+          MgMapKeepAccess::reuse(k) = false;
+          MgMapKeepAccess::built(k) = 0;
+        }
+        ~Fresh() {
+          MgMapKeepAccess::reuse(s) = reuse;
+          MgMapKeepAccess::built(s) += built;
+        }
+      } fresh(*keep);
+      return solve_mgcg_matfree(grid, youngs_modulus, poisson, bcs, loads, tolerance, max_iterations, info,
+                                elem_youngs, active_mask, lattice, initial_guess);
     }
     // The V-cycle loop's wall, whether it carried or stagnated (0 when no
     // hierarchy was attempted at all). Re-stamped below if the safe retry runs.
@@ -3642,6 +4019,11 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
     for (int k = 0; k < m.ng; ++k)
       u[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(k)])] =
           xkept[static_cast<std::size_t>(k)];
+    // STAGE 7 STEP 10b (fea.hpp MgMapKeeper): the halved map this solve ran on (held aside if it switched)
+    // stays for the scope's next solve, when the shipped MG-CG carried the solve.
+    if (keep != nullptr)
+      mg_keep_put(*keep, diag.coarse_switched ? std::move(Hhalved) : std::move(H), m, nnx, nny, nnz,
+                  shipped_ok && have_h, map_kept);
   }
 
   diag.t_total_ms = fea_detail::mf_steady_ms() - t_entry;

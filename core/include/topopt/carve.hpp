@@ -1,0 +1,264 @@
+// THE CARVE (stage 7, step 1 "Port"; docs/design/to-rebuild/stages/stage-7-app-plan.md, sections A
+// and B). One start fill is carved down a ladder of steps by the job's own optimiser (the level
+// set, with the job's own settings), each step starting from the design the step before ended on.
+// Every step is a share of a REFERENCE fill's own weight (its share of the design space), so the
+// ladder means the same on any imported model.
+//
+// Ported from the trial's `grow --carve --carve-fill` route (local/s7-path bd509973 for Path A,
+// local/s7-pathb 23397990 for Path B), with the grower left out: nothing is grown or drawn. The
+// arithmetic on every path the carve uses is the trial's, as written, so a replay gives the
+// trial's step designs byte for byte. Nothing in `run` calls it.
+//
+// Per start, into the output folder (`<runs>/<run>/start<seed>/`, or --out):
+//   start_fill.stl, start_check/   the start fill's surface and the check `analyze` runs on it;
+//   rung<r>.stl, rung<r>_check/     the file `run` would ship for step r and its check;
+//   rung<r>.fill.f64 (+ .json)      step r's design exactly (raw little-endian float64, one value
+//                                   per solve voxel; the sidecar names the solve grid). A later
+//                                   run started from it (--fill rung<r>.fill.f64) carries on
+//                                   exactly as this run's next step would have;
+//   frames.bin                      THE FRAMES, each written the moment it is made (stage 7 step 3;
+//                                   to_carve_frames.inc): the design every `snap_every` rounds, at
+//                                   round 1 and at each step's end, 8 bits a cube, compressed, with
+//                                   its step, round, weight, grams and strength (checked at a step's
+//                                   end, "about" in between), pieces, the first split and the path's
+//                                   end; each also as SHOWN (trimmed under his drawn faces, the
+//                                   run's trim zone only); one `FRAME ...` line on stdout for each as
+//                                   it is written. With check_frames "every_frame" (step 8) every
+//                                   frame's numbers are its own full check (the check's files are
+//                                   deleted once read; its numbers and seconds are in carve.json);
+//   rung<r>.state.bin               remove only: step r's limit (CarveOptions::resume_state), which
+//                                   a run carrying on from step r also needs;
+//   iterations.csv, settle.csv, probes.csv
+//                                   every round's record, the skin's move per round, and the
+//                                   run's own strength probes (the run's estimate);
+//   carve.json                      the steps: weight, strength (the run's and the check's),
+//                                   grams, joined (every kept part in ONE printed body), kept
+//                                   cubes unprinted, bodies holding kept parts, how the step
+//                                   ended, where the path ended and why, the first split, and
+//                                   every frame.
+// Per run (`<runs>/<run>/`, or --out): drawn_parts.stl, his drawn parts inside the kept zone, one mesh,
+// written by the run's first start (for display: the frames are drawn with it).
+//
+// THE PATH'S END: the path ends at the first step that FAILS (its full check under the job's safety margin,
+// 1.5x when the job does not state one) or BREAKS (after the rejoin, a kept part not in the one printed body,
+// or a kept cube unprinted); that step is kept and marked, and the ladder stops. The first step whose last
+// round is in two or more pieces BEFORE the rejoin is marked as the split; the path goes on past it.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "topopt/job.hpp"
+#include "topopt/materials.hpp"
+#include "topopt/settings.hpp"
+
+namespace topopt {
+
+// HOW A STEP ENDS. One switch point (carve_step_end in to_carve.inc): each rule is turned into the
+// level set's own settings there, and nothing else in the carve reads the rule.
+enum class CarveStepEnd {
+  // "settled10", the reference (the trial's rule, both paths): a step ends once the skin moves
+  // under `settle_cubes` of a cube per round for `settle_rounds` rounds in a row, counted only on
+  // rounds that may ship (after the weight ramp has reached the step's weight); that last shape is
+  // the step's design. At most `settle_cap` rounds a step.
+  Settled10,
+  // "quiet3", Generative Design's rule (stage 7 step 4; the plan's speed idea 3): the same measure,
+  // but a step ends after 3 counted rounds in a row that each move under a TENTH of `settle_cubes`.
+  // A remove-only step carves down to its weight and then cannot move, so it waits 3 still rounds,
+  // not 10 slow ones. At most `settle_cap` rounds a step. `settle_rounds` is not read.
+  Quiet3,
+  // "net10", Topology Optimization's PREVIEW rule (stage 7 step 5; the plan's speed idea 2): a step
+  // ends on the first counted round whose shape is within 10 x `settle_cubes` of the shape 10
+  // counted rounds earlier (the NET move, PlsmOptions::settle_span). The re-fit's jolt every few
+  // rounds goes back and forth and cancels out; a slow creep still adds up. Rounds the weight ramp
+  // holds are not counted, so a step runs at least 11 counted rounds. At most `settle_cap` rounds a
+  // step. `settle_rounds` is not read. Its frames are the preview; the export comes from a careful
+  // (settled10) step.
+  Net10,
+};
+
+// "settled10" -> CarveStepEnd::Settled10, "quiet3" -> CarveStepEnd::Quiet3, "net10" ->
+// CarveStepEnd::Net10. False for any other name.
+bool carve_step_end_from_name(const std::string& name, CarveStepEnd* out);
+const char* carve_step_end_name(CarveStepEnd rule);
+
+// WHEN THE FULL STRENGTH CHECK RUNS (stage 7 step 8, the Setup page's "Full strength check"; the job key
+// `carve.check_frames`, its values spelled as the app saves them). The full check is the check `analyze` runs on a
+// shape's own file (the same check a finished part gets), not the run's own estimate.
+enum class CarveCheckFrames {
+  // "step_ends" (the default): each step's end frame gets it (on the file `run` would ship for that step); the
+  // frames in between carry the run's own estimate, marked "about".
+  StepEnds,
+  // "every_frame": every frame gets it too, on its own as it is written: the frame's own surface (its design at
+  // 0.5, the surface the frame is drawn with) is written and checked in the run's own thread before the frame goes
+  // to frames.bin, so its FRAME line carries the checked numbers; the run waits for each check. The step ends are
+  // checked as with "step_ends". The step designs are the same bytes either way.
+  EveryFrame,
+};
+
+// "step_ends" / "every_frame" -> CarveCheckFrames. False for any other name.
+bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out);
+const char* carve_check_frames_name(CarveCheckFrames rule);
+
+struct CarveOptions {
+  // THE START (stage 7 step 2; to_carve_start.inc). -1: the start is the file `fill` (below). 0: the main blob
+  // (the convex hull of every kept part, pushed out 1 cube, clipped to the allowed space, lightly settled;
+  // the "joined" rule when the hull leaves the kept parts in more than one body), made on the job's grid.
+  // 1 and up: a random liquid start (his set Wb), made in millimetres on the start grid (the job's setup at
+  // resolution 64) from this seed and then put on the job's grid, so a seed is the same blob on any grid.
+  // A made start is written as start.fill.f32 (+ sidecar), start.stl and start.json. With a made start and
+  // no `ref`, the steps are shares of the start's own weight.
+  int start_seed = -1;
+  // Make the start, write it and stop (no check, no carve; `rungs` may be empty).
+  bool start_only = false;
+  // TEST ONLY: seed 0 by the "joined" rule even when the hull leaves one body (to test the fallback).
+  bool start_force_joined = false;
+  // TEST ONLY: with a made start, also write the layout the starts read (the grid, the allowed cubes and
+  // the kept parts) in the trial's `grow --dump-layout` format, for the Python references.
+  std::string dump_layout;
+  // The start: raw little-endian float32, one value 0..1 per solve voxel (index i + nx (j + ny k)),
+  // or raw float64 when the name ends ".f64" (a step this carve saved). Its sidecar (<file>.json,
+  // else the name less ".f32", else less ".fill.f32", + ".json") names the grid ("origin", "h",
+  // "n"), which must be the job's solve grid. A float32 start: kept parts solid, keep-outs and the
+  // space outside the part empty, whatever the file holds, every other value clamped to 0..1. A
+  // saved step (.f64): the seed value for value, so the run carries on exactly.
+  std::string fill;
+  // The reference whose own weight the steps are measured against (read and checked as `fill`;
+  // its share of the design space is measured as the start's own is).
+  std::string ref;
+  // The steps: shares of the reference's weight (1 = its weight), heaviest first; values at or
+  // under 0 are skipped.
+  std::vector<double> rungs;
+
+  CarveStepEnd step_end = CarveStepEnd::Settled10;
+  // settled10's numbers (the trial's values). A share of one cube, so it means the same at any grid.
+  double settle_cubes = 0.023717;
+  int settle_rounds = 10;
+  int settle_cap = 300;
+
+  // The run's folder (`<runs>/<run>/`): his drawn parts are written there once per run. Empty: the output
+  // folder itself.
+  std::string run_dir;
+  // TEST ONLY (step 3's decode test): every frame also as the trial's snapshot mesh, and as read back from
+  // frames.bin and meshed (frames_stl/).
+  bool frames_stl = false;
+  // A frame every this many rounds (and at round 1 and each step's end).
+  int snap_every = 5;
+  // When the full strength check runs (CarveCheckFrames above).
+  CarveCheckFrames check_frames = CarveCheckFrames::StepEnds;
+  // Every round's shape map stays inside the one before it (no material where the previous round
+  // had none), from the start through every step (PlsmOptions::remove_only).
+  bool remove_only = false;
+  // > 0: the solver's thread count, pinned before the setup, the optimiser and every step.
+  int threads = 0;
+  // THE PREVIEW'S PROBE (stage 7 step 6, PlsmOptions::margin_estimate_tol): the run's own strength
+  // readings are estimates solved to the round's own tolerance from the round's own solution; each
+  // step's first one is checked against the full probe (within 10 %, else the full probe every 20
+  // rounds). The shapes do not change (with the settle stop the probe neither stops nor picks).
+  bool probe_estimate = false;
+  // Diagnostic: the full probe beside every estimate, both in the log.
+  bool probe_compare = false;
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse; his 12-09 "yes"): each step's state solves
+  // keep the solver's coarse map between rounds (built afresh at the step's first round, when the shape has moved
+  // past a share of a cube since, and every few rounds). On for the carve, both processes; written into the
+  // recipe, so a redo makes its step as the run did (a run made before step 10b has none: off). false: TEST ONLY
+  // (--map-reuse off), today's solves.
+  bool map_reuse = true;
+  // RESUME (stage 7 step 15): with remove only, every step also saves its limit, rung<r>.state.bin
+  // (plsm_remove_only_save). A run that carries on from step r (--fill rung<r>.fill.f64, the steps
+  // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the
+  // limit starts from the start fill, as before.
+  std::string resume_state;
+
+  // Set by carve_redo_job (below) only; a path leaves them as they are.
+  int step_base = 0;           // the steps are numbered from this (a redo of path step k is step k)
+  bool split_before = false;   // the input path split before this step: no step here is its first split
+  struct Redo {                // the redo's pick (empty input_run: not a redo)
+    std::string input_run;     // input.run
+    int input_start = 0;       // input.start
+    int input_step = -1;       // input.step
+    int input_round = -1;      // input.round; -1 = "end"
+    double picked_grams = -1.0, picked_margin = -1.0;  // the picked frame's numbers, as the input run wrote them
+    std::string picked_grams_is, picked_margin_is;
+    double picked_share = -1.0;  // ... and its weight (a share of the start's), the match's measure when its grams are "about"
+  } redo;
+};
+
+struct CarveJobResult {
+  std::string summary_path;  // carve.json
+};
+
+// Carve `job` (a minimize_plastic job) into `out_dir`. Throws JobError for a job, fill or reference
+// it cannot use.
+CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
+                         const std::string& out_dir, const MaterialLibrary& materials,
+                         const SettingsRules& rules, const CarveOptions& options);
+
+// THE REDO (stage 7 step 7, "Exact shape: Picked step only"; the job mode `carve_redo`, B2). The input is named
+// by run, start, step and round, never by a file path: the run's files are found under
+// `<runs_dir>/<input.run>/start<input.start>/` (its carve.json, its saved step designs and its frames). ONE step,
+// the careful way (settled10, today's probe): step `input.step` redone at that step's weight, from the step
+// before's end design exactly (rung<k-1>.fill.f64), or from the start for step 0, with the input run's own recipe
+// (its carve.json "recipe": the ladder, the reference, the settle numbers, the frame spacing, the threads).
+// `settle_set` / `snap_set`: the redo's own --settle / --snap numbers in place of the input run's. A Generative
+// Design (remove only) run is refused: its frames are final as they go. The input must be on this job's grid (a
+// coarser preview's redo moves its design across grids: step 12b, not here).
+// THE MATCH: a pick at the step's end takes the redone step's end; a pick between step ends takes the redone frame
+// whose printed grams are nearest the picked frame's when those were checked (every redone frame then gets its own
+// full check, step 8, so its grams are measured), else the one whose weight share is nearest (the run's "about"
+// grams read 3-4 % under the check), ties to the nearest round. The matched frame is checked; `passes` is false, with the reason, when it holds under the
+// job's safety margin or its kept parts are not all in one printed body. Writes to
+// `<runs_dir>/<run_id>/start<input.start>/`: the redone step's files (rung<k>.*, numbered as the path's step k),
+// its frames, and carve.json with mode "carve_redo", preview_run = input.run, the input, the match and passes;
+// one `REDO ...` line on stdout. His drawn parts are the input run's (not written again).
+struct CarveRedoAsk {
+  std::string runs_dir, run_id;
+  CarveOptions::Redo input;
+  bool settle_set = false, snap_set = false;
+  double settle_cubes = 0.023717;
+  int settle_rounds = 10, settle_cap = 300, snap_every = 5;
+  int threads = -1;  // -1: the input run's own
+  bool frames_stl = false;  // TEST ONLY
+};
+CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                              const SettingsRules& rules, const CarveRedoAsk& ask);
+
+// THE FINISH ON THE PICK (stage 7 step 12; the job mode `carve_finish`, B2; to_carve_finish.inc, the geometry in
+// fine_finish.hpp). The input is named by run, start, step and round (`input.*`), never by a file path: a frame
+// of a run under `<runs_dir>/<input.run>/start<input.start>/`. A step's END (input.round "end"): rung<k>.stl, the
+// file the step shipped, and rung<k>.fill.f64, its design; the grams kept are its checked grams. A frame BETWEEN a
+// step's ends (input.round a number): its design read back from frames.bin and meshed at 0.5, as the run's own
+// frame check meshes it; the grams kept are the frame's (checked, or the run's estimate). In order:
+//   1 the input to the fine grid (a quarter of a solve cube, about 0.53 mm at Fast), around the file and every
+//     kept cube; each pass after reads the last pass's file back (its exact distance);
+//   2 THE REJOIN (his save fix): a kept part the step's file lost, or left apart from the body, is put back from
+//     his drawn part inside its kept cubes, then joined by the step's own design around it: face to face at its
+//     0.5 level, else through the design's own edge and corner joins (rods one cube thick);
+//   3 the tube re-skin when `finish.tubes` (Round tube members);
+//   4 L1 smoothing and the exact wall cut (fine::WallCut);
+//   5 Rounded edges (`finish.round_box`: "floor", "walls", "off"; fine::RoundBox, radius fine::round_box_mm);
+//   6 E1's chain: his keep regions as drawn and his Keep clears cut exactly (Manifold), welded as written; a file
+//     the cut leaves not clean is meshed again through the fine grid;
+//   7 THE FILE CHECK ON EVERY KEPT PART: each kept part present AND joined IN THE FILE (the file read, not the
+//     field), what his drawn parts rejoined, and what still falls off;
+//   8 the full strength check; the printed grams matched to the step's own checked grams within 0.5 % (the last
+//     pass run again aimed at the miss, at most three times).
+// `passes` is false, with the reason, when a kept part is missing or loose in the file, the check holds under the
+// job's safety margin, or the file is not clean; such a file is never offered. Writes to
+// `<runs_dir>/<run_id>/start<input.start>/`: finished.stl, finished.fill.f64 (+ .json), finished_check/, and
+// carve.json with mode "carve_finish", the input, every kept part, passes and the reason; one `FINISH ...` line
+// on stdout. Refused for now: `finish.keep_as_is` and a frame on another grid (both step 12b).
+struct CarveFinishAsk {
+  std::string runs_dir, run_id;
+  CarveOptions::Redo input;         // input.run, input.start, input.step, input.round (-1 = "end")
+  bool keep_as_is = false;          // finish.keep_as_is
+  int grid_resolution = 0;          // finish.grid_resolution; 0 = the job's root resolution
+  bool tubes = false;               // finish.tubes
+  std::string round_box = "floor";  // finish.round_box: "floor", "walls", "off"
+  int threads = 0;                  // the finish's threads (0: the machine's cores, at most 8); the bytes never change
+  bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
+};
+CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                                const SettingsRules& rules, const CarveFinishAsk& ask);
+
+}  // namespace topopt

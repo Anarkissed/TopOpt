@@ -147,14 +147,4 @@ inline bool to_connection_rule_on() {
   return v != nullptr && std::string(v) == "support";
 }
 
-// STAGE 6, GENERATIVE (the maintainer's yes of 2026-11-28; plan in
-// docs/design/to-rebuild/stages/stage-6-generative.md). TOPOPT_GENERATIVE=on runs
-// the search for the lightest part that meets the strength he set, inside one run
-// (the stress constraint through PlsmOptions::constraint_hook). Unset or anything
-// else = today's bytes. Temporary, like the others.
-inline bool generative_on() {
-  const char* v = std::getenv("TOPOPT_GENERATIVE");
-  return v != nullptr && std::string(v) == "on";
-}
-
 }  // namespace topopt

@@ -14,12 +14,6 @@ add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
 target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
 add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
-# Release 26: `loads.generative`, stage 6's Generative search asked per job (job.cpp).
-# Parse only, pure C++/std, under a second.
-add_executable(test_generative_job_key tests/unit/test_generative_job_key.cpp)
-target_link_libraries(test_generative_job_key PRIVATE topopt)
-add_test(NAME generative_job_key COMMAND test_generative_job_key)
-
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
 # analyze.cpp, so it is gated on Eigen like test_analyze_fixed_design. Measures
@@ -56,6 +50,10 @@ if(Eigen3_FOUND)
   add_executable(test_to_strength_known_ellipse tests/unit/test_to_strength_known_ellipse.cpp)
   target_link_libraries(test_to_strength_known_ellipse PRIVATE topopt)
   add_test(NAME to_strength_known_ellipse COMMAND test_to_strength_known_ellipse)
+  # Stage 7 step 8 fix (2): the check's solve again without its hinges (hinge_retry.hpp), through the real solve.
+  add_executable(test_to_hinge_retry tests/unit/test_to_hinge_retry.cpp)
+  target_link_libraries(test_to_hinge_retry PRIVATE topopt)
+  add_test(NAME to_hinge_retry COMMAND test_to_hinge_retry)
 endif()
 
 # Stage 2: printed grams at the user's walls and infill (ledger M-07).
@@ -146,6 +144,12 @@ add_test(NAME to_solver_settings COMMAND test_to_solver_settings)
 add_executable(test_to_solver_run_state tests/unit/test_to_solver_run_state.cpp)
 target_link_libraries(test_to_solver_run_state PRIVATE topopt)
 add_test(NAME to_solver_run_state COMMAND test_to_solver_run_state)
+# Stage 7 step 10b: the coarse map kept between solves (MgMapKeeper), test K's stated exception: only the
+# keeper's own scope sees it; a fresh map is today's solve byte for byte; a kept one within the tolerance.
+add_executable(test_to_solver_map_keep tests/unit/test_to_solver_map_keep.cpp)
+target_link_libraries(test_to_solver_map_keep PRIVATE topopt)
+target_include_directories(test_to_solver_map_keep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_map_keep COMMAND test_to_solver_map_keep)
 # Stage 5, S-05: the sensitivity loop on all cores; identical bytes at 1/3/6 threads.
 add_executable(test_to_solve_threads tests/unit/test_to_solve_threads.cpp)
 target_link_libraries(test_to_solve_threads PRIVATE topopt)
@@ -275,27 +279,11 @@ if(Eigen3_FOUND)
   add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
   target_link_libraries(test_to_stage6_state PRIVATE topopt)
   add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
-  # Stage 6a, test U2: one shape heaviest first on a 16 x 6 x 6 cantilever by the
-  # fallback (plan section 2b), against today's method in miniature on the same
-  # beam. Tiny; about 35 seconds on one thread.
-  add_executable(test_to_stage6_levels tests/unit/test_to_stage6_levels.cpp)
-  target_link_libraries(test_to_stage6_levels PRIVATE topopt)
-  add_test(NAME to_stage6_levels COMMAND test_to_stage6_levels)
-  # Stage 6a first release (plan section 2b): the fallback's descent, hold, raise
-  # and certify rules and the levels heaviest first, on a stand-in for the loop.
-  # No solver; milliseconds.
-  add_executable(test_to_stage6_descent tests/unit/test_to_stage6_descent.cpp)
-  target_link_libraries(test_to_stage6_descent PRIVATE topopt)
-  add_test(NAME to_stage6_descent COMMAND test_to_stage6_descent)
-  # Stage 6a: the fallback, U2's code and settings unchanged, on two more tiny
-  # shapes of a different kind: an L bracket with a notch, and a plate clamped at
-  # both ends carrying two loads at once. Each well under a minute on one thread.
-  # Per level (TOReview 2026-11-29, final): the shipped design certifies at or
-  # above the level, is no heavier than the design the level ended on, and the
-  # shipped or the ended design is within 5 % over.
-  add_executable(test_to_stage6_more_shapes tests/unit/test_to_stage6_more_shapes.cpp)
-  target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
-  add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
-  add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  add_test(NAME to_stage6_U4_shapes COMMAND test_to_stage6_more_shapes shapes L)
 endif()
+
+# Stage 7 step 12, the finish on the pick: the fine grid's geometry on known shapes (a ball's mesh and distance,
+# the topology of a ball, a hollow ball and a ring, hygiene, the same bytes on any thread count, the Rounded edges
+# radius, a box's exact inside distance, the grid around a far kept cube). Seconds.
+add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
+target_link_libraries(test_to_fine_finish PRIVATE topopt)
+add_test(NAME to_fine_finish COMMAND test_to_fine_finish)

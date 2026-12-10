@@ -34,6 +34,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -101,6 +102,12 @@ struct PlsmMarginProbe {
                               //   therefore an enormous, meaningless margin
   bool non_convergent = false;  // the certification solve did not converge
   double wall_s = 0.0;          // what this probe cost, measured by the driver
+  // TO stage 7 step 8b (his ruling 12-09: the run's own "about" strength read about 3x the full check): the SAME
+  // analysis read as the full check reads it, the gated `margin_effective` (the worst case with the job's infill
+  // knockdown, f^1.5, and under the width-aware posture its wall rescue). `margin` is the raw worst case, with no
+  // infill knockdown (at 50 % infill 0.5^1.5 = 0.354 of it is left out, hence about 2.8x); it stays what the stop
+  // rule watches, so no decision of the run moves. For showing only. -1 = not supplied by the driver.
+  double effective = -1.0;
 };
 
 // ── THE KNOT LATTICE, PER AXIS, DERIVED FROM THE GRID ───────────────────────
@@ -162,6 +169,30 @@ struct PlsmHookOutput {
   double target_volume = 0.0;
 };
 using PlsmConstraintHook = std::function<PlsmHookOutput(const PlsmHookInput&)>;
+
+// ── REMOVE ONLY (TRIAL, grow --carve-remove-only; his words 12-05: "each round can ONLY use the
+// previous round's shape and can only remove mass from it, not add any to it", a round = one
+// iteration) ──
+// The limit one ladder carries from rung to rung: the last iteration's shape map on the sub-cell
+// samples of the volume fraction (PlsmFracCache's layout, `cells` to check it) and at the cell
+// centres. Empty before the first rung. plsm_optimize reads it at a rung's start and writes it at
+// the rung's end.
+struct PlsmRemoveOnly {
+  std::vector<double> last_samples;
+  std::vector<int> last_cells;
+  std::vector<double> last_grid;
+  int k = 0;
+};
+
+// THE STEP-END STATE (stage 7 step 15, resume after a stop). A carve step's whole optimiser state is
+// made fresh by each plsm_optimize call (the MMA history, the weight ramp, the settle and probe
+// counts) except two things the step before hands it: the design (the carve's rung<r>.fill.f64) and,
+// with remove only, this limit. Saved at each step end and loaded before the next, a run stopped
+// between steps carries on as it would have. File: "TOPOPT-RO 1\n", then k (int32), the three
+// lengths (uint64), then last_samples (float64), last_cells (int32) and last_grid (float64), all
+// little-endian. Load checks the header and the length; false with *error set when it cannot.
+bool plsm_remove_only_save(const PlsmRemoveOnly& state, const std::string& path, std::string* error);
+bool plsm_remove_only_load(PlsmRemoveOnly* state, const std::string& path, std::string* error);
 
 struct PlsmOptions {
   PlsmMode mode = PlsmMode::Off;
@@ -251,6 +282,38 @@ struct PlsmOptions {
   double gamma = 0.1;
   int step_substeps = 24;
 
+  // ── THE GENTLE STEP (stage 7, the smooth carve, stage 1; trial f4d8fc01) ──────
+  // MMA's asymptotes start `mma_asymptote_boxes` move boxes from each coefficient and stay
+  // within 0.5 .. 10 x that many boxes (plsm_mma_update's `asy_box`), so a step is sized by
+  // how strongly the part wants it. 0 = today's step (asymptotes 0.5 of the coefficient range
+  // away, about 680 mm on the v4 stand against a box of about 3 mm, so about 95 % of the skin
+  // knots move a whole box every step), with today's expressions as written: the same bytes.
+  // In move boxes, so it does not depend on the part. The trial value is 4. The normal
+  // level-set step only: a run with a constraint hook (stage 6, Generative) keeps today's step
+  // (plsm_mma_update_m is untouched; that is a later item for his call). Job key
+  // "plsm.mma_asymptote_boxes".
+  double mma_asymptote_boxes = 0.0;
+
+  // ── THE SLOW WEIGHT RAMP (stage 7, stage 1; trial 489b3350 + its ship fix 2b2474e8) ──
+  // Over a run's first `weight_ramp_steps` iterations the volume may not fall below a
+  // straight line from the seed's own volume down to nothing, so the layout settles while
+  // the weight comes down; iterates the ramp holds ABOVE the target ship only if no later
+  // one reaches it. 0 = off, the same bytes. The trial value is 40. Off under a constraint
+  // hook (stage 6). Job key "plsm.weight_ramp_steps".
+  int weight_ramp_steps = 0;
+
+  // ── SMOOTH THE PUSH (stage 7, the smooth carve, stage 4, placement P1) ─────────────
+  // Before each step the push (the energy density the step reads at the skin, `raw_vel`)
+  // is smoothed over this length by one solve of (I - L^2 Laplacian) v = push on the
+  // design cubes, with every other cube held out (no flow across a drawn, kept or frozen
+  // face), and v is handed on in its place. The shape is not blurred and no cost is put on
+  // skin area: a ripple of wavelength w in the push is cut to 1 / (1 + (2 pi L / w)^2) of
+  // itself (L = 4 mm: a 15 mm ripple to about a quarter, a 60 mm one to about 0.8). In mm,
+  // floored at 2 cubes. 0 = off, the same bytes. The normal level-set step only: a run with
+  // a constraint hook (stage 6, Generative) keeps today's push. Job key
+  // "plsm.push_smooth_mm".
+  double push_smooth_mm = 0.0;
+
   // Approximate re-initialisation: re-distance phi ON THE GRID and RE-PROJECT it
   // onto the basis every N iterations, so the design variable stays the
   // coefficients. 0 = never. PR 324's Arm 2 ran at 5 and its ablation measured
@@ -289,6 +352,27 @@ struct PlsmOptions {
   std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
       margin_probe;
 
+  // READ-ONLY: told each probe as it is taken (the round, within this call, and the probe as recorded),
+  // so a caller can show the run's estimate while the step runs (stage 7 step 3: the carve's frames).
+  // It cannot change the design or the rule. Null (the default) changes nothing.
+  std::function<void(int iteration, const PlsmMarginProbe& probe)> on_margin_probe;
+  // ── THE PREVIEW'S PROBE (stage 7 step 6; the plan's speed idea 4) ──
+  // > 0: each probe on the cadence is an ESTIMATE, `margin_estimate`: the same reading as
+  // `margin_probe`, its solve stopped at this tolerance and started from the round's own solution
+  // (when the job has no load scenarios). The run's FIRST probe also takes the full probe; if the two
+  // margins differ by more than `margin_estimate_band` of the full one (or either has no load path or
+  // did not converge), the run goes back to the full probe, every 2 x `margin_probe_every` rounds.
+  // Only with the settle stop on (settle_cubes > 0), where a probe neither stops the run nor picks
+  // its shape: the run's own strength readings change, its shapes do not. 0 = off: today's probe.
+  double margin_estimate_tol = 0.0;
+  double margin_estimate_band = 0.10;
+  // Diagnostic: the full probe beside EVERY estimate, both logged ("[probe] ... against the full
+  // probe"); the estimate is still what the run records.
+  bool margin_estimate_compare_all = false;
+  // Set by the driver when margin_estimate_tol > 0; the same signature as margin_probe.
+  std::function<PlsmMarginProbe(const std::vector<double>& density, const FeaSolution* warm)>
+      margin_estimate;
+
   // ★ THE CADENCE, AND ITS COST. A probe is ONE tight cold certification solve.
   // On his part that is about the cost of an iteration, so probing every
   // iteration would DOUBLE the run. Every margin curve in this line of work was
@@ -317,6 +401,29 @@ struct PlsmOptions {
   // ceiling and says so (`PlsmRunResult::stop_reason`).
   int max_iterations = 120;
 
+  // ── SHAPE SETTLED (TRIAL, grow --carve-settle; his words 12-05: "Let's try settled shape") ──
+  // > 0: every iteration the skin's move is measured: the volume between this iteration's analysed
+  // shape and the last one's (the occupancy summed |f_now - f_before| over the design cells) over the
+  // skin area (the occupancy's total variation, |grad f| by central differences over the design
+  // cells), in cubes. The run stops once that stays under `settle_cubes` for `settle_rounds`
+  // iterations in a row (counted only on iterates that may ship: after the weight ramp has reached
+  // the target), and the LAST (settled) shape ships. The margin plateau no longer ends the run (the
+  // probes still run; the peak is still recorded) and neither does the compliance plateau; the
+  // ceiling is `max_iterations` (stop reason "iteration-ceiling"). A share of a cube, so it means
+  // the same at any grid. 0 = off: nothing is measured, today's rule, the same bytes. The normal
+  // level-set step only (off with a constraint hook).
+  double settle_cubes = 0.0;
+  int settle_rounds = 10;
+  // NET MOVE (stage 7 step 5, Topology Optimization's preview rule; the plan's speed idea 2). 1 = the
+  // move above, against the iteration before (today's rule, the same bytes). N > 1: the move is
+  // measured against the shape N COUNTED iterations earlier instead (iterations the weight ramp
+  // holds are neither counted nor kept), so a back-and-forth (the re-fit's jolt every few
+  // iterations) cancels out and only real progress adds up. The first measure comes after N counted
+  // iterations, so a step runs at least N + 1 of them. `settle_cubes` is then the limit on the NET
+  // move over the N iterations (the preview: N = 10, 10 x the per-iteration limit, settle_rounds 1).
+  // The shapes kept are the design cells' occupancy as float (N copies of the design cells).
+  int settle_span = 1;
+
   // The seed topology. "holes" is PR 324's Arm 2 — a regular array of holes, no
   // SIMP anywhere. "inherit" seeds from SimpOptions::initial_design when the
   // driver has one (rung k+1 from rung k) and falls back to "holes" when it does
@@ -333,10 +440,35 @@ struct PlsmOptions {
   double cg_tolerance_loose = 1e-4;  // 0 disables; else used for the trajectory
   bool warm_start = true;            // reuse the previous iterate's displacement
 
+  // ── THE COARSE MAP KEPT (stage 7 step 10b; the plan's speed idea 10, his 12-09 "yes") ──────────────
+  // On: the state solves of a step keep the solver's coarse map (fea.hpp MgMapKeeper) from one round to
+  // the next instead of building it on every solve. It is built afresh at the step's first round (each
+  // step, so a redo of one step starts exactly as the path's step did), when the shape has moved more than
+  // `map_move_cubes` of a cube since the round it was built on (the settle stop's measure: the volume
+  // between this round's shape and that one over the skin area, on the design cells), and every
+  // `map_every` rounds. Every load scenario of a round solves on the round's map. On every solve the kept
+  // map's coarse stiffness is made again for the solve exactly as a build makes it (only where cubes
+  // changed), so every solve is the one a fresh map gives, byte for byte: on and off give the same run,
+  // on sooner. The carve route turns it on (both processes); off (the
+  // default) keeps nothing: every old route, the same bytes. A share of a cube and a count of rounds, so
+  // they mean the same on any part and grid.
+  bool map_reuse = false;
+  double map_move_cubes = 0.25;
+  int map_every = 10;
+
   int threads = 0;  // 0 = hardware concurrency
 
   // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
   PlsmConstraintHook constraint_hook;
+
+  // REMOVE ONLY (TRIAL; PlsmRemoveOnly above). Null = off, today's run. Set: the shape map
+  // (phi, solid where negative) is held at or above the previous iteration's map, sample by
+  // sample on the volume fraction's sub-cell lattice and at the cell centres: after the volume
+  // offset, after every update and after every re-fit, phi = max(phi, the previous map). So no
+  // iteration puts material where the one before had none; the shape can only shrink, from the
+  // rung's start (the seed, or the last rung's last map) on. Kept parts and keep-outs are
+  // stamped as always. The volume fraction ersatz only (refused otherwise).
+  std::shared_ptr<PlsmRemoveOnly> remove_only;
 
   // TO rebuild stage 3: the print profile's line width, for a knot spacing stated
   // in line widths (ledger P-03). 0 = not supplied (0.45 mm is assumed).
@@ -434,6 +566,12 @@ struct PlsmRunResult {
   std::vector<double> alpha;
   PlsmKnotLattice lattice;
   PlsmBasisKind basis_kind = PlsmBasisKind::Gaussian;
+  // REMOVE ONLY (PlsmOptions::remove_only): the shipped iterate's limited map on the sub-cell
+  // samples (`limit_slot`: voxel -> cell slot or -1; `limit_k` samples per axis). The surface made
+  // from `alpha` is max(alpha's phi, this map) (level_surface.cpp). Empty when off.
+  std::vector<double> limit_samples;
+  std::vector<int> limit_slot;
+  int limit_k = 0;
   // ── ★ WHAT STILL READS eta, STATED RATHER THAN LEFT TO BE FOUND ───────────
   //
   // Under `PlsmErsatz::VolumeFraction` eta is OUT OF THE DENSITY PATH ENTIRELY.
@@ -487,6 +625,14 @@ struct PlsmRunResult {
   double margin_probe_wall_s = 0.0;  // what the cadence cost, measured
   int margin_peak_iteration = 0;     // 0 = no probe was ever accepted
   double margin_peak = 0.0;
+  // SHAPE SETTLED (PlsmOptions::settle_cubes; empty / 0 when off): one record per iteration from the
+  // second on: the volume between this iteration's shape and the last one's (mm^3), the skin area
+  // (mm^2), their quotient (the mean move, mm), and the quiet count after it. settle_iteration = the
+  // iteration the run settled on (0 = it did not: the ceiling, or a stop of another kind).
+  std::vector<int> settle_iterations;
+  std::vector<double> settle_symdiff_mm3, settle_skin_mm2, settle_move_mm;
+  std::vector<int> settle_quiet;
+  int settle_iteration = 0;
 
   // The frozen-set guarantee, measured on this run.
   double frozen_floor_occupancy = 0.0;

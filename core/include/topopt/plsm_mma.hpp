@@ -69,12 +69,21 @@ struct PlsmMmaState {
 
 // One update. `x` is beta, `dc` = dJ/dbeta (<= 0 where material helps), `dv` =
 // dV/dbeta (>= 0), `g0` = V(x) - target. `move` is a fraction of xrange.
+//
+// `asy_box` > 0 (TEST, "Teaching the optimiser smooth shapes" fix 1): the asymptotes start
+// asy_box move boxes from x and stay within 0.5 .. 10 asy_box boxes, instead of 0.5 xrange
+// (about 680 mm on the v4 stand, against a box of about 3 mm) within 0.01 .. 10 xrange. With
+// symmetric asymptotes at distance s a knot moves s (sqrt(rho) - 1) / (sqrt(rho) + 1), rho its
+// stiffness-per-volume over the volume price: far asymptotes send every knot past about 2 %
+// imbalance to the box edge (the log check: about 95 % at the box every step, the direction set
+// by the knot-scale noise); near ones size each move by how strongly the part wants it.
+// 0 = today's step, the same bytes.
 inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
                                            const std::vector<double>& x,
                                            const std::vector<double>& dc_in,
                                            const std::vector<double>& dv,
                                            double g0, double xmin, double xmax,
-                                           double move) {
+                                           double move, double asy_box = 0.0) {
   const std::size_t N = x.size();
   std::vector<double> dc = dc_in;
 
@@ -95,21 +104,38 @@ inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
     st.upp.assign(N, 0.0);
   }
 
-  // 1. Moving asymptotes.
+  // 1. Moving asymptotes. (asy_box > 0: the same rule with near distances, above.) Today's
+  // expressions are kept AS WRITTEN on the default path: the compiler fuses `xe - asyinit *
+  // xrange` into one rounding, and a distance computed beforehand changed the last bit (Top
+  // Motor Mount at 32 moved off its bytes, 12-01).
+  const bool near = asy_box > 0.0;
+  const double box = move * xrange;
   for (std::size_t e = 0; e < N; ++e) {
     const double xe = x[e];
     if (mma_iter <= 2 || st.xold1.size() != N || st.xold2.size() != N) {
-      st.low[e] = xe - asyinit * xrange;
-      st.upp[e] = xe + asyinit * xrange;
+      if (near) {
+        st.low[e] = xe - asy_box * box;
+        st.upp[e] = xe + asy_box * box;
+      } else {
+        st.low[e] = xe - asyinit * xrange;
+        st.upp[e] = xe + asyinit * xrange;
+      }
     } else {
       const double s = (xe - st.xold1[e]) * (st.xold1[e] - st.xold2[e]);
       const double gamma = (s < 0.0) ? asydecr : (s > 0.0) ? asyincr : 1.0;
       double L = xe - gamma * (st.xold1[e] - st.low[e]);
       double U = xe + gamma * (st.upp[e] - st.xold1[e]);
-      L = std::min(L, xe - 0.01 * xrange);
-      L = std::max(L, xe - 10.0 * xrange);
-      U = std::max(U, xe + 0.01 * xrange);
-      U = std::min(U, xe + 10.0 * xrange);
+      if (near) {
+        L = std::min(L, xe - 0.5 * box);
+        L = std::max(L, xe - 10.0 * asy_box * box);
+        U = std::max(U, xe + 0.5 * box);
+        U = std::min(U, xe + 10.0 * asy_box * box);
+      } else {
+        L = std::min(L, xe - 0.01 * xrange);
+        L = std::max(L, xe - 10.0 * xrange);
+        U = std::max(U, xe + 0.01 * xrange);
+        U = std::min(U, xe + 10.0 * xrange);
+      }
       st.low[e] = L;
       st.upp[e] = U;
     }

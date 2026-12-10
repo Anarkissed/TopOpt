@@ -1,0 +1,229 @@
+// Stage 7 step 12: the finish's fine-grid geometry (fine_finish.hpp) on known shapes.
+//   1. a ball's mesh: its distance on the fine grid within 0.05 mm of the true one inside and near the skin, within
+//      half a cell farther out;
+//   2. the mesher: a ball's level set comes back one closed skin of the ball's volume (to 1 %), wound outward;
+//   3. the topology: a solid ball is 1 piece, 0 voids, 0 windows; a ring 1 piece and 1 window; a hollow ball 1
+//      sealed void;
+//   4. hygiene takes a speck off the body and fills a sealed void under 1 mm^3;
+//   5. a mask's signed distance is half a cell off its faces;
+//   6. the same answer on 1 and 4 threads, bit for bit;
+//   7. Rounded edges' radius: a tenth of the box's smallest side, never under the cut's own rim;
+//   8. a box's mesh: the distance deep inside is the exact one (the tube re-skin reads the ridge of it), to 1e-4 mm;
+//   9. the fine grid holds every kept cube given to it, also one far from the file (a kept part the file lost).
+// Pure C++/std; a few seconds.
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+#include "topopt/fine_finish.hpp"
+
+using namespace topopt;
+
+static int failures = 0;
+static void check(bool ok, const char* what) {
+  std::printf("  %s: %s\n", ok ? "pass" : "FAIL", what);
+  if (!ok) ++failures;
+}
+
+static fine::Grid grid(int n, double s) {
+  fine::Grid G;
+  G.nx = G.ny = G.nz = n;
+  G.s = s;
+  G.h = 4 * s;
+  G.o = Vec3{-(n - 1) * s / 2, -(n - 1) * s / 2, -(n - 1) * s / 2};
+  return G;
+}
+
+static fine::Field ball(const fine::Grid& G, double r) {
+  fine::Field f(G.size());
+  for (int k = 0; k < G.nz; ++k)
+    for (int j = 0; j < G.ny; ++j)
+      for (int i = 0; i < G.nx; ++i)
+        f[G.at(i, j, k)] = static_cast<float>(std::sqrt(G.x(i) * G.x(i) + G.y(j) * G.y(j) + G.z(k) * G.z(k)) - r);
+  return f;
+}
+
+static double mesh_volume(const TriangleMesh& m) {
+  double v = 0;
+  for (const auto& t : m.triangles) {
+    const Vec3& a = m.vertices[static_cast<std::size_t>(t[0])];
+    const Vec3& b = m.vertices[static_cast<std::size_t>(t[1])];
+    const Vec3& c = m.vertices[static_cast<std::size_t>(t[2])];
+    v += (a.x * (b.y * c.z - b.z * c.y) - a.y * (b.x * c.z - b.z * c.x) + a.z * (b.x * c.y - b.y * c.x)) / 6.0;
+  }
+  return v;
+}
+
+// a box's mesh, outward wound: half sizes a, b, c about the origin
+static TriangleMesh box_mesh(double a, double b, double c) {
+  TriangleMesh m;
+  for (int q = 0; q < 8; ++q) m.vertices.push_back(Vec3{(q & 1) ? a : -a, (q & 2) ? b : -b, (q & 4) ? c : -c});
+  const int f[6][4] = {{0, 4, 6, 2}, {1, 3, 7, 5}, {0, 1, 5, 4}, {2, 6, 7, 3}, {0, 2, 3, 1}, {4, 5, 7, 6}};
+  for (const auto& q : f) {
+    m.triangles.push_back({q[0], q[1], q[2]});
+    m.triangles.push_back({q[0], q[2], q[3]});
+  }
+  return m;
+}
+
+int main() {
+  const double s = 0.5, r = 6.0;
+  const fine::Grid G = grid(40, s);
+  const fine::Field b = ball(G, r);
+  // 2 the mesher
+  const TriangleMesh m = fine::mesh_tets(b, G);
+  const double V = mesh_volume(m), Vt = 4.0 / 3.0 * M_PI * r * r * r;
+  std::printf("ball: %zu triangles, volume %.2f mm3 (true %.2f)\n", m.triangles.size(), V, Vt);
+  check(std::fabs(V / Vt - 1) < 0.01, "the mesher: a ball's volume to 1 %, wound outward");
+  // 1 its distance: exact inside and outside as far as the even shift reaches (kShiftSearchMm and two cells: the
+  //   mesh's own chords off the true ball). STAGE 7 STEP 12 FIX: past two cells out it was the closest point carried
+  //   from the band (within half a cell), and a skin set there drew that patchwork as a wood grain.
+  const fine::Field d = fine::mesh_sdf(m, G);
+  double w_in = 0, w_band = 0, w_far = 0;
+  for (std::size_t c = 0; c < G.size(); ++c) {
+    const double e = std::fabs(static_cast<double>(d[c]) - b[c]);
+    if (b[c] < 0) w_in = std::max(w_in, e);
+    else if (b[c] < 2 * s) w_band = std::max(w_band, e);
+    else if (b[c] < fine::kShiftSearchMm) w_far = std::max(w_far, e);
+  }
+  std::printf("distance of the ball's mesh against the true distance: inside worst %.4f mm, outside within two cells "
+              "%.4f mm, two cells to the shift's reach (%.1f mm) out %.4f mm\n", w_in, w_band, fine::kShiftSearchMm, w_far);
+  check(w_in < 0.05 && w_band < 0.05, "the mesh's distance inside and near the skin within 0.05 mm of the true ball's (its chords)");
+  check(w_far < 0.05, "the distance out to the shift's reach within 0.05 mm of the true ball's (exact, its chords)");
+  // 3 the topology
+  fine::Mask in(G.size()), hollow(G.size()), ring(G.size());
+  for (int k = 0; k < G.nz; ++k)
+    for (int j = 0; j < G.ny; ++j)
+      for (int i = 0; i < G.nx; ++i) {
+        const std::size_t c = G.at(i, j, k);
+        in[c] = b[c] < 0;
+        hollow[c] = b[c] < 0 && b[c] > -3.0;
+        const double rr = std::sqrt(G.x(i) * G.x(i) + G.y(j) * G.y(j)) - 5.0;
+        ring[c] = rr * rr + G.z(k) * G.z(k) < 1.6 * 1.6;
+      }
+  const fine::Topo tb = fine::topo(in, G.nx, G.ny, G.nz), th = fine::topo(hollow, G.nx, G.ny, G.nz),
+                   tr = fine::topo(ring, G.nx, G.ny, G.nz);
+  std::printf("ball %d/%d/%d, hollow ball %d/%d/%d, ring %d/%d/%d (pieces / sealed voids / windows)\n", tb.pieces,
+              tb.sealed_voids, tb.windows, th.pieces, th.sealed_voids, th.windows, tr.pieces, tr.sealed_voids, tr.windows);
+  check(tb.pieces == 1 && tb.sealed_voids == 0 && tb.windows == 0, "a ball: 1 piece, no void, no window");
+  check(th.pieces == 1 && th.sealed_voids == 1 && th.windows == 0, "a hollow ball: 1 sealed void");
+  check(tr.pieces == 1 && tr.sealed_voids == 0 && tr.windows == 1, "a ring: 1 window");
+  // 4 hygiene
+  {
+    fine::Field f = b;
+    // a speck 1 mm across, away from the ball; a void 0.5 mm across inside it
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const std::size_t c = G.at(i, j, k);
+          const double sx = G.x(i) - 8.0, sy = G.y(j) - 8.0, sz = G.z(k) - 8.0;
+          if (std::fabs(sx) <= 0.5 && std::fabs(sy) <= 0.5 && std::fabs(sz) <= 0.5) f[c] = -0.25f;
+          if (std::fabs(G.x(i) - 0.25) <= 0.3 && std::fabs(G.y(j) - 0.25) <= 0.3 && std::fabs(G.z(k) - 0.25) <= 0.3) f[c] = 0.25f;
+        }
+    fine::PassReport rep;
+    fine::hygiene(f, G, &rep);
+    check(rep.specks == 1 && rep.sealed_filled == 1, "hygiene: the speck off, the sealed void under 1 mm3 filled");
+  }
+  // 5 a mask's signed distance
+  {
+    const fine::Field sd = fine::mask_sdf(in, G);
+    bool ok = true;
+    for (std::size_t c = 0; c < G.size(); ++c) ok = ok && ((sd[c] < 0) == (in[c] != 0)) && std::fabs(sd[c]) >= 0.5 * s - 1e-6;
+    check(ok, "a mask's signed distance: negative inside, at least half a cell off the faces");
+  }
+  // 6 threads
+  {
+    fine::set_threads(1);
+    const fine::Field d1 = fine::mesh_sdf(m, G);
+    const fine::Field g1 = fine::gaussian(b, G, 2.0);
+    fine::set_threads(4);
+    const fine::Field d4 = fine::mesh_sdf(m, G);
+    const fine::Field g4 = fine::gaussian(b, G, 2.0);
+    fine::set_threads(0);
+    check(d1 == d4 && g1 == g4, "the same bytes on 1 and 4 threads");
+  }
+  // 7 the Rounded edges radius
+  {
+    DesignBox mount{Vec3{-87.89, -13.5, 297.9}, Vec3{94.55, 99.68, 396.0}}, stand{Vec3{-63.5, -34.2, 0}, Vec3{63.5, 16.8, 70}},
+        tiny{Vec3{0, 0, 0}, Vec3{10, 10, 10}};
+    std::printf("Rounded edges radius: motor mount %.2f mm, stand %.2f mm, a 10 mm box %.2f mm\n", fine::round_box_mm(mount),
+                fine::round_box_mm(stand), fine::round_box_mm(tiny));
+    check(std::fabs(fine::round_box_mm(mount) - 9.81) < 0.01 && std::fabs(fine::round_box_mm(stand) - 5.10) < 0.01 &&
+              fine::round_box_mm(tiny) == fine::kRimMm,
+          "the radius: a tenth of the box's smallest side, never under the rim (2.5 mm)");
+  }
+  // 8 a box's exact inside distance
+  {
+    const double a = 8.0, bb = 4.0, c = 4.0;
+    const TriangleMesh bm = box_mesh(a, bb, c);
+    const double vb = mesh_volume(bm);
+    const fine::Field d = fine::mesh_sdf(bm, G);
+    double worst = 0;
+    long long inside = 0, wrong_sign = 0;
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const double x = G.x(i), y = G.y(j), z = G.z(k);
+          const double t = std::min({a - std::fabs(x), bb - std::fabs(y), c - std::fabs(z)});
+          const std::size_t q = G.at(i, j, k);
+          if (t > 0) {
+            ++inside;
+            wrong_sign += d[q] < 0 ? 0 : 1;
+            worst = std::max(worst, std::fabs(-static_cast<double>(d[q]) - t));
+          }
+        }
+    std::printf("box mesh (volume %.1f mm3): %lld cells inside, %lld with the wrong sign, worst inside distance off by %.2e mm\n",
+                vb, inside, wrong_sign, worst);
+    check(vb > 0 && wrong_sign == 0 && worst < 1e-4, "a box's distance deep inside is the exact one (to 1e-4 mm)");
+  }
+  // 9 the fine grid holds every kept cube given to it
+  {
+    VoxelGrid sg;
+    sg.nx = sg.ny = sg.nz = 20;
+    sg.spacing = 2.0;
+    sg.origin = Vec3{-20, -20, -20};
+    sg.tags.assign(static_cast<std::size_t>(20 * 20 * 20), VoxelTag::Empty);
+    std::vector<char> kept(sg.voxel_count(), 0);
+    kept[sg.index(18, 17, 16)] = 1;
+    const TriangleMesh small = box_mesh(1.0, 1.0, 1.0);
+    const fine::Grid g0 = fine::grid_around(small, sg), g1 = fine::grid_around(small, sg, &kept);
+    auto holds = [](const fine::Grid& g, int i, int j, int k) {
+      return i >= g.c0[0] && i < g.c0[0] + g.nx / fine::kUp && j >= g.c0[1] && j < g.c0[1] + g.ny / fine::kUp &&
+             k >= g.c0[2] && k < g.c0[2] + g.nz / fine::kUp;
+    };
+    std::printf("fine grid around a small file: %d x %d x %d; with a kept cube far off: %d x %d x %d\n", g0.nx, g0.ny, g0.nz,
+                g1.nx, g1.ny, g1.nz);
+    check(!holds(g0, 18, 17, 16) && holds(g1, 18, 17, 16) && g1.o.x == g0.o.x && g1.o.y == g0.o.y && g1.o.z == g0.o.z,
+          "the fine grid holds a kept cube far from the file (the same cells where the file is)");
+  }
+  // 9 the window repair's edits drawn smooth (STAGE 7 STEP 12 FIX): the ball with a hole 1.2 mm across drilled through
+  //   it along z (a window the shipped ball has not); the repair closes it, and no cell is left at the cells' own value
+  {
+    fine::Field f = b;
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const std::size_t c = G.at(i, j, k);
+          f[c] = std::max(f[c], static_cast<float>(0.6 - std::sqrt(G.x(i) * G.x(i) + G.y(j) * G.y(j))));
+        }
+    fine::Mask in0(G.size()), all(G.size(), 1);
+    for (std::size_t c = 0; c < G.size(); ++c) in0[c] = f[c] < 0;
+    const int w0 = fine::topo(in0, G.nx, G.ny, G.nz).windows;
+    fine::PassReport rep;
+    fine::repair_windows(f, b, G, all, nullptr, nullptr, &rep);
+    fine::Mask in1(G.size());
+    long long cells_value = 0;
+    for (std::size_t c = 0; c < G.size(); ++c) {
+      in1[c] = f[c] < 0;
+      cells_value += f[c] == -0.25f * static_cast<float>(s) ? 1 : 0;
+    }
+    const int w1 = fine::topo(in1, G.nx, G.ny, G.nz).windows;
+    std::printf("window repair: windows %d -> %d, %d block(s) repaired, edits %s, %lld cell(s) at the cells' value\n", w0, w1,
+                rep.windows_blocks, rep.windows_smooth > 0 ? "drawn smooth" : "as cells", cells_value);
+    check(w0 == 1 && w1 == 0 && rep.windows_blocks >= 1 && rep.windows_smooth == 1 && cells_value == 0,
+          "the window repair closes the new window, its edit drawn smooth");
+  }
+  std::printf("%s\n", failures ? "FAILED" : "all passed");
+  return failures ? 1 : 0;
+}

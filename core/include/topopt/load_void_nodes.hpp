@@ -33,6 +33,59 @@ struct VoidLoadGroup {
   double share = 0.0;          // their force, as a share of the group's
 };
 
+// STAGE 7 STEP 8 FIX (2): the voxels of `grid` (not Empty) whose FACE-connected
+// (6-connected) piece reaches a support: a node of one of its voxels carries a BC
+// that is not released. In a hex8 model a voxel shares 2 nodes along an edge and 1
+// at a corner, so a piece joined to the rest only there is a hinge, free to turn,
+// and the system holding it is singular. Empty when every voxel is held, or none is
+// (no support on this grid: nothing to tell apart).
+inline std::vector<char> voxels_held_by_faces(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs) {
+  const std::size_t nv = grid.voxel_count();
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const long long nnodes = static_cast<long long>(nx + 1) * (ny + 1) * (nz + 1);
+  std::vector<char> support(static_cast<std::size_t>(nnodes), 0);
+  for (const DirichletBC& b : bcs)
+    if (!b.released && b.node >= 0 && b.node < nnodes) support[static_cast<std::size_t>(b.node)] = 1;
+  std::vector<char> held(nv, 0), seen(nv, 0);
+  std::vector<int> queue;
+  bool all = true, any = false;
+  for (std::size_t seed = 0; seed < nv; ++seed) {
+    if (grid.tags[seed] == VoxelTag::Empty || seen[seed]) continue;
+    queue.clear();
+    queue.push_back(static_cast<int>(seed));
+    seen[seed] = 1;
+    bool reaches = false;
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+      const int e = queue[q];
+      const int i = e % nx, j = (e / nx) % ny, k = e / (nx * ny);
+      if (!reaches)
+        for (int nd : fea_element_nodes(grid, i, j, k))
+          if (support[static_cast<std::size_t>(nd)]) {
+            reaches = true;
+            break;
+          }
+      const int nb[6][3] = {{-1, 0, 0}, {1, 0, 0}, {0, -1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}};
+      for (const auto& d : nb) {
+        const int a = i + d[0], b = j + d[1], c = k + d[2];
+        if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz) continue;
+        const std::size_t f = grid.index(a, b, c);
+        if (grid.tags[f] != VoxelTag::Empty && !seen[f]) {
+          seen[f] = 1;
+          queue.push_back(static_cast<int>(f));
+        }
+      }
+    }
+    if (reaches) {
+      for (int e : queue) held[static_cast<std::size_t>(e)] = 1;
+      any = true;
+    } else {
+      all = false;
+    }
+  }
+  if (all || !any) held.clear();
+  return held;
+}
+
 struct VoidLoadResult {
   std::vector<NodalLoad> loads;       // the loads to solve (the input when unchanged)
   std::vector<VoidLoadGroup> groups;  // only the groups that had a void node

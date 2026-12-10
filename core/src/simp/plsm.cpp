@@ -48,8 +48,14 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
 #include <limits>
+#include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -317,6 +323,32 @@ std::vector<double> calm_box_max(int nx, int ny, int nz, std::vector<double> f, 
   return f;
 }
 
+// STAGE 7 STEP 10b (PlsmOptions::map_reuse): how far the shape has moved since `then`, in cubes: the volume
+// between the two shapes (the design cells' occupancy) over the skin area (its total variation, |grad f| by
+// central differences, one-sided at the grid's edge), on the design cells: the settle stop's measure of a
+// round's move, here against the shape the coarse map was built on.
+double plsm_map_move_cubes(const VoxelGrid& grid, const DesignMask& eff, int nx, int ny, int nz,
+                           const std::vector<double>& occ, const std::vector<double>& then) {
+  const std::size_t sy = static_cast<std::size_t>(nx),
+                    sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  double moved_cells = 0.0, tv = 0.0;
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t v = plsm_at(nx, ny, i, j, k);
+        if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+        moved_cells += std::fabs(occ[v] - then[v]);
+        const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                          ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+        const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                          ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+        const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                          ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+        tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+      }
+  return tv > 0.0 ? moved_cells / tv : 0.0;
+}
+
 }  // namespace
 
 double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
@@ -371,6 +403,103 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
   return k * sum;
 }
 
+// ── SMOOTH THE PUSH (stage 7, the smooth carve, stage 4, placement P1) ───────────
+// (I - len^2 Laplacian) v = f on the cubes with in[v] set, the Laplacian the 6-neighbour one
+// between two such cubes only (no flow to any other cube: a zero-flux wall at every drawn,
+// kept, frozen or empty cube); f is replaced by v there and left as it is elsewhere. The
+// matrix is symmetric positive definite, so conjugate gradients with its diagonal; f is the
+// first guess. Every sum is serial and every product writes its own entry, so the result is
+// the same at any thread count.
+struct PushSmoothInfo {
+  int iterations = 0;
+  double rel_residual = 0.0;
+};
+static PushSmoothInfo push_smooth(int nx, int ny, int nz, double h, double len_mm,
+                                  const std::vector<unsigned char>& in, std::vector<double>& f,
+                                  int threads) {
+  PushSmoothInfo info;
+  const std::size_t n = f.size();
+  const double c = (len_mm * len_mm) / (h * h);
+  const std::size_t sy = static_cast<std::size_t>(nx);
+  const std::size_t sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+  auto apply = [&](const std::vector<double>& x, std::vector<double>& y) {
+    plsm_parallel_for(n, threads, [&](std::size_t v) {
+      if (!in[v]) {
+        y[v] = 0.0;
+        return;
+      }
+      const int i = static_cast<int>(v % sy);
+      const int j = static_cast<int>((v / sy) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / sz);
+      const double xv = x[v];
+      double s = 0.0;
+      if (i > 0 && in[v - 1]) s += xv - x[v - 1];
+      if (i + 1 < nx && in[v + 1]) s += xv - x[v + 1];
+      if (j > 0 && in[v - sy]) s += xv - x[v - sy];
+      if (j + 1 < ny && in[v + sy]) s += xv - x[v + sy];
+      if (k > 0 && in[v - sz]) s += xv - x[v - sz];
+      if (k + 1 < nz && in[v + sz]) s += xv - x[v + sz];
+      y[v] = xv + c * s;
+    });
+  };
+  std::vector<double> diag(n, 1.0);
+  plsm_parallel_for(n, threads, [&](std::size_t v) {
+    if (!in[v]) return;
+    const int i = static_cast<int>(v % sy);
+    const int j = static_cast<int>((v / sy) % static_cast<std::size_t>(ny));
+    const int k = static_cast<int>(v / sz);
+    int d = 0;
+    if (i > 0 && in[v - 1]) ++d;
+    if (i + 1 < nx && in[v + 1]) ++d;
+    if (j > 0 && in[v - sy]) ++d;
+    if (j + 1 < ny && in[v + sy]) ++d;
+    if (k > 0 && in[v - sz]) ++d;
+    if (k + 1 < nz && in[v + sz]) ++d;
+    diag[v] = 1.0 + c * static_cast<double>(d);
+  });
+  auto dot = [&](const std::vector<double>& a, const std::vector<double>& b) {
+    double s = 0.0;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) s += a[v] * b[v];
+    return s;
+  };
+  const double fn = std::sqrt(dot(f, f));
+  if (!(fn > 0.0)) return info;
+  std::vector<double> x = f, r(n, 0.0), z(n, 0.0), p(n, 0.0), q(n, 0.0);
+  apply(x, q);
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) r[v] = f[v] - q[v];
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) p[v] = z[v] = r[v] / diag[v];
+  double rz = dot(r, z);
+  double rn = std::sqrt(dot(r, r));
+  int it = 0;
+  for (; it < 2000 && rn > 1e-8 * fn; ++it) {
+    apply(p, q);
+    const double pq = dot(p, q);
+    if (!(pq > 0.0)) break;
+    const double a = rz / pq;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) {
+        x[v] += a * p[v];
+        r[v] -= a * q[v];
+      }
+    rn = std::sqrt(dot(r, r));
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) z[v] = r[v] / diag[v];
+    const double rz1 = dot(r, z);
+    const double b = rz1 / rz;
+    rz = rz1;
+    for (std::size_t v = 0; v < n; ++v)
+      if (in[v]) p[v] = z[v] + b * p[v];
+  }
+  for (std::size_t v = 0; v < n; ++v)
+    if (in[v]) f[v] = x[v];
+  info.iterations = it;
+  info.rel_residual = rn / fn;
+  return info;
+}
+
 PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                             const std::vector<DirichletBC>& bcs,
                             const std::vector<NodalLoad>& loads,
@@ -393,7 +522,20 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     throw std::invalid_argument("plsm_optimize: support must be >= 1");
   if (!(plsm.eta_voxels > 0.0))
     throw std::invalid_argument("plsm_optimize: eta_voxels must be > 0");
+  if (!(plsm.mma_asymptote_boxes >= 0.0) || !std::isfinite(plsm.mma_asymptote_boxes))
+    throw std::invalid_argument("plsm_optimize: mma_asymptote_boxes must be >= 0 (0 = today's step)");
+  if (plsm.weight_ramp_steps < 0)
+    throw std::invalid_argument("plsm_optimize: weight_ramp_steps must be >= 0 (0 = off)");
+  if (!(plsm.push_smooth_mm >= 0.0) || !std::isfinite(plsm.push_smooth_mm))
+    throw std::invalid_argument("plsm_optimize: push_smooth_mm must be >= 0 (0 = off)");
   const bool frac = plsm.ersatz == PlsmErsatz::VolumeFraction;
+  // REMOVE ONLY (TRIAL, PlsmOptions::remove_only; grow --carve-remove-only). Null: nothing below runs.
+  const bool ro_on = plsm.remove_only != nullptr;
+  if (ro_on && !frac)
+    throw std::invalid_argument("plsm_optimize: remove_only holds the volume fraction's samples: "
+                                "it needs the fraction ersatz");
+  if (ro_on && plsm.constraint_hook)
+    throw std::invalid_argument("plsm_optimize: remove_only is a carve trial: not with a constraint hook");
   // ★ REFUSED RATHER THAN CLAMPED. k = 1 is the cell centre — the substitution
   // the fraction exists to remove, silently reinstated — and a large k is O(k^3)
   // per active cell with nothing measured above 4. A caller that writes a number
@@ -603,6 +745,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       surf.on ? static_cast<int>(std::ceil(support * knots.dx)) + 2 : 0;
   if (extend_layers > 0) extend_into_empty(grid, phi, extend_layers);
   plsm_reinitialise(nx, ny, nz, phi, h, plsm.reinit_sweeps, false);
+  // REMOVE ONLY: ro_lim_grid / ro_lim = the previous iteration's map at the cell centres / on the
+  // fraction's samples. The rung's start map is the seed AS THE OPTIMISER HOLDS IT (the seed fit
+  // below, the same first shape every carve starts from); from the second rung on it is also held
+  // inside the last rung's last map. (A first draft read the start as the seed's grid distance,
+  // trilinear between cell centres: its kinks at every cube face showed as stripes on the blob's
+  // sloping faces, and a remove-only run could never smooth them away.)
+  std::vector<double> ro_lim_grid, ro_lim, ro_occ_prev, ro_best_lim, ro_peak_lim;
+  std::vector<double> ro_settle_lim;  // REMOVE ONLY + SHAPE SETTLED: the last analysed iterate's limited map
 
   // ── the seed fit: the SAME weighted least squares plsm_probe runs ─────────
   std::vector<double> alpha;
@@ -625,8 +775,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                                 plsm.fit_cg_iterations, 1e-10, threads);
     alpha = fr.alpha;
   }
-  auto sync = [&]() { plsm_spmv(Psi, alpha, phi, threads); };
+  auto sync = [&]() {
+    plsm_spmv(Psi, alpha, phi, threads);
+    if (ro_on && !ro_lim_grid.empty())  // REMOVE ONLY: the grid map never below the previous iteration's
+      for (std::size_t v = 0; v < n; ++v) phi[v] = std::max(phi[v], ro_lim_grid[v]);
+  };
   sync();
+  if (ro_on) {  // REMOVE ONLY: the start map at the cell centres (the seed fit, inside the last rung's last map)
+    ro_lim_grid = phi;
+    const PlsmRemoveOnly& st = *plsm.remove_only;
+    if (st.last_grid.size() == n)
+      for (std::size_t v = 0; v < n; ++v) ro_lim_grid[v] = std::max(ro_lim_grid[v], st.last_grid[v]);
+    phi = ro_lim_grid;
+  }
 
   // The coefficient box, sized from the SEED: an RBF coefficient is scaled like
   // the distance it interpolates (mm here) and there is no universal bound to
@@ -693,7 +854,24 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // value is the default; both agree on the volume they measure to 0.037%.
   // Stage 3 (ledger P-16): with the switch on the hard 1/64-step count is gone.
   const bool mollified = plsm.frac_mollified || surf.on;
+  // REMOVE ONLY: f_v with every sample held at or above the previous map (max), at a rigid
+  // offset; `lim_only`: every sample AT the previous map (the most material it allows).
+  auto ro_frac_at = [&](std::size_t v, double offset, bool lim_only) {
+    const int s = fcache.slot[v];
+    if (s < 0) return -1.0;
+    const int kk = fcache.per_cell();
+    const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+    const double eps = mollified ? plsm_frac_eps(frac_gs[v], h, fk, plsm.frac_eps_mult) : 0.0;
+    double acc = 0.0;
+    for (int m = 0; m < kk; ++m) {
+      const double p = lim_only ? ro_lim[o + m]
+                                : std::max(fcache.phis[o + m] + offset * fcache.psis[o + m], ro_lim[o + m]);
+      acc += mollified ? plsm_frac_soft_step(p, eps) : (p < 0.0 ? 1.0 : 0.0);
+    }
+    return acc / static_cast<double>(kk);
+  };
   auto frac_at = [&](std::size_t v, double offset) {
+    if (ro_on && !ro_lim.empty()) return ro_frac_at(v, offset, false);
     return mollified
                ? plsm_frac_of_soft(
                      fcache, v,
@@ -791,6 +969,17 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // Stage 6 (maintainer's decision 11-28, TOReview 22:32Z): the volume the loop holds;
   // today's target until a constraint hook sets PlsmHookOutput::target_volume.
   double target_now = target_volume;
+  // The slow weight ramp (PlsmOptions::weight_ramp_steps): the seed's volume, read at the
+  // first iteration before any shift; this iteration's floor; the steps it held. 0 = off:
+  // ramp_floor stays 0 and nothing below changes the run. OFF under a constraint hook (stage
+  // 6, Generative): a volume-minimising hook sets the offset to 0 after step 1, and the
+  // ramp's floor would force an offset solve there (TOSurface's review, 12-03).
+  const int ramp_steps = plsm.constraint_hook ? 0 : plsm.weight_ramp_steps;
+  if (plsm.constraint_hook && plsm.weight_ramp_steps > 0)
+    std::fprintf(stderr, "[ramp] off: this run has a constraint hook (Generative keeps today's run)\n");
+  double ramp_v0 = -1.0, ramp_floor = 0.0;
+  int ramp_held = 0;
+  bool ramp_ship_reset = false;
 
   // ── ★ CALM SURFACE (the maintainer 11-29; stages/calm-surface.md) ─────────────
   // J = ln C + w S (ln V + w S under a volume-minimising hook): a 1 % loss of
@@ -865,7 +1054,23 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // set), so a bisection is unconditionally convergent and needs no tuning. The
   // bracket is far wider than the part; 100 halvings take it to machine
   // precision.
+  // REMOVE ONLY: a target over what the previous map holds cannot be reached by removing: it is
+  // held just under that (all but 1e-6 of a cube), the smallest shift that keeps every sample
+  // the map allows, and the iteration is counted as out of reach.
+  int ro_out_of_reach = 0;
+  bool ro_reach_now = false;
+  std::size_t ro_added_all = 0;
+  double ro_soft_rise_max = 0.0;
   auto solve_offset = [&](double want) {
+    if (ro_on && !ro_lim.empty()) {
+      double vmax = 0.0;
+      for (std::size_t sl = 0; sl < fcache.ncell; ++sl)
+        vmax += ro_frac_at(static_cast<std::size_t>(fcache.cell[sl]), 0.0, true);
+      if (want > vmax - 1e-6) {
+        want = vmax - 1e-6;
+        ro_reach_now = true;
+      }
+    }
     if (surf.on) {
       // Stage 3 (ledger P-05): the offset is near zero after the previous fold, so
       // a bracket grown from one voxel and halved to 1e-10 voxel needs about 40
@@ -889,9 +1094,86 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     return 0.5 * (lo + hi);
   };
 
+  // REMOVE ONLY: the start limit on the fraction's samples, made once the cache exists (the first
+  // iteration, the cache then being the seed fit's own samples), held from the second rung on inside
+  // the last rung's last map (its own samples when the layout is the same, else its cell centres,
+  // trilinear).
+  auto ro_trilinear = [&](const std::vector<double>& f, double x, double y, double z) {
+    auto axis = [](double t, int m, int& i0, double& w) {
+      if (m < 2) { i0 = 0; w = 0.0; return; }
+      i0 = std::min(m - 2, std::max(0, static_cast<int>(std::floor(t))));
+      w = std::min(1.0, std::max(0.0, t - i0));
+    };
+    int i0, j0, k0;
+    double wx, wy, wz;
+    axis(x, nx, i0, wx);
+    axis(y, ny, j0, wy);
+    axis(z, nz, k0, wz);
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a) {
+          const int ii = std::min(nx - 1, i0 + a), jj = std::min(ny - 1, j0 + b), kz = std::min(nz - 1, k0 + c);
+          acc += (a ? wx : 1.0 - wx) * (b ? wy : 1.0 - wy) * (c ? wz : 1.0 - wz) * f[plsm_at(nx, ny, ii, jj, kz)];
+        }
+    return acc;
+  };
+  auto ro_start_samples = [&]() {
+    const int kk = fcache.per_cell();
+    const PlsmRemoveOnly& st = *plsm.remove_only;
+    ro_lim.assign(fcache.ncell * static_cast<std::size_t>(kk), 0.0);
+    const bool same = st.k == fcache.k && st.last_cells == fcache.cell && st.last_samples.size() == ro_lim.size();
+    const double inv = 1.0 / static_cast<double>(fcache.k);
+    for (std::size_t s = 0; s < fcache.ncell; ++s) {
+      const std::size_t v = static_cast<std::size_t>(fcache.cell[s]);
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int kz = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      std::size_t o = s * static_cast<std::size_t>(kk);
+      for (int r3 = 0; r3 < fcache.k; ++r3)
+        for (int q3 = 0; q3 < fcache.k; ++q3)
+          for (int p3 = 0; p3 < fcache.k; ++p3, ++o) {
+            const double x = i + (p3 + 0.5) * inv - 0.5, y = j + (q3 + 0.5) * inv - 0.5,
+                         z = kz + (r3 + 0.5) * inv - 0.5;
+            double val = fcache.phis[o];
+            if (same) val = std::max(val, st.last_samples[o]);
+            else if (st.last_grid.size() == n) val = std::max(val, ro_trilinear(st.last_grid, x, y, z));
+            ro_lim[o] = val;
+          }
+    }
+    std::fprintf(stderr, "[remove-only] rung vf %.4g: the start limit = %s\n", options.volume_fraction,
+                 same ? "the seed fit, held inside the last rung's last map (its own samples)"
+                      : st.last_grid.size() == n ? "the seed fit, held inside the last rung's last map (its cell centres)"
+                                                 : "the seed fit (the start shape as the optimiser holds it)");
+  };
+
   // ── the run ───────────────────────────────────────────────────────────────
   PlsmMmaState mma_state;
   int mma_iter = 0;
+  // THE GENTLE STEP (PlsmOptions::mma_asymptote_boxes, in move boxes; plsm_mma.hpp): near
+  // asymptotes, so each move is sized by how strongly the part wants it. 0 = today's step.
+  // The normal level-set step only (plsm_mma_update, the path the carve and `run` use): a run
+  // with a constraint hook (stage 6, Generative) keeps today's step on both of its paths.
+  const double mma_asy_box = plsm.constraint_hook ? 0.0 : plsm.mma_asymptote_boxes;
+  if (mma_asy_box > 0.0) std::fprintf(stderr, "[mma] near asymptotes: %.3g move boxes\n", mma_asy_box);
+  // TEST-ONLY (local/s7-test, never on the product branch): TOPOPT_MMA_DIAG, log only.
+  const bool mma_diag = std::getenv("TOPOPT_MMA_DIAG") != nullptr;
+  std::vector<double> diag_prev;
+  // SMOOTH THE PUSH (PlsmOptions::push_smooth_mm; push_smooth above): the length, floored at
+  // 2 cubes; the design cubes it runs on (the same test that zeroes the push below). 0 = off:
+  // nothing below runs. The normal level-set step only, as the gentle step.
+  const double push_asked = plsm.constraint_hook ? 0.0 : plsm.push_smooth_mm;
+  const double push_len = push_asked > 0.0 ? std::max(push_asked, 2.0 * h) : 0.0;
+  if (plsm.constraint_hook && plsm.push_smooth_mm > 0.0)
+    std::fprintf(stderr, "[push smooth] off: this run has a constraint hook (Generative keeps today's push)\n");
+  std::vector<unsigned char> push_in;
+  if (push_len > 0.0) {
+    push_in.assign(n, 0);
+    for (std::size_t v = 0; v < n; ++v)
+      push_in[v] = (grid.tags[v] != VoxelTag::Empty && eff[v] == MaskValue::Active) ? 1 : 0;
+    std::fprintf(stderr, "[push smooth] length %.2f mm (asked %.2f; the floor is 2 cubes, %.2f mm)\n",
+                 push_len, push_asked, 2.0 * h);
+  }
   std::vector<double> delta(n, 0.0), raw_vel(n, 0.0);
   std::vector<double> best_rho, best_occ, best_alpha;
   double best_compliance = std::numeric_limits<double>::infinity();
@@ -932,6 +1214,64 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   bool hook_stop_now = false;
   const bool margin_rule =
       static_cast<bool>(plsm.margin_probe) && plsm.margin_probe_every > 0;
+  // THE PREVIEW'S PROBE (PlsmOptions::margin_estimate_tol): estimates on the cadence, the run's
+  // first probe checked against the full one. Off: probe_every is margin_probe_every, as today.
+  bool estimate_on = margin_rule && plsm.margin_estimate_tol > 0.0 &&
+                     static_cast<bool>(plsm.margin_estimate);
+  bool estimate_checked = false;
+  int probe_every = plsm.margin_probe_every;
+  // SHAPE SETTLED (TRIAL, PlsmOptions::settle_cubes): the last analysed shape (it ships), the shape
+  // before it (the move is measured against it) and the quiet count. Off: none of it is used.
+  const bool settle_on = plsm.settle_cubes > 0.0 && !hooked;
+  if (plsm.settle_cubes > 0.0 && hooked)
+    std::fprintf(stderr, "[settle] off: this run has a constraint hook\n");
+  if (settle_on)
+    std::fprintf(stderr,
+                 "[settle] on: a step ends once the skin moves under %.4f of a cube (%.4f mm) per "
+                 "iteration for %d iterations in a row; the settled (last) shape ships; ceiling %d "
+                 "iterations\n",
+                 plsm.settle_cubes, plsm.settle_cubes * h, plsm.settle_rounds, plsm.max_iterations);
+  std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
+  int settle_quiet = 0, settle_last_iter = -1;
+  bool settle_stop_now = false;
+  if (estimate_on && !settle_on) {
+    std::fprintf(stderr, "[probe] the estimate is off: it is only for a run with the settle stop on\n");
+    estimate_on = false;
+  }
+  if (estimate_on)
+    std::fprintf(stderr,
+                 "[probe] estimates: every %d iterations, the reading solved to %.1e from the iteration's own "
+                 "solution%s; the first is checked against the full probe (within %.0f %% or the full probe "
+                 "every %d iterations from then on)\n",
+                 plsm.margin_probe_every, plsm.margin_estimate_tol,
+                 options.scenarios.empty() ? "" : " (load scenarios: started cold)",
+                 plsm.margin_estimate_band * 100.0, 2 * plsm.margin_probe_every);
+  // NET MOVE (PlsmOptions::settle_span > 1): the last settle_span counted shapes, oldest first, as
+  // the design cells' occupancy (float, in the measure's cell order).
+  const bool settle_net = settle_on && plsm.settle_span > 1;
+  std::deque<std::vector<float>> settle_net_ring;
+  if (settle_net)
+    std::fprintf(stderr,
+                 "[settle] net move: measured against the shape %d counted iterations earlier (the weight "
+                 "ramp's held iterations not counted); the limit %.4f of a cube (%.4f mm) is on that net "
+                 "move\n",
+                 plsm.settle_span, plsm.settle_cubes, plsm.settle_cubes * h);
+  // THE COARSE MAP KEPT (stage 7 step 10b; PlsmOptions::map_reuse; fea.hpp MgMapKeeper): one keeper for
+  // this step's state solves, so the step's first round always builds; the shape the kept map was built on
+  // (`map_occ`, empty: none yet) and its round. Off: nothing here exists and nothing below changes.
+  if (plsm.map_reuse && (!(plsm.map_move_cubes > 0.0) || plsm.map_every < 1))
+    throw std::invalid_argument("plsm_optimize: map_move_cubes must be > 0 and map_every >= 1");
+  std::unique_ptr<MgMapKeeper> map_keeper;
+  if (plsm.map_reuse) {
+    map_keeper = std::make_unique<MgMapKeeper>();
+    std::fprintf(stderr,
+                 "[map] the coarse map is kept between rounds (its coarse stiffness made again for each solve where "
+                 "cubes changed, exactly as a build): built afresh at the step's first round, when the shape has "
+                 "moved more than %.3f of a cube (%.3f mm) since it was built, and every %d rounds\n",
+                 plsm.map_move_cubes, plsm.map_move_cubes * h, plsm.map_every);
+  }
+  std::vector<double> map_occ;
+  int map_it = 0, map_moved = 0, map_every_n = 0, map_fresh = 0, map_rounds = 0, map_built_rounds = 0;
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1013,14 +1353,31 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_sample_wall_s += steady_s() - t_fb;
       refresh_frac_gradscale();
     }
+    if (ro_on) {
+      if (ro_lim.empty()) ro_start_samples();
+      ro_reach_now = false;
+    }
     // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
     // the STARTING volume only; shifting back to it every iteration would hold the
     // volume there. Iteration 1 shifts as today; later ones do not (offset 0).
-    const double offset = (hooked && it > 1 && hook_out.minimise_volume)
-                              ? 0.0
-                              : solve_offset(target_now);
+    double offset = (hooked && it > 1 && hook_out.minimise_volume)
+                        ? 0.0
+                        : solve_offset(target_now);
+    // The slow weight ramp: the volume is held at or above this iteration's floor.
+    ramp_floor = 0.0;
+    if (ramp_steps > 0 && it <= ramp_steps) {
+      if (ramp_v0 < 0.0) ramp_v0 = active_volume_at(0.0);
+      ramp_floor = ramp_v0 * (1.0 - static_cast<double>(it) / static_cast<double>(ramp_steps));
+      if (active_volume_at(offset) < ramp_floor) {
+        if (ro_on) ro_reach_now = false;
+        offset = solve_offset(ramp_floor);
+        ++ramp_held;
+      }
+    }
     for (double& c : alpha) c += offset;
     if (frac) plsm_frac_shift(fcache, offset);
+    if (ro_on)  // REMOVE ONLY: every sample held at or above the previous iteration's map
+      for (std::size_t o = 0; o < fcache.phis.size(); ++o) fcache.phis[o] = std::max(fcache.phis[o], ro_lim[o]);
     sync();
     if (frac) {
       // |grad phi| moved with the offset (psi_sum is not exactly constant), and
@@ -1032,6 +1389,36 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       out.frac_empty_cells = fcache.n_empty;
     }
     build_fields(0.0);
+    if (ro_on) {
+      // REMOVE ONLY, the check (every iteration): solid samples where the previous map had none
+      // (0 by construction, counted rather than assumed), and the design volume. The fill of a
+      // cell can still rise a little where no sample moved, because the smoothing width of the
+      // fraction (eps, from |grad phi|) changes: reported apart as "fill rise".
+      const int kk = fcache.per_cell();
+      std::size_t added = 0;
+      for (std::size_t o = 0; o < fcache.phis.size(); ++o)
+        if (fcache.phis[o] < 0.0 && !(ro_lim[o] < 0.0)) ++added;
+      double vol = 0.0, rise = 0.0;
+      for (std::size_t v = 0; v < n; ++v) {
+        if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+        vol += occ[v];
+        if (!ro_occ_prev.empty()) rise += std::max(0.0, occ[v] - ro_occ_prev[v]);
+      }
+      const double vox = h * h * h, na = fb.n_active > 0 ? static_cast<double>(fb.n_active) : 1.0;
+      std::fprintf(stderr,
+                   "[remove-only] it %d: design %.1f mm^3 (%.5f of the design space; target %.5f%s), "
+                   "offset %.4g; solid added where the previous map had none: %.4f mm^3 (%zu samples); "
+                   "fill rise from the smoothing width %.4f mm^3\n",
+                   it, vol * vox, vol / na, std::max(target_now, ramp_floor) / na,
+                   ro_reach_now ? ", OUT OF REACH: held at the previous map" : "", offset,
+                   static_cast<double>(added) * vox / kk, added, rise * vox);
+      ro_added_all += added;
+      ro_soft_rise_max = std::max(ro_soft_rise_max, rise * vox);
+      if (ro_reach_now) ++ro_out_of_reach;
+      ro_lim = fcache.phis;
+      ro_lim_grid = phi;
+      ro_occ_prev = occ;
+    }
 
     // ── THE STATE SOLVE. Core's, unmodified. ────────────────────────────────
     //
@@ -1043,6 +1430,31 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // certification solve stay TIGHT and COLD.
     SimpCompliance sc;
     const long long unheld0 = connection_rule ? fea_matfree_load_unheld_count() : 0;
+    // THE COARSE MAP KEPT (stage 7 step 10b): this round's solves run on the kept map unless it is the step's
+    // first round, the shape has moved more than map_move_cubes since the map was built, or map_every rounds
+    // have passed; then the round's first solve builds one. Only these solves see the keeper (its scope ends
+    // with them): the probes, the certification and the checks build their own maps, as without it.
+    std::optional<MgMapKeepScope> map_scope;
+    const char* map_why = nullptr;
+    if (map_keeper) {
+      ++map_rounds;
+      double moved = 0.0;
+      if (map_occ.empty()) {
+        map_why = "the step's first round";
+      } else if (it - map_it >= plsm.map_every) {
+        map_why = "every";
+      } else {
+        moved = plsm_map_move_cubes(grid, eff, nx, ny, nz, occ, map_occ);
+        if (moved > plsm.map_move_cubes) map_why = "moved";
+      }
+      map_scope.emplace(map_keeper.get(), map_why == nullptr);
+      if (map_why != nullptr && map_why[0] == 'm')
+        std::fprintf(stderr, "[map] it %d: a fresh coarse map: the shape moved %.4f of a cube since round %d "
+                     "(the limit %.3f)\n", it, moved, map_it, plsm.map_move_cubes);
+      else if (map_why != nullptr && map_why[0] == 'e')
+        std::fprintf(stderr, "[map] it %d: a fresh coarse map: %d rounds since round %d\n", it, it - map_it,
+                     map_it);
+    }
     try {
       // LOAD SCENARIOS: every scenario, each warm-started, the smooth max governs.
       sc = !options.scenarios.empty()
@@ -1089,6 +1501,17 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       non_convergent_residual = e.residual;
       non_convergent_tolerance = tol_loose;
       break;
+    }
+    if (map_keeper) {  // stage 7 step 10b: a map built this round is now the kept one; this round's shape is its
+      if (map_scope->built() > 0) {
+        map_occ = occ;
+        map_it = it;
+        ++map_built_rounds;
+        if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
+        else if (map_why[0] == 'm') ++map_moved;
+        else if (map_why[0] == 'e') ++map_every_n;
+      }
+      map_scope.reset();
     }
     if (plsm.warm_start) { warm = sc.solution; have_warm = true; }
     if (step_back_on) {  // the design this solve succeeded on, before MMA moves it
@@ -1155,10 +1578,134 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       peak_restart = true;
       stale_probes = 0;
     }
+    // The slow weight ramp: iterates the ramp holds ABOVE the target weight ship only if no
+    // later one reaches it (the stiffest iterate would be an early heavy one: the v4 stand at
+    // 64, ramp 40, 12-02, shipped 231 g printed for today's 62 g). As the calm term does, the
+    // choice restarts once, at the first iterate the ramp no longer holds up; the probe skips
+    // held iterates. Ramp off: ramp_floor is 0, nothing here changes the run.
+    const bool ramp_ship_ok = !(ramp_floor > target_now);
+    if (ramp_steps > 0 && ramp_ship_ok && !ramp_ship_reset) {
+      ramp_ship_reset = true;
+      best_compliance = std::numeric_limits<double>::infinity();
+      peak_restart = true;
+      stale_probes = 0;
+      std::fprintf(stderr, "[ramp] iterates ship from %d (the floor reached the target)\n", it);
+    }
+    // SHAPE SETTLED (TRIAL, PlsmOptions::settle_cubes): how far the skin moved since the last
+    // iteration, on the shape this iteration analysed (occ, after the volume offset). Off: nothing.
+    if (settle_on) {
+      settle_rho = rho;
+      settle_occ = occ;
+      settle_alpha = alpha;
+      settle_last_iter = it;
+      if (ro_on) ro_settle_lim = ro_lim;  // remove only: that iterate's own limited map (it ships)
+      if (settle_net) {
+        // NET MOVE (stage 7 step 5): this shape against the one settle_span counted iterations ago.
+        const bool counts = ramp_ship_ok && calm_ship_ok;
+        if (!counts) {
+          std::fprintf(stderr, "[settle] it %d: the weight ramp still holds: not counted\n", it);
+        } else {
+          const std::size_t sy = static_cast<std::size_t>(nx),
+                            sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+          std::vector<float> now;
+          if (!settle_net_ring.empty()) now.reserve(settle_net_ring.back().size());
+          double tv = 0.0;
+          for (int k = 0; k < nz; ++k)
+            for (int j = 0; j < ny; ++j)
+              for (int i = 0; i < nx; ++i) {
+                const std::size_t v = plsm_at(nx, ny, i, j, k);
+                if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+                now.push_back(static_cast<float>(occ[v]));
+                // |grad f| by central differences (one-sided at the grid's edge), in 1/cells
+                const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                                  ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+                const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                                  ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+                const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                                  ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+                tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+              }
+          if (!settle_net_ring.empty() && settle_net_ring.front().size() != now.size()) {
+            std::fprintf(stderr, "[settle] it %d: the design cells changed; the net count starts again\n", it);
+            settle_net_ring.clear();
+            settle_quiet = 0;
+          }
+          if (settle_net_ring.size() >= static_cast<std::size_t>(plsm.settle_span)) {
+            const std::vector<float>& then = settle_net_ring.front();
+            double moved_cells = 0.0;
+            for (std::size_t c = 0; c < now.size(); ++c)
+              moved_cells += std::fabs(static_cast<double>(now[c]) - static_cast<double>(then[c]));
+            // net volume between the two shapes / skin area, in cubes
+            const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
+            settle_quiet = move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+            out.settle_iterations.push_back(it);
+            out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
+            out.settle_skin_mm2.push_back(tv * h * h);
+            out.settle_move_mm.push_back(move_cubes * h);
+            out.settle_quiet.push_back(settle_quiet);
+            std::fprintf(stderr,
+                         "[settle] it %d: net move over %d counted iterations %.4f mm (%.4f of a cube; %.0f "
+                         "mm^3 over %.0f mm^2 of skin); quiet %d of %d (under %.4f of a cube = %.4f mm)\n",
+                         it, plsm.settle_span, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h,
+                         settle_quiet, plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h);
+            if (settle_quiet >= plsm.settle_rounds) {
+              settle_stop_now = true;
+              out.settle_iteration = it;
+            }
+            settle_net_ring.pop_front();
+          } else {
+            std::fprintf(stderr, "[settle] it %d: counted %zu of %d before the first net move\n", it,
+                         settle_net_ring.size() + 1, plsm.settle_span + 1);
+          }
+          settle_net_ring.push_back(std::move(now));
+        }
+      } else if (!settle_prev_occ.empty()) {
+        const std::size_t sy = static_cast<std::size_t>(nx),
+                          sz = static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny);
+        double moved_cells = 0.0, tv = 0.0;
+        for (int k = 0; k < nz; ++k)
+          for (int j = 0; j < ny; ++j)
+            for (int i = 0; i < nx; ++i) {
+              const std::size_t v = plsm_at(nx, ny, i, j, k);
+              if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+              moved_cells += std::fabs(occ[v] - settle_prev_occ[v]);
+              // |grad f| by central differences (one-sided at the grid's edge), in 1/cells
+              const double gx = (occ[i + 1 < nx ? v + 1 : v] - occ[i > 0 ? v - 1 : v]) /
+                                ((i + 1 < nx ? 1.0 : 0.0) + (i > 0 ? 1.0 : 0.0));
+              const double gy = (occ[j + 1 < ny ? v + sy : v] - occ[j > 0 ? v - sy : v]) /
+                                ((j + 1 < ny ? 1.0 : 0.0) + (j > 0 ? 1.0 : 0.0));
+              const double gz = (occ[k + 1 < nz ? v + sz : v] - occ[k > 0 ? v - sz : v]) /
+                                ((k + 1 < nz ? 1.0 : 0.0) + (k > 0 ? 1.0 : 0.0));
+              tv += std::sqrt(gx * gx + gy * gy + gz * gz);
+            }
+        // volume between the two shapes / skin area, in cubes: (cells * h^3) / (tv * h^2) / h
+        const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
+        const bool counts = ramp_ship_ok && calm_ship_ok;
+        settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+        out.settle_iterations.push_back(it);
+        out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
+        out.settle_skin_mm2.push_back(tv * h * h);
+        out.settle_move_mm.push_back(move_cubes * h);
+        out.settle_quiet.push_back(settle_quiet);
+        std::fprintf(stderr,
+                     "[settle] it %d: the skin moved %.4f mm (%.4f of a cube; %.0f mm^3 between this "
+                     "shape and the last over %.0f mm^2 of skin); quiet %d of %d (under %.4f of a cube "
+                     "= %.4f mm)%s\n",
+                     it, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h, settle_quiet,
+                     plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h,
+                     counts ? "" : " (the weight ramp still holds: not counted)");
+        if (settle_quiet >= plsm.settle_rounds) {
+          settle_stop_now = true;
+          out.settle_iteration = it;
+        }
+      }
+      if (!settle_net) settle_prev_occ = occ;
+    }
     if (sc.compliance < best_compliance) {
       best_compliance = sc.compliance;
       if (calm_log) best_phi = phi;
       best_rho = rho;
+      if (ro_on) ro_best_lim = ro_lim;
       best_occ = occ;
       best_alpha = alpha;
       best_iter = it;
@@ -1191,16 +1738,48 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // meaningless margin; taking the maximum over margins without that guard
     // would make the rule select the worst design in the run. The same is true
     // of a certification solve that did not converge.
-    if (margin_rule && it % plsm.margin_probe_every == 0) {
+    if (margin_rule && ramp_ship_ok && it % probe_every == 0) {
       // Test P (TOReview's ruling 11-28): with the switch on, the probe starts from
       // this iteration's solution of the same rho (same tolerance); off, it is cold.
-      const PlsmMarginProbe mp = plsm.margin_probe(
-          rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+      PlsmMarginProbe mp;
+      if (!estimate_on) {
+        mp = plsm.margin_probe(rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+      } else {
+        // THE PREVIEW'S PROBE (stage 7 step 6): the estimate; the run's first one (and every one
+        // with the diagnostic) beside the full probe.
+        mp = plsm.margin_estimate(rho, options.scenarios.empty() ? &sc.solution : nullptr);
+        if (!estimate_checked || plsm.margin_estimate_compare_all) {
+          const PlsmMarginProbe full =
+              plsm.margin_probe(rho, surf.on && options.scenarios.empty() ? &sc.solution : nullptr);
+          out.margin_probe_wall_s += full.wall_s;
+          const bool both_ok = full.load_path_ok && !full.non_convergent && mp.load_path_ok &&
+                               !mp.non_convergent && full.margin > 0.0;
+          const double off = both_ok ? std::fabs(mp.margin - full.margin) / full.margin : 1.0;
+          std::fprintf(stderr,
+                       "[probe] it %d: estimate %.4f (%.2f s) against the full probe %.4f (%.2f s): %.2f %% "
+                       "off%s\n",
+                       it, mp.margin, mp.wall_s, full.margin, full.wall_s, off * 100.0,
+                       both_ok ? "" : " (one of them has no load path or did not converge)");
+          if (!estimate_checked) {
+            estimate_checked = true;
+            if (!(off <= plsm.margin_estimate_band)) {
+              estimate_on = false;
+              probe_every = 2 * plsm.margin_probe_every;
+              mp = full;
+              std::fprintf(stderr,
+                           "[probe] the estimate is more than %.0f %% off: the full probe from here, every %d "
+                           "iterations\n",
+                           plsm.margin_estimate_band * 100.0, probe_every);
+            }
+          }
+        }
+      }
       out.margin_probe_iterations.push_back(it);
       out.margin_probe_values.push_back(mp.margin);
       out.margin_probe_load_path_ok.push_back(
           static_cast<char>(mp.load_path_ok && !mp.non_convergent ? 1 : 0));
       out.margin_probe_wall_s += mp.wall_s;
+      if (plsm.on_margin_probe) plsm.on_margin_probe(it, mp);
       if (mp.load_path_ok && !mp.non_convergent) {
         // What the rule watches: the design's own margin when the driver supplies
         // it (stage 1, ledger P-15), else the certified one.
@@ -1213,6 +1792,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           peak_margin = mp.margin;
           peak_iter = it;
           peak_rho = rho;
+          if (ro_on) ro_peak_lim = ro_lim;
           if (calm_log) peak_phi = phi;
           peak_restart = false;
           peak_occ = occ;
@@ -1278,6 +1858,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                                 params.youngs_modulus)
                   : discrete_weight_from(sc.dcompliance[v], rho_min);
         }
+
+    // SMOOTH THE PUSH (stage 7, stage 4, P1): the energy density smoothed over push_len
+    // before it is read at the skin, by both projections below (Psi^T and the scatter).
+    if (push_len > 0.0) {
+      const double t_ps = steady_s();
+      const PushSmoothInfo ps = push_smooth(nx, ny, nz, h, push_len, push_in, raw_vel, threads);
+      if (it == 1 || it % 10 == 0)
+        std::fprintf(stderr, "[push smooth] it %d: %d CG iterations, residual %.1e, %.0f ms\n", it,
+                     ps.iterations, ps.rel_residual, 1e3 * (steady_s() - t_ps));
+    }
 
     // ★ THERE IS NO EXPLICIT VOLUME MULTIPLIER HERE, AND PR 324's DESCENT ARM IS
     // WHY THERE WOULD BE. A steepest-descent step needs the delta-weighted mean
@@ -1513,7 +2103,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       }
       std::vector<double> beta(L.count(), 0.0);
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) beta[i2] = -alpha[i2];
-      const double g0 = active_sum - target_now;
+      const double g0 = active_sum - std::max(target_now, ramp_floor);  // the ramp's floor, when on
       // ★ THE MOVE LIMIT IS A LENGTH, NOT A FRACTION, AND PR 324's FIRST MMA RUN
       // IS WHY. Core's MMA takes `move` as a fraction of the design range because
       // its range is [rho_min, 1] and a fraction of that is a density step. An
@@ -1575,8 +2165,49 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           out.hook_diag.push_back(std::move(d));
         }
       } else {
+        // MMA DIAGNOSTICS (log only, TOPOPT_MMA_DIAG; "Teaching the optimiser smooth shapes",
+        // check 1): over the band knots (dv above 1e-3 of the largest), the share whose move
+        // reached the move box (|d beta| >= 0.999 mv xrange), the share whose move changed
+        // sign since the last step, the median asymptote distance and the rms move, both in
+        // box widths. Changes nothing.
+        std::vector<double> diag_x;
+        if (mma_diag) diag_x = beta;
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                               -alpha_bound, alpha_bound, mv);
+                               -alpha_bound, alpha_bound, mv, mma_asy_box);
+        if (mma_diag) {
+          const double box = mv * xrange;
+          double dvm = 0.0;
+          for (double x : dv) dvm = std::max(dvm, x);
+          std::size_t nb = 0, nedge = 0, nflip = 0, nprev = 0;
+          double ss = 0.0;
+          std::vector<double> asy, dmove(L.count(), 0.0);
+          for (std::size_t i2 = 0; i2 < L.count(); ++i2) {
+            const double d = beta[i2] - diag_x[i2];
+            dmove[i2] = d;
+            if (!(dv[i2] > 1e-3 * dvm)) continue;
+            ++nb;
+            if (std::fabs(d) >= 0.999 * box) ++nedge;
+            ss += (d / box) * (d / box);
+            if (!diag_prev.empty() && diag_prev[i2] != 0.0 && d != 0.0) {
+              ++nprev;
+              if ((d > 0.0) != (diag_prev[i2] > 0.0)) ++nflip;
+            }
+            asy.push_back(std::min(mma_state.upp[i2] - diag_x[i2], diag_x[i2] - mma_state.low[i2]) /
+                          box);
+          }
+          double amed = 0.0;
+          if (!asy.empty()) {
+            std::nth_element(asy.begin(), asy.begin() + static_cast<std::ptrdiff_t>(asy.size() / 2),
+                             asy.end());
+            amed = asy[asy.size() / 2];
+          }
+          std::fprintf(stderr,
+                       "[mma diag] it %d: %zu band knots, at the box %.1f %%, flipped %.1f %%, "
+                       "asymptote %.1f box (median), move rms %.2f box, box %.4g\n",
+                       it, nb, nb ? 100.0 * nedge / nb : 0.0, nprev ? 100.0 * nflip / nprev : 0.0,
+                       amed, nb ? std::sqrt(ss / nb) : 0.0, box);
+          diag_prev = dmove;
+        }
       }
       for (std::size_t i2 = 0; i2 < L.count(); ++i2) alpha[i2] = -beta[i2];
     }
@@ -1827,9 +2458,16 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // The margin plateau, when a probe is attached. It fires here rather than at
     // the probe so this iteration's observability, history and keyframe are all
     // emitted first — a stopped run must not be missing its last row.
-    if (margin_stop_now) {
+    // SHAPE SETTLED (TRIAL): with it on, the margin plateau does not end the run; the settled
+    // shape does.
+    if (margin_stop_now && !settle_on) {
       out.optimization.converged = true;
       out.stop_reason = "margin-plateau";
+      break;
+    }
+    if (settle_stop_now) {
+      out.optimization.converged = true;
+      out.stop_reason = "settled";
       break;
     }
     // Stage 6: the hook said this level has converged; left as the plateau leaves.
@@ -1850,7 +2488,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // where the margin is being watched this rule may not pre-empt it.
     // Stage 6 (TOReview 11-28 21:43Z): off under a volume-minimising hook (the
     // objective is not compliance; the hook's own stop decides).
-    if (!margin_rule && !(hooked && hook_out.minimise_volume) &&
+    if (!margin_rule && !settle_on && !(hooked && hook_out.minimise_volume) &&
         out.history_compliance.size() >= 10) {
       const std::size_t m = out.history_compliance.size();
       double lo = out.history_compliance[m - 10], hi = lo;
@@ -1865,8 +2503,36 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       }
     }
   }
+  if (map_keeper) {  // stage 7 step 10b: the step's record; the kept map goes before the step's last solves
+    const MgMapKeeper::Counts mc = map_keeper->counts();
+    std::fprintf(stderr,
+                 "[map] step vf %.4g: %d rounds, %d on a fresh coarse map (the first round, %d as the shape "
+                 "moved, %d every %d rounds, %d as the kept map could not serve); state solves: %d on a kept "
+                 "map (%d made again for new stiffness, %.0f cubes changed and %.0f of %d level-1 columns summed "
+                 "again each on average; %.0f ms a solve), %d built one (%.0f ms a solve); kept maps that did not "
+                 "carry their solve (made again) %d; not usable %d\n",
+                 options.volume_fraction, map_rounds, map_built_rounds, map_moved, map_every_n, plsm.map_every,
+                 map_fresh, mc.kept, mc.updated,
+                 mc.updated > 0 ? static_cast<double>(mc.elements_updated) / mc.updated : 0.0,
+                 mc.updated > 0 ? static_cast<double>(mc.columns_updated) / mc.updated : 0.0, mc.columns,
+                 mc.kept > 0 ? mc.ms_kept / mc.kept : 0.0, mc.built, mc.built > 0 ? mc.ms_built / mc.built : 0.0,
+                 mc.redone, mc.unusable);
+    map_keeper.reset();
+  }
 
   out.total_wall_s = steady_s() - t_run0;
+  if (ro_on) {  // REMOVE ONLY: the limit carried to the next rung, and the rung's summary
+    PlsmRemoveOnly& st = *plsm.remove_only;
+    st.last_samples = ro_lim;
+    st.last_cells = fcache.cell;
+    st.last_grid = ro_lim_grid;
+    st.k = fcache.k;
+    std::fprintf(stderr,
+                 "[remove-only] rung vf %.4g: %d iterations; the target was more than the previous map "
+                 "held on %d of them; solid added where the previous map had none: %zu samples in all; "
+                 "the largest fill rise from the smoothing width in one iteration %.4f mm^3\n",
+                 options.volume_fraction, done_iters, ro_out_of_reach, ro_added_all, ro_soft_rise_max);
+  }
   if (surf.on)
     std::fprintf(stderr,
                  "[plsm] basis %s reach %.1f knots %.2f vox: %d iterations, %d re-fits, "
@@ -1877,6 +2543,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  if (ramp_steps > 0 && fb.n_active > 0)
+    std::fprintf(stderr,
+                 "[ramp] the seed filled %.1f %% of the space; over the first %d steps the "
+                 "volume was held up at its floor on %d of them; target %.1f %%\n",
+                 100.0 * ramp_v0 / static_cast<double>(fb.n_active), ramp_steps, ramp_held,
+                 100.0 * target_volume / static_cast<double>(fb.n_active));
+  // Log only (TOSurface's review, 12-03): a run that ended before the floor reached the target
+  // (a long ramp or an early stop) never restarted the choice, so the stiffest HELD iterate
+  // ships, above the target weight. Said, as the calm term says "NOT REACHED".
+  if (ramp_steps > 0 && !ramp_ship_reset)
+    std::fprintf(stderr, "[ramp] the floor never reached the target: the shipped shape is above "
+                         "the target weight\n");
   // ── CALM SURFACE, THE END-OF-RUN CHECK (calm-auto-research.md 6), logged only ──
   // On the SHIPPED iterate's phi (the same choice as WHICH ITERATE SHIPS below), over the optimised surface (Active voxels with |phi/|grad phi||
   // under half a voxel, more than 2 voxels from a load, support or frozen voxel):
@@ -2057,20 +2735,32 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   const bool light_rule = hooked && hook_out.minimise_volume && last_iter > 0;
   const bool ship_light = light_rule && light_iter > 0;
   if (light_rule && !ship_light) out.stop_reason += "+no-feasible-iterate";
-  if (margin_rule && !ship_peak && !light_rule) out.stop_reason += "+no-accepted-probe";
+  // SHAPE SETTLED (TRIAL): the LAST analysed shape ships (settled, or the last one before the
+  // ceiling); the margin peak stays recorded beside it (margin_peak_iteration, margin_peak).
+  const bool ship_settled = settle_on && settle_last_iter > 0 && !settle_rho.empty();
+  if (margin_rule && !ship_peak && !light_rule && !ship_settled) out.stop_reason += "+no-accepted-probe";
   const std::vector<double>& ship_rho =
-      light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
+      ship_settled ? settle_rho
+      : light_rule ? (ship_light ? light_rho : last_rho) : ship_peak ? peak_rho : best_rho;
   const std::vector<double>& ship_occ =
-      light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
+      ship_settled ? settle_occ
+      : light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
+  if (ro_on) {  // REMOVE ONLY: the shipped iterate's own limited map, for the surface (level_surface.cpp)
+    out.limit_samples = ship_settled ? ro_settle_lim : ship_peak ? ro_peak_lim : ro_best_lim;
+    out.limit_slot = fcache.slot;
+    out.limit_k = fcache.k;
+  }
   // An RBF coefficient has no voxel, so there is no honest per-voxel "design
   // variable" to report; `design` is a copy of the physical field, and the actual
   // design — the coefficients — is `out.alpha` beside it.
   r.design = ship_rho;
-  out.alpha = light_rule ? (ship_light ? light_alpha : last_alpha)
-                         : ship_peak ? peak_alpha : best_alpha;
-  out.best_iteration = light_rule ? (ship_light ? light_iter : last_iter)
-                                  : ship_peak ? peak_iter : best_iter;
+  out.alpha = ship_settled ? settle_alpha
+              : light_rule ? (ship_light ? light_alpha : last_alpha)
+                           : ship_peak ? peak_alpha : best_alpha;
+  out.best_iteration = ship_settled ? settle_last_iter
+                       : light_rule ? (ship_light ? light_iter : last_iter)
+                                    : ship_peak ? peak_iter : best_iter;
   if (calm_on && !(out.calm_ship_from > 0 && out.best_iteration >= out.calm_ship_from))
     out.stop_reason += "+calm-not-reached";
 
@@ -2133,6 +2823,74 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   if (options.keyframe && options.keyframe_stride > 0)
     options.keyframe(r.physical_density);
   return out;
+}
+
+
+// ── THE STEP-END STATE (stage 7 step 15): the remove-only limit, saved and loaded ──
+namespace {
+const char kRoMagic[12] = {'T', 'O', 'P', 'O', 'P', 'T', '-', 'R', 'O', ' ', '1', '\n'};
+}  // namespace
+
+bool plsm_remove_only_save(const PlsmRemoveOnly& state, const std::string& path, std::string* error) {
+  std::ofstream f(path, std::ios::binary);
+  if (!f) {
+    if (error != nullptr) *error = "cannot write " + path;
+    return false;
+  }
+  const std::int32_t k = state.k;
+  const std::uint64_t ns = state.last_samples.size(), nc = state.last_cells.size(), ng = state.last_grid.size();
+  f.write(kRoMagic, sizeof(kRoMagic));
+  f.write(reinterpret_cast<const char*>(&k), sizeof(k));
+  f.write(reinterpret_cast<const char*>(&ns), sizeof(ns));
+  f.write(reinterpret_cast<const char*>(&nc), sizeof(nc));
+  f.write(reinterpret_cast<const char*>(&ng), sizeof(ng));
+  std::vector<std::int32_t> cells(state.last_cells.begin(), state.last_cells.end());
+  f.write(reinterpret_cast<const char*>(state.last_samples.data()), static_cast<std::streamsize>(ns * sizeof(double)));
+  f.write(reinterpret_cast<const char*>(cells.data()), static_cast<std::streamsize>(nc * sizeof(std::int32_t)));
+  f.write(reinterpret_cast<const char*>(state.last_grid.data()), static_cast<std::streamsize>(ng * sizeof(double)));
+  if (!f) {
+    if (error != nullptr) *error = "writing " + path + " failed";
+    return false;
+  }
+  return true;
+}
+
+bool plsm_remove_only_load(PlsmRemoveOnly* state, const std::string& path, std::string* error) {
+  auto fail = [&](const std::string& why) {
+    if (error != nullptr) *error = path + ": " + why;
+    return false;
+  };
+  if (state == nullptr) return fail("no state to load into");
+  std::ifstream f(path, std::ios::binary | std::ios::ate);
+  if (!f) return fail("cannot read it");
+  const std::uint64_t size = static_cast<std::uint64_t>(f.tellg());
+  f.seekg(0);
+  char magic[sizeof(kRoMagic)] = {};
+  std::int32_t k = 0;
+  std::uint64_t ns = 0, nc = 0, ng = 0;
+  f.read(magic, sizeof(magic));
+  f.read(reinterpret_cast<char*>(&k), sizeof(k));
+  f.read(reinterpret_cast<char*>(&ns), sizeof(ns));
+  f.read(reinterpret_cast<char*>(&nc), sizeof(nc));
+  f.read(reinterpret_cast<char*>(&ng), sizeof(ng));
+  if (!f || std::memcmp(magic, kRoMagic, sizeof(kRoMagic)) != 0) return fail("not a remove-only state file");
+  const std::uint64_t head = sizeof(kRoMagic) + sizeof(k) + 3 * sizeof(std::uint64_t);
+  const std::uint64_t limit = std::uint64_t{1} << 40;
+  if (ns > limit || nc > limit || ng > limit ||
+      size != head + ns * sizeof(double) + nc * sizeof(std::int32_t) + ng * sizeof(double))
+    return fail("its length does not match its header");
+  PlsmRemoveOnly st;
+  st.k = k;
+  st.last_samples.resize(ns);
+  std::vector<std::int32_t> cells(nc);
+  st.last_grid.resize(ng);
+  f.read(reinterpret_cast<char*>(st.last_samples.data()), static_cast<std::streamsize>(ns * sizeof(double)));
+  f.read(reinterpret_cast<char*>(cells.data()), static_cast<std::streamsize>(nc * sizeof(std::int32_t)));
+  f.read(reinterpret_cast<char*>(st.last_grid.data()), static_cast<std::streamsize>(ng * sizeof(double)));
+  if (!f) return fail("reading it failed");
+  st.last_cells.assign(cells.begin(), cells.end());
+  *state = std::move(st);
+  return true;
 }
 
 }  // namespace topopt

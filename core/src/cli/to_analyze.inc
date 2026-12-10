@@ -540,27 +540,69 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   std::size_t certify_calls = 0;
   auto certify_one = [&](const std::vector<DirichletBC>& cbcs,
                          const std::vector<NodalLoad>& cloads) {
-    FixedDesignAnalysis r = analyze_fixed_design(
-      design_grid, params, density, cbcs, cloads, material, build_dir,
-      options.simp.cg_tolerance, options.simp.cg_max_iterations,
-      options.simp.solver, options.margin_stop, knockdown, load_path_ok,
-      part_solid, /*lattice=*/nullptr,
-      // The re-analysis ranks the SAME candidate set the originating run did
-      // (build_orientation_candidates is derived inside analyze_fixed_design),
-      // so a part's recommendation cannot change just because it was re-analysed.
-      score_orientations, resolve_build_direction_is_inferred(options),
-      bake_plan.auto_apply);
-    const std::size_t call = certify_calls++;
-    if (!r.non_convergent &&
-        moves_more_than_its_size(design_grid, density, r.displacement_field)) {
-      r.accepted = false;
-      if (result.not_held.empty())
-        result.not_held = call < cert_scenarios.size()
-                              ? scenario_not_held_reason(cert_scenarios[call].name,
-                                                         kNotHeldMovesTooFar)
-                              : std::string(kNotHeldMovesTooFarReason);
+    auto solve = [&](const StressView* view, const std::vector<NodalLoad>& l) {
+      if (view == nullptr)
+        return analyze_fixed_design(
+          design_grid, params, density, cbcs, l, material, build_dir,
+          options.simp.cg_tolerance, options.simp.cg_max_iterations,
+          options.simp.solver, options.margin_stop, knockdown, load_path_ok,
+          part_solid, /*lattice=*/nullptr,
+          // The re-analysis ranks the SAME candidate set the originating run did
+          // (build_orientation_candidates is derived inside analyze_fixed_design),
+          // so a part's recommendation cannot change just because it was re-analysed.
+          score_orientations, resolve_build_direction_is_inferred(options),
+          bake_plan.auto_apply);
+      return analyze_fixed_design(
+        design_grid, params, density, cbcs, l, material, build_dir,
+        options.simp.cg_tolerance, options.simp.cg_max_iterations,
+        options.simp.solver, options.margin_stop, knockdown, load_path_ok,
+        part_solid, /*lattice=*/nullptr,
+        score_orientations, resolve_build_direction_is_inferred(options),
+        bake_plan.auto_apply, /*printed_iso=*/0.5, /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, view);
+    };
+    // Release 29 F1b: the reading this call returns (after any hinge retry below) is checked once.
+    auto held = [&](FixedDesignAnalysis r) {
+      const std::size_t call = certify_calls++;
+      if (!r.non_convergent &&
+          moves_more_than_its_size(design_grid, density, r.displacement_field)) {
+        r.accepted = false;
+        if (result.not_held.empty())
+          result.not_held = call < cert_scenarios.size()
+                                ? scenario_not_held_reason(cert_scenarios[call].name,
+                                                           kNotHeldMovesTooFar)
+                                : std::string(kNotHeldMovesTooFarReason);
+      }
+      return r;
+    };
+    // STAGE 7 STEP 8 FIX (2): a solve that could not converge because of HINGES is solved again with them out of
+    // the solve (hinge_retry.hpp). A solve that converged is never touched.
+    if (job.lattice.present) return held(solve(nullptr, cloads));
+    const bool grouped = &cloads == &loads;
+    HingeRetry hr;
+    FixedDesignAnalysis fa = certify_with_hinge_retry(
+        design_grid, density, cbcs, cloads, grouped ? load_group_sizes : std::vector<std::size_t>{},
+        grouped ? load_group_ids : std::vector<std::size_t>{}, solve, &hr);
+    if (!hr.tried) return held(std::move(fa));
+    if (hr.rejected) {
+      std::fprintf(stderr,
+                   "[analyze] the solve did not converge; %lld cube(s) of this file are joined to the supports only "
+                   "by an edge or a corner (a hinge), and they carry %.3g %% of a load group's force, more than its "
+                   "share: no reading\n",
+                   hr.out_cubes, 100.0 * hr.moved_share);
+      return held(std::move(fa));
     }
-    return r;
+    char moved_note[160] = "";
+    if (hr.moved)
+      std::snprintf(moved_note, sizeof moved_note,
+                    ", and the load on them (%.3g %% of its group's force at most) moved to the nearest loaded node "
+                    "joined by a face",
+                    100.0 * hr.moved_share);
+    std::fprintf(stderr,
+                 "[analyze] the solve did not converge; %lld cube(s) of this file are joined to the supports only by "
+                 "an edge or a corner (a hinge): solved again with them out of the solve (their grams still count)%s\n",
+                 hr.out_cubes, moved_note);
+    if (fa.non_convergent) std::fprintf(stderr, "[analyze] ... and that solve did not converge either: no reading\n");
+    return held(std::move(fa));
   };
   // TO rebuild stage 1 (face loads only; the voxel path is untouched): a loaded node
   // with no material around it in this file (load_void_nodes.hpp). A small share of

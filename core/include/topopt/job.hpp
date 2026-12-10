@@ -1292,6 +1292,13 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
+  // THE GENTLE STEP AND THE SLOW WEIGHT RAMP (stage 7, the smooth carve, stage 1):
+  // "plsm.mma_asymptote_boxes" (move boxes, 0-100; 0 = today's step) and
+  // "plsm.weight_ramp_steps" (a whole number of steps, 0-1000; 0 = off). See PlsmOptions.
+  double plsm_mma_asymptote_boxes = PlsmOptions{}.mma_asymptote_boxes;
+  int plsm_weight_ramp_steps = PlsmOptions{}.weight_ramp_steps;
+  // SMOOTH THE PUSH (stage 7, stage 4): "plsm.push_smooth_mm" (0-50 mm; 0 = off). See PlsmOptions.
+  double plsm_push_smooth_mm = PlsmOptions{}.push_smooth_mm;
   // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "manual",
   // "strength_pct": 0-200, "bump_mm": > 0}. Absent or "off" = weight 0 (the same
   // bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the bump

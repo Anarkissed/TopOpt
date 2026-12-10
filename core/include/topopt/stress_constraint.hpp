@@ -3,8 +3,9 @@
 // TO rebuild, stage 6a.1 (docs/design/to-rebuild/stages/stage-6-generative.md,
 // section 2): the strength check the optimiser holds while it removes plastic,
 // and its sensitivity. STANDALONE: nothing in the run path calls it yet (the loop's
-// constraint hook, plan section 4.2, is the stage 3 helper's file). With
-// TOPOPT_GENERATIVE unset nothing here runs, so every output byte is today's.
+// constraint hook, plan section 4.2, is the stage 3 helper's file). Stage 7 step 10
+// removed the old Generative search that called it (TOPOPT_GENERATIVE); it stays as the
+// stage 7 strength limit's base (stage-7-app-plan.md, section C).
 //
 // THE READING, per voxel e of the watched set (the voxels the stage 1 stop rule
 // watches: the design's own stress, not a load's or an anchor's voxels):

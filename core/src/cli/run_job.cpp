@@ -1,10 +1,13 @@
 #include "topopt/job.hpp"
+#include "topopt/carve.hpp"  // the carve (to_carve.inc; stage 7 step 1)
+#include "topopt/fine_finish.hpp"  // the finish on the pick (to_carve_finish.inc; stage 7 step 12)
 #include "topopt/lattice_file_strength.hpp"  // Install 3 (V4)
 #include "topopt/lattice_layout_frame.hpp"   // brief E2: the Organic check, a frame of beams
 #include "topopt/lattice_layout_break.hpp"   // C2: the Organic break check
 #include "topopt/gate_diagnosis_eval.hpp"     // diagnose_gate, for the check's diagnosis
 #include "topopt/strut_strength.hpp"
 #include "../flexible/json.hpp"   // the strength settings (Install 3), read by the always-built reader
+#include "../fea/fea_matfree.hpp"  // RunStateScope: the carve's frame checks solve on their own state (stage 7 step 8)
 #include <sstream>
 #include "topopt/flexible/job_block.hpp"  // refuse_flexible_job
 #include "topopt/lattice_dc.hpp"
@@ -16,6 +19,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <array>
 #include <cassert>
@@ -28,6 +32,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <queue>
 #include <set>
@@ -38,6 +43,9 @@
 #include <utility>
 #include <vector>
 #include <unistd.h>
+#ifdef TOPOPT_HAVE_ZLIB
+#include <zlib.h>  // the carve's frames (to_carve_frames.inc)
+#endif
 
 #include "topopt/analyze.hpp"
 #include "topopt/build_frame.hpp"
@@ -65,6 +73,7 @@
 #include "topopt/beam_network.hpp"
 #include "topopt/organic_lattice.hpp"
 #include "topopt/loadcase.hpp"
+#include "topopt/hinge_retry.hpp"  // STAGE 7 STEP 8 FIX (2): the check solved again without its hinges
 #include "topopt/materials.hpp"
 #include "topopt/mesh.hpp"
 #include "topopt/mesh_distance.hpp"
@@ -10124,9 +10133,9 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
   (void)j_bottom_solid_layers;
   (void)j_top_solid_mm;
   (void)j_bottom_solid_mm;
-  // NOT CARRIED, on purpose (release 26): `generative` asks the strengthen run for stage 6's search; the
-  // strengthen path reads it from `job.loads` directly (to_run.inc, around strengthen_versions), and no load
-  // case, solve or ladder reads it. Named here so the ledger stays complete.
+  // NOT CARRIED, on purpose (release 26; stage 7 step 10): `generative` asked the strengthen run for stage 6's
+  // search, which is gone; the key is read and ignored (strengthen_versions logs it once), and no load case,
+  // solve or ladder reads it. Named here so the ledger stays complete.
   (void)j_generative;
   // NOT CARRIED, on purpose: `present` answers "was a loads block given at all",
   // which is the CALLER's question (every call site gates on job.loads.present
@@ -15144,5 +15153,11 @@ namespace {
 }  // namespace
 
 #include "to_run.inc"  // TO rebuild stage 0: moved unchanged
+
+#include "to_carve_start.inc"  // the carve's starts (carve.hpp CarveOptions::start_seed; stage 7 step 2)
+
+#include "to_carve_frames.inc"  // the carve's frames and his drawn parts (stage 7 step 3)
+#include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
+#include "to_carve_finish.inc"  // the finish on the pick (carve.hpp carve_finish_job; stage 7 step 12)
 
 }  // namespace topopt
