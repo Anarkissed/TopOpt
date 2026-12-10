@@ -71,6 +71,11 @@ struct BreakPost {
 struct BreakLoad {
   std::vector<int> faces;   // the part's face ids
   Vec3 force{};             // N, shared by area over the faces' voxel faces
+  // Release 29 (the reviewer's ruling (2), 12-09): the force acts at a point beyond the faces (the job's
+  // loads.groups[i].point_offset_mm, a move that is not zero), so its faces carry its moment as well as the force. The
+  // check shares the force by area and carries no moment, so it would check a different load: such a job is not checked
+  // ("point_load") until the check can carry the moment.
+  bool at_point = false;
 };
 
 struct BreakAsk {
@@ -169,7 +174,7 @@ struct BreakResult {
   bool converged = false;
   double seconds = 0.0, peak_mb = 0.0;
   std::string json;             // the "break" block, an object (also when not checked: then with the reason)
-  std::string not_checked;      // not ok: "too_big", "did_not_settle", "no_load", "stopped", "error"
+  std::string not_checked;      // not ok: "too_big", "did_not_settle", "no_load", "stopped", "error", "point_load", ...
   struct UpBreak { Vec3 up{}; double judged = 0.0, all = 0.0; };
   std::vector<UpBreak> by_up;
   // C7, the load-path rule: per post its share of the load and whether its shaft and its two end joints are resolved;

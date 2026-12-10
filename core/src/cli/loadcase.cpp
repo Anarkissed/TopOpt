@@ -492,18 +492,59 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     validate_face_id(fid, model, "load case anchor");
   // One group's force as nodal loads. Voxel path: spread over the exposed faces of
   // the Load voxels of `gg`. Face path: spread over the drawn faces' own area.
+  // A LOAD AT A POINT (release 28): `pg` with a point shares the force AND its
+  // moment about the faces' centroid by geometry (face_point_loads); `rep`, when
+  // given, receives what each picked face or region gets. With no point the path
+  // is exactly the one before.
   auto group_loads = [&](const VoxelGrid& gg, const std::vector<int>& fids,
                          const std::vector<int>& rids, const Vec3& force,
-                         const std::string& who) -> std::vector<NodalLoad> {
-    if (face_load_mode() == FaceLoadMode::Voxel)
+                         const std::string& who,
+                         const ProductionLoadCase::LoadGroup* pg = nullptr,
+                         LoadGroupReport* rep = nullptr) -> std::vector<NodalLoad> {
+    const bool at_point = pg != nullptr && pg->has_point;
+    if (face_load_mode() == FaceLoadMode::Voxel) {
+      if (at_point)
+        throw JobError(who + ": a load at a point is shared over the drawn faces; "
+                             "run it with TOPOPT_FACE_LOADS unset.");
       return traction_loads(gg, VoxelTag::Load, force);
+    }
     std::vector<FacePiece> pieces = face_pieces(model, fids, 0.5 * gg.spacing);
     for (int rid : rids) {
       const std::vector<FacePiece> more =
           region_pieces(model, region_or_throw(rid, who), 0.5 * gg.spacing);
       pieces.insert(pieces.end(), more.begin(), more.end());
     }
-    return face_traction_loads(face_node_areas(gg, pieces), force);
+    if (!at_point) return face_traction_loads(face_node_areas(gg, pieces), force);
+    PointLoadShare share;
+    std::vector<NodalLoad> out;
+    try {
+      out = face_point_loads(gg, face_node_areas(gg, pieces), force, pg->point, &share,
+                             pg->point_from_centre);
+    } catch (const PointLoadUncarried&) {
+      throw JobError(who + ": the faces of this load lie along one line, and its "
+                           "point turns the load about that line. Add a face beside "
+                           "that line, or move the point onto it.");
+    }
+    if (rep != nullptr) {
+      rep->has_point = true;
+      rep->point = share.point;
+      rep->centroid = share.centroid;
+      rep->moment = share.moment;
+      for (int fid : fids) {
+        const PointLoadPart part = point_load_part(
+            gg, face_node_areas(gg, face_pieces(model, {fid}, 0.5 * gg.spacing)), share);
+        rep->point_faces.push_back({fid, -1, part.force, part.normal_n, part.pull_n});
+      }
+      for (int rid : rids) {
+        const PointLoadPart part = point_load_part(
+            gg,
+            face_node_areas(gg, region_pieces(model, region_or_throw(rid, who),
+                                              0.5 * gg.spacing)),
+            share);
+        rep->point_faces.push_back({-1, rid, part.force, part.normal_n, part.pull_n});
+      }
+    }
+    return out;
   };
   // CORE LIST item 47 — each anchor's OWN Fixture voxels, tagged on a scratch copy
   // of the untagged grid, so a rung that lets an anchored piece go can name its
@@ -586,8 +627,10 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
            LoadGroupReport::Status::ZeroTagged});
       continue;
     }
-    const std::vector<NodalLoad> tl = group_loads(
-        gg, group.face_ids, group.region_ids, force, "load group " + std::to_string(gi));
+    LoadGroupReport point_rep;
+    const std::vector<NodalLoad> tl =
+        group_loads(gg, group.face_ids, group.region_ids, force,
+                    "load group " + std::to_string(gi), &group, &point_rep);
     external.insert(external.end(), tl.begin(), tl.end());
     setup.external_load_group_sizes.push_back(tl.size());
     setup.external_load_group_ids.push_back(gi);
@@ -612,6 +655,14 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
     setup.load_group_reports.push_back({gi, group.face_ids, group.region_ids,
                                         force_mag, tagged,
                                         LoadGroupReport::Status::Ok});
+    if (point_rep.has_point) {  // release 28: a load at a point
+      LoadGroupReport& r = setup.load_group_reports.back();
+      r.has_point = true;
+      r.point = point_rep.point;
+      r.centroid = point_rep.centroid;
+      r.moment = point_rep.moment;
+      r.point_faces = std::move(point_rep.point_faces);
+    }
   }
 
   // Dirichlet BCs from the Fixture voxels (clamp all 8 corner nodes, deduped).
@@ -1507,7 +1558,7 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
                           VoxelTag::Load);
         if (count_tagged(gg, VoxelTag::Load) == 0) continue;
         const std::vector<NodalLoad> tl =
-            group_loads(gg, g.face_ids, g.region_ids, g.force, "load scenario group");
+            group_loads(gg, g.face_ids, g.region_ids, g.force, "load scenario group", &g);
         s.loads.insert(s.loads.end(), tl.begin(), tl.end());
       }
       if (s.loads.empty())

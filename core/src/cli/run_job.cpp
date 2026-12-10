@@ -10162,6 +10162,9 @@ ProductionLoadCase production_loadcase_from_job(const JobDescription& job,
       lg.face_ids.push_back(id);
     lg.region_ids = g.region_ids;
     lg.force = g.force;
+    // A LOAD AT A POINT (release 29): the job's point_offset_mm, his move from the
+    // centre of the group's faces. Absent = has_point false = today's loads.
+    lg.has_point = g.has_point_offset; lg.point = g.point_offset; lg.point_from_centre = true;
     return lg;
   };
   for (const JobLoadGroup& g : j_groups) lc.load_groups.push_back(to_group(g));
@@ -10358,6 +10361,30 @@ std::string loadcase_receipt_json(const JobDescription& job,
         for (std::size_t r = 0; r < g.region_ids.size(); ++r)
           s += (r ? ", " : "") + std::to_string(g.region_ids[r]);
         s += "]";
+      }
+      // A LOAD AT A POINT (release 28): written only when the group gave a point,
+      // so a receipt without one is unchanged. Per picked face (or region): the
+      // net force it gets, its part along the outward normal (+ = a pull), the
+      // pulling nodes' outward parts, and "pull" when the net pulls by more than
+      // 0.1 % of the load (a bore loaded along its axis reads ~0.01 N either way on
+      // rounding; the stand's bottom countersinks read 1.7 N of 402: a pull).
+      if (g.has_point) {
+        auto v3 = [&](const Vec3& v) {
+          return "[" + json_num(v.x) + ", " + json_num(v.y) + ", " + json_num(v.z) + "]";
+        };
+        s += ", \"point\": {\"point_mm\": " + v3(g.point) +
+             ", \"centroid_mm\": " + v3(g.centroid) + ", \"moment_nmm\": " + v3(g.moment) +
+             ", \"faces\": [";
+        for (std::size_t f = 0; f < g.point_faces.size(); ++f) {
+          const LoadGroupReport::PointFace& pf = g.point_faces[f];
+          s += f ? ", {" : "{";
+          s += pf.face_id >= 0 ? "\"face_id\": " + std::to_string(pf.face_id)
+                               : "\"region_id\": " + std::to_string(pf.region_id);
+          s += ", \"force_n\": " + v3(pf.force) + ", \"normal_n\": " + json_num(pf.normal_n) +
+               ", \"pull_n\": " + json_num(pf.pull_n) + ", \"pull\": " +
+               (pf.normal_n > 1e-3 * g.force_mag ? "true" : "false") + "}";
+        }
+        s += "]}";
       }
       s += ", \"force_mag_n\": " + json_num(g.force_mag) +
            ", \"voxels_tagged\": " + std::to_string(g.voxels_tagged) +
@@ -14024,6 +14051,9 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const int f : resolve_selectors(S.model, g.faces, "loads")) L.faces.push_back(f);
       for (const int f : g.face_ids) L.faces.push_back(f);
       L.force = g.force;
+      // Release 29 (the reviewer's ruling (2), 12-09): a load placed beyond its faces (a move that is not zero; a zero
+      // move is the same loads, bit for bit) is not checked by the break check ("point_load", break_check.cpp)
+      L.at_point = g.has_point_offset && (g.point_offset.x != 0.0 || g.point_offset.y != 0.0 || g.point_offset.z != 0.0);
       b.loads.push_back(L);
     }
   } catch (const std::exception& e) {
@@ -14091,7 +14121,7 @@ ll::StrengthDone with_break_check(const ll::StrengthAsk& ask, StrengthSetup& S, 
       for (const ll::BreakLoad& L : b.loads) {
         key += " [";
         for (const int f : L.faces) key += std::to_string(f) + " ";
-        key += "| " + g17v(L.force) + "]";
+        key += "| " + g17v(L.force) + (L.at_point ? " at a point" : "") + "]";   // release 29: only for such a load
       }
       if (b.anchors_bearing) key += "\nanchors bearing";   // C10: only for such a job, so every other key is as before
       key += "\nmaterial " + g17(b.youngs_mpa) + " " + g17(b.poisson) + " " + g17(b.yield_mpa) + " " + g17(b.z_knockdown) + "\npass " +
