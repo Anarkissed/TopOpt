@@ -223,4 +223,42 @@ struct CarveRedoAsk {
 CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                               const SettingsRules& rules, const CarveRedoAsk& ask);
 
+// THE FINISH ON THE PICK (stage 7 step 12; the job mode `carve_finish`, B2; to_carve_finish.inc, the geometry in
+// fine_finish.hpp). The input is named by run, start, step and round (`input.*`), never by a file path: a frame
+// of a run under `<runs_dir>/<input.run>/start<input.start>/`. A step's END (input.round "end"): rung<k>.stl, the
+// file the step shipped, and rung<k>.fill.f64, its design; the grams kept are its checked grams. A frame BETWEEN a
+// step's ends (input.round a number): its design read back from frames.bin and meshed at 0.5, as the run's own
+// frame check meshes it; the grams kept are the frame's (checked, or the run's estimate). In order:
+//   1 the input to the fine grid (a quarter of a solve cube, about 0.53 mm at Fast), around the file and every
+//     kept cube; each pass after reads the last pass's file back (its exact distance);
+//   2 THE REJOIN (his save fix): a kept part the step's file lost, or left apart from the body, is put back from
+//     his drawn part inside its kept cubes, then joined by the step's own design around it: face to face at its
+//     0.5 level, else through the design's own edge and corner joins (rods one cube thick);
+//   3 the tube re-skin when `finish.tubes` (Round tube members);
+//   4 L1 smoothing and the exact wall cut (fine::WallCut);
+//   5 Rounded edges (`finish.round_box`: "floor", "walls", "off"; fine::RoundBox, radius fine::round_box_mm);
+//   6 E1's chain: his keep regions as drawn and his Keep clears cut exactly (Manifold), welded as written; a file
+//     the cut leaves not clean is meshed again through the fine grid;
+//   7 THE FILE CHECK ON EVERY KEPT PART: each kept part present AND joined IN THE FILE (the file read, not the
+//     field), what his drawn parts rejoined, and what still falls off;
+//   8 the full strength check; the printed grams matched to the step's own checked grams within 0.5 % (the last
+//     pass run again aimed at the miss, at most three times).
+// `passes` is false, with the reason, when a kept part is missing or loose in the file, the check holds under the
+// job's safety margin, or the file is not clean; such a file is never offered. Writes to
+// `<runs_dir>/<run_id>/start<input.start>/`: finished.stl, finished.fill.f64 (+ .json), finished_check/, and
+// carve.json with mode "carve_finish", the input, every kept part, passes and the reason; one `FINISH ...` line
+// on stdout. Refused for now: `finish.keep_as_is` and a frame on another grid (both step 12b).
+struct CarveFinishAsk {
+  std::string runs_dir, run_id;
+  CarveOptions::Redo input;         // input.run, input.start, input.step, input.round (-1 = "end")
+  bool keep_as_is = false;          // finish.keep_as_is
+  int grid_resolution = 0;          // finish.grid_resolution; 0 = the job's root resolution
+  bool tubes = false;               // finish.tubes
+  std::string round_box = "floor";  // finish.round_box: "floor", "walls", "off"
+  int threads = 0;                  // the finish's threads (0: the machine's cores, at most 8); the bytes never change
+  bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
+};
+CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                                const SettingsRules& rules, const CarveFinishAsk& ask);
+
 }  // namespace topopt

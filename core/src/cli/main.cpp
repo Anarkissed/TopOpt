@@ -597,6 +597,74 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
   }
 }
 
+// `carve-finish` subcommand -- THE FINISH ON THE PICK (carve.hpp carve_finish_job; stage 7 step 12, the dev door
+// #362's `mode: "carve_finish"` parser will call with the same names). The B2 keys as flags:
+//   --runs DIR --run ID                       the runs folder (the worker's --runs) and carve.run, the finish's own id
+//   --input-run RUN [--input-start K] --input-step S [--input-round end]   input.run / start / step / round
+//   [--finish-tubes on|off] [--finish-round-box floor|walls|off] [--finish-grid-resolution N] [--finish-keep-as-is]
+//   [--threads N] [--keep-stages] (TEST ONLY: each stage's own file written too)
+// Exit 0 = finished (passes or not: carve.json and the FINISH line say), 1 = refused or failed, 2 = usage.
+int run_carve_finish(int argc, char** argv, const std::string& materials_default, const std::string& rules_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, rules_path = rules_default;
+  topopt::CarveFinishAsk ask;
+  bool bad = false;
+  auto num = [&](const std::string& v, long lo, long hi, long* out) {
+    char* end = nullptr;
+    const long k = std::strtol(v.c_str(), &end, 10);
+    if (end == v.c_str() || *end != '\0' || k < lo || k > hi) return false;
+    *out = k;
+    return true;
+  };
+  for (int i = 3; i < argc && !bad; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--finish-keep-as-is") { ask.keep_as_is = true; continue; }
+    if (arg == "--keep-stages") { ask.keep_stages = true; continue; }  // TEST ONLY
+    if (i + 1 >= argc) { bad = true; break; }
+    const std::string val = argv[++i];
+    long k = 0;
+    if (arg == "--runs") ask.runs_dir = val;
+    else if (arg == "--run") ask.run_id = val;
+    else if (arg == "--input-run") ask.input.input_run = val;
+    else if (arg == "--input-start") bad = !num(val, 0, 1000000, &k), ask.input.input_start = static_cast<int>(k);
+    else if (arg == "--input-step") bad = !num(val, 0, 1000000, &k), ask.input.input_step = static_cast<int>(k);
+    else if (arg == "--input-round") {
+      if (val == "end") ask.input.input_round = -1;
+      else bad = !num(val, 0, 100000000, &k), ask.input.input_round = static_cast<int>(k);
+    } else if (arg == "--finish-tubes") {
+      bad = val != "on" && val != "off";
+      ask.tubes = val == "on";
+    } else if (arg == "--finish-round-box") ask.round_box = val;
+    else if (arg == "--finish-grid-resolution") bad = !num(val, 1, 512, &k), ask.grid_resolution = static_cast<int>(k);
+    else if (arg == "--threads") bad = !num(val, 0, 256, &k), ask.threads = static_cast<int>(k);
+    else if (arg == "--materials") materials_path = val;
+    else if (arg == "--rules") rules_path = val;
+    else bad = true;
+  }
+  bool ok_id = !ask.run_id.empty() && ask.run_id.size() <= 64 && !ask.input.input_run.empty();
+  for (const char c : ask.run_id + ask.input.input_run)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+  if (bad || ask.runs_dir.empty() || !ok_id || ask.input.input_step < 0 || ask.run_id == ask.input.input_run) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: takes --runs DIR --run ID --input-run RUN [--input-start K] "
+                         "--input-step S [--input-round end] (ID new, not RUN; 1-64 of A-Z a-z 0-9 _ -), and may set "
+                         "--finish-tubes on|off, --finish-round-box floor|walls|off, --finish-grid-resolution N, "
+                         "--finish-keep-as-is and --threads N\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    const topopt::CarveJobResult r = topopt::carve_finish_job(job, dirname_of(job_path), materials, rules, ask);
+    std::printf("carve: summary %s\n", r.summary_path.c_str());
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: %s\n", e.what());
+    return 1;
+  }
+}
+
 // `preflight` subcommand — the PRE-FLIGHT LOAD-PATH CHECK alone (task
 // 2026-08-03-preflight-feasibility-and-divergence). Imports the model, builds
 // the identical setup `run` builds, and answers in milliseconds whether the load
@@ -1042,6 +1110,9 @@ int main(int argc, char** argv) {
   // `carve` — the carve (carve.hpp; stage 7 step 1, a dev door): nothing in `run` reaches it.
   if (argc >= 2 && std::string(argv[1]) == "carve")
     return run_carve(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
+  if (argc >= 2 && std::string(argv[1]) == "carve-finish")
+    return run_carve_finish(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,

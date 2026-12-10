@@ -114,6 +114,9 @@ add_library(topopt
   # the shell is extracted from rather than the voxel-cube union it chamfers.
   # Plain geometry over TriangleMesh, so it builds in every configuration.
   src/mesh/mesh_distance.cpp
+  src/mesh/fine_finish.cpp
+  src/mesh/fine_finish_passes.cpp
+  src/mesh/fine_finish_tubes.cpp
   src/mesh/smooth.cpp
   # Projection of an exported surface onto the KNOWN analytic CAD surface (task
   # 2026-08-06-cad-face-projection). OCCT-free — it reads StepModel's plain data

@@ -270,3 +270,10 @@ if(Eigen3_FOUND)
   target_link_libraries(test_to_stage6_state PRIVATE topopt)
   add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
 endif()
+
+# Stage 7 step 12, the finish on the pick: the fine grid's geometry on known shapes (a ball's mesh and distance,
+# the topology of a ball, a hollow ball and a ring, hygiene, the same bytes on any thread count, the Rounded edges
+# radius, a box's exact inside distance, the grid around a far kept cube). Seconds.
+add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
+target_link_libraries(test_to_fine_finish PRIVATE topopt)
+add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
