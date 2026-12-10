@@ -4298,10 +4298,11 @@ public struct WorkspacePlaceholder: View {
         showLatticePage = true
     }
 
-    /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's version through Send to
-    /// Lattice — the run's retained container and job, the variant's own shape and field.
-    private func sendTopologyResultToLattice(_ index: Int) {
-        guard let o = topologyOutcome, o.variants.indices.contains(index) else { return }
+    /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's picked version through Send
+    /// to Lattice — the run's retained container and job, the variant's own shape and field. `accepted` is Results' accepted
+    /// variant index (Pick this), turned into the run's own index.
+    private func sendTopologyResultToLattice(_ accepted: Int) {
+        guard let o = topologyOutcome, let index = ResultsPick.all(accepted, in: o) else { return }
         let v = o.variants[index]
         let art = project.relatticeArtifacts
         let field: LatticeDemandField? = v.vonMisesField.isEmpty ? nil : LatticeDemandField(

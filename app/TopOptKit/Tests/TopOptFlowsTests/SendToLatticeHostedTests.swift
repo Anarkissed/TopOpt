@@ -46,6 +46,12 @@ final class SendToLatticeHostedTests: XCTestCase {
         p.run.restoreOutcome(SendToLatticeTests.remoteOutcome())
         p.relatticeArtifacts = RelatticeArtifacts(jobJSON: Data("{\"resolution\": 64}".utf8),
                                                   designBin: SendToLatticeTests.design(fractions: [0.5]))
+        // ★ his 12-10: Send to Lattice is live once a shape is picked — this version in the Library, its result b picked
+        r.app.library.refresh()
+        _ = r.app.library.proposal()
+        try r.app.library.group(projectName: "Send to Lattice", partIDs: nil)
+        r.app.library.pick(folder: p.id, result: 1)
+        XCTAssertEqual(r.app.library.chosenResult(folder: p.id), 1, "premise: a shape is picked")
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape13, test: self)
         h.pump(3)
         try h.tap("capsuleResults", "Topology's Results", settle: 2)
@@ -65,12 +71,15 @@ final class SendToLatticeHostedTests: XCTestCase {
         let (h, _) = try results(mac: true)
         let send = try h.probe("resultsSendToLattice", "★ Send to Lattice on Results")
         _ = try h.onScreen("resultsSendToLatticeInfo", "★ its (i)")
+        XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ a shape is picked: live")
+        try h.picture("1_results_send_to_lattice.png")
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
         XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
         XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the Lattice stage's variant page is up, working on the picked shape")
         XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
         XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
+        try h.picture("2_lattice_stage_on_the_picked_shape.png")
     }
 
     /// No Mac chosen: the same gate as "Lattice this variant" — nothing opens, and the centred pop-up says why.
@@ -81,6 +90,32 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertEqual(shown.title, SendToLatticeCopy.title)
         XCTAssertEqual(shown.text, SendToLatticeCopy.blocked(RelatticeUnavailable.noWorkerSelected.reason))
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ a blocked entry opens nothing (AJ2)")
+    }
+
+    /// ★ His 12-10 words: grey until a shape is picked (Pick this), live once one is. Results as the workspace mounts it.
+    func testGreyUntilAShapeIsPickedThenItSendsThePickedShape() throws {
+        let ui = LoadScenarioHostedTests()
+        final class Sent { var all: [Int] = [] }
+        for picked in [nil, 1] as [Int?] {
+            let sent = Sent()
+            let o = SendToLatticeTests.remoteOutcome()
+            let rm = ResultsModel(projectName: "Send", outcome: o)
+            let h = ui.host(ResultsScreen(projectName: "Send", outcome: o, onLattice: { sent.all.append($0) },
+                                          undo: {}, redo: {}, resultsModel: rm, version: "v1", pickedVariant: picked,
+                                          onPick: { _ in })
+                                .frame(width: AppBuildHost.landscape13.width, height: AppBuildHost.landscape13.height),
+                            size: AppBuildHost.landscape13)
+            ui.pump(2)
+            let f = try XCTUnwrap(h.frames.all["resultsSendToLattice"], "Send to Lattice is drawn (\(String(describing: picked)))")
+            ui.click(h, CGPoint(x: f.midX, y: f.midY))
+            if picked == nil {
+                XCTAssertNotNil(h.frames.all["resultsSendToLatticeGrey"], "★ grey with no shape picked")
+                XCTAssertEqual(sent.all, [], "★ a grey button sends nothing")
+            } else {
+                XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ live once a shape is picked")
+                XCTAssertEqual(sent.all, [1], "★ it sends the PICKED shape")
+            }
+        }
     }
 
     /// The Lattice stage's own Results (a print file's) have no Send to Lattice: it is Topology's result that is sent.

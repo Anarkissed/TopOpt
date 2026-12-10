@@ -719,6 +719,15 @@ public enum LatticeVariantProtectionTie {
 }
 
 
+// MARK: - Send to Lattice's rule (★ release 30, stage 7 step 22)
+
+/// ★ STEP 22, his 12-10 words: "the 'Send to Lattice' should be grey until you have 'Selected' a shape you want". The ONE
+/// rule every Send to Lattice button reads (today's temporary one on Results; step 21's screen).
+public enum SendToLatticeRule {
+    /// Live only once a shape is picked; grey before.
+    public static func enabled(shapePicked: Bool) -> Bool { shapePicked }
+}
+
 // MARK: - Send to Lattice's words (★ release 30, stage 7 step 22)
 
 /// ★ STEP 22: the words of Send to Lattice — a caption of 5 words or fewer, the detail in its (i), pop-ups centred.

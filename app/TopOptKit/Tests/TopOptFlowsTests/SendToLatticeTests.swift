@@ -131,6 +131,12 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertEqual(noMac.reason, RelatticeUnavailable.noWorkerSelected.reason)
     }
 
+    /// ★ His 12-10 words: grey until a shape is picked — the one rule, both ways.
+    func testGreyUntilAShapeIsPicked() {
+        XCTAssertFalse(SendToLatticeRule.enabled(shapePicked: false), "★ grey with no shape picked")
+        XCTAssertTrue(SendToLatticeRule.enabled(shapePicked: true), "★ live once one is picked")
+    }
+
     /// His words: a caption of 5 words or fewer, the detail in its (i); the pop-up's words a sentence.
     func testTheWords() {
         XCTAssertEqual(SendToLatticeCopy.title, "Send to Lattice")

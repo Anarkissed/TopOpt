@@ -1547,16 +1547,21 @@ public struct ResultsScreen: View {
         }
     }
 
-    /// ★ RELEASE 30, STAGE 7 STEP 22 — TEMPORARY (step 21's results screen moves it): "Send to Lattice" on the version on
-    /// screen, its (i) beside it. It sends that shape to the Lattice stage (`onLattice`, the workspace's `sendToLattice`),
-    /// whose own gate says, in a centred pop-up, why one can't go yet. Absent with no `onLattice` (the Lattice stage's own
-    /// Results) and on a latticed version.
+    /// ★ RELEASE 30, STAGE 7 STEP 22 — TEMPORARY (step 21's results screen moves it): "Send to Lattice" on the PICKED shape
+    /// (Pick this; `pickedVariant`), its (i) beside it. ★ His 12-10 words: grey until a shape is picked
+    /// (`SendToLatticeRule`). It sends that shape to the Lattice stage (`onLattice`, the workspace's `sendToLattice`), whose
+    /// own gate says, in a centred pop-up, why one can't go yet. Absent with no `onLattice` (the Lattice stage's own Results).
     @ViewBuilder private var sendToLatticeButton: some View {
-        if let send = onLattice, let tab = model.selected, !tab.isLatticed {
+        if let send = onLattice {
+            let picked = pickedVariant.flatMap { v in model.tabs.first { $0.variantIndex == v && !$0.isLatticed } }
+            let on = SendToLatticeRule.enabled(shapePicked: picked != nil)
             HStack(spacing: 0) {
                 DSGlassButton(SendToLatticeCopy.title, systemImage: "square.grid.3x3.fill", key: "resultsSendToLattice") {
-                    send(tab.variantIndex)
+                    if on, let p = picked { send(p.variantIndex) }
                 }
+                .disabled(!on)
+                .opacity(on ? 1 : 0.45)
+                .background { if !on { DSParts.publish("resultsSendToLatticeGrey") } }   // hosted tests: grey
                 .accessibilityIdentifier("results-send-to-lattice")
                 AppInfoButton(title: SendToLatticeCopy.title, text: SendToLatticeCopy.info, id: "results-send-to-lattice-info")
                     .background(DSParts.publish("resultsSendToLatticeInfo"))
