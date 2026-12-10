@@ -73,6 +73,7 @@
 #include "topopt/beam_network.hpp"
 #include "topopt/organic_lattice.hpp"
 #include "topopt/loadcase.hpp"
+#include "topopt/hinge_retry.hpp"  // STAGE 7 STEP 8 FIX (2): the check solved again without its hinges
 #include "topopt/materials.hpp"
 #include "topopt/mesh.hpp"
 #include "topopt/mesh_distance.hpp"

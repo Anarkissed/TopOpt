@@ -50,6 +50,10 @@ if(Eigen3_FOUND)
   add_executable(test_to_strength_known_ellipse tests/unit/test_to_strength_known_ellipse.cpp)
   target_link_libraries(test_to_strength_known_ellipse PRIVATE topopt)
   add_test(NAME to_strength_known_ellipse COMMAND test_to_strength_known_ellipse)
+  # Stage 7 step 8 fix (2): the check's solve again without its hinges (hinge_retry.hpp), through the real solve.
+  add_executable(test_to_hinge_retry tests/unit/test_to_hinge_retry.cpp)
+  target_link_libraries(test_to_hinge_retry PRIVATE topopt)
+  add_test(NAME to_hinge_retry COMMAND test_to_hinge_retry)
 endif()
 
 # Stage 2: printed grams at the user's walls and infill (ledger M-07).
