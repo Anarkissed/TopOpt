@@ -268,6 +268,11 @@ public struct ProjectStore {
         projectDir(id).appendingPathComponent(OrganicResultInputs.folderName, isDirectory: true)
     }
 
+    /// ★ Stage 7 step 20: the version's carve runs, in the engine's layout (`CarveFrameStore`; nothing in project.json).
+    public func carveRunsDir(id: UUID) -> URL {
+        projectDir(id).appendingPathComponent("runs", isDirectory: true)
+    }
+
     /// Whether a results blob EXISTS for this project — asked without reading it
     /// (the blob carries every variant's mesh and fields, so a presence question
     /// must not cost a decode). `AppModel.persist` uses it so the snapshot's

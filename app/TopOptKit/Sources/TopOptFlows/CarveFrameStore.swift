@@ -1,0 +1,139 @@
+// CarveFrameStore.swift — stage 7 step 20 ("frames on disk and on screen", stage-7-app-plan.md section B row 20).
+//
+// A version's runs live in its project folder, in the engine's own layout, so the same folder is the `--runs` folder
+// the Mac worker and the iPad bridge are given (the B2 keys: a redo or a finish names its input by run, start, step
+// and round, never by a path):
+//
+//   <project>/runs/<run>/drawn_parts.stl          his drawn parts, once per run (shown with every frame "as shown")
+//   <project>/runs/<run>/start<seed>/frames.bin   every frame, written by the engine as it is made
+//   <project>/runs/<run>/start<seed>/carve.json   the run's record (its steps, its frames' checked numbers)
+//
+// Nothing here goes into project.json, so every older project opens exactly as before. A new version starts with no
+// runs folder (ProjectDuplication copies none), so its timeline starts clear (his 12-08 versioning rule).
+//
+// Steps 18 (running), 19 (the timeline bar) and 21 (pick, finish, export) code against this API.
+import Foundation
+import TopOptKit
+
+/// One start of one run: the engine's `<runs>/<run>/start<seed>/`.
+public struct CarveRunStart: Hashable, Codable, Sendable {
+    /// The job's `carve.run`.
+    public let run: String
+    /// The start's seed (0 = the main blob).
+    public let seed: Int
+
+    public init(run: String, seed: Int) {
+        self.run = run
+        self.seed = seed
+    }
+}
+
+public struct CarveFrameStore {
+    public let projectID: UUID
+    /// The version's runs folder: pass it as `--runs` to the worker, and to the iPad bridge.
+    public let runsDir: URL
+    private let fm = FileManager.default
+
+    public init(projectID: UUID, store: ProjectStore = ProjectStore()) {
+        self.projectID = projectID
+        self.runsDir = store.carveRunsDir(id: projectID)
+    }
+
+    // MARK: naming
+
+    /// A run id the engine accepts (`carve.run`): 1-64 characters of A-Z a-z 0-9 _ -.
+    public static func isValidRunID(_ id: String) -> Bool {
+        guard (1...64).contains(id.count) else { return false }
+        return id.unicodeScalars.allSatisfy {
+            ($0.value >= 65 && $0.value <= 90) || ($0.value >= 97 && $0.value <= 122) ||
+                ($0.value >= 48 && $0.value <= 57) || $0 == "_" || $0 == "-"
+        }
+    }
+
+    /// A new run id, unique in this version's runs folder: "run-" + 12 hex characters.
+    public func newRunID() -> String {
+        while true {
+            let id = "run-" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
+            if !fm.fileExists(atPath: runDir(id).path) { return id }
+        }
+    }
+
+    public func runDir(_ run: String) -> URL {
+        runsDir.appendingPathComponent(run, isDirectory: true)
+    }
+    public func startDir(_ s: CarveRunStart) -> URL {
+        runDir(s.run).appendingPathComponent("start\(s.seed)", isDirectory: true)
+    }
+    public func framesURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("frames.bin")
+    }
+    public func carveJSONURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("carve.json")
+    }
+    /// His drawn parts for the run, shown with every frame "as shown".
+    public func drawnPartsURL(run: String) -> URL {
+        runDir(run).appendingPathComponent("drawn_parts.stl")
+    }
+
+    // MARK: listing
+
+    /// The runs this version holds, by name.
+    public func runs() -> [String] {
+        let names = (try? fm.contentsOfDirectory(atPath: runsDir.path)) ?? []
+        return names.filter { Self.isValidRunID($0) && isDirectory(runDir($0)) }.sorted()
+    }
+
+    /// The starts of a run that hold frames, by seed.
+    public func starts(run: String) -> [CarveRunStart] {
+        let names = (try? fm.contentsOfDirectory(atPath: runDir(run).path)) ?? []
+        return names.compactMap { name -> CarveRunStart? in
+            guard name.hasPrefix("start"), let seed = Int(name.dropFirst(5)), seed >= 0 else { return nil }
+            let s = CarveRunStart(run: run, seed: seed)
+            return fm.fileExists(atPath: framesURL(s).path) ? s : nil
+        }.sorted { $0.seed < $1.seed }
+    }
+
+    // MARK: saving
+
+    /// Bring a run made elsewhere (the Mac worker's `<runs>/<run>/` folder) into this version, replacing any run of
+    /// the same name. Written beside, then moved in, so a reader never sees half a run. Refused when the version's
+    /// project is gone (a write must never recreate a deleted project's folder).
+    public func save(run: String, from source: URL, store: ProjectStore = ProjectStore()) throws {
+        guard Self.isValidRunID(run) else { throw TopOptError(message: "\"\(run)\" is not a run name") }
+        guard store.holdsProject(id: projectID) else { throw TopOptError(message: "the version is gone") }
+        try fm.createDirectory(at: runsDir, withIntermediateDirectories: true)
+        let staging = runsDir.appendingPathComponent(".incoming-\(run)", isDirectory: true)
+        try? fm.removeItem(at: staging)
+        try fm.copyItem(at: source, to: staging)
+        let dest = runDir(run)
+        if fm.fileExists(atPath: dest.path) {
+            _ = try fm.replaceItemAt(dest, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: dest)
+        }
+    }
+
+    /// Remove a run and its frames.
+    public func remove(run: String) {
+        guard Self.isValidRunID(run) else { return }
+        try? fm.removeItem(at: runDir(run))
+    }
+
+    // MARK: reading (the engine: TopOptKit.carveFrames / carveFrameMesh)
+
+    /// Every frame of a start written whole so far. A run still going: call again for the frames written since.
+    public func frames(_ s: CarveRunStart) throws -> CarveFrameList {
+        try TopOptKit.carveFrames(at: framesURL(s).path)
+    }
+
+    /// Frame `index` of a start, meshed by the engine: the frame as shown (`shown`, the default; show
+    /// `drawnPartsURL(run:)` with it) or the design. The engine keeps the last few meshes.
+    public func mesh(_ s: CarveRunStart, frame index: Int, shown: Bool = true) throws -> ImportedMesh {
+        try TopOptKit.carveFrameMesh(at: framesURL(s).path, index: index, shown: shown)
+    }
+
+    private func isDirectory(_ url: URL) -> Bool {
+        var dir: ObjCBool = false
+        return fm.fileExists(atPath: url.path, isDirectory: &dir) && dir.boolValue
+    }
+}
