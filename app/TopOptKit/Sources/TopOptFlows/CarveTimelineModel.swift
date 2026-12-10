@@ -77,33 +77,50 @@ public struct CarveTimelineTrack: Equatable, Sendable {
     /// The path has ended (it failed, broke or reached the ladder's last step).
     public let ended: Bool
 
+    /// Each frame's place along the bar, in file order (never falling), worked out once.
+    public let positions: [Double]
+    private let slot: [Int: Int]          // frame index -> its place in `frames`
+    private let brokenSteps: Set<Int>     // steps whose end broke (a kept part loose): never offered
+
     public init(start: CarveRunStart, frames: [CarveTimelineFrame], steps: Int, passMark: Double, ended: Bool) {
         self.start = start
         self.frames = frames
         self.steps = max(steps, (frames.map(\.step).max() ?? -1) + 1, 1)
         self.passMark = passMark
         self.ended = ended
+        // One pass for each step's frame count and whether it has ended, one for the places. A step's frames share its
+        // slot evenly, its end at the slot's right edge; a step still going leaves room after its latest frame.
+        var count: [Int: Int] = [:], closed: Set<Int> = [], broken: Set<Int> = []
+        for f in frames {
+            count[f.step, default: 0] += 1
+            if f.isStepEnd { closed.insert(f.step) }
+            if f.isStepEnd && f.flags.contains(.breaks) { broken.insert(f.step) }
+        }
+        var seen: [Int: Int] = [:], pos: [Double] = [], map: [Int: Int] = [:]
+        pos.reserveCapacity(frames.count)
+        for (k, f) in frames.enumerated() {
+            let i = seen[f.step, default: 0]
+            seen[f.step] = i + 1
+            let n = Double(count[f.step, default: 1] + (closed.contains(f.step) ? 0 : 1))
+            let within = f.isStepEnd ? 1.0 : Double(i + 1) / n
+            pos.append((Double(f.step) + within) / Double(self.steps))
+            map[f.index] = k
+        }
+        self.positions = pos
+        self.slot = map
+        self.brokenSteps = broken
     }
 
     // MARK: where a frame sits
 
-    /// The frame's place along the bar, 0 (the start) to 1 (the ladder's last step end). A step's frames share its
-    /// slot evenly, its end at the slot's right edge; a step still going leaves room after its latest frame.
+    /// The frame's place along the bar, 0 (the start) to 1 (the ladder's last step end).
     public func position(of frameIndex: Int) -> Double {
-        guard let i = frames.firstIndex(where: { $0.index == frameIndex }) else { return 0 }
-        let f = frames[i]
-        let inStep = frames.filter { $0.step == f.step }
-        let k = inStep.firstIndex(where: { $0.index == frameIndex }) ?? 0
-        let closed = inStep.last?.isStepEnd ?? false
-        let n = Double(inStep.count + (closed ? 0 : 1))
-        let within = f.isStepEnd ? 1.0 : Double(k + 1) / n
-        return (Double(f.step) + within) / Double(steps)
+        slot[frameIndex].map { positions[$0] } ?? 0
     }
 
     /// How far the track has reached along the bar (its latest frame), 0 with none.
     public var reach: Double {
-        guard let last = frames.last else { return 0 }
-        return position(of: last.index)
+        positions.last ?? 0
     }
 
     /// The step-end ticks, each at its slot's right edge.
@@ -124,11 +141,6 @@ public struct CarveTimelineTrack: Equatable, Sendable {
 
     // MARK: the pick rule
 
-    /// Steps whose end broke: a kept part loose or a kept cube unprinted after the rejoin. Never offered.
-    private var brokenSteps: Set<Int> {
-        Set(frames.filter { $0.isStepEnd && $0.flags.contains(.breaks) }.map(\.step))
-    }
-
     /// Whether a frame can be picked: its strength at or above the pass mark, and its step did not break.
     public func canPick(_ f: CarveTimelineFrame) -> Bool {
         guard let m = f.margin, m >= passMark else { return false }
@@ -139,8 +151,8 @@ public struct CarveTimelineTrack: Equatable, Sendable {
     public var greyedSpans: [ClosedRange<Double>] {
         var spans: [ClosedRange<Double>] = []
         var prev = 0.0
-        for f in frames {
-            let x = position(of: f.index)
+        for (k, f) in frames.enumerated() {
+            let x = positions[k]
             if !canPick(f) {
                 if let last = spans.last, abs(last.upperBound - prev) < 1e-12 { spans[spans.count - 1] = last.lowerBound...x }
                 else { spans.append(prev...x) }
@@ -150,9 +162,18 @@ public struct CarveTimelineTrack: Equatable, Sendable {
         return spans
     }
 
-    /// The frame nearest a place along the bar (the scrubber's), or nil with no frames.
+    /// The frame nearest a place along the bar (the scrubber's), or nil with no frames. A binary search: the places
+    /// never fall in file order.
     public func frame(nearest x: Double) -> CarveTimelineFrame? {
-        frames.min { abs(position(of: $0.index) - x) < abs(position(of: $1.index) - x) }
+        guard !positions.isEmpty else { return nil }
+        var lo = 0, hi = positions.count - 1
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if positions[mid] < x { lo = mid + 1 } else { hi = mid }
+        }
+        // lo: the first place at or past x; the one before may be nearer.
+        if lo > 0 && abs(positions[lo - 1] - x) <= abs(positions[lo] - x) { return frames[lo - 1] }
+        return frames[lo]
     }
 }
 

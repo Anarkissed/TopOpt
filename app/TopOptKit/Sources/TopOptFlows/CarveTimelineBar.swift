@@ -71,12 +71,19 @@ public struct CarveTimelineBar: View {
                     .foregroundStyle(DS.Color.textPrimary.color)
                     .accessibilityIdentifier("carve.timeline.numbers")
                 Spacer(minLength: 12)
-                Button(CarveTimelineWords.pick) {
+                Button {
                     if let s = shown { onPick(s.track, s.frame) }
+                } label: {
+                    Text(CarveTimelineWords.pick).font(DS.TypeScale.bodyStrong.font)
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 22)
+                        .frame(minWidth: 88, minHeight: 44)   // the app's 44 pt touch rule (U3)
+                        .background(Capsule().fill(DS.Color.accent.color))
+                        .contentShape(Capsule())
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(DS.Color.accent.color)
+                .buttonStyle(.plain)
                 .disabled(!canPickShown)
+                .opacity(canPickShown ? 1 : 0.4)
                 .accessibilityIdentifier("carve.timeline.pick")
             }
         }
@@ -111,18 +118,38 @@ public struct CarveTimelineBar: View {
             Text(CarveTimelineWords.start(startPosition, of: startCount))
                 .font(DS.TypeScale.callout.font)
                 .foregroundStyle(DS.Color.textPrimary.color)
+                .frame(minHeight: 44)   // U3
+                .contentShape(Rectangle())
         }
         .accessibilityIdentifier("carve.timeline.start")
     }
 
     private var previewFinal: some View {
-        // The app's own segmented control (TopOptDesign), so it looks like the rest of the app.
-        SegmentedGlass([.init(false, CarveTimelineWords.preview), .init(true, CarveTimelineWords.final)],
-                       selection: $showFinal, small: true)
-            .fixedSize()
-            .disabled(!model.hasFinal(selected: selected) && !showFinal)
-            .opacity(!model.hasFinal(selected: selected) && !showFinal ? 0.45 : 1)
-            .accessibilityIdentifier("carve.timeline.previewFinal")
+        let enabled = model.hasFinal(selected: selected) || showFinal
+        return HStack(spacing: 3) {
+            segment(CarveTimelineWords.preview, on: !showFinal) { showFinal = false }
+            segment(CarveTimelineWords.final, on: showFinal) { showFinal = true }
+        }
+        .padding(3)
+        .background(Capsule().fill(DS.Color.fillSelected.color.opacity(0.35)))
+        .overlay(Capsule().strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityIdentifier("carve.timeline.previewFinal")
+    }
+
+    /// One half of the Preview / Final switch: 44 pt tall (U3).
+    private func segment(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(DS.TypeScale.callout.font.weight(on ? .semibold : .regular))
+                .foregroundStyle(on ? DS.Color.textPrimary.color : DS.Color.textSecondary.color)
+                .frame(minWidth: 72, minHeight: 44)
+                .background(Capsule().fill(on ? DS.Color.fillSelected.color : Color.clear))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private var box: some View {
@@ -152,9 +179,9 @@ public struct CarveTimelineBar: View {
                         .frame(width: max(0, w * (r.upperBound - r.lowerBound)), height: h)
                         .offset(x: w * r.lowerBound)
                 }
-                // Greyed: frames that cannot be picked.
+                // Greyed: frames that cannot be picked, a flat grey over everything under it.
                 ForEach(Array(model.path.greyedSpans.enumerated()), id: \.offset) { _, r in
-                    Rectangle().fill(DS.Surface.bar.color.opacity(1)).opacity(0.8)
+                    Rectangle().fill(DS.Color.textDisabled.color).background(DS.Color.background.color)
                         .frame(width: max(0, w * (r.upperBound - r.lowerBound)), height: h)
                         .offset(x: w * r.lowerBound)
                 }
@@ -173,7 +200,7 @@ public struct CarveTimelineBar: View {
                 }
                 // The scrubber.
                 if let i = selected {
-                    Capsule().fill(Color.white)
+                    Capsule().fill(DS.Color.textPrimary.color)
                         .frame(width: 4, height: h + 8)
                         .offset(x: w * model.path.position(of: i) - 2, y: -4)
                         .shadow(color: .black.opacity(0.5), radius: 2)

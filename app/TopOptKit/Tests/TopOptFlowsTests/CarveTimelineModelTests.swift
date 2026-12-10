@@ -198,4 +198,31 @@ final class CarveTimelineModelTests: XCTestCase {
         XCTAssertEqual(withJob.plannedSteps, 4)
         XCTAssertEqual(withJob.passMark, 2.0)
     }
+
+    // MARK: speed on long paths (#362's review: no work per frame per frame)
+
+    func testALongPathStaysFast() {
+        var fr: [CarveTimelineFrame] = []
+        for s in 0..<20 {
+            for r in 0..<250 {
+                fr.append(frame(fr.count, step: s, round: r + 1, end: r == 249, share: 1 - Double(s) * 0.04,
+                                margin: r % 7 == 0 ? 1.2 : 4.0))
+            }
+        }
+        let t0 = Date()
+        let t = CarveTimelineTrack(start: start, frames: fr, steps: 20, passMark: 1.5, ended: true)
+        let spans = t.greyedSpans
+        var hits = 0
+        for i in 0..<5000 { if t.frame(nearest: Double(i) / 5000) != nil { hits += 1 } }
+        let seconds = Date().timeIntervalSince(t0)
+        XCTAssertEqual(t.frames.count, 5000)
+        XCTAssertFalse(spans.isEmpty)
+        XCTAssertEqual(hits, 5000)
+        XCTAssertLessThan(seconds, 0.5, "5000 frames: the places once, then a binary search per drag")
+        // The binary search finds the same frame as looking at every one.
+        for x in stride(from: 0.0, through: 1.0, by: 0.0173) {
+            let brute = t.frames.indices.min { abs(t.positions[$0] - x) < abs(t.positions[$1] - x) }!
+            XCTAssertEqual(abs(t.position(of: t.frame(nearest: x)!.index) - x), abs(t.positions[brute] - x), accuracy: 1e-12)
+        }
+    }
 }
