@@ -6,6 +6,7 @@
 // simp_optimize / simp_compliance (Eigen), so it is gated on Eigen in CMake
 // alongside simp.cpp.
 
+#include "topopt/printed_mass.hpp"  // release 29 (C, D, E): dropped_piece_list, ...
 #include "topopt/to_stage_switch.hpp"  // TO rebuild stage 1
 #include "topopt/pipeline.hpp"
 #include "topopt/part_scale.hpp"  // TO rebuild stage 4 "member"
@@ -275,6 +276,8 @@ std::vector<BridgeHoldReport> hold_bridges(
       const LaidBridge& b = bridge.laid[bi];
       double vm = 0.0, tn = 0.0;
       auto read = [&](std::size_t n) {
+        // A stalled solve has no field: nothing to read (its margin is 0 below).
+        if (fa.non_convergent || fa.von_mises_field.size() != G.voxel_count()) return;
         vm = std::max(vm, fa.von_mises_field[n]);
         if (fa.stress_tensor_field.size() == 6 * G.voxel_count()) {
           const double* s = &fa.stress_tensor_field[6 * n];
@@ -1892,6 +1895,12 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       if (drawn[idx]) drawn_density[idx] = 1.0;
     return printed_bodies(G, drawn_density, kIso);
   }();
+  // Release 29 (C, D, E): the solve grid's voxels inside the job's keep regions, once
+  // per run (empty, and nothing below reads it, when the job has none).
+  const std::vector<char> keep_mask =
+      options.keep_regions.empty()
+          ? std::vector<char>()
+          : keep_voxel_mask(G, options.keep_regions, original_part_voxels(grid, domain));
   const double voxel_mm3 = G.voxel_volume();
   const double part_mm3 = part_solid * voxel_mm3;
   auto measure_added_material = [&](const std::vector<double>& rho_field,
@@ -3554,9 +3563,52 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
     vr.bridges = bridge.bridges;
     vr.bridge_voxels = bridge.voxels;
     vr.bridge_holds = bridge_holds;
+    // Release 29 (C, D, E) — what the export drops, decided once on the grid's bodies by
+    // carrying_body_shells' own rule (dropped_bodies): the dropped list with its printed
+    // grams on the version's own basis (analyze.cpp: the shell model under stage 2 with
+    // no lattice, else the solid volume); for a job with keep regions, the pieces a kept
+    // part alone joins and whether a kept part is loose.
+    {
+      const PrintedBodies pb = printed_bodies(G, variant.optimization.physical_density, kIso);
+      const std::vector<char> dropped = dropped_bodies(pb);
+      PieceGramsBasis basis;
+      basis.material_density_g_cm3 = material.density_g_cm3;
+      if (to_stage2_on() && fda.lattice_voxels == 0) {
+        basis.shell = true;
+        const double blen = std::sqrt(build_dir.x * build_dir.x + build_dir.y * build_dir.y +
+                                      build_dir.z * build_dir.z);
+        const bool along_z = blen > 0.0 && std::fabs(build_dir.z) > 0.99 * blen;
+        const bool up = build_dir.z >= 0.0;
+        const double skin_top =
+            knockdown.top_skin_mm >= 0.0 ? knockdown.top_skin_mm : kStage2TopSkinMm;
+        const double skin_bottom =
+            knockdown.bottom_skin_mm >= 0.0 ? knockdown.bottom_skin_mm : kStage2BottomSkinMm;
+        basis.wall_mm = knockdown.wall_thickness_mm;
+        basis.top_mm = along_z ? (up ? skin_top : skin_bottom) : 0.0;
+        basis.bottom_mm = along_z ? (up ? skin_bottom : skin_top) : 0.0;
+        basis.infill_percent = knockdown.infill_percent;
+      }
+      PieceList dl = dropped_piece_list(G, pb, dropped, keep_mask, basis, 64);
+      vr.dropped_pieces = std::move(dl.listed);
+      vr.dropped_more_count = dl.more_count;
+      vr.dropped_more_grams = dl.more_grams;
+      vr.dropped_more_share = dl.more_share;
+      if (!keep_mask.empty()) {
+        vr.joined_by_kept_part = joined_by_kept_part(
+            G, pb, dropped, keep_mask, original_part_voxels(grid, domain), basis, 64);
+        variant.kept_part_loose = kept_part_loose(pb, keep_mask);
+      }
+      // A baked version's file is written rotated (export_variant_mesh): its pieces too.
+      if (variant.export_baked && (!vr.dropped_pieces.empty() || !vr.joined_by_kept_part.empty())) {
+        const BuildFrameRotation R = build_frame_rotation(variant.applied_build_dir);
+        for (DroppedPiece& d : vr.dropped_pieces) piece_to_build_frame(d, R);
+        for (DroppedPiece& d : vr.joined_by_kept_part) piece_to_build_frame(d, R);
+      }
+    }
     vr.scenarios = scenario_reports;  // LOAD SCENARIOS (empty when none)
     vr.bodies_reported = vr.bodies_exported > 1 || vr.specks_dropped > 0 ||
-                         vr.anchored_pieces_lost > 0 || vr.bridges > 0;
+                         vr.anchored_pieces_lost > 0 || vr.bridges > 0 ||
+                         !vr.dropped_pieces.empty() || !vr.joined_by_kept_part.empty();
     // Edge / corner-only joints in what prints: reported as fragile, not fixed.
     {
       FragileJoints fj = fragile_joints(G, variant.optimization.physical_density, kIso);

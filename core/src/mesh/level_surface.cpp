@@ -1073,6 +1073,7 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   }
   // 4) Only the bodies that carry a load or an anchor, as the voxel export keeps.
   BodyShells shells = carrying_body_shells(cut, sg, printed_bodies(sg, rho, printed_iso));
+  R.none_held = shells.none_held;  // release 29 (F2): handed forward to the finish check
   if (std::getenv("TOPOPT_SURFACE_DEBUG") != nullptr) {
     auto say = [](const char* what, const TriangleMesh& m) {
       const WrittenAudit a = audit_as_written(m);
