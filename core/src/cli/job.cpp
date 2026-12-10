@@ -899,12 +899,27 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
   if (c.has_mirror) not_in_build("\"finish.mirror\"", "Mirror (stage 7 step 13)");
 
   // ── THE SETUP TEXT (B2): the root without mode, resolution, the carve block, input, finish and model ──
+  // (Reviewer's ruling on step 9: the carve part of the fingerprint is carve.process and the effective
+  // carve.rungs, fed by job_setup_hash; every other carve key is out.) "output" goes in without its per-run file
+  // names: report, mesh_prefix and mesh_format (the file's name, prefix and type; the carve reads none of them).
+  // Its smooth_factor and project_cad_faces stay in: they shape the file each step's full check reads
+  // (to_carve.inc, variant_export_model_mesh). No job key only changes speed (threads is a CLI flag, not a key).
   JsonValue setup;
   setup.type = JsonValue::Type::Object;
-  for (const auto& kv : root.obj)
-    if (kv.first != "mode" && kv.first != "resolution" && kv.first != "carve" && kv.first != "input" &&
-        kv.first != "finish" && kv.first != "model")
-      setup.obj.push_back(kv);
+  for (const auto& kv : root.obj) {
+    if (kv.first == "mode" || kv.first == "resolution" || kv.first == "carve" || kv.first == "input" ||
+        kv.first == "finish" || kv.first == "model")
+      continue;
+    if (kv.first == "output" && kv.second.type == JsonValue::Type::Object) {
+      JsonValue out;
+      out.type = JsonValue::Type::Object;
+      for (const auto& o : kv.second.obj)
+        if (o.first != "report" && o.first != "mesh_prefix" && o.first != "mesh_format") out.obj.push_back(o);
+      setup.obj.emplace_back(kv.first, out);
+      continue;
+    }
+    setup.obj.push_back(kv);
+  }
   c.setup_text.clear();
   canonical_json(setup, c.setup_text);
 }
@@ -918,7 +933,13 @@ const std::vector<double>& carve_default_rungs() {
 }
 
 std::string job_setup_hash(const JobDescription& job, const std::string& job_dir, bool soft_floor) {
-  // FNV-1a, 64 bits (design_store.hpp's fingerprint), over named fields, each ended by a newline.
+  // FNV-1a, 64 bits (design_store.hpp's fingerprint), over named fields, each ended by a newline: the setup text,
+  // the model's bytes, its face sidecar, the soft floor, and the carve part (reviewer's ruling on step 9):
+  // carve.process and the EFFECTIVE carve.rungs (the default list when none is given, so an absent key and the
+  // default list hash the same). Every other carve key is out: role, step_end (it follows the role, so a final
+  // always differs from its preview there), run, preview_run, starts, start_seeds (a final's seeds are their own
+  // check), check_frames, exact, settle, snap_every, resolution_fallback; and input and finish. A redo or a finish
+  // states neither process nor rungs: carve_mode_job hands this its input run's.
   std::uint64_t h = 1469598103934665603ULL;
   auto feed = [&h](const std::string& s) {
     for (const char ch : s) {
@@ -952,6 +973,14 @@ std::string job_setup_hash(const JobDescription& job, const std::string& job_dir
   feed("model " + model_digest + "\n");
   feed("faces " + (have_faces ? faces_digest : std::string("none")) + "\n");
   feed(std::string("carve.soft_floor ") + (soft_floor ? "true" : "false") + "\n");
+  feed("carve.process " + job.carve.process + "\n");
+  std::string rungs;
+  for (const double r : job.carve.rungs.empty() ? carve_default_rungs() : job.carve.rungs) {
+    char t[40];
+    std::snprintf(t, sizeof(t), "%.17g ", r);  // exact: two lists hash the same only when every double is equal
+    rungs += t;
+  }
+  feed("carve.rungs " + rungs + "\n");
   char b[24];
   std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(h));
   return std::string(b);

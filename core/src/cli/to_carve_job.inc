@@ -9,8 +9,9 @@
 // the job with that mode.
 //
 // What this file adds to the engine's own files is the run's RECORD, <runs>/<carve.run>/run.json: the run, mode,
-// process and role, each start's kind and seed, the resolution asked and used, the step rule, exact, the pairing
-// (a final's preview_run; a redo's preview_run and input; a finish's input and whether its frame was a final), the
+// process and role, each start's kind and seed, the resolution asked and used, the step rule, the weight steps
+// (a redo's and a finish's are their input run's), exact, the pairing (a final's preview_run; a redo's preview_run
+// and input; a finish's input and whether its frame was a final), the
 // setup fingerprint (job_setup_hash) and, for a redo or a finish, passes with the reason. It is written before the
 // first start and again at the end; the same object goes into each start's carve.json as "job". A redo, a finish
 // and a final that names its preview read their input run's record: its process, role, seeds and grid, and its
@@ -200,7 +201,19 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       throw JobError("\"carve.rungs\": a final uses its preview's weight steps (run " + c.preview_run + ": " +
                      carve_num_list(in.rungs) + ")");
   }
-  const std::string setup_hash = job_setup_hash(job_in, job_dir, soft_floor);
+  // The fingerprint's carve part is the process and the effective weight steps (job_setup_hash). A redo or a
+  // finish states neither: it runs its input run's, so they are hashed (and recorded) from that run's record.
+  std::vector<double> rungs = c.rungs;
+  JobDescription hashed = job_in;
+  if (redo || finish) {
+    if (in.rungs.empty())
+      throw JobError("run " + c.input_run + "'s record names no weight steps (\"rungs\"): it was made by an older "
+                     "build; carve it again");
+    rungs = in.rungs;
+    hashed.carve.process = process;
+    hashed.carve.rungs = rungs;
+  }
+  const std::string setup_hash = job_setup_hash(hashed, job_dir, soft_floor);
   if (have_in && in.setup_hash != setup_hash)
     throw JobError("the setup changed since this preview: run " + (c.preview_run.empty() ? c.input_run : c.preview_run) +
                    " was made with setup " + in.setup_hash + ", this job's is " + setup_hash);
@@ -215,10 +228,9 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
                      ", \"soft_floor\": " + (soft_floor ? "true" : "false") +
                      ", \"resolution\": " + std::to_string(job.resolution) +
                      ", \"resolution_used\": " + std::to_string(job.resolution) +
-                     ", \"setup_hash\": " + json_str(setup_hash);
+                     ", \"setup_hash\": " + json_str(setup_hash) + ", \"rungs\": " + carve_num_list(rungs);
   if (mode == "carve_path")
-    head += ", \"preview_run\": " + (c.preview_run.empty() ? std::string("null") : json_str(c.preview_run)) +
-            ", \"rungs\": " + carve_num_list(c.rungs);
+    head += ", \"preview_run\": " + (c.preview_run.empty() ? std::string("null") : json_str(c.preview_run));
   else
     head += std::string(", \"preview_run\": ") + (redo ? json_str(c.input_run) : std::string("null")) +
             ", \"input\": {\"run\": " + json_str(c.input_run) + ", \"start\": " + std::to_string(c.input_start) +

@@ -3,13 +3,16 @@
 // default, its range and its refusals; a key that does not apply to the mode, role or process refused with a
 // message naming the key and the reason; unknown keys still refused; the keys whose engine step is not on this
 // branch parse and are then refused "not in this build"; old jobs parse as before (loads.generative included);
-// the setup fingerprint's text and hash (job_setup_hash).
+// the setup fingerprint's text and hash (job_setup_hash), and the pairing it guards through carve_mode_job
+// (before any solve: an empty material library stops each engine at once).
 //
 // parse_job is pure C++/std, so this test builds and runs in every configuration (as test_job.cpp).
 
+#include "topopt/carve.hpp"
 #include "topopt/job.hpp"
 
 #include <cstdio>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -454,6 +457,16 @@ static void test_setup_fingerprint() {
   moved.erase(moved.find(bake), bake.size());
   moved.replace(moved.find("\"output\""), 8, bake + " \"output\"");
   CHECK(PARSES(moved, "reordered").carve.setup_text == base, "key order, spacing and comments do not change it");
+  // "output": its per-run file names are out (report, mesh_prefix, mesh_format); the export's smoothing and CAD
+  // faces are in (they shape the file each step's full check reads).
+  std::string names = path(R"({"run": "p1"})");
+  names.replace(names.find("\"report\": \"report.json\""), 23, "\"report\": \"run7.json\"");
+  names.replace(names.find("\"mesh_format\": \"stl\""), 20, "\"mesh_format\": \"3mf\"");
+  names.replace(names.find("\"mesh_prefix\": \"variant\""), 24, "\"mesh_prefix\": \"p7\"");
+  CHECK(PARSES(names, "names").carve.setup_text == base, "output's file names and type are left out");
+  std::string sf = path(R"({"run": "p1"})");
+  sf.replace(sf.find("\"smooth_factor\": 2"), 18, "\"smooth_factor\": 1");
+  CHECK(PARSES(sf, "smooth 1").carve.setup_text != base, "output.smooth_factor is in the setup");
 
   // job_setup_hash: the setup text, the model's bytes, its face sidecar and the soft floor.
   namespace fs = std::filesystem;
@@ -472,6 +485,102 @@ static void test_setup_fingerprint() {
   CHECK(topopt::job_setup_hash(b, dir.string(), false) == ha, "the same model bytes under another name: the same hash");
   CHECK(topopt::job_setup_hash(a, dir.string(), true) != ha, "the soft floor is in the hash");
   CHECK(topopt::job_setup_hash(PARSES(sm, "sm"), dir.string(), false) != ha, "the safety margin is in the hash");
+
+  // The carve part (reviewer's ruling on step 9): carve.process and the EFFECTIVE carve.rungs are in; every other
+  // carve key is out, step_end above all (it follows the role: preview10 for a preview, settled10 for a final).
+  auto hash = [&](const std::string& text, const char* msg) {
+    return topopt::job_setup_hash(PARSES(text, msg), dir.string(), false);
+  };
+  const std::string hp = hash(path(R"({"run": "p1", "role": "preview"})"), "the preview");
+  CHECK(hp == ha, "a preview and a final hash the same (role and step_end left out)");
+  CHECK(hash(path(R"({"run": "f1", "preview_run": "p1", "step_end": "settled10"})"), "its final") == hp &&
+            hash(path(R"({"run": "p2", "role": "preview", "step_end": "settled10"})"), "a careful preview") == hp,
+        "step_end is left out");
+  CHECK(hash(path(R"({"run": "f1", "preview_run": "p1", "check_frames": "every_frame", "exact": "alongside"})"),
+             "check_frames, exact") == hp,
+        "a changed check_frames or exact: the same hash");
+  CHECK(hash(path(R"({"run": "f1", "settle": {"cubes": 0.1, "rounds": 3, "cap": 25}, "snap_every": 3})"),
+             "settle, snap_every") == hp,
+        "a changed settle or snap_every: the same hash");
+  const std::string gd = R"("run": "g1", "process": "generative_design")";
+  const std::string hg = hash(path("{" + gd + "}"), "GD, 3 starts");
+  CHECK(hash(path("{" + gd + R"(, "starts": 5})"), "GD, 5 starts") == hg &&
+            hash(path("{" + gd + R"(, "starts": 1, "start_seeds": [7]})"), "GD, seed 7") == hg,
+        "a changed starts or start_seeds: the same hash (a final's seeds are their own check)");
+  CHECK(hg != hp, "carve.process is in the hash");
+  CHECK(hash(path(R"({"run": "p1", "rungs": [1, 0.9, 0.8, 0.7, 0.6, 0.5, 0.45, 0.4, 0.35, 0.3, 0.25, 0.2, 0.15, 0.1,
+                                             0.05, 0.04, 0.03, 0.02, 0.01]})"),
+             "the default rungs, stated") == hp,
+        "absent rungs and the default rungs give the same hash");
+  CHECK(hash(path(R"({"run": "p1", "rungs": [1, 0.9]})"), "two rungs") != hp, "other rungs, another hash");
+  std::string load = path(R"({"run": "f1", "preview_run": "p1"})");
+  load.replace(load.find("-100.0]"), 7, "-120.0]");
+  CHECK(hash(load, "a changed load") != hp, "a changed load: another hash");
+
+  // The same pairing through carve_mode_job (to_carve_job.inc), before any solve: each record is the code's own
+  // (its engine then stops at once: an empty material library). A final and a redo of a preview, and a finish of
+  // that redo, pass the setup check; a changed load is refused in the plain words.
+  {
+    const std::string runs = (dir / "runs").string();
+    int n = 0;
+    auto run = [&](const std::string& text, const char* msg) {
+      const std::string file = "job" + std::to_string(++n) + ".json";
+      write(file, text);
+      try {
+        topopt::CarveModeAsk ask;
+        ask.runs_dir = runs;
+        (void)topopt::carve_mode_job(topopt::load_job_file((dir / file).string()), dir.string(),
+                                     topopt::MaterialLibrary{}, topopt::SettingsRules{}, ask);
+      } catch (const std::exception& e) {
+        return std::string(e.what());
+      }
+      std::fprintf(stderr, "FAIL: %s ran with no material\n", msg);
+      return std::string();
+    };
+    auto record_hash = [&](const std::string& r) {
+      std::ifstream in(dir / "runs" / r / "run.json");
+      const std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      const std::size_t at = t.find("\"setup_hash\": \"");
+      return at == std::string::npos ? std::string("none") : t.substr(at + 15, 16);
+    };
+    const std::string kSetup = "the setup changed since this preview";
+    const std::string kMaterial = "is not in the material library";
+    const std::string preview = path(R"({"run": "p1", "role": "preview"})");
+    CHECK(run(preview, "the preview").find(kMaterial) != std::string::npos && record_hash("p1") == hp,
+          "the preview's record is written with its setup_hash");
+    CHECK(run(path(R"({"run": "f1", "preview_run": "p1"})"), "its final").find(kMaterial) != std::string::npos &&
+              record_hash("f1") == hp,
+          "a preview and its final are accepted (the final runs; its record has the preview's setup_hash)");
+    CHECK(run(path(R"({"run": "f2", "preview_run": "p1", "check_frames": "every_frame", "exact": "alongside"})"),
+              "check_frames, exact")
+                  .find(kMaterial) != std::string::npos,
+          "a final with another check_frames and exact is accepted");
+    std::string changed = path(R"({"run": "f3", "preview_run": "p1"})");
+    changed.replace(changed.find("-100.0]"), 7, "-120.0]");
+    const std::string why = run(changed, "a changed load");
+    CHECK(why.find(kSetup + ": run p1 was made with setup " + hp) != std::string::npos,
+          "a final with a changed load is refused: \"the setup changed since this preview\"");
+    std::error_code fec;
+    CHECK(!fs::exists(dir / "runs" / "f3", fec), "the refused final wrote nothing");
+    const std::string redo_in = R"(, "input": {"run": "p1", "step": 1})";
+    CHECK(run(job("carve_redo", R"({"run": "r1"})", redo_in), "the redo").find(kSetup) == std::string::npos &&
+              record_hash("r1") == hp,
+          "the redo of the preview is accepted (its record has the preview's setup_hash)");
+    std::string redo_changed = job("carve_redo", R"({"run": "r2"})", redo_in);
+    redo_changed.replace(redo_changed.find("\"safety_margin\": 1.5"), 20, "\"safety_margin\": 2.0");
+    CHECK(run(redo_changed, "a redo, margin 2").find(kSetup) != std::string::npos,
+          "a redo with a changed safety margin is refused: \"the setup changed since this preview\"");
+    const std::string rungs2 = path(R"({"run": "p5", "role": "preview", "rungs": [1, 0.9]})");
+    (void)run(rungs2, "a 2-step preview");
+    CHECK(run(job("carve_redo", R"({"run": "r5"})", R"(, "input": {"run": "p5", "step": 1})"), "its redo")
+                  .find(kSetup) == std::string::npos &&
+              record_hash("r5") == record_hash("p5") && record_hash("p5") != hp,
+          "a redo takes its preview's weight steps into the hash (a 2-step preview)");
+    CHECK(run(job("carve_finish", R"({"run": "x1"})", R"(, "input": {"run": "r5", "step": 1})"), "its finish")
+                  .find(kSetup) == std::string::npos &&
+              record_hash("x1") == record_hash("p5"),
+          "a finish of that redo is accepted, the same setup_hash");
+  }
   write("bracket.stl.faces", "{}");
   const std::string hf = topopt::job_setup_hash(a, dir.string(), false);
   CHECK(hf != ha, "the face sidecar is in the hash");
