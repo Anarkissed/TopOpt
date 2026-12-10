@@ -1233,6 +1233,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  plsm.settle_cubes, plsm.settle_cubes * h, plsm.settle_rounds, plsm.max_iterations);
   std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
   int settle_quiet = 0, settle_last_iter = -1;
+  // THE SOFT FLOOR'S QUIET COUNT (stage 7 step 10c fix): the iteration of the last re-fit (0: none yet). With the
+  // soft floor on, the two moves measured across a re-fit (the re-fit re-normalises phi, and the shape's zero set
+  // moves by a few hundredths of a cube, back and forth) neither count as quiet nor break the quiet run; every
+  // other iteration counts as before. Off: never read.
+  int settle_refit_it = 0;
   bool settle_stop_now = false;
   if (estimate_on && !settle_on) {
     std::fprintf(stderr, "[probe] the estimate is off: it is only for a run with the settle stop on\n");
@@ -1741,7 +1746,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         // volume between the two shapes / skin area, in cubes: (cells * h^3) / (tv * h^2) / h
         const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
         const bool counts = ramp_ship_ok && calm_ship_ok;
-        settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+        const bool across_refit =
+            !soft_f.empty() && plsm.soft_floor_cost > 0.0 && settle_refit_it > 0 && it - settle_refit_it <= 2;
+        if (!across_refit) settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
         out.settle_iterations.push_back(it);
         out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
         out.settle_skin_mm2.push_back(tv * h * h);
@@ -1753,7 +1760,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                      "= %.4f mm)%s\n",
                      it, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h, settle_quiet,
                      plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h,
-                     counts ? "" : " (the weight ramp still holds: not counted)");
+                     across_refit ? " (across a re-fit with the soft floor on: not counted, the run kept)"
+                     : counts     ? ""
+                                  : " (the weight ramp still holds: not counted)");
         if (settle_quiet >= plsm.settle_rounds) {
           settle_stop_now = true;
           out.settle_iteration = it;
@@ -2294,6 +2303,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         plsm.refit_every > 0 &&
         (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
     if (refit_now) {
+      settle_refit_it = it;  // the soft floor's quiet count (step 10c fix); read only with the soft floor on
       std::vector<double> ext = phi;  // phi carried across the drawn faces
       if (extend_layers > 0) extend_into_empty(grid, ext, extend_layers);
       std::vector<double> pr = ext;

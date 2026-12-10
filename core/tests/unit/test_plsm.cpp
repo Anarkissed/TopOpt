@@ -34,6 +34,7 @@
 //   6. THE REFUSALS. A bad basis, a bad seed and a non-positive knot spacing
 //      throw rather than being silently defaulted.
 
+#include "topopt/level_surface.hpp"
 #include "topopt/plsm.hpp"
 #include "topopt/plsm_basis.hpp"
 #include "topopt/plsm_frac.hpp"
@@ -933,6 +934,46 @@ static void test_soft_floor() {
   CHECK(std::fabs(soft_floor_band_for_box({0, 0, 0}, {240, 196, 600}, 1.0) -
                   2.0 * soft_floor_band_for_box({0, 0, 0}, {120, 98, 300}, 1.0)) < 1e-12,
         "... and it follows the part: twice the box, twice the band");
+  // THE QUIET COUNT WITH THE SOFT FLOOR (step 10c fix): the two moves measured across a re-fit neither count nor
+  // break the quiet run; every other iteration counts as before. Off: today's count, byte for byte.
+  PlsmOptions sa = a;
+  sa.max_iterations = 22;
+  sa.settle_cubes = 1e9;  // every counted move is quiet: the run counts up, and never stops (rounds 100)
+  sa.settle_rounds = 100;
+  PlsmOptions sb = sa;
+  sb.soft_floor_band_mm = b.soft_floor_band_mm;
+  sb.soft_floor_box_min = b.soft_floor_box_min;
+  sb.soft_floor_box_max = b.soft_floor_box_max;
+  PlsmOptions so0 = sa;  // a box with the band 0: off
+  so0.soft_floor_box_min = b.soft_floor_box_min;
+  so0.soft_floor_box_max = b.soft_floor_box_max;
+  const topopt::PlsmRunResult rsa = topopt::plsm_optimize(g, params, bcs, loads, so, mask, sa);
+  const topopt::PlsmRunResult rsb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, sb);
+  const topopt::PlsmRunResult rs0 = topopt::plsm_optimize(g, params, bcs, loads, so, mask, so0);
+  CHECK(rs0.optimization.physical_density == rsa.optimization.physical_density && rs0.settle_quiet == rsa.settle_quiet,
+        "settle on, soft floor off: today's run and count, byte for byte");
+  // (a move the weight ramp holds back resets the count to 0, as today: allowed in both)
+  bool off_counts = rsa.settle_quiet.size() >= 15 && rsa.settle_quiet.back() >= 10;
+  for (std::size_t q = 1; q < rsa.settle_quiet.size(); ++q)
+    if (rsa.settle_quiet[q] != rsa.settle_quiet[q - 1] + 1 && rsa.settle_quiet[q] != 0) off_counts = false;
+  CHECK(off_counts, "off: every move counts (quiet 1, 2, 3 ...)");
+  // the re-fit ends iteration 4, 9, 14 ... with the level surface on (5, 10, 15 ... off): the moves of the two
+  // iterations after it are the ones across it
+  const int first = topopt::to_surface_on() ? 4 : 5;
+  bool on_skips = rsb.settle_quiet.size() == rsb.settle_iterations.size() && rsb.settle_quiet.size() >= 15;
+  int skipped = 0;
+  for (std::size_t q = 1; q < rsb.settle_quiet.size(); ++q) {
+    const int t = rsb.settle_iterations[q];
+    const int since = t <= first ? 99 : (t - first) % 5 == 0 ? 5 : (t - first) % 5;
+    const bool across = since <= 2;
+    if (across) ++skipped;
+    if (across ? rsb.settle_quiet[q] != rsb.settle_quiet[q - 1]
+               : (rsb.settle_quiet[q] != rsb.settle_quiet[q - 1] + 1 && rsb.settle_quiet[q] != 0))
+      on_skips = false;
+  }
+  std::fprintf(stderr, "  soft floor quiet count: %zu moves, %d across a re-fit (not counted), quiet at the end %d\n",
+               rsb.settle_quiet.size(), skipped, rsb.settle_quiet.empty() ? -1 : rsb.settle_quiet.back());
+  CHECK(on_skips && skipped >= 6, "on: the two moves after each re-fit are not counted and do not break the run");
 }
 
 int main() {
