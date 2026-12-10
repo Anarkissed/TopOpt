@@ -115,6 +115,7 @@ add_library(topopt
   # Plain geometry over TriangleMesh, so it builds in every configuration.
   src/mesh/mesh_distance.cpp
   src/mesh/fine_finish.cpp
+  src/mesh/carve_mirror.cpp
   src/mesh/fine_finish_passes.cpp
   src/mesh/fine_finish_tubes.cpp
   src/mesh/smooth.cpp

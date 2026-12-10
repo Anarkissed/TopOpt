@@ -281,3 +281,8 @@ endif()
 add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
 target_link_libraries(test_to_fine_finish PRIVATE topopt)
 add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
+
+# stage 7 step 13: Mirror (carve_mirror.hpp)
+add_executable(test_to_carve_mirror tests/unit/test_to_carve_mirror.cpp)
+target_link_libraries(test_to_carve_mirror PRIVATE topopt)
+add_test(NAME to_carve_mirror COMMAND test_to_carve_mirror)
