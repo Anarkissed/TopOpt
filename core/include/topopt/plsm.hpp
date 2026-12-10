@@ -32,6 +32,7 @@
 #ifndef TOPOPT_PLSM_HPP_
 #define TOPOPT_PLSM_HPP_
 
+#include <algorithm>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -456,6 +457,20 @@ struct PlsmOptions {
   double map_move_cubes = 0.25;
   int map_every = 10;
 
+  // ── THE SOFT FLOOR (stage 7 step 10c; his 12-09 "yes"; Topology Optimization only, Off by default) ──
+  // On (soft_floor_band_mm > 0): plastic near any face of the design box (soft_floor_box_min/max) buys
+  // less stiffness for its volume, so it costs more. After the push smoothing, the push on a design cell
+  // within the band of the nearest box face is multiplied by 1 / (1 + soft_floor_cost (1 - d / band)^2),
+  // d the distance from the cell's centre to that face: up to 1 + cost times dearer on the face itself,
+  // nothing from the band's inner edge. Not near kept parts: no discount within 2 mm of a kept cell, the
+  // full one from 6 mm (a ramp between), so the joins into kept parts are as without it. Floor test (b)
+  // (12-08, band 10 mm, cost 3) on the motor mount: floor contact 31 -> 2.8 cm2 at 0.5, strength up.
+  // Off (0, the default): nothing is computed and nothing changes.
+  double soft_floor_band_mm = 0.0;
+  double soft_floor_cost = 3.0;
+  Vec3 soft_floor_box_min{0.0, 0.0, 0.0};
+  Vec3 soft_floor_box_max{0.0, 0.0, 0.0};
+
   int threads = 0;  // 0 = hardware concurrency
 
   // Stage 6 (stage-6-generative.md 4.7): see PlsmHookInput. Empty = today's loop.
@@ -488,6 +503,14 @@ struct PlsmOptions {
   // TOPOPT_CALM=auto in the environment does the same.
   bool calm_auto = false;
 };
+
+// THE SOFT FLOOR'S BAND (stage 7 step 10c; the reviewer's rule, approved 12-09): a tenth of the design box's shortest
+// side, never under 2 cubes (so it always reaches past the box's first cube layer); never a fixed length. The motor
+// mount: 9.8 mm; the stand: 5.1 mm.
+inline double soft_floor_band_for_box(const Vec3& box_min, const Vec3& box_max, double cube_mm) {
+  const double side = std::min(std::min(box_max.x - box_min.x, box_max.y - box_min.y), box_max.z - box_min.z);
+  return std::max(0.1 * side, 2.0 * cube_mm);
+}
 
 // The frozen-set signed distances the SMOOTH BOOLEAN is built from, plus the
 // three population counts the load-path assertion checks.

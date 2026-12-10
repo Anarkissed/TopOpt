@@ -164,6 +164,13 @@ struct CarveOptions {
   // recipe, so a redo makes its step as the run did (a run made before step 10b has none: off). false: TEST ONLY
   // (--map-reuse off), today's solves.
   bool map_reuse = true;
+  // THE SOFT FLOOR (stage 7 step 10c; PlsmOptions::soft_floor_band_mm; his 12-09 "yes"): plastic near the design
+  // box's faces costs more (up to 4 times). Topology Optimization only (refused with remove_only), Off by default.
+  // soft_floor_band_mm 0: the part's own band (carve_soft_floor_band: a tenth of the design box's shortest side,
+  // never under 2 cubes); > 0: that band (TEST ONLY, --soft-floor-band). Written into the recipe as used, so a
+  // redo makes its step with it.
+  bool soft_floor = false;
+  double soft_floor_band_mm = 0.0;
   // RESUME (stage 7 step 15): with remove only, every step also saves its limit, rung<r>.state.bin
   // (plsm_remove_only_save). A run that carries on from step r (--fill rung<r>.fill.f64, the steps
   // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the

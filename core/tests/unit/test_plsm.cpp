@@ -840,6 +840,101 @@ void test_remove_only_state_round_trip() {
 }
 }  // namespace
 
+// ── ★ THE SOFT FLOOR (stage 7 step 10c, PlsmOptions::soft_floor_band_mm) ────
+// The bridge of test_net_move_settle (kept slabs at both x ends, the load on the far one), 25 rounds:
+//  - off (band 0) the run is the default run, byte for byte (no field read);
+//  - on (a 3-cube band round the whole box, cost 3) the plastic in the band, away from the kept slabs (6 or more
+//    cubes from them, where the full discount applies), is less than off; the volume is the same;
+//  - a cost of 0 changes nothing (the discount is 1 everywhere), byte for byte;
+//  - a band with no box is refused.
+static void test_soft_floor() {
+  VoxelGrid g = make_slab(14, 8, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.4;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+  PlsmOptions a;
+  a.knots = PlsmKnots{2.0, 2.0, 2.0};
+  a.seed = "holes";
+  a.max_iterations = 25;
+  PlsmOptions b = a;
+  b.soft_floor_band_mm = 3.0;
+  b.soft_floor_cost = 3.0;
+  b.soft_floor_box_min = {0.0, 0.0, 0.0};
+  b.soft_floor_box_max = {static_cast<double>(g.nx), static_cast<double>(g.ny), static_cast<double>(g.nz)};
+  PlsmOptions c0 = b;
+  c0.soft_floor_cost = 0.0;
+  PlsmOptions off = a;
+  off.soft_floor_box_min = b.soft_floor_box_min;  // a box with the band 0: still off
+  off.soft_floor_box_max = b.soft_floor_box_max;
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, a);
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, b);
+  const topopt::PlsmRunResult rc = topopt::plsm_optimize(g, params, bcs, loads, so, mask, c0);
+  const topopt::PlsmRunResult ro = topopt::plsm_optimize(g, params, bcs, loads, so, mask, off);
+  const std::vector<double>& da = ra.optimization.physical_density;
+  const std::vector<double>& db = rb.optimization.physical_density;
+  CHECK(ro.optimization.physical_density == da, "off (band 0, a box given): the default run, byte for byte");
+  CHECK(rc.optimization.physical_density == da, "cost 0: nothing changes, byte for byte");
+  double band_a = 0.0, band_b = 0.0, all_a = 0.0, all_b = 0.0;
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j)
+      for (int i = 0; i < g.nx; ++i) {
+        const std::size_t v = topopt::plsm_at(g.nx, g.ny, i, j, k);
+        all_a += da[v];
+        all_b += db[v];
+        const bool far = i >= 6 && i <= g.nx - 7;  // 6 or more cubes from both kept slabs
+        const bool near_face = j < 3 || j >= g.ny - 3 || k < 3 || k >= g.nz - 3;
+        if (far && near_face) {
+          band_a += da[v];
+          band_b += db[v];
+        }
+      }
+  std::fprintf(stderr, "  soft floor: plastic in the band away from the kept parts %.2f off, %.2f on (all %.2f / %.2f)\n",
+               band_a, band_b, all_a, all_b);
+  CHECK(band_b < band_a, "on: less plastic in the band (away from the kept parts) than off");
+  CHECK(std::fabs(all_b - all_a) < 0.02 * all_a, "... the same volume (within 2 %)");
+  PlsmOptions bad = b;
+  bad.soft_floor_box_max = bad.soft_floor_box_min;
+  bool threw = false;
+  try {
+    (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, bad);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw, "a band with no box is refused");
+  // THE BAND RULE (approved 12-09): a tenth of the design box's shortest side, never under 2 cubes, tied to the part.
+  using topopt::soft_floor_band_for_box;
+  CHECK(std::fabs(soft_floor_band_for_box({0, 0, 0}, {120, 98, 300}, 1.0) - 9.8) < 1e-12,
+        "the band: a tenth of the box's shortest side (98 mm -> 9.8 mm)");
+  CHECK(std::fabs(soft_floor_band_for_box({-5, -5, 0}, {5, 5, 40}, 1.5) - 3.0) < 1e-12,
+        "... never under 2 cubes (a 10 mm side at 1.5 mm cubes -> 3 mm)");
+  CHECK(std::fabs(soft_floor_band_for_box({0, 0, 0}, {240, 196, 600}, 1.0) -
+                  2.0 * soft_floor_band_for_box({0, 0, 0}, {120, 98, 300}, 1.0)) < 1e-12,
+        "... and it follows the part: twice the box, twice the band");
+}
+
 int main() {
   test_frozen_boolean_holds_the_load_path();
   test_empty_is_not_a_keepout();
@@ -855,6 +950,7 @@ int main() {
   test_net_move_settle();
   test_preview_probe_estimate();
   test_remove_only_state_round_trip();
+  test_soft_floor();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

@@ -252,6 +252,20 @@ void carve_write_frame_stl(const std::string& sdir, const CarveFrameFile& frames
   write_stl_file(join_path(sdir, std::string(nm) + "_shown.stl"), marching_cubes(G, frames.read_back(f, true), 0.5));
 }
 
+// The exact decimal of a number for the recipe (a redo reads back the same double).
+std::string carve_num17(double v) {
+  char b[40];
+  std::snprintf(b, sizeof(b), "%.17g", v);
+  return b;
+}
+
+// THE SOFT FLOOR'S BAND (stage 7 step 10c): the part's own, a tenth of the design box's shortest side, never under 2
+// cubes (so it always reaches past the box's first cube layer); or the band given (TEST ONLY).
+double carve_soft_floor_band_used(const CarveOptions& opt, const JobDescription& job, double h) {
+  if (opt.soft_floor_band_mm > 0.0) return opt.soft_floor_band_mm;
+  return soft_floor_band_for_box(job.design_box.min, job.design_box.max, h);
+}
+
 }  // namespace
 
 CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
@@ -268,6 +282,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     throw JobError("carve: give the start (--fill) and the reference (--ref), or a made start (--start-seed)");
   if (opt.start_seed >= 0 && !opt.fill.empty())
     throw JobError("carve: give one start: a file (--fill) or a made start (--start-seed), not both");
+  if (opt.soft_floor && opt.remove_only)
+    throw JobError("carve: the soft floor is Topology Optimization's: it is refused with --remove-only (Generative "
+                   "Design)");
+  if (opt.soft_floor && !job.has_design_box) throw JobError("carve: the soft floor needs the job's design box");
   if (!(opt.settle_cubes > 0.0) || opt.settle_cubes >= 1.0 || opt.settle_rounds < 1 || opt.settle_cap < 1 ||
       opt.snap_every < 1)
     throw JobError("carve: the settle limit is a share of a cube above 0 and under 1; its rounds, its cap and the "
@@ -412,7 +430,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
             json_str(std::filesystem::absolute(ref_file, ae).lexically_normal().string()) + ", \"ladder\": [" + exact +
             "], \"step_base\": " + std::to_string(opt.step_base) + ", \"step_rule\": \"" +
             carve_step_end_name(opt.step_end) + "\", " + st + ", \"remove_only\": " +
-            (opt.remove_only ? "true" : "false") + ", \"map_reuse\": " + (opt.map_reuse ? "true" : "false") + "}";
+            (opt.remove_only ? "true" : "false") + ", \"map_reuse\": " + (opt.map_reuse ? "true" : "false") +
+            ", \"soft_floor\": " + (opt.soft_floor ? "true" : "false") + ", \"soft_floor_band_mm\": " +
+            carve_num17(opt.soft_floor ? carve_soft_floor_band_used(opt, job, h) : 0.0) + "}";
   }
   if (rungs.empty()) throw JobError("carve: --rungs gives no share above 0 of the reference's weight");
   {
@@ -454,6 +474,24 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                opt.map_reuse ? "kept between rounds within each step (stage 7 step 10b)"
                              : "built on every solve (--map-reuse off, TEST ONLY)");
   json += std::string(", \"map_reuse\": ") + (opt.map_reuse ? "true" : "false");
+  // THE SOFT FLOOR (stage 7 step 10c; carve.hpp, PlsmOptions::soft_floor_band_mm): Topology Optimization only.
+  if (opt.soft_floor) {
+    const double band = carve_soft_floor_band_used(opt, job, h);
+    o.plsm.soft_floor_band_mm = band;
+    o.plsm.soft_floor_cost = 3.0;
+    o.plsm.soft_floor_box_min = job.design_box.min;
+    o.plsm.soft_floor_box_max = job.design_box.max;
+    std::fprintf(stderr,
+                 "[carve] soft floor: on: within %.2f mm of any face of the design box (%s) plastic costs up to %.0f "
+                 "times more (the push x 1/(1 + %.0f (1 - d/band)^2)); as without it within 2 mm of a kept part, "
+                 "fully from 6 mm\n",
+                 band,
+                 opt.soft_floor_band_mm > 0.0 ? "the band given, TEST ONLY"
+                                              : "the part's own band: a tenth of the box's shortest side, 2 cubes or more",
+                 1.0 + o.plsm.soft_floor_cost, o.plsm.soft_floor_cost);
+    json += ", \"soft_floor\": {\"band_mm\": " + carve_num17(band) + ", \"cost\": " +
+            carve_num17(o.plsm.soft_floor_cost) + ", \"band_given\": " + (opt.soft_floor_band_mm > 0.0 ? "true" : "false") + "}";
+  }
   // THE PATH'S END (his rule: "going till it breaks or fails is the best way to stop it"): the path ends at the
   // first step that FAILS (its full check under the pass mark, the job's safety margin) or BREAKS (after the
   // rejoin, a kept part not in the one printed body, or a kept cube unprinted); that step is kept, and marked.
@@ -1055,6 +1093,11 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
     // before step 10b has none (it built a map on every solve).
     const fj::Value* mr = fj::find(*rec, "map_reuse");
     o.map_reuse = mr != nullptr && fj::as_bool(*mr, "map_reuse");
+    // THE SOFT FLOOR (step 10c): the run's own, with the band it used; a run made before step 10c has none (off).
+    const fj::Value* sf = fj::find(*rec, "soft_floor");
+    o.soft_floor = sf != nullptr && fj::as_bool(*sf, "soft_floor");
+    if (o.soft_floor)
+      o.soft_floor_band_mm = fj::as_number(fj::require(*rec, "soft_floor_band_mm", cj_path), "soft_floor_band_mm");
     // A step after the input path's first split is not its first split again.
     const fj::Value* fs = fj::find(doc, "first_split");
     o.split_before = fs != nullptr && fs->is_number() && static_cast<int>(fs->num) < k;

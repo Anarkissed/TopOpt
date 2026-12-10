@@ -180,6 +180,9 @@ int usage(const char* argv0) {
                "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
                "         --map-reuse off (TEST ONLY): every solve builds its own coarse map (the\n"
                "         default, on: each step keeps it between rounds, stage 7 step 10b).\n"
+               "         --soft-floor on: plastic near the design box's faces costs more (up to 4\n"
+               "         times; Topology Optimization only; stage 7 step 10c). --soft-floor-band MM\n"
+               "         (TEST ONLY): the band (default: a tenth of the box's shortest side, 2 cubes or more).\n"
                "         --start-seed K makes the start instead of reading\n"
                "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
                "         any grid); without --ref the steps are shares of its own weight;\n"
@@ -418,7 +421,8 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     const std::string arg = argv[i];
     if (arg == "--remove-only" || arg == "--start-only" || arg == "--start-joined" || arg == "--fill" ||
         arg == "--ref" || arg == "--rungs" || arg == "--step-end" || arg == "--check-frames" ||
-        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse")
+        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse" ||
+        arg == "--soft-floor" || arg == "--soft-floor-band")
       path_only = true;
     // The switches take no value.
     if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
@@ -469,6 +473,20 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
         return 2;
       }
       o.map_reuse = val == "on";
+    }
+    else if (arg == "--soft-floor") {  // stage 7 step 10c: on, or off (the default)
+      if (val != "on" && val != "off") {
+        std::fprintf(stderr, "topopt-cli: carve: --soft-floor takes on or off, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+      o.soft_floor = val == "on";
+    }
+    else if (arg == "--soft-floor-band") {  // stage 7 step 10c, TEST ONLY: the band in mm (0: the part's own)
+      o.soft_floor_band_mm = std::atof(val.c_str());
+      if (!(o.soft_floor_band_mm >= 0.0)) {
+        std::fprintf(stderr, "topopt-cli: carve: --soft-floor-band takes a length in mm (0: the part's own)\n");
+        return 2;
+      }
     }
     else if (arg == "--threads") { o.threads = std::atoi(val.c_str()); threads_given = true; }
     else if (arg == "--input-run") redo.input.input_run = val;
