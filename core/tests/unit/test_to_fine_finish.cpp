@@ -76,7 +76,7 @@ int main() {
   const double V = mesh_volume(m), Vt = 4.0 / 3.0 * M_PI * r * r * r;
   std::printf("ball: %zu triangles, volume %.2f mm3 (true %.2f)\n", m.triangles.size(), V, Vt);
   check(std::fabs(V / Vt - 1) < 0.01, "the mesher: a ball's volume to 1 %, wound outward");
-  // 1 its distance: exact inside and outside as far as the even shift reaches (kShiftSearchMm and two cells: the
+  // 1 its distance: exact inside and outside as far as the even shift reaches (kShiftSearchCells fine cells and two cells: the
   //   mesh's own chords off the true ball). STAGE 7 STEP 12 FIX: past two cells out it was the closest point carried
   //   from the band (within half a cell), and a skin set there drew that patchwork as a wood grain.
   const fine::Field d = fine::mesh_sdf(m, G);
@@ -85,10 +85,10 @@ int main() {
     const double e = std::fabs(static_cast<double>(d[c]) - b[c]);
     if (b[c] < 0) w_in = std::max(w_in, e);
     else if (b[c] < 2 * s) w_band = std::max(w_band, e);
-    else if (b[c] < fine::kShiftSearchMm) w_far = std::max(w_far, e);
+    else if (b[c] < fine::kShiftSearchCells * s) w_far = std::max(w_far, e);
   }
   std::printf("distance of the ball's mesh against the true distance: inside worst %.4f mm, outside within two cells "
-              "%.4f mm, two cells to the shift's reach (%.1f mm) out %.4f mm\n", w_in, w_band, fine::kShiftSearchMm, w_far);
+              "%.4f mm, two cells to the shift's reach (%.1f mm) out %.4f mm\n", w_in, w_band, fine::kShiftSearchCells * s, w_far);
   check(w_in < 0.05 && w_band < 0.05, "the mesh's distance inside and near the skin within 0.05 mm of the true ball's (its chords)");
   check(w_far < 0.05, "the distance out to the shift's reach within 0.05 mm of the true ball's (exact, its chords)");
   // 3 the topology

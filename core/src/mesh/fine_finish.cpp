@@ -339,12 +339,12 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
   // Inside, beyond the band: the EXACT distance (MeshDistance), as the Python's open3d query gives it. The closest
   // point carried from the band is off by up to half a millimetre where two skins are about equally near, and that
   // is the ridge of the inside distance the tube re-skin's member finder reads.
-  // STAGE 7 STEP 12 FIX: outside too, as far as the even shift reaches (kShiftSearchMm, and the band for the carried
+  // STAGE 7 STEP 12 FIX: outside too, as far as the even shift reaches (kShiftSearchCells, and the band for the carried
   // distance's own error). Carried from the band, the outside distance is a patchwork of the nearest cells' closest
   // points, and a skin the shift sets a millimetre or more out (the stand's cut: -1.9 mm) drew that patchwork as fine
   // diagonal ridges, a wood grain.
   if (!m.triangles.empty()) {
-    const float reach = static_cast<float>(kShiftSearchMm + band);
+    const float reach = static_cast<float>(kShiftSearchCells * G.s + band);
     std::vector<std::size_t> far;
     for (std::size_t c = 0; c < N; ++c)
       if (!site[c] && (inside[c] || f[c] <= reach)) far.push_back(c);
