@@ -840,10 +840,14 @@ bool carve_joined(const CarveSpace& S, const std::vector<double>& ks, double r_s
   return true;
 }
 
-CarveStartMade carve_main_blob(const CarveSpace& S, bool force_joined) {
+// `push_mm`: how far every hull face is pushed out. One cube of this grid (h), except a preview on a coarser grid
+// (stage 7 step 12b, TOSolver's 12-10 ruling): one cube of the FINAL grid (the chosen Quality's), a length, so the
+// preview's start, and so each of its steps, weighs what the final's does.
+CarveStartMade carve_main_blob(const CarveSpace& S, bool force_joined, double push_mm) {
 #pragma clang fp contract(off)
   CarveStartMade out;
   const double h = S.h;
+  const bool own_cube = push_mm == h;
   const VoxelGrid& g = *S.g;
   // The hull's points: every corner of every kept cube (integer corner indices). A hull corner is an end
   // of its line of corners along x, along y and along z, so only those corners are kept.
@@ -911,7 +915,7 @@ CarveStartMade carve_main_blob(const CarveSpace& S, bool force_joined) {
     fh[v] = mx;
     in_hull += mx <= 0.0 ? 1 : 0;
     in_hull_allowed += (mx <= 0.0 && S.P[v]) ? 1 : 0;
-    double x = mx - 1.0 * h;
+    double x = own_cube ? mx - 1.0 * h : mx - push_mm;
     if (!S.P[v]) x = h;
     if (S.kept[v]) x = std::min(x, -0.5 * h);
     f[v] = x;
@@ -930,11 +934,18 @@ CarveStartMade carve_main_blob(const CarveSpace& S, bool force_joined) {
                 pl.size(), pts.size(), in_hull, in_hull_allowed, share_raw, st.steps_done,
                 (st.share_after - st.share_before) / st.share_before, dropped, one ? "true" : "false");
   out.json = b;
+  if (!own_cube) {
+    std::snprintf(b, sizeof(b), ", \"grow_mm\": %.9f, \"grow_is\": \"one cube of the final grid\"", push_mm);
+    out.json += b;
+  }
+  char push_words[96] = "1 cube";
+  if (!own_cube) std::snprintf(push_words, sizeof(push_words), "%.3f mm (one cube of the final grid)", push_mm);
   std::snprintf(b, sizeof(b),
                 "[carve] start: the main blob: the convex hull of all %zu kept parts (%zu flat faces from %zu corner "
-                "points), faces pushed out 1 cube, clipped to the allowed space; 3 light settle steps (drift %+.3f %%); "
+                "points), faces pushed out %s, clipped to the allowed space; 3 light settle steps (drift %+.3f %%); "
                 "%s\n",
-                S.islands.size(), pl.size(), pts.size(), 100.0 * (st.share_after - st.share_before) / st.share_before,
+                S.islands.size(), pl.size(), pts.size(), push_words,
+                100.0 * (st.share_after - st.share_before) / st.share_before,
                 one ? "every kept cube in one body" : "the kept parts are in MORE THAN ONE body");
   std::fprintf(stderr, "%s", b);
   out.f = std::move(f);
@@ -1330,7 +1341,11 @@ CarveStartResult carve_make_start(const JobDescription& job, const StepModel& mo
   rec = b;
   int grown_quarters = 0;
   if (opt.start_seed == 0) {
-    CarveStartMade m = carve_main_blob(S, opt.start_force_joined);
+    // a preview on a coarser grid pushes the hull out one cube of the FINAL grid (its resolution_fallback, the chosen
+    // Quality's): the cube size follows 1 / resolution (voxelize: the longest extent / resolution)
+    const bool coarse_preview = opt.role == CarveRole::Preview && opt.resolution_fallback > job.resolution;
+    const double push = coarse_preview ? G.spacing * job.resolution / opt.resolution_fallback : S.h;
+    CarveStartMade m = carve_main_blob(S, opt.start_force_joined, push);
     f = std::move(m.f);
     rec += m.json;
   } else {

@@ -189,6 +189,11 @@ struct CarveOptions {
   // job's 16-cube floor there (carve_grid_refusal), the setup is tried one step finer at a time up to this value and
   // the carve runs at the first that passes; the log says so and carve.json records `resolution_used`. Without it a
   // refused resolution is refused as today. Refused on a final, and when not above `resolution` or above 512.
+  // It also names the FINAL grid of a preview that runs coarser (TOSolver's 12-10 ruling: a preview step, the
+  // "Whole path alongside" final's step and the redo of it weigh the same): a made main blob is pushed out one cube
+  // of the final grid (a length), and a made start without a reference file is measured against the same seed's
+  // start made on the final grid and moved onto the preview's (ref_final_grid.fill.f32; carve.json
+  // "ref_final_grid"), as Acoarse's reference was. A redo of such a preview remakes that start on its own grid.
   int resolution_fallback = 0;
   // THE MOVE ACROSS GRIDS (set by carve_redo_job: a redo from a coarser preview). When the start (`fill`) is on
   // another grid than this job's, it is moved onto this grid by signed distance with this grid's own kept zone
