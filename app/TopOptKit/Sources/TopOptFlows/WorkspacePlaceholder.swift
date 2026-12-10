@@ -1911,10 +1911,10 @@ public struct WorkspacePlaceholder: View {
                               // page): the selected variant's own field rides in as the
                               // demand field; the results overlay steps aside so the
                               // page (mounted above the workspace stage) is visible.
-                              onLattice: { idx in
-                                  viewOriginal = true
-                                  openLatticePage(variantIndex: idx)
-                              },
+                              // ★ release 30, stage 7 step 22: it is Send to Lattice (`sendToLattice`), on Topology's
+                              // Results only (the Lattice stage's Results are a print file's); a TEMPORARY button there
+                              // until step 21's results screen calls `sendToLattice` itself
+                              onLattice: stage == .topology ? { (idx: Int) in sendTopologyResultToLattice(idx) } : nil,
                               // AJ2: the entry is DECIDED HERE, before the page can be
                               // reached, and a blocked one carries its own reason on the
                               // disabled control. (★ B4: Smooth's entry went with its page.)
@@ -4244,6 +4244,74 @@ public struct WorkspacePlaceholder: View {
         // The page is gone; a forecast still in flight is about settings nobody is
         // looking at, and the answer would describe a variant that has been left.
         latticeForecast.clear()
+    }
+
+    // MARK: ★ SEND TO LATTICE (release 30, stage 7 step 22; his 12-10 "Definitely A")
+
+    /// ★ SEND TO LATTICE — THE ONE ENTRY a finished pick goes to the Lattice stage by (step 21's results screen calls it).
+    /// It opens the Lattice stage on the pick's OWN shape through the existing "Lattice this variant" path: the variant
+    /// page (`showLatticePage`) with this context, so the shape is drawn, face tapping is off (an optimized shape has no
+    /// faces: `LatticeVariantAuthoring`), zone boxes place the lattice, and its run is `startRelatticeRun`'s
+    /// `lattice_variant` job on this design.bin — no lattice code changes.
+    /// - design: the pick's design.bin. The new engine's pick: the finish's one-variant design.bin (stage 7 step 14);
+    ///   today's Topology result: the run's retained ladder container.
+    /// - job: the job document the pick was made under (its load case; the lattice job is built from it).
+    /// - requestedVolumeFraction: which block of the container (nil: its only one, the new engine's pick).
+    /// - field: the run's own von Mises field when it kept one (Auto density with no sim, B6); nil when it kept none.
+    /// - machine: where the pick was solved (an on-device result kept no design file: the entry says so).
+    /// The entry is gated exactly as "Lattice this variant" is (`VariantEntry.lattice`, AJ2): a blocked one opens nothing
+    /// and says why in the centred pop-up.
+    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],
+                       variantIndex: Int = 0, requestedVolumeFraction: Double? = nil, massGrams: Double = 0,
+                       field: LatticeDemandField? = nil, machine: SolvingMachine) {
+        let block = DesignContainerBlock.read(design).flatMap { c -> DesignContainerBlock? in
+            if let vf = requestedVolumeFraction { return c.blocks.first { $0.requestedVolumeFraction == vf } }
+            return c.blocks.count == 1 ? c.blocks[0] : nil
+        }
+        let facts = VariantEntryFacts(
+            hasGeometry: !meshVertices.isEmpty && !meshIndices.isEmpty, machine: machine,
+            retainedJob: job, retainedDesign: design, runGeneratedLattice: false,
+            modelPath: project.importedFile?.path, workerSelected: compute.wantsRemote,
+            runInFlight: run.phase == .running,
+            requestedVolumeFraction: block?.requestedVolumeFraction ?? requestedVolumeFraction ?? 0)
+        let gate = VariantEntry.lattice(facts)
+        guard gate.enabled else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.blocked(gate.reason))
+            return
+        }
+        guard let ctx = LatticeVariantContext.fromPick(
+            design: design, job: job, meshVertices: meshVertices, meshIndices: meshIndices, runName: project.name,
+            variantIndex: variantIndex, requestedVolumeFraction: requestedVolumeFraction, massGrams: massGrams,
+            field: field) else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.unreadable)
+            return
+        }
+        goToStage(.lattice)   // ★ his ruling: the Lattice STAGE, on that shape
+        // the variant page's state, as `openLatticePage` sets it for a variant (no organic spans: a pick carries none)
+        latticeOrganicSpans = nil
+        latticeOrganicReceipt = nil
+        latticePageVariantField = field
+        latticeVariantContext = ctx
+        latticeVariantMesh = ViewerMesh(vertices: meshVertices, indices: meshIndices, faceIDs: [], faceGeometry: [],
+                                        pseudoFaces: false, smoothShaded: true)
+        viewOriginal = true
+        showLatticePage = true
+    }
+
+    /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's version through Send to
+    /// Lattice — the run's retained container and job, the variant's own shape and field.
+    private func sendTopologyResultToLattice(_ index: Int) {
+        guard let o = topologyOutcome, o.variants.indices.contains(index) else { return }
+        let v = o.variants[index]
+        let art = project.relatticeArtifacts
+        let field: LatticeDemandField? = v.vonMisesField.isEmpty ? nil : LatticeDemandField(
+            vonMises: v.vonMisesField, stressTensor: v.stressTensorField.map(Double.init),
+            nx: o.gridNx, ny: o.gridNy, nz: o.gridNz, origin: o.gridOrigin, spacingMM: o.spacing,
+            provenance: .variant(runName: project.name, variantIndex: index, date: nil))
+        sendToLattice(design: art?.designBin ?? Data(), job: art?.jobJSON ?? Data(),
+                      meshVertices: v.meshVertices, meshIndices: v.meshIndices, variantIndex: index,
+                      requestedVolumeFraction: v.requestedVolumeFraction, massGrams: v.massGrams,
+                      field: field, machine: SolvingMachine.of(o))
     }
 
     /// LATTICE THIS VARIANT (bar Z7). Submits the `lattice_variant` job against

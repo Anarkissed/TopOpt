@@ -1,0 +1,92 @@
+// SendToLatticeHostedTests — release 30, stage 7 step 22 (his 12-10 ruling "Definitely A"): a finished pick gets "Send to
+// Lattice", which opens the Lattice stage on THAT shape through the existing "Lattice this variant" path — the shape drawn,
+// face tapping off (zone boxes place the lattice). The button on today's Results is TEMPORARY (step 21's results screen
+// calls `sendToLattice` itself); these tests drive it with real clicks, as every hosted test does.
+//
+// The pick here is today's Topology result's version (its run's design.bin, a lookalike container written below: never his
+// files). The new engine's pick (stage 7 step 14's one-block design.bin) goes through the same function; its own reading is
+// SendToLatticeTests'.
+#if canImport(AppKit) && canImport(MetalKit)
+import XCTest
+import SwiftUI
+import AppKit
+@testable import TopOptFlows
+@testable import TopOptKit
+
+@MainActor
+final class SendToLatticeHostedTests: XCTestCase {
+    static let key = "topopt.computeLocation.v1"
+
+    override func setUp() async throws {
+        let saved = UserDefaults.standard.data(forKey: Self.key)
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: Self.key) } else { UserDefaults.standard.removeObject(forKey: Self.key) }
+            ComputeLocationModel.hostedTestDiscovery = nil
+            AppPopups.shared.current = nil
+        }
+    }
+
+    /// A Mac chosen in Compute (the lattice job runs on one; the entry is gated on it, as "Lattice this variant" is).
+    func chooseAMac(_ yes: Bool) throws {
+        if yes {
+            UserDefaults.standard.set(try JSONEncoder().encode(ComputeChoice.worker(name: "Test Mac")), forKey: Self.key)
+        } else {
+            UserDefaults.standard.set(try JSONEncoder().encode(ComputeChoice.local), forKey: Self.key)
+        }
+    }
+
+    /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
+    func results(mac: Bool) throws -> (AppBuildHost, ProjectModel) {
+        try chooseAMac(mac)
+        let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
+        let p = r.project
+        p.lattice.flexible = nil
+        p.lattice.chooseLatticeType(.structural)
+        if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
+        p.run.restoreOutcome(SendToLatticeTests.remoteOutcome())
+        p.relatticeArtifacts = RelatticeArtifacts(jobJSON: Data("{\"resolution\": 64}".utf8),
+                                                  designBin: SendToLatticeTests.design(fractions: [0.5]))
+        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape13, test: self)
+        h.pump(3)
+        try h.tap("capsuleResults", "Topology's Results", settle: 2)
+        return (h, p)
+    }
+
+    @discardableResult
+    func waitFor(_ h: AppBuildHost, _ key: String, seconds: Double = 10) -> CGRect? {
+        var waited = 0.0
+        while h.frames.all[key] == nil, waited < seconds { h.pump(0.25); waited += 0.25 }
+        return h.frames.all[key]
+    }
+
+    /// ★ Send to Lattice on a finished version: the Lattice stage opens on THAT shape (the "Working on" bar names it), face
+    /// tapping is off, and Results has stepped aside.
+    func testSendToLatticeOpensTheLatticeStageOnThePicksShapeWithFaceTappingOff() throws {
+        let (h, _) = try results(mac: true)
+        let send = try h.probe("resultsSendToLattice", "★ Send to Lattice on Results")
+        _ = try h.onScreen("resultsSendToLatticeInfo", "★ its (i)")
+        XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
+        h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
+        XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the Lattice stage's variant page is up, working on the picked shape")
+        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
+        XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
+    }
+
+    /// No Mac chosen: the same gate as "Lattice this variant" — nothing opens, and the centred pop-up says why.
+    func testWithNoMacTheCentredPopUpSaysWhyAndNothingOpens() throws {
+        let (h, _) = try results(mac: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 1.5)
+        let shown = try XCTUnwrap(AppPopups.shared.current, "★ a centred pop-up, never a note at the bottom")
+        XCTAssertEqual(shown.title, SendToLatticeCopy.title)
+        XCTAssertEqual(shown.text, SendToLatticeCopy.blocked(RelatticeUnavailable.noWorkerSelected.reason))
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ a blocked entry opens nothing (AJ2)")
+    }
+
+    /// The Lattice stage's own Results (a print file's) have no Send to Lattice: it is Topology's result that is sent.
+    func testTheButtonIsTopologysOnly() throws {
+        let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
+        XCTAssertTrue(ws.contains("onLattice: stage == .topology ? { (idx: Int) in sendTopologyResultToLattice(idx) } : nil,"))
+    }
+}
+#endif

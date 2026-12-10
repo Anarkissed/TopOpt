@@ -368,9 +368,11 @@ public struct LatticePage: View {
                     Text("no selectable faces — place regions instead")
                         .dsStyle(DS.TypeScale.caption2)
                         .foregroundStyle(DS.Color.textPrimary.opacity(0.42).color)
+                        .background(DSParts.publish("latticeWorkingOnNoFaceTaps"))   // ★ step 22: hosted tests
                 }
             }
             .padding(.horizontal, DS.Space.ml).frame(height: 40)
+            .background(DSParts.publish("latticeWorkingOn"))   // ★ release 30, stage 7 step 22: hosted tests (Send to Lattice)
             .background(RoundedRectangle(cornerRadius: DS.Radius.control)
                 .fill(DS.Surface.bar.color)
                 .overlay(RoundedRectangle(cornerRadius: DS.Radius.control)

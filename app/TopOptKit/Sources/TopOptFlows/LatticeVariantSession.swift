@@ -168,6 +168,54 @@ public struct DesignContainerIndex: Equatable, Sendable {
     }
 }
 
+// MARK: - a pick's own design.bin (★ release 30, stage 7 step 22: Send to Lattice)
+
+/// ★ STEP 22: WHAT ONE BLOCK OF A `design.bin` SAYS ABOUT ITS DESIGN — the numbers a pick's lattice page shows and its
+/// `lattice_variant` job names, read from the container itself (format v1, `design_store.cpp` `write_design_file`; the
+/// same file `DesignContainerIndex` indexes). The new engine's pick is ONE block (stage 7 step 14's finish writes the
+/// finished fill as one variant); today's Topology result is the run's ladder container, a block per rung.
+public struct DesignContainerBlock: Equatable, Sendable {
+    public let requestedVolumeFraction: Double
+    public let achievedVolumeFraction: Double
+    public let worstCaseMargin: Double
+    public let accepted: Bool
+    public let fingerprint: UInt64
+
+    /// The grid the container's designs live on (its header).
+    public struct Grid: Equatable, Sendable {
+        public let nx: Int, ny: Int, nz: Int
+        public let origin: SIMD3<Double>
+        public let spacingMM: Double
+    }
+
+    /// Every block's numbers, in file order, and the grid; nil when the bytes are not a container this build reads (the
+    /// same checks as `DesignContainerIndex.parse`, never a half-parsed answer).
+    public static func read(_ data: Data) -> (grid: Grid, blocks: [DesignContainerBlock])? {
+        func le<T>(_ at: Int, _ type: T.Type) -> T? {
+            guard at >= 0, at + MemoryLayout<T>.size <= data.count else { return nil }
+            return data.withUnsafeBytes { raw in raw.loadUnaligned(fromByteOffset: at, as: T.self) }
+        }
+        guard DesignContainerIndex.parse(data) != nil,
+              let nx = le(4, Int32.self), let ny = le(8, Int32.self), let nz = le(12, Int32.self),
+              let ox = le(16, Double.self), let oy = le(24, Double.self), let oz = le(32, Double.self),
+              let h = le(40, Double.self), let count = le(48, Int32.self) else { return nil }
+        var blocks: [DesignContainerBlock] = []
+        var at = DesignContainerIndex.headerBytes
+        for _ in 0..<Int(count) {
+            // the prologue: requested, achieved, margin (worst), margin (effective), max stress (5 × f64), accepted,
+            // iterations (2 × i32), build direction (3 × f64), auto-applied, baked (2 × i32), fingerprint (u64), count (i64)
+            guard let vf = le(at, Double.self), let achieved = le(at + 8, Double.self), let margin = le(at + 16, Double.self),
+                  let accepted = le(at + 40, Int32.self),
+                  let fp = le(at + DesignContainerIndex.blockPrologueBytes - 16, UInt64.self),
+                  let n = le(at + DesignContainerIndex.blockPrologueBytes - 8, Int64.self), n >= 0 else { return nil }
+            blocks.append(DesignContainerBlock(requestedVolumeFraction: vf, achievedVolumeFraction: achieved,
+                                               worstCaseMargin: margin, accepted: accepted != 0, fingerprint: fp))
+            at += DesignContainerIndex.blockPrologueBytes + Int(n) * 8
+        }
+        return (Grid(nx: Int(nx), ny: Int(ny), nz: Int(nz), origin: SIMD3(ox, oy, oz), spacingMM: h), blocks)
+    }
+}
+
 /// Why a run cannot be re-latticed. Each case names a real, checkable condition —
 /// never a generic "unavailable".
 public enum RelatticeUnavailable: Equatable, Sendable {
@@ -354,6 +402,41 @@ public struct LatticeVariantContext: Equatable {
 
     /// Whether this variant can actually be re-latticed.
     public var canRelattice: Bool { artifacts != nil }
+
+    /// ★ SEND TO LATTICE (release 30, stage 7 step 22; his 12-10 "Definitely A"): the context for a PICK, from the pick's
+    /// own files — its `design.bin`, the job it was made under (its load case) and its shape — so the Lattice stage opens
+    /// on it through the existing "Lattice this variant" path (`lattice_variant_job` reads the design.bin unchanged).
+    ///
+    /// `requestedVolumeFraction` names the block (today's Topology result: its rung in the ladder's container); nil takes
+    /// the container's ONLY block (the new engine's pick: stage 7 step 14 writes one) and refuses a container of several.
+    /// `field` is the run's own von Mises field when it kept one; the new engine's pick keeps none (design.bin holds the
+    /// peak only), so the page's Auto density then has no field of its own (`LatticeAutoDensityGate`), and this context's
+    /// `field` is an empty one on the design's grid. nil when the design cannot be read or holds no such block.
+    public static func fromPick(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],
+                                runName: String, variantIndex: Int = 0,
+                                requestedVolumeFraction: Double? = nil, massGrams: Double = 0,
+                                field: LatticeDemandField? = nil) -> LatticeVariantContext? {
+        guard !job.isEmpty, let c = DesignContainerBlock.read(design) else { return nil }
+        let block: DesignContainerBlock?
+        if let vf = requestedVolumeFraction {
+            block = c.blocks.first { $0.requestedVolumeFraction == vf }
+        } else {
+            block = c.blocks.count == 1 ? c.blocks[0] : nil
+        }
+        guard let b = block else { return nil }
+        let none = LatticeDemandField(vonMises: [], nx: c.grid.nx, ny: c.grid.ny, nz: c.grid.nz,
+                                      origin: c.grid.origin, spacingMM: c.grid.spacingMM,
+                                      provenance: .variant(runName: runName, variantIndex: variantIndex, date: nil))
+        return LatticeVariantContext(
+            runName: runName, variantIndex: variantIndex,
+            requestedVolumeFraction: b.requestedVolumeFraction,
+            achievedVolumeFraction: b.achievedVolumeFraction,
+            designFingerprint: b.fingerprint,
+            massGrams: massGrams, worstCaseMargin: b.worstCaseMargin, accepted: b.accepted,
+            meshVertices: meshVertices, meshIndices: meshIndices,
+            field: field ?? none,
+            artifacts: RelatticeArtifacts(jobJSON: job, designBin: design), unavailable: nil)
+    }
 }
 
 // MARK: - the two actions (bar Z7)
@@ -664,3 +747,21 @@ public enum LatticeVariantProtectionTie {
     }
 }
 
+
+// MARK: - Send to Lattice's words (★ release 30, stage 7 step 22)
+
+/// ★ STEP 22: the words of Send to Lattice — a caption of 5 words or fewer, the detail in its (i), pop-ups centred.
+public enum SendToLatticeCopy {
+    /// The button's caption (3 words).
+    public static let title = "Send to Lattice"
+    /// Its (i): what it does, in plain words.
+    public static let info = "Opens the Lattice stage on this shape, ready for its lattice. "
+        + "Zone boxes place the lattice on it, and the walls marked on the part carry over."
+    /// The centred pop-up's words when the shape can't go yet: the entry's own reason (`VariantEntry.lattice`), as a sentence.
+    public static func blocked(_ reason: String?) -> String {
+        guard let r = reason, let first = r.first else { return unreadable }
+        return first.uppercased() + r.dropFirst() + "."
+    }
+    /// The design file of the shape was not readable as a design.
+    public static let unreadable = "This shape\u{2019}s design file is still to come. Run it again to send it."
+}
