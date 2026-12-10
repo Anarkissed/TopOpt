@@ -544,7 +544,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   std::vector<double> last_round, end_design;
   int end_round = 0;
   double about_af = f_start, about_g = start_grams;  // the last checked shape: the start, then each step's end
-  double probe_now = -1.0;                            // this step's latest probe (the run's estimate)
+  double probe_now = -1.0;                            // this step's latest probe (a frame's estimate when it has none)
+  double estimate_s = 0.0, last_estimate_s = 0.0;    // step 8b: the frames' own estimates, all told; the last one
+  int estimates = 0;
   double frame_check_s = 0.0;                         // step 8: the frames' own checks, all told
   int frames_checked = 0, frames_refused = 0;
   // A REDO (carve_redo_job): its end frame and how that step ended, for the match below.
@@ -570,6 +572,18 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // the stop rule's raw worst case (about 2.8x at 50 % infill); a probe without it shows none.
     if (mp.load_path_ok && !mp.non_convergent) probe_now = mp.effective >= 0.0 ? mp.effective : -1.0;
   };
+  // STEP 8b: A FRAME'S OWN ESTIMATE between step ends, its design read as the full check reads it
+  // (DensitySnapshotEvent::estimate: every load case on the run's own grid, no file); the step's latest probe when
+  // the run gives none. None at a step's end: the full check runs there.
+  auto own_estimate = [&](const DensitySnapshotEvent& ev) -> double {
+    if (!(ev.estimate && *ev.estimate)) return probe_now;
+    const auto te = std::chrono::steady_clock::now();
+    const double e = (*ev.estimate)(*ev.density);
+    last_estimate_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - te).count();
+    estimate_s += last_estimate_s;
+    ++estimates;
+    return e;
+  };
   o.on_density_snapshot = [&](const DensitySnapshotEvent& ev) {
     if (ev.boundary) {  // the step's design (after the rejoin): written after its check, below
       end_design = *ev.density;
@@ -584,9 +598,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const double af = carve_active_fraction(G, mask, *ev.density);
     f.share = ref_af > 0.0 ? af / ref_af : 0.0;
     f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
-    f.margin = probe_now;
-    f.estimate = probe_now;
-    if (probe_now >= 0.0) f.flags |= kFrameMarginAbout;
+    const double est = own_estimate(ev);
+    f.margin = est;
+    f.estimate = est;
+    if (est >= 0.0) f.flags |= kFrameMarginAbout;
     f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
     if (check_every) {  // step 8: this frame's own full check, before it is written
       char nm[48];
@@ -604,8 +619,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         about_g = c.grams;
         ++frames_checked;
         std::fprintf(stderr, "[carve] frame step %d round %d: the full check on its own surface: %.3fx (peak %.2f MPa), "
-                             "%.1f g printed (%.1f g solid); %.1f s\n",
-                     f.step, f.round, c.margin, c.peak, c.grams, c.solid, c.seconds);
+                             "%.1f g printed (%.1f g solid); %.1f s; the run's own estimate %.3fx (%.1f s)\n",
+                     f.step, f.round, c.margin, c.peak, c.grams, c.solid, c.seconds, f.estimate, last_estimate_s);
       } else {
         f.check_refused = c.refused;
         ++frames_refused;
@@ -716,7 +731,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
       }
       f.margin = strength;
-      f.estimate = v.report.margin_effective;  // step 8b: the run's own reading of its end (the certificate's)
+      f.estimate = -1.0;  // step 8b: none at a step's end, where the full check runs (main 12-09: no extra solve)
       f.flags |= checked ? kFrameMarginChecked : kFrameMarginAbout;
       if (first_split) f.flags |= kFrameFirstSplit;
       if (fails) f.flags |= kFrameFails;
@@ -942,6 +957,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   if (check_every)
     json += ",\n  \"frame_checks\": {\"checked\": " + std::to_string(frames_checked) + ", \"no_reading\": " +
             std::to_string(frames_refused) + ", \"seconds\": " + std::to_string(frame_check_s) + "}";
+  // Step 8b: the frames' own estimates, how many and their seconds all told.
+  json += ",\n  \"estimates\": {\"count\": " + std::to_string(estimates) + ", \"seconds\": " + std::to_string(estimate_s) + "}";
+  std::fprintf(stderr, "[carve] the frames' own estimates: %d, %.1f s all told\n", estimates, estimate_s);
   json += ",\n  \"seconds\": " +
           std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count()) + "\n}\n";
   const std::string summary = join_path(cdir, "carve.json");
