@@ -4,6 +4,7 @@
 // the Mac worker and the iPad bridge are given (the B2 keys: a redo or a finish names its input by run, start, step
 // and round, never by a path):
 //
+//   <project>/runs/<run>/run.json                 the run's record (the job), from its start
 //   <project>/runs/<run>/drawn_parts.stl          his drawn parts, once per run (shown with every frame "as shown")
 //   <project>/runs/<run>/start<seed>/frames.bin   every frame, written by the engine as it is made
 //   <project>/runs/<run>/start<seed>/carve.json   the run's record (its steps, its frames' checked numbers)
@@ -69,6 +70,10 @@ public struct CarveFrameStore {
     }
     public func carveJSONURL(_ s: CarveRunStart) -> URL {
         startDir(s).appendingPathComponent("carve.json")
+    }
+    /// The run's own record (the job, as the engine read it; step 9). A start's carve.json comes only at its end.
+    public func runJSONURL(run: String) -> URL {
+        runDir(run).appendingPathComponent("run.json")
     }
     /// His drawn parts for the run, shown with every frame "as shown".
     public func drawnPartsURL(run: String) -> URL {
