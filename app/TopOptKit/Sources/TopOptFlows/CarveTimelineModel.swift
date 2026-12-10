@@ -256,6 +256,7 @@ public enum CarveTimelineWords {
     }
 
     public static let tryAnotherStart = "Try another start"
+    public static let pick = "Pick"
     public static let preview = "Preview"
     public static let final = "Final"
     public static let splitMark = "Splits here"
@@ -278,17 +279,45 @@ public struct CarveRunRecord: Equatable, Sendable {
     public let inputRun: String?
     public let inputStep: Int?
 
-    /// Reads carve.json; nil when it is missing or unreadable.
+    /// Reads a start's carve.json (written at the start's end); nil when it is missing or unreadable.
     public static func read(_ url: URL) -> CarveRunRecord? {
-        guard let data = try? Data(contentsOf: url),
-              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        guard let doc = json(url) else { return nil }
+        let job = doc["job"] as? [String: Any]
+        let carve = job?["carve"] as? [String: Any]
         let recipe = doc["recipe"] as? [String: Any]
-        let ladder = (recipe?["ladder"] as? [Any])?.count ?? (doc["rungs"] as? [Any])?.count ?? 1
+        let ladder = (recipe?["ladder"] as? [Any])?.count ?? (carve?["rungs"] as? [Any])?.count
+            ?? (doc["rungs"] as? [Any])?.count ?? defaultSteps
         let input = doc["input"] as? [String: Any]
-        return CarveRunRecord(mode: doc["mode"] as? String ?? "carve_path", role: doc["role"] as? String,
-                              plannedSteps: max(ladder, 1), passMark: (doc["pass_mark"] as? NSNumber)?.doubleValue ?? 1.5,
+        return CarveRunRecord(mode: doc["mode"] as? String ?? job?["mode"] as? String ?? "carve_path",
+                              role: doc["role"] as? String ?? carve?["role"] as? String,
+                              plannedSteps: max(ladder, 1),
+                              passMark: number(doc["pass_mark"]) ?? safetyMargin(job) ?? 1.5,
                               ended: !(doc["path_end"] is NSNull) && doc["path_end"] != nil,
-                              inputRun: input?["run"] as? String, inputStep: (input?["step"] as? NSNumber)?.intValue)
+                              inputRun: input?["run"] as? String, inputStep: number(input?["step"]).map { Int($0) })
+    }
+
+    /// A start still going has no carve.json yet (#362, 12-10: it is written at the start's end): the run's own
+    /// record, `<runs>/<run>/run.json` (the job), says what the bar needs until then.
+    public static func readRunning(job url: URL) -> CarveRunRecord? {
+        guard let job = json(url) else { return nil }
+        let carve = job["carve"] as? [String: Any]
+        let input = job["input"] as? [String: Any]
+        return CarveRunRecord(mode: job["mode"] as? String ?? "carve_path", role: carve?["role"] as? String,
+                              plannedSteps: max((carve?["rungs"] as? [Any])?.count ?? defaultSteps, 1),
+                              passMark: safetyMargin(job) ?? 1.5, ended: false,
+                              inputRun: input?["run"] as? String, inputStep: number(input?["step"]).map { Int($0) })
+    }
+
+    /// The default ladder's steps (B2 `carve.rungs`: 1, 0.9 ... 0.01).
+    public static let defaultSteps = 19
+
+    private static func json(_ url: URL) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+    private static func number(_ v: Any?) -> Double? { (v as? NSNumber)?.doubleValue }
+    private static func safetyMargin(_ job: [String: Any]?) -> Double? {
+        number((job?["loads"] as? [String: Any])?["safety_margin"])
     }
 
     /// The exact mode a final shows (#362, 12-10): a carve_redo final is "Picked step only"; a carve_path with
@@ -301,10 +330,11 @@ public struct CarveRunRecord: Equatable, Sendable {
 }
 
 extension CarveTimelineTrack {
-    /// A start's track from the version's runs: its frames written so far (the engine) and its record. Nil when the
-    /// start has no frames file or no record yet.
+    /// A start's track from the version's runs: its frames written so far (the engine) and its record (carve.json, or
+    /// the run's run.json while the start is still going). Nil when the start has neither, or no frames file.
     public static func load(_ start: CarveRunStart, from store: CarveFrameStore) -> CarveTimelineTrack? {
-        guard let rec = CarveRunRecord.read(store.carveJSONURL(start)),
+        guard let rec = CarveRunRecord.read(store.carveJSONURL(start))
+                ?? CarveRunRecord.readRunning(job: store.runJSONURL(run: start.run)),
               let list = try? store.frames(start) else { return nil }
         return CarveTimelineTrack(start: start, frames: list.frames.map(CarveTimelineFrame.init), steps: rec.plannedSteps,
                                   passMark: rec.passMark, ended: rec.ended)

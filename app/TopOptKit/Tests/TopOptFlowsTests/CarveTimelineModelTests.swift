@@ -184,5 +184,18 @@ final class CarveTimelineModelTests: XCTestCase {
         XCTAssertEqual(redo.inputRun, "run-p")
         XCTAssertEqual(redo.inputStep, 2)
         XCTAssertNil(CarveRunRecord.read(dir.appendingPathComponent("missing.json")))
+        // A start still going: the run's run.json (the job) stands in until carve.json comes.
+        let u = dir.appendingPathComponent("run.json")
+        try Data(#"{"mode": "carve_path", "carve": {"role": "final", "rungs": [1, 0.8]}, "loads": {"safety_margin": 2.5}}"#.utf8).write(to: u)
+        let running = try XCTUnwrap(CarveRunRecord.readRunning(job: u))
+        XCTAssertEqual(running.plannedSteps, 2)
+        XCTAssertEqual(running.passMark, 2.5)
+        XCTAssertFalse(running.ended)
+        XCTAssertEqual(running.exactMode, .wholePathAlongside)
+        // A carve.json that carries the job reads the role and the pass mark from it.
+        let withJob = try record(#"{"mode": "carve_path", "job": {"carve": {"role": "final", "rungs": [1, 0.9, 0.8, 0.7]}, "loads": {"safety_margin": 2.0}}, "path_end": null}"#)
+        XCTAssertEqual(withJob.exactMode, .wholePathAlongside)
+        XCTAssertEqual(withJob.plannedSteps, 4)
+        XCTAssertEqual(withJob.passMark, 2.0)
     }
 }
