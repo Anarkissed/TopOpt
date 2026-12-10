@@ -675,6 +675,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // The file `run` would ship for this design (its finish), and the check `analyze` runs on it.
     const RunFinish fin = make_run_finish(job, o, &model, sg, &keep_cut_once);
     TriangleMesh m = variant_export_model_mesh(v, job.output, sg, run_printed_iso(o), &model, job.keep_regions, &fin);
+    // STAGE 7 STEP 8 FIX (3): HIS KEEP REGIONS IN THE STEP'S FILE, as the finish welds them (to_carve_finish.inc,
+    // keep_regions_exact). Where a keep region's face is his part's own face and the design meets it there (a
+    // bracket's screw plate, the carved body against its inner face), the export's surface leaves the region's
+    // part as a shell of its own beside the body, and the export keeps each carrying body's largest shell only: the
+    // plate went, the file had no material under a load on it, and the check refused it. Welded here, the check
+    // reads the shape that will ship. A job with no keep region is untouched.
+    if (!m.empty() && fin.part != nullptr && !job.keep_regions.empty())
+      m = weld_as_written(keep_regions_exact(m, *fin.part, job.keep_regions, sg.spacing * sg.spacing * sg.spacing));
     const std::string rp = join_path(cdir, "rung" + std::to_string(rs) + ".stl");
     double chk_margin = -1.0, chk_grams = 0.0, chk_solid = 0.0, chk_peak = 0.0;
     if (!m.empty()) {
@@ -686,8 +694,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         chk_peak = ar.analysis.max_von_mises;
         chk_grams = ar.voxel_mass_grams;
         chk_solid = ar.mesh_mass_grams;
-        if (!(chk_grams > 0.0))
+        if (!(chk_grams > 0.0)) {
+          // STAGE 7 STEP 8 FIX (3): a refused file is no reading (as a check that throws), never a checked 0.000x
+          chk_margin = -1.0;
           std::fprintf(stderr, "[carve] rung %zu: the check read no material (the file was refused: the line above says why)\n", rs);
+        }
       } catch (const std::exception& e) {
         std::fprintf(stderr, "[carve] rung %zu: the check refused: %s\n", rs, e.what());
       }
