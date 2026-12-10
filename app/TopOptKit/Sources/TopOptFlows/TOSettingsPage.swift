@@ -5,7 +5,9 @@
 //   * Topology's capsule reads Optimize | Setup | Results | ✂ (StageTabLaw): this page is Setup, the settings tab;
 //   * the rows are his list, in his order: "Quality, Plastic (minimize or strengthen), Generative, Safety margin, Plate,
 //     Calm surface" (TopologySetupRow.setupPage). They left the bottom-right Settings panel; the panel's other rows and its
-//     button are untouched;
+//     button are untouched. ★ Stage 7 step 16 (stage-7-app-plan.md, his 12-07 picks): Plastic and Generative are gone; the
+//     page reads Process, Starts to try (Generative Design), Quality, Safety margin, Plate, Calm surface, Member size, Round
+//     tube members, Full strength check, Exact shape (Topology Optimization);
 //   * each row draws THE PANEL'S OWN CONTROL (`control`, WorkspacePlaceholder.topologySettingsValue), so a value can never
 //     differ between the two; a grey line of at most 5 words under it and an (i) beside its name (TOSettingsHelp);
 //   * "What these words mean" at the very top (as OrganicGlossaryLink on the Lattice page);
@@ -29,19 +31,45 @@ public enum TOSettingsHelp {
         public let info: String
     }
 
+    /// ★ Stage 7 step 16: the grey lines are the plan's table's captions, word for word (stage-7-app-plan.md "The settings");
+    /// the Plastic and Generative rows' words went with the rows (his fork 2 pick b).
     public static let entries: [TopologySetupRow: Entry] = [
+        .process: .init(
+            grey: "Move plastic, or remove only",
+            info: "Topology Optimization moves plastic to where your loads need it as it slims the part down, and settles on "
+                + "one result. Generative Design only removes plastic, starting from several shapes, and gives you a result "
+                + "from each start to choose from."),
+        .starts: .init(
+            grey: "Different starts, different shapes",
+            info: "For Generative Design: how many starting shapes it tries, one after another (1 to 5; 3 to begin with). "
+                + "Start 1 is always the main blob, a rounded shape that joins all your parts; the others are random blobs. "
+                + "Each start gives its own shapes, and each one adds time."),
         .quality: .init(
             grey: "More detail takes longer",
             info: "Fast, Balanced or Fine: how finely the part is divided while it is designed. Fine catches thinner members "
-                + "and takes several times longer."),
-        .minimizePlastic: .init(
-            grey: "Lighter part, or stronger part",
-            info: "Minimize: the lightest part that holds your loads. Strengthen: keeps your part's weight and makes it "
-                + "stronger. Strengthen runs on your Mac."),
-        .generative: .init(
-            grey: "Searches many shapes, keeps lightest",
-            info: "Only with Strengthen. Tries many versions and keeps the lightest one that meets your safety margin. "
-                + "Takes longer; runs on your Mac."),
+                + "and takes several times longer. Balanced and Fine take about 4 to 10 times as long as Fast; that time is "
+                + "an estimate until it is measured."),
+        .memberSize: .init(
+            grey: "Thicker or finer members",
+            info: "How far each change to the shape is smoothed. Bold (8 mm) gives thicker, sturdier members. Fine (4 mm) "
+                + "gives thinner, more tree-like members."),
+        .roundTubes: .init(
+            grey: "Redraw bars as tubes",
+            info: "On: once you pick a shape, its bar-like members are redrawn as smooth round tubes as it is finished. "
+                + "The tubes cost a little strength, about 1 %."),
+        .fullCheck: .init(
+            grey: "When the full check runs",
+            info: "The full strength check is the app's complete strength analysis of a shape's file, the same check a "
+                + "finished part gets, beyond the run's own estimate. Step ends: the last shape of each weight step gets "
+                + "it, and the shapes in between show the run's estimate, marked \u{201C}about\u{201D}. Every frame: every "
+                + "shape on the timeline gets it, which adds time (about 40 to 80 minutes on a large part). The shape you "
+                + "pick always gets it."),
+        .exactShape: .init(
+            grey: "How the exact shape comes",
+            info: "For Topology Optimization. Picked step only: the timeline is a quick preview, and the step you pick is "
+                + "redone the careful way (usually about 6 minutes, up to about an hour). Whole path alongside: the careful "
+                + "run goes beside the preview the whole time and fills in the timeline as it arrives; it uses about twice "
+                + "the memory (about 4 GB)."),
         .safetyMargin: .init(
             grey: "How much stronger than needed",
             info: "200 % means the part holds twice your loads before it breaks. Higher gives thicker members. 150 % is the "
@@ -72,9 +100,14 @@ public enum TOSettingsHelp {
     public static let glossaryTitle = OrganicSettingsHelp.glossaryTitle
     public static let glossary = [
         "Version: one result of a run. A run gives you one or more versions to compare.",
-        "Minimize: the run makes the lightest part that still holds your loads.",
-        "Strengthen: the run keeps your part's weight and moves the plastic to where the loads need it.",
-        "Generative: with Strengthen, the run tries many shapes and keeps the lightest that meets your safety margin.",
+        // ★ stage 7 step 16 (his 12-07 names): the two processes, in full; Minimize, Strengthen and Generative went with
+        // their rows
+        "Topology Optimization: moves plastic to where your loads need it as it slims the part down, and settles on one result.",
+        "Generative Design: only removes plastic, starting from several shapes, and gives a result from each start.",
+        "Start: the shape a Generative Design run begins from. Start 1 is always the main blob, a rounded shape that joins all "
+            + "your parts.",
+        "Member: one bar or branch of the designed part.",
+        "Full strength check: the complete strength analysis a finished part gets.",
         "Safety margin: how many times your load the part is built to hold. 200 % holds twice your load.",
         "Protect: faces that come out exactly as you drew them. Protect skin: how deep under those faces stays as drawn.",
         "Grow here: a box or cylinder the part may grow into. Keep empty: a space the part stays out of.",
@@ -168,10 +201,10 @@ public struct TOSettingsSample: Equatable, Sendable {
     /// ★ His pool rulings (release 28): what the page offers that has its own picture — every value of each row but its
     /// default (the default run's picture). Safety margin: the menu's three presets only (SafetyMargin.presets, 150 % being the
     /// default run); no other number. Calm surface: none ("No need"): its row shows the default bracket.
+    /// ★ Stage 7 step 16: Plastic and Generative went with their rows (his fork 2 pick b). The stage 7 rows have no pictures
+    /// yet (their runs need the carve job, steps 9 and 18): they show the default bracket, as Calm surface does.
     public static var offered: [Ask] {
         [Ask(setting: "quality", value: "balanced"), Ask(setting: "quality", value: "fine"),
-         Ask(setting: "plastic", value: "strengthen"),
-         Ask(setting: "generative", value: "on"), Ask(setting: "generative", value: "off"),
          Ask(setting: "plate", value: "as_placed"), Ask(setting: "plate", value: "chosen_face")]
             + SafetyMargin.presets.map(\.value).filter { abs($0 - SafetyMargin.defaultValue) > 1e-9 }
                 .map { Ask(setting: "safety_margin", value: "", number: $0) }
@@ -310,7 +343,7 @@ struct TOSettingsSampleView: View {
 // MARK: - the page
 
 struct TOSettingsPage: View {
-    /// The rows shown (TopologySetupRow.page(strengthen:)).
+    /// The rows shown (TopologySetupRow.page(process:)).
     let rows: [TopologySetupRow]
     /// THE PANEL'S OWN CONTROL for a row (WorkspacePlaceholder.topologySettingsValue).
     let control: (TopologySetupRow) -> AnyView
@@ -447,6 +480,7 @@ struct TOSettingsPage: View {
                                              questionID: "to-settings-reset-ask",
                                              confirm: { resetAsk = false; reset() },
                                              cancel: { resetAsk = false }))
+            .background(DSParts.publish("toSettingsResetAll"))   // ★ stage 7 step 16: a real tap in the hosted tests
             .accessibilityIdentifier("to-settings-reset-all")
         }
     }
@@ -460,6 +494,7 @@ struct TOSettingsPage: View {
                 HStack(spacing: 0) {
                     Text(r.title).dsStyle(DS.TypeScale.caption).fontWeight(.semibold).lineLimit(1).minimumScaleFactor(0.85)
                         .fixedSize()
+                        .saidWhole(r.title)   // ★ stage 7 step 16: what the page says (tests record it; no AX tree there)
                     if let e, !e.info.isEmpty {
                         AppInfoButton(title: r.title, text: e.info, label: "About \(r.title)", id: "to-settings-info-\(r.rawValue)")
                             .background(DSParts.publish("toSettingsInfo-\(r.rawValue)"))
@@ -473,6 +508,7 @@ struct TOSettingsPage: View {
                 let _ = LatticeCaptions.record(e.grey)   // the grey lines drawn, while a test records
                 Text(e.grey).font(.system(size: 11.5)).foregroundStyle(DS.Color.textTertiary.color)
                     .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .said(e.grey)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(DSParts.publish("toSettingsGrey-\(r.rawValue)"))
                     .accessibilityIdentifier("to-settings-grey-\(r.rawValue)")

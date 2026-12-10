@@ -152,11 +152,16 @@ final class ProjectModelTests: XCTestCase {
         XCTAssertEqual(lc.buildDirection.z, 1, accuracy: 1e-5)
     }
 
+    /// ★ RE-PINNED (stage 7 step 16, his fork 2 pick b; plan section C "What old saved projects open as"): the Plastic row is
+    /// gone and a project opens as Topology Optimization, so an un-run project's old Strengthen does NOT survive a relaunch;
+    /// the Setup page's stage 7 rows do. Was: "the toggle survives relaunch" (minimizePlastic false came back false).
     func testMinimizePlasticPersistsAcrossReload() throws {
         let (m, project, recent) = try openedProject()
         project.force.setGravity(faceNormal: SIMD3<Float>(0, -1, 0), face: 1)
         project.minimizePlastic = false
         project.quality = .fine
+        project.carve = CarveSettings(process: .generativeDesign, starts: 4, memberSize: .fine, roundTubes: true,
+                                      fullCheck: .everyFrame, exactShape: .wholePathAlongside)
         m.backHome()   // autosave to disk
 
         // A brand-new AppModel over the same store reloads the snapshot.
@@ -165,7 +170,10 @@ final class ProjectModelTests: XCTestCase {
         let recent2 = try XCTUnwrap(m2.recentProjects.first(where: { $0.id == recent.id }))
         m2.open(recent2)
         let restored = try XCTUnwrap(m2.project)
-        XCTAssertFalse(restored.minimizePlastic, "the toggle survives relaunch")
+        XCTAssertTrue(restored.minimizePlastic, "★ the old Plastic is ignored: it opens as Topology Optimization's run")
+        XCTAssertEqual(restored.carve, CarveSettings(process: .generativeDesign, starts: 4, memberSize: .fine, roundTubes: true,
+                                                     fullCheck: .everyFrame, exactShape: .wholePathAlongside),
+                       "★ the stage 7 rows survive relaunch")
         XCTAssertEqual(restored.quality, .fine, "the resolution/quality survives relaunch")
     }
 

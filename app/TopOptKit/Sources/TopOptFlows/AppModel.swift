@@ -42,9 +42,8 @@ public final class AppModel: ObservableObject {
 
     /// The chosen print process; selects the material family offered.
     @Published public var process: ProcessKind = .fdm
-    /// Import-draft "minimize plastic" toggle, carried into the new project. On →
-    /// pursue material reduction; off → just handle the forces. Default on.
-    @Published public var minimizePlastic = true
+    // ★ Stage 7 step 16 (his fork 2 pick b): the sheet's "Minimize plastic" toggle went with the Plastic row; a new project
+    // starts as Topology Optimization (the Setup page's Process).
     /// Import-draft optimize resolution/quality, carried into the new project.
     @Published public var quality: RunQuality = .fast
     /// Selected material name per family (kept independently so switching the
@@ -710,7 +709,6 @@ public final class AppModel: ObservableObject {
         pendingUnitPath = nil
         pendingDiagnostics = nil
         importRefusal = nil
-        minimizePlastic = true   // reset the draft toggle to the default
         quality = .fast
         importSheetPresented = true
     }
@@ -948,7 +946,6 @@ public final class AppModel: ObservableObject {
         let pm = ProjectModel(id: recent.id, name: name, material: material,
                               process: process, importedFile: file, importedMesh: importedMesh,
                               paramsLocked: false)
-        pm.minimizePlastic = minimizePlastic
         pm.quality = quality
         AppSettings.shared.apply(to: &pm.force)   // ★ B5 (Q12): the new part starts from the app's default margin
         projectsById[recent.id] = pm
@@ -1075,6 +1072,7 @@ public final class AppModel: ObservableObject {
         var d = live
         d.id = fresh ? UUID() : (VersionDraftLinks.usable(libraryDrafts[project.id], store) ?? UUID())
         d.optimized = nil
+        d.forgetMadeWithBeforeStage7()   // ★ stage 7 step 16: a draft has not run; it is its Process
         d.savedAt = now()
         let model = project.modelSourceURL ?? URL(fileURLWithPath: store.modelPath(id: project.id, fileName: live.modelFileName))
         do { try store.save(d, modelSource: model) } catch {

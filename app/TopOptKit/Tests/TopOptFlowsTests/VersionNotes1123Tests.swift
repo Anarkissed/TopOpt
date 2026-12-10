@@ -117,16 +117,18 @@ final class VersionNotes1123Tests: VersionNotes1123Base {
         XCTAssertTrue(p.importedFile?.path.hasPrefix(root.appendingPathComponent(p.id.uuidString).path) == true,
                       "★ its model is read from its own folder (sidecars never written into v1's)")
         XCTAssertFalse(app.moveToNextVersionIfEdited(p), "a version with no result takes its edits")
-        p.minimizePlastic = false
+        // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the second edit is a stage 7 row — the Plastic row is gone and an
+        // un-run version opens as Topology Optimization. Was: minimizePlastic = false, saved and reopened false.
+        p.carve.memberSize = .fine
         app.persistCurrentProject()
-        XCTAssertEqual(store.snapshot(id: p.id)?.minimizePlastic, false, "★ saved in place on v2")
+        XCTAssertEqual(store.snapshot(id: p.id)?.carve?.memberSize, .fine, "★ saved in place on v2")
         XCTAssertEqual(app.library.index.part(containing: v1.id)?.versions.count, 2, "never a pile")
         // reopening v1 shows it as it ran; reopening v2 shows its edits
         try open(app, v1.id)
         XCTAssertEqual(app.project?.quality, .fast)
         try open(app, p.id)
         XCTAssertEqual(app.project?.quality, .fine)
-        XCTAssertEqual(app.project?.minimizePlastic, false)
+        XCTAssertEqual(app.project?.carve.memberSize, .fine)
     }
 
     /// ★ From an older version the next one branches (v1 → v1.1 once v2 is there); Back after an edit never leaves it on v1.

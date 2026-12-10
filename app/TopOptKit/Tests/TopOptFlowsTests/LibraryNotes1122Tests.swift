@@ -288,7 +288,9 @@ final class LibraryNotes1122Tests: XCTestCase {
         for k in ["Goal", "Type", "Material", "Resolution", "Layer height", "Walls", "Infill", "Saved"] {
             XCTAssertTrue(labels.contains(k), "★ every setting it ran with: \(k) in \(labels)")
         }
-        XCTAssertEqual(rows.first { $0.0 == "Goal" }?.1, "Minimize plastic")
+        // ★ RE-PINNED (stage 7 step 17, his 12-07 names): a file with no Plastic of its own says its Process in full; an old
+        // version that holds release 28's Plastic keeps "Minimize plastic" / "Strengthen" (Stage7SetupTests). Was: "Minimize plastic".
+        XCTAssertEqual(rows.first { $0.0 == "Goal" }?.1, "Topology Optimization")
         XCTAssertEqual(rows.first { $0.0 == "Material" }?.1, "PA12 · FDM")
         for (l, _) in rows { XCTAssertLessThanOrEqual(l.split(separator: " ").count, 5, "★ his rule: at most 5 words: \(l)") }
         XCTAssertEqual(LibraryVersionFacts.num(0.2), "0.2"); XCTAssertEqual(LibraryVersionFacts.num(51), "51")

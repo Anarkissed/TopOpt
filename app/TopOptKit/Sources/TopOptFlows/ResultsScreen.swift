@@ -717,7 +717,7 @@ public struct ResultsScreen: View {
                 } else {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small).tint(DS.Color.accent.color)
-                        Text("Optimizing more results…").dsStyle(DS.TypeScale.footnote)
+                        Text("Making more results…").dsStyle(DS.TypeScale.footnote)
                             .fontWeight(.semibold).foregroundStyle(DS.Color.textSecondary.color)
                     }
                     .padding(.vertical, DS.Space.s).padding(.horizontal, DS.Space.l)
