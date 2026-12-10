@@ -15129,5 +15129,6 @@ namespace {
 #include "to_carve_frames.inc"  // the carve's frames and his drawn parts (stage 7 step 3)
 #include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
 #include "to_carve_finish.inc"  // the finish on the pick (carve.hpp carve_finish_job; stage 7 step 12)
+#include "to_carve_job.inc"  // the carve's job modes (carve.hpp carve_mode_job; stage 7 step 9, B2)
 
 }  // namespace topopt

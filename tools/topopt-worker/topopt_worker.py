@@ -104,7 +104,8 @@ WORKER_LOG_BACKUPS = int(os.environ.get("TOPOPT_WORKER_LOG_BACKUPS", "1"))
 # slow-sparse liveness path is provable in seconds, not minutes).
 HEARTBEAT_SECONDS = float(os.environ.get("TOPOPT_HEARTBEAT_SECONDS", "20"))
 # ★ Organic cut 2: the strengthening's round folders (r1, r2, ...), the only sub-folders a file may be fetched from.
-_ROUND_DIR = re.compile(r"^r[0-9]{1,3}$")
+# ★ Stage 7 step 9: a carve run's start folders (start0, start1, ...: its frames.bin, carve.json, step files) too.
+_ROUND_DIR = re.compile(r"^(r[0-9]{1,3}|start[0-9]{1,7})$")
 
 # ---------------------------------------------------------------------------
 # Configuration, resolved once at startup.
@@ -178,6 +179,15 @@ class Job:
         # round, as its own job; `next` is that job's id (on this job's record before its `done`), so the iPad follows it.
         self.then_file = False
         self.next = None
+        # ★ STAGE 7 STEP 9 (the carve's job modes, B2): for a carve_path / carve_redo / carve_finish job, what the
+        # stream needs to tag its `frame` events ({"run", "mode", "role", "process"}); None for every other job, whose
+        # stream and GET /jobs row stay as they were. `alongside`: the final this preview launched beside it ("Exact
+        # shape: Whole path alongside"); `alongside_of`: the preview a final runs beside. `alongside_plan`: set at
+        # submit for a Topology Optimization preview with exact "alongside" (the gate is checked at launch).
+        self.carve = None
+        self.alongside = None
+        self.alongside_of = None
+        self.alongside_plan = None
         # Timestamps (epoch seconds). created = submit; started = promoted to
         # running; finished = terminal.
         self.created_at = time.time()
@@ -193,6 +203,10 @@ class Job:
                 self.rung = event.get("rung")
                 self.rungs = event.get("rungs")
                 self.iter = event.get("iter")
+            elif t == "frame":
+                # A carve's progress is its frames: the step and the round of the latest one.
+                self.rung = event.get("step")
+                self.iter = event.get("round")
             elif t == "variant" and event.get("accepted"):
                 self.variants += 1
             elif t == "log" and self.mode and (event.get("line") or "").startswith(self.mode + ": "):
@@ -221,6 +235,10 @@ class Job:
         elif t == "variant":
             print("STATUS job=%s state=running variant=%s"
                   % (self.id, event.get("mesh")), flush=True)
+        elif t == "frame":
+            print("STATUS job=%s state=running run=%s start=%s step=%s round=%s"
+                  % (self.id, event.get("run"), event.get("start"), event.get("step"), event.get("round")),
+                  flush=True)
         elif t in ("done", "error", "cancelled"):
             print("STATUS job=%s state=%s" % (self.id, t), flush=True)
         # A completion webhook fires on ANY terminal state (handoff 121). Best-effort
@@ -241,6 +259,14 @@ class Job:
     def snapshot(self, position=None):
         """The GET /jobs row for this job (handoff 121). Timestamps are epoch
         seconds; `position` is 1-based within the queue (only for a queued job)."""
+        row = self._row(position)
+        if self.carve is not None:  # ★ stage 7 step 9: only a carve job's row carries these
+            row["carve"] = dict(self.carve)
+            row["alongside"] = self.alongside
+            row["alongside_of"] = self.alongside_of
+        return row
+
+    def _row(self, position):
         return {
             "id": self.id,
             "project": self.project_name,
@@ -263,7 +289,7 @@ class Job:
         }
 
 
-def parse_cli_line(line):
+def parse_cli_line(line, carve=None):
     """Map one topopt-cli stdout line to an SSE event dict, or None to skip.
 
     The CLI emits (run_job emit_progress, job.hpp):
@@ -272,8 +298,22 @@ def parse_cli_line(line):
     plus a human summary at the end (model:/variants:/report:/mesh:). We forward
     the structured lines as typed events and everything else as a log line. We do
     NOT fabricate progress the CLI did not emit.
+
+    ★ Stage 7 step 9: a CARVE job (`carve` = Job.carve, its run / mode / role / process) also gets, one per line
+    as the CLI writes them (carve.hpp, to_carve.inc / to_carve_finish.inc / to_carve_job.inc):
+      FRAME start=<seed> step= round= end= share= grams= grams_is= margin= margin_is= pieces= split= fails= breaks=
+            path_end= t= offset= bytes=                      -> {"type": "frame", "run", "role", ...}
+      REDO run= start= step= round= matched_round= matched_end= grams= margin= passes=   -> {"type": "redo", ...}
+      FINISH run <id> input <run>/<start>/<step>/<round> passes <bool> margin <m> grams <g> (target <t>) parts <n>
+             joined <all|not_all> seconds <s>[ reason <words>]   -> {"type": "finish", ...}
+      CARVE run= mode= process= role= state= starts= failed= passes= setup_hash=   -> {"type": "carve", ...}
+    Every other job's lines are read exactly as before (a FINISH vf=... line of `run` stays a log line).
     """
     line = line.rstrip("\n")
+    if carve is not None:
+        ev = _parse_carve_line(line, carve)
+        if ev is not None:
+            return ev
     if line.startswith("PROGRESS "):
         kv = _kv(line[len("PROGRESS "):])
         return {"type": "progress",
@@ -297,6 +337,59 @@ def parse_cli_line(line):
                 "mesh": os.path.basename(mesh) if mesh else None}
     if line.strip():
         return {"type": "log", "line": line}
+    return None
+
+
+def _parse_carve_line(line, carve):
+    """A carve job's structured lines (see parse_cli_line), or None for any other line."""
+    tag = {"run": carve.get("run"), "role": carve.get("role")}
+    if line.startswith("FRAME "):
+        kv = _kv(line[len("FRAME "):])
+        start = kv.get("start")
+        ev = {"type": "frame"}
+        ev.update(tag)
+        ev.update({"start": _int(start) if _int(start) is not None else start,
+                   "step": _int(kv.get("step")), "round": _int(kv.get("round")),
+                   "end": kv.get("end") == "1", "share": _float(kv.get("share")),
+                   "grams": _float(kv.get("grams")), "grams_is": kv.get("grams_is"),
+                   "margin": _float(kv.get("margin")), "margin_is": kv.get("margin_is"),
+                   "pieces": _int(kv.get("pieces")), "split": kv.get("split") == "1",
+                   "fails": kv.get("fails") == "1", "breaks": kv.get("breaks") == "1",
+                   "path_end": kv.get("path_end") == "1", "t": _float(kv.get("t")),
+                   "offset": _int(kv.get("offset")), "bytes": _int(kv.get("bytes"))})
+        return ev
+    if line.startswith("REDO "):
+        kv = _kv(line[len("REDO "):])
+        rnd = kv.get("round")
+        ev = {"type": "redo"}
+        ev.update(tag)
+        ev.update({"input_run": kv.get("run"), "start": _int(kv.get("start")), "step": _int(kv.get("step")),
+                   "round": rnd if rnd == "end" else _int(rnd), "matched_round": _int(kv.get("matched_round")),
+                   "matched_end": kv.get("matched_end") == "1", "grams": _float(kv.get("grams")),
+                   "margin": _float(kv.get("margin")), "passes": kv.get("passes") == "1"})
+        return ev
+    if line.startswith("FINISH run "):
+        toks = line.split()
+        words = dict(zip(toks[1::2], toks[2::2]))  # FINISH run X input R/s/k/r passes B margin M grams G ...
+        m = re.search(r"\(target ([-0-9.eE+]+)\)", line)
+        why = line.split(" reason ", 1)[1].strip() if " reason " in line else ""
+        ev = {"type": "finish"}
+        ev.update(tag)
+        ev.update({"input": words.get("input"), "passes": words.get("passes") == "true",
+                   "margin": _float(words.get("margin")), "grams": _float(words.get("grams")),
+                   "target": _float(m.group(1)) if m else None,
+                   "parts": _int(re.search(r" parts (\d+)", line).group(1)) if re.search(r" parts (\d+)", line) else None,
+                   "joined": "joined all" in line, "reason": why})
+        return ev
+    if line.startswith("CARVE "):
+        kv = _kv(line[len("CARVE "):])
+        ev = {"type": "carve"}
+        ev.update({"run": kv.get("run"), "mode": kv.get("mode"), "process": kv.get("process"),
+                   "role": kv.get("role"), "state": kv.get("state"), "starts": _int(kv.get("starts")),
+                   "failed": _int(kv.get("failed")),
+                   "passes": None if kv.get("passes") in (None, "-") else kv.get("passes") == "1",
+                   "setup_hash": kv.get("setup_hash")})
+        return ev
     return None
 
 
@@ -422,6 +515,16 @@ class Scheduler:
             # Non-blocking: the launcher spawns the run thread and returns.
             self.launcher(job)
 
+    def start_alongside(self, job):
+        """★ Stage 7 step 9 ("Exact shape: Whole path alongside"): start a preview's final NOW, beside the preview,
+        whatever `max_concurrency` says (the two are one ask; the memory gate for both was checked before). It holds
+        a running slot until it ends, so nothing queued is promoted past the two."""
+        with self.lock:
+            self.jobs[job.id] = job
+            self.running.add(job.id)
+            job.mark_started()
+            self.launcher(job)
+
     def on_finished(self, job):
         """A running job reached a terminal state — free its slot and promote the
         next queued job. Called by the run thread after the terminal event."""
@@ -432,7 +535,15 @@ class Scheduler:
     def cancel(self, job):
         """Cancel a job. A QUEUED job is dequeued (no process to kill) and marked
         cancelled; a RUNNING job's child is killed (its run thread posts the
-        terminal event). Returns 'dequeued' | 'killed' | 'noop'."""
+        terminal event). Returns 'dequeued' | 'killed' | 'noop'.
+        ★ Stage 7 step 9: cancelling a preview also cancels the final running alongside it (one ask)."""
+        result = self._cancel_one(job)
+        companion = self.get(job.alongside) if job.alongside else None
+        if companion is not None and not companion.done:
+            self._cancel_one(companion)
+        return result
+
+    def _cancel_one(self, job):
         with self.lock:
             if job.id in self.queue and job.state == "queued":
                 self.queue.remove(job.id)
@@ -586,6 +697,9 @@ def run_job_thread(job):
     """
     cmd = job.cmd
     log = RotatingLog(os.path.join(job.tmpdir, "worker.log"))
+    # ★ Stage 7 step 9: a Topology Optimization preview with "Whole path alongside" checks the memory gate for both
+    # runs here, at launch; when they do not both fit it runs as "Picked step only" and says so.
+    plan = _alongside_gate(job, log) if job.alongside_plan is not None else None
     log.write("meta", "launch " + " ".join(cmd))
     try:
         job.proc = subprocess.Popen(
@@ -599,6 +713,8 @@ def run_job_thread(job):
         if SCHED is not None:
             SCHED.on_finished(job)
         return
+    if plan is not None:
+        threading.Thread(target=_launch_alongside, args=(job, plan, log), daemon=True).start()
 
     stderr_buf = []
 
@@ -612,7 +728,7 @@ def run_job_thread(job):
 
     for line in job.proc.stdout:
         log.write("stdout", line)
-        ev = parse_cli_line(line)
+        ev = parse_cli_line(line, job.carve)
         if ev is not None:
             job.emit(ev)
 
@@ -655,6 +771,174 @@ def run_job_thread(job):
     finally:
         if SCHED is not None:
             SCHED.on_finished(job)
+
+
+# ---------------------------------------------------------------------------
+# ★ STAGE 7 STEP 9: THE CARVE'S JOB MODES (docs/design/to-rebuild/stages/stage-7-app-plan.md, B2 and step 9).
+# A carve_path / carve_redo / carve_finish job runs `topopt-cli run <job.json> --runs <dir>`: <dir> is the
+# PROJECT's runs folder, <workdir>/runs/<runs id> (the multipart field `runs`, else "default"), kept between jobs,
+# because a redo or a finish names its input by run, start, step and round in that folder, never by a file path.
+# The job's `out` is a link to its own run's folder (<runs>/<carve.run>/), so its files are fetched as any job's:
+# /files/run.json, /files/start0/frames.bin, the result zip. Every FRAME line becomes one `frame` event, live.
+
+CARVE_MODES = ("carve_path", "carve_redo", "carve_finish")
+_RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+GB = 1024 ** 3
+
+
+def carve_run_memory_bytes(resolution):
+    """About how much memory one carve run takes at `resolution` (the stage 7 plan, section D; measured in step 0 on
+    the motor mount: Fast (64) 1.6-2.07 GB, Balanced (96) 3.8 GB; Fine (128) about 9 GB, an estimate), by cube count
+    between those points. The plan's "about 4 GB" for a Fast preview and final together."""
+    r = max(1, int(resolution))
+    cubes = float(r) ** 3
+    points = [(64, 2.1), (96, 3.8), (128, 9.0)]
+    if r <= 64:
+        return int(max(0.5, 2.1 * cubes / 64.0 ** 3) * GB)
+    for (r0, m0), (r1, m1) in zip(points, points[1:]):
+        if r <= r1:
+            t = (cubes - r0 ** 3) / float(r1 ** 3 - r0 ** 3)
+            return int((m0 + t * (m1 - m0)) * GB)
+    return int(9.0 * cubes / 128.0 ** 3 * GB)
+
+
+def available_memory():
+    """(free bytes, total bytes, how it was read), or (None, None, why) when it cannot be read. macOS: free = the
+    system-wide free percentage `memory_pressure` reports (the agents' own memory gate reads the same) times hw.memsize;
+    Linux: MemAvailable. TOPOPT_WORKER_FREE_BYTES + TOPOPT_WORKER_TOTAL_BYTES override both (tests)."""
+    fe, te = os.environ.get("TOPOPT_WORKER_FREE_BYTES"), os.environ.get("TOPOPT_WORKER_TOTAL_BYTES")
+    if fe and te:
+        return int(fe), int(te), "environment"
+    try:
+        if sys.platform == "darwin":
+            total = int(subprocess.run(["sysctl", "-n", "hw.memsize"], capture_output=True, text=True,
+                                       timeout=10).stdout.strip())
+            out = subprocess.run(["memory_pressure"], capture_output=True, text=True, timeout=60).stdout
+            m = re.search(r"free percentage:\s*(\d+)%", out)
+            if m:
+                return total * int(m.group(1)) // 100, total, "memory_pressure"
+        else:
+            info = {}
+            with open("/proc/meminfo") as f:
+                for row in f:
+                    k, _, v = row.partition(":")
+                    info[k.strip()] = int(v.split()[0]) * 1024
+            if "MemAvailable" in info and "MemTotal" in info:
+                return info["MemAvailable"], info["MemTotal"], "/proc/meminfo"
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None, None, "free memory could not be read"
+
+
+# The share of the machine's memory that must stay free with both runs going (the agents' memory gate stops a run
+# under 20 %); TOPOPT_WORKER_MEM_FLOOR overrides it.
+MEM_FLOOR = float(os.environ.get("TOPOPT_WORKER_MEM_FLOOR", "0.20"))
+
+
+def _alongside_gate(job, log):
+    """"Whole path alongside": the preview and the final run together only when both fit (each run's memory by its
+    resolution, and MEM_FLOOR of the machine still free). Returns the plan with its numbers, or None after turning
+    this preview into "Picked step only": its job.json says exact "pick" (so its record is true) and an
+    `alongside` event says why, for the app to show."""
+    plan = dict(job.alongside_plan)
+    need = carve_run_memory_bytes(plan["preview_resolution"]) + carve_run_memory_bytes(plan["final_resolution"])
+    free, total, how = available_memory()
+    plan.update({"need_bytes": need, "free_bytes": free, "total_bytes": total})
+    if free is not None and total and free - need >= MEM_FLOOR * total:
+        log.write("meta", "alongside: both runs fit (%.1f GB of %.1f GB free, %s; need %.1f GB)"
+                  % (free / GB, total / GB, how, need / GB))
+        return plan
+    if free is None:
+        message = ("Whole path alongside: %s, so the final is not started beside the preview; running Picked step "
+                   "only." % how)
+    else:
+        message = ("Whole path alongside needs about %.1f GB for the preview and the final together and %.1f GB is "
+                   "free; running Picked step only." % (need / GB, free / GB))
+    try:
+        path = os.path.join(job.tmpdir, "job.json")
+        with open(path) as f:
+            doc = json.load(f)
+        doc["carve"]["exact"] = "pick"
+        with open(path, "w") as f:
+            json.dump(doc, f)
+        job.carve["exact"] = "pick"
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.write("meta", "alongside: could not mark the job Picked step only: %s" % e)
+    log.write("meta", "alongside: " + message)
+    job.emit({"type": "alongside", "started": False, "exact": "pick", "need_bytes": need, "free_bytes": free,
+              "total_bytes": total, "message": message})
+    return None
+
+
+def _final_run_id(runs_dir, preview_run):
+    """The final's own carve.run: <preview>_final (then _final2, ...), new in the runs folder, 64 characters at most."""
+    for n in range(1, 100):
+        tail = "_final" + ("" if n == 1 else str(n))
+        rid = preview_run[:64 - len(tail)] + tail
+        if not os.path.exists(os.path.join(runs_dir, rid, "run.json")):
+            return rid
+    raise ValueError("no free run id for the final of " + preview_run)
+
+
+def _launch_alongside(job, plan, log):
+    """Start the final beside its preview, once the preview's record (run.json) is written (the final checks it: the
+    same process, seeds, steps and setup). The final is "the same job with role final, its own carve.run, preview_run =
+    the preview's run and the chosen Quality's resolution" (B2, carve.exact), its step rule the careful one."""
+    record = os.path.join(plan["runs_dir"], plan["run"], "run.json")
+    deadline = time.time() + 300
+    while not os.path.isfile(record):
+        if job.proc.poll() is not None or job.state == "cancelled" or time.time() > deadline:
+            message = "The preview stopped before it began, so its final was not started."
+            log.write("meta", "alongside: " + message)
+            job.emit({"type": "alongside", "started": False, "message": message})
+            return
+        time.sleep(0.2)
+    try:
+        with open(os.path.join(job.tmpdir, "job.json")) as f:
+            doc = json.load(f)
+        final_run = _final_run_id(plan["runs_dir"], plan["run"])
+        c = doc["carve"]
+        c["role"] = "final"
+        c["run"] = final_run
+        c["preview_run"] = plan["run"]
+        c.pop("step_end", None)             # a final's own default: settled10, the careful rule
+        c.pop("resolution_fallback", None)  # a preview's key
+        doc["resolution"] = plan["final_resolution"]
+        new_id = uuid.uuid4().hex[:16]
+        tmp2 = os.path.join(CFG.workdir, new_id)
+        os.makedirs(tmp2)
+        for name in os.listdir(job.tmpdir):
+            src = os.path.join(job.tmpdir, name)
+            if os.path.isfile(src) and name not in ("job.json", "worker.log"):
+                shutil.copy2(src, os.path.join(tmp2, name))
+        job_path = os.path.join(tmp2, "job.json")
+        with open(job_path, "w") as f:
+            json.dump(doc, f)
+        out2 = os.path.join(tmp2, "out")
+        os.symlink(os.path.join(plan["runs_dir"], final_run), out2)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        message = "The final could not be made beside the preview (%s); running Picked step only." % e
+        log.write("meta", "alongside: " + message)
+        job.emit({"type": "alongside", "started": False, "exact": "pick", "message": message})
+        return
+    cmd = [CFG.cli, "run", job_path, "--runs", plan["runs_dir"]]
+    if CFG.materials:
+        cmd += ["--materials", CFG.materials]
+    if CFG.rules:
+        cmd += ["--rules", CFG.rules]
+    final = Job(new_id, tmp2, out2, cmd, project_name=job.project_name)
+    final.carve = {"run": final_run, "mode": "carve_path", "role": "final", "process": "topology_optimization",
+                   "exact": "alongside", "runs": job.carve.get("runs")}
+    final.alongside_of = job.id
+    with job.cond:
+        job.alongside = final.id
+    SCHED.start_alongside(final)
+    if job.state == "cancelled":  # the preview was cancelled while its final was being made: one ask, both stop
+        SCHED.cancel(final)
+    log.write("meta", "alongside: the final %s started as job %s" % (final_run, final.id))
+    job.emit({"type": "alongside", "started": True, "job_id": final.id, "run": final_run,
+              "resolution": plan["final_resolution"], "need_bytes": plan["need_bytes"],
+              "free_bytes": plan["free_bytes"], "total_bytes": plan["total_bytes"]})
 
 
 BREAK_CACHE_NAME = "break_cache"
@@ -1088,6 +1372,36 @@ class Handler(BaseHTTPRequestHandler):
             with open(job_path, "w") as f:
                 json.dump(job_doc, f)
 
+        # ★ STAGE 7 STEP 9: a carve job (carve_path / carve_redo / carve_finish) runs in the project's runs folder
+        # (multipart `runs`: the project's id, 1-64 of A-Z a-z 0-9 _ -; else "default"); its `out` is a link to its
+        # own run's folder. The CLI checks every key (B2); the worker reads only carve.run, role, process and exact.
+        carve_info = None
+        runs_dir = None
+        if job_doc.get("mode") in CARVE_MODES:
+            c = job_doc.get("carve")
+            run = c.get("run") if isinstance(c, dict) else None
+            runs_id = "default"
+            if "runs" in fields:
+                try:
+                    runs_id = fields["runs"]["data"].decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    runs_id = None
+            if not isinstance(run, str) or not _RUN_ID.match(run) or not isinstance(runs_id, str) \
+                    or not _RUN_ID.match(runs_id):
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                return self._json(400, {"error": "a carve job names its run (carve.run) and its project's runs "
+                                                 "folder (the field runs), each 1-64 of A-Z a-z 0-9 _ -"})
+            runs_dir = os.path.join(CFG.workdir, "runs", runs_id)
+            os.makedirs(runs_dir, exist_ok=True)
+            os.rmdir(out_dir)
+            os.symlink(os.path.join(runs_dir, run), out_dir)
+            mode = job_doc["mode"]
+            role = c.get("role", "final") if mode == "carve_path" else "final"
+            process = c.get("process", "topology_optimization") if mode == "carve_path" else None
+            exact = c.get("exact", "pick") if mode == "carve_path" else None
+            carve_info = {"run": run, "mode": mode, "role": role, "process": process, "exact": exact,
+                          "runs": runs_id}
+
         # Route on the job's own mode (task lattice-page-core-hookup stage 3):
         # an "analyze" job is ONE fixed-design analysis solve (`topopt-cli
         # analyze` — writes analysis_report.json / analysis.json / fields.bin,
@@ -1132,6 +1446,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(400, {"error": "then must be file, on an organic-strengthen run"})
             then_file = True
         cmd = [CFG.cli, subcmd, job_path, "--out", out_dir]
+        if carve_info is not None:
+            cmd = [CFG.cli, "run", job_path, "--runs", runs_dir]  # the carve's own folder, never --out
         if CFG.materials:
             cmd += ["--materials", CFG.materials]
         if CFG.rules:
@@ -1139,6 +1455,20 @@ class Handler(BaseHTTPRequestHandler):
 
         job = Job(job_id, tmpdir, out_dir, cmd, project_name=project_name)
         job.then_file = then_file
+        if carve_info is not None:
+            job.carve = carve_info
+            rungs = job_doc["carve"].get("rungs")
+            job.rungs = len(rungs) if isinstance(rungs, list) else None
+            # "Whole path alongside" (Topology Optimization, on the preview): the final beside it, gated at launch.
+            if carve_info["mode"] == "carve_path" and carve_info["process"] == "topology_optimization" \
+                    and carve_info["role"] == "preview" and carve_info["exact"] == "alongside":
+                fallback = job_doc["carve"].get("resolution_fallback")
+                res = job_doc.get("resolution")
+                job.alongside_plan = {
+                    "runs_dir": runs_dir, "run": carve_info["run"],
+                    "preview_resolution": res if isinstance(res, int) else 64,
+                    # the chosen Quality's: the preview's fallback (step 12b), else the preview's own grid
+                    "final_resolution": fallback if isinstance(fallback, int) else (res if isinstance(res, int) else 64)}
         SCHED.submit(job)
         self._json(202, {"job_id": job_id})
 
@@ -1257,6 +1587,10 @@ class Handler(BaseHTTPRequestHandler):
         ok = _signal_child(job, signal.SIGSTOP)
         if ok:
             job.paused = True
+            # ★ Stage 7 step 9: a preview's final alongside pauses with it (one ask)
+            final = SCHED.get(job.alongside) if job.alongside else None
+            if final is not None and not final.paused and _signal_child(final, signal.SIGSTOP):
+                final.paused = True
         self._json(200 if ok else 409, {"job_id": job.id, "paused": job.paused})
 
     def _resume(self, job):
@@ -1265,6 +1599,9 @@ class Handler(BaseHTTPRequestHandler):
         ok = _signal_child(job, signal.SIGCONT)
         if ok:
             job.paused = False
+            final = SCHED.get(job.alongside) if job.alongside else None
+            if final is not None and final.paused and _signal_child(final, signal.SIGCONT):
+                final.paused = False
         self._json(200 if ok else 409, {"job_id": job.id, "paused": job.paused})
 
 

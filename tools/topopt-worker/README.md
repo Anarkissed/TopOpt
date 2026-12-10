@@ -205,6 +205,34 @@ rung completes, **and its mesh is already written** — the client fetches it fr
 than batching at the end. These are **not** fabricated — if the CLI emits no
 progress, the worker emits none.
 
+### The carve's job modes (stage 7 step 9)
+
+A job with `mode` `carve_path`, `carve_redo` or `carve_finish` (the keys: the stage 7 app plan, section B2; core
+checks every one) runs `topopt-cli run <job.json> --runs <dir>`, never `--out`:
+
+- `<dir>` is the **project's runs folder**, `<workdir>/runs/<runs>/`, kept between jobs. `<runs>` is the multipart
+  field `runs` (the project's id, 1-64 of `A-Z a-z 0-9 _ -`), else `default`. A redo or a finish names its input
+  by run, start, step and round in that folder, never by a file path, so both jobs must send the same `runs`.
+- The job's `out/` is a link to its own run's folder, `<runs>/<carve.run>/`: `/files/run.json` (the run's record),
+  `/files/start0/frames.bin`, `/files/start0/carve.json` and the result zip work as for any job.
+- Each `FRAME` line becomes one live `frame` event, tagged with the job's run and role:
+  `{"type":"frame","run":"p1","role":"preview","start":0,"step":1,"round":5,"end":false,"share":0.9,"grams":12.3,
+  "grams_is":"about","margin":3.2,"margin_is":"about","pieces":1,"split":false,"fails":false,"breaks":false,
+  "path_end":false,"t":12.5,"offset":1234,"bytes":567}`; a redo adds one `redo` event, a finish one `finish` event,
+  and every carve ends with one `carve` event (`state`, `passes` for a redo or finish, `setup_hash`).
+  `GET /jobs` rows of a carve job carry `carve` (run, mode, role, process, exact, runs), `alongside` and
+  `alongside_of`; `rung` / `iter` are the latest frame's step and round.
+- **"Exact shape: Whole path alongside"** (a Topology Optimization preview with `carve.exact: "alongside"`): at
+  launch the worker checks the memory gate for BOTH runs (each run's memory by its resolution, the plan's
+  measured 2.1 GB at 64, 3.8 GB at 96, about 9 GB at 128; at least 20 % of the machine still free,
+  `TOPOPT_WORKER_MEM_FLOOR`). Green: once the preview's record is written it starts the final beside it, as its
+  own job (the same job with `role: "final"`, run `<preview>_final`, `preview_run` = the preview's run, the careful
+  step rule), whatever `--max-concurrency` says, and the preview emits
+  `{"type":"alongside","started":true,"job_id":...,"run":...}`. Cancel, pause and resume on the preview reach its
+  final too. Red: the preview runs as **"Picked step only"** (its job is marked `exact: "pick"`) and emits
+  `{"type":"alongside","started":false,"exact":"pick","message":...}` for the app to show.
+- E2E (real CLI, the TO Settings sample bracket at grid 32): `e2e/carve_route_e2e.py --cli <topopt-cli>`.
+
 ### Version skew (correctness)
 
 `/health` returns the core build `fingerprint` (the git commit of the core the
