@@ -74,6 +74,9 @@ int usage(const char* argv0) {
                "              [--no-iteration-csv] [--snapshots] "
                "[--snapshot-every N] [--snapshot-cap N]\n"
                "              [--threads N]\n"
+               "         a carve job (mode carve_path, carve_redo or carve_finish; stage 7 step 9):\n"
+               "         run <job.json> --runs DIR [--threads N] [--materials PATH] [--rules PATH]:\n"
+               "         its files under DIR/<carve.run>/ (run.json, start<seed>/), FRAME lines as made\n"
                "       %s analyze <job.json> [--mesh PATH] [--smooth S] "
                "[--no-min-feature] [--out DIR]\n"
                "              [--materials PATH] [--rules PATH]\n"
@@ -1201,30 +1204,41 @@ int main(int argc, char** argv) {
   // because a run that pins every performance core makes the machine unusable
   // for the hours it takes, and "wait until tonight" is not a setting.
   int threads = 0;
+  // THE CARVE'S JOB MODES (stage 7 step 9; B2): a carve_path / carve_redo / carve_finish job runs with
+  // --runs DIR, the project's runs folder (its files under DIR/<carve.run>/), never --out.
+  std::string runs_dir;
+  bool out_given = false, observability_given = false;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     // Value-less flags first.
     if (arg == "--no-iteration-csv") {
       obs.iteration_csv = false;
+      observability_given = true;
       continue;
     }
     if (arg == "--snapshots") {
       obs.density_snapshots = true;
+      observability_given = true;
       continue;
     }
     // Every remaining flag takes a value.
     if (i + 1 >= argc) return usage(argv[0]);
     if (arg == "--out") {
       out_dir = argv[++i];
+      out_given = true;
+    } else if (arg == "--runs") {
+      runs_dir = argv[++i];
     } else if (arg == "--materials") {
       materials_path = argv[++i];
     } else if (arg == "--rules") {
       rules_path = argv[++i];
     } else if (arg == "--snapshot-every") {
       obs.snapshot_every = std::atoi(argv[++i]);
+      observability_given = true;
       if (obs.snapshot_every < 1) return usage(argv[0]);
     } else if (arg == "--snapshot-cap") {
       obs.snapshot_cap = std::atoi(argv[++i]);
+      observability_given = true;
     } else if (arg == "--threads") {
       threads = std::atoi(argv[++i]);
       if (threads < 1) return usage(argv[0]);
@@ -1275,6 +1289,38 @@ int main(int argc, char** argv) {
         topopt::load_materials_file(materials_path);
     const topopt::SettingsRules rules =
         topopt::load_settings_rules_file(rules_path);
+
+    // ── THE CARVE'S JOB MODES (stage 7 step 9; carve.hpp carve_mode_job; B2) ──
+    // The same carve the `carve` and `carve-finish` dev doors run, the keys mapped one to one; the FRAME,
+    // REDO and FINISH lines are printed as they are made. Its files go to --runs DIR, never --out.
+    if (job.carve.present || !runs_dir.empty()) {
+      if (!job.carve.present) {
+        std::fprintf(stderr, "topopt-cli run: --runs is for a carve job (mode carve_path, carve_redo or "
+                             "carve_finish); this job's mode is \"%s\" (give --out)\n", job.mode.c_str());
+        return 2;
+      }
+      if (runs_dir.empty() || out_given || observability_given) {
+        std::fprintf(stderr, "topopt-cli run: a %s job takes --runs DIR (the project's runs folder; its files "
+                             "go to DIR/<carve.run>/), and may set --threads, --materials and --rules; not --out "
+                             "or the run's observability flags\n", job.mode.c_str());
+        return 2;
+      }
+      try {
+        topopt::CarveModeAsk ask;
+        ask.runs_dir = runs_dir;
+        ask.threads = threads;
+        const topopt::CarveModeResult r =
+            topopt::carve_mode_job(job, dirname_of(job_path), materials, rules, ask);
+        std::printf("carve: record %s\n", r.run_json.c_str());
+        return 0;
+      } catch (const topopt::SolverStopped& e) {
+        std::fprintf(stderr, "topopt-cli: %s: the solver stopped: %s\n", job.mode.c_str(), e.what());
+        return 4;
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "topopt-cli: %s: %s\n", job.mode.c_str(), e.what());
+        return 1;
+      }
+    }
 
     // emit_progress = true: stream PROGRESS/VARIANT checkpoint lines to stdout and
     // export each accepted variant as it completes, so a wrapper (the LAN worker,
@@ -1497,6 +1543,8 @@ int main(int argc, char** argv) {
     return report_solver_stopped(e, job_path, out_dir, stop_report, stop_model);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
-    return report_failure(e, job_path, out_dir, stop_report, stop_model);
+    // A carve job (--runs, no --out) that failed before it ran writes no report.json into the working folder.
+    return report_failure(e, job_path, !runs_dir.empty() && !out_given ? std::string() : out_dir, stop_report,
+                          stop_model);
   }
 }

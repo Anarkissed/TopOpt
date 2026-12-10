@@ -1,0 +1,392 @@
+// to_carve_job.inc -- THE CARVE'S JOB MODES (stage 7 step 9; carve.hpp carve_mode_job; the keys in
+// docs/design/to-rebuild/stages/stage-7-app-plan.md section B2). Included at the end of run_job.cpp, inside
+// `namespace topopt`, after to_carve.inc and to_carve_finish.inc.
+//
+// A job whose mode is carve_path, carve_redo or carve_finish (JobCarve; every key checked by parse_job) runs the
+// carve the dev doors run (`topopt-cli carve`, `topopt-cli carve-finish`): its keys become CarveOptions,
+// CarveRedoAsk and CarveFinishAsk here, one key to one engine setting, and nothing else is changed. The engine reads
+// the job's root keys as it reads a minimize_plastic job's (B2: "Their meaning does not change"), so it is handed
+// the job with that mode.
+//
+// What this file adds to the engine's own files is the run's RECORD, <runs>/<carve.run>/run.json: the run, mode,
+// process and role, each start's kind and seed, the resolution asked and used, the step rule, the weight steps
+// (a redo's and a finish's are their input run's), exact, the pairing (a final's preview_run; a redo's preview_run
+// and input; a finish's input and whether its frame was a final), the
+// setup fingerprint (job_setup_hash) and, for a redo or a finish, passes with the reason. It is written before the
+// first start and again at the end; the same object goes into each start's carve.json as "job". A redo, a finish
+// and a final that names its preview read their input run's record: its process, role, seeds and grid, and its
+// setup_hash, which must be theirs ("the setup changed since this preview").
+
+namespace {
+
+// carve.step_end, as B2 spells it, to the engine's rule ("preview10" is the engine's net10).
+CarveStepEnd carve_step_end_for_key(const std::string& key) {
+  if (key == "preview10") return CarveStepEnd::Net10;
+  if (key == "quiet3") return CarveStepEnd::Quiet3;
+  return CarveStepEnd::Settled10;
+}
+
+// What a run says about itself (its run.json).
+struct CarveRunRecord {
+  std::string path, mode, process, role, setup_hash, state;
+  int resolution = 0, resolution_used = 0;
+  bool soft_floor = false;
+  std::vector<int> seeds;
+  std::vector<double> rungs;
+};
+
+CarveRunRecord carve_read_run_record(const std::string& runs_dir, const std::string& run, const std::string& key) {
+  namespace fj = flexible::json;
+  CarveRunRecord r;
+  r.path = join_path(join_path(runs_dir, run), "run.json");
+  std::ifstream in(r.path);
+  if (!in)
+    throw JobError("\"" + key + "\" \"" + run + "\" is not a run of this project (no " + r.path +
+                   "; a run made by the dev door `carve` has no record)");
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  try {
+    const fj::Value doc = fj::parse(text, r.path);
+    r.mode = fj::as_string(fj::require(doc, "mode", r.path), "mode");
+    r.process = fj::as_string(fj::require(doc, "process", r.path), "process");
+    r.role = fj::as_string(fj::require(doc, "role", r.path), "role");
+    r.setup_hash = fj::as_string(fj::require(doc, "setup_hash", r.path), "setup_hash");
+    r.state = fj::as_string(fj::require(doc, "state", r.path), "state");
+    r.resolution = fj::as_int(fj::require(doc, "resolution", r.path), "resolution");
+    r.resolution_used = fj::as_int(fj::require(doc, "resolution_used", r.path), "resolution_used");
+    r.soft_floor = fj::as_bool(fj::require(doc, "soft_floor", r.path), "soft_floor");
+    for (const fj::Value& s : fj::as_array(fj::require(doc, "starts", r.path), "starts").arr)
+      r.seeds.push_back(fj::as_int(fj::require(s, "seed", r.path), "seed"));
+    if (const fj::Value* rv = fj::find(doc, "rungs"))
+      if (rv->is_array())
+        for (const fj::Value& x : rv->arr) r.rungs.push_back(fj::as_number(x, "rungs"));
+  } catch (const std::exception& e) {
+    throw JobError("\"" + key + "\" \"" + run + "\": its record " + r.path + " does not read: " + e.what());
+  }
+  return r;
+}
+
+// A run's text written whole: to <path>.part, then renamed over <path>.
+void carve_write_whole(const std::string& path, const std::string& text) {
+  write_text_file(path + ".part", text);
+  std::error_code ec;
+  std::filesystem::rename(path + ".part", path, ec);
+  if (ec) throw JobError("cannot write " + path + ": " + ec.message());
+}
+
+// The "job" object of a start's carve.json, added at its end (the engine's own fields stay as written). A file that
+// would not read back is left as the engine wrote it, and the log says so.
+void carve_add_job_block(const std::string& carve_json, const std::string& block) {
+  std::ifstream in(carve_json);
+  if (!in) return;
+  std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  in.close();
+  const std::size_t close = text.rfind('}');
+  if (close == std::string::npos) return;
+  std::size_t end = close;
+  while (end > 0 && std::isspace(static_cast<unsigned char>(text[end - 1]))) --end;
+  const std::string out = text.substr(0, end) + ",\n  \"job\": " + block + "\n}\n";
+  try {
+    (void)flexible::json::parse(out, carve_json);
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "[carve job] %s: the job record was not added (%s)\n", carve_json.c_str(), e.what());
+    return;
+  }
+  carve_write_whole(carve_json, out);
+}
+
+std::string carve_int_list(const std::vector<int>& v) {
+  std::string s = "[";
+  for (std::size_t i = 0; i < v.size(); ++i) s += (i ? ", " : "") + std::to_string(v[i]);
+  return s + "]";
+}
+
+std::string carve_num_list(const std::vector<double>& v) {
+  std::string s = "[";
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    char b[40];   // the shortest text that reads back as the same double (0.9, never 0.90000000000000002)
+    for (int p = 15; p <= 17; ++p) {
+      std::snprintf(b, sizeof(b), "%.*g", p, v[i]);
+      if (std::stod(b) == v[i]) break;
+    }
+    s += (i ? ", " : "") + std::string(b);
+  }
+  return s + "]";
+}
+
+}  // namespace
+
+CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& job_dir, const MaterialLibrary& materials,
+                               const SettingsRules& rules, const CarveModeAsk& ask) {
+  namespace fj = flexible::json;
+  const JobCarve& c = job_in.carve;
+  const std::string& mode = job_in.mode;
+  if (!c.present)
+    throw JobError("carve job: mode \"" + mode + "\" is not a carve mode (carve_path, carve_redo, carve_finish)");
+  if (ask.runs_dir.empty()) throw JobError("carve job: give the project's runs folder (--runs DIR)");
+  // The engine reads the root keys as a minimize_plastic job's (B2): their meaning does not change.
+  JobDescription job = job_in;
+  job.mode = "minimize_plastic";
+  const std::string run_dir = join_path(ask.runs_dir, c.run);
+  const std::string record_path = join_path(run_dir, "run.json");
+  std::error_code ec;
+  if (std::filesystem::exists(record_path, ec))
+    throw JobError("\"carve.run\" \"" + c.run + "\" is already a run in this project (" + record_path +
+                   "): a run id is new in the project");
+
+  // ── THE INPUT RUN (a redo's or a finish's) or THE PREVIEW (a final's): its own record ──
+  const bool redo = mode == "carve_redo", finish = mode == "carve_finish";
+  std::string process = c.process, role = c.role, step_end = c.step_end;
+  std::vector<int> seeds = c.start_seeds;
+  bool soft_floor = c.soft_floor;
+  CarveRunRecord in;
+  bool have_in = false;
+  if (redo || finish) {
+    in = carve_read_run_record(ask.runs_dir, c.input_run, "input.run");
+    have_in = true;
+    if (in.mode == "carve_finish")
+      throw JobError("\"input.run\" \"" + c.input_run + "\" is a finished result, not a frame of a path or a redo");
+    if (std::find(in.seeds.begin(), in.seeds.end(), c.input_start) == in.seeds.end())
+      throw JobError("\"input.start\" " + std::to_string(c.input_start) + ": run " + c.input_run +
+                     " has no start with that seed (its seeds: " + carve_int_list(in.seeds) + ")");
+    if (redo) {
+      // B2: "A carve_redo input must be a Topology Optimization preview frame."
+      if (in.mode != "carve_path" || in.role != "preview" || in.process != "topology_optimization")
+        throw JobError("carve_redo takes a frame of a Topology Optimization preview: run " + c.input_run + " is a " +
+                       in.mode + " (" + in.process + ", " + in.role + ")");
+      if (in.resolution_used < job.resolution)
+        throw JobError("a redo from a preview on a coarser grid (run " + c.input_run + " ran at resolution " +
+                       std::to_string(in.resolution_used) + ", this job's is " + std::to_string(job.resolution) +
+                       ") is not in this build: moving a design across grids (stage 7 step 12b) is not on this "
+                       "branch yet");
+      if (in.resolution_used != job.resolution)
+        throw JobError("run " + c.input_run + " ran at resolution " + std::to_string(in.resolution_used) +
+                       "; this redo's \"resolution\" is " + std::to_string(job.resolution) + ": a redo runs on its "
+                       "preview's grid");
+      process = "topology_optimization";
+      role = "final";
+      step_end = "settled10";  // the careful way, whatever rule the preview used (carve_redo_job)
+      soft_floor = c.soft_floor_stated ? c.soft_floor : in.soft_floor;  // a redo takes its run's value
+    } else {
+      // B2's input rules: a final frame (a final path or a redo), or a coarse preview frame (step 12b).
+      if (in.mode == "carve_path" && in.role == "preview") {
+        if (in.resolution_used < job.resolution)
+          throw JobError("finishing a preview frame from a coarser grid (run " + c.input_run + " ran at resolution " +
+                         std::to_string(in.resolution_used) + ": \"Finish it\" / \"Keep it as it is\") is not in this "
+                         "build: stage 7 step 12b is not on this branch yet");
+        throw JobError("run " + c.input_run + " is a preview that ran on the full grid: finish a final frame (a "
+                       "final path's, or the redo of the picked step)");
+      }
+      if (in.resolution_used != job.resolution)
+        throw JobError("run " + c.input_run + " ran at resolution " + std::to_string(in.resolution_used) +
+                       "; this finish's \"resolution\" is " + std::to_string(job.resolution));
+      process = in.process;
+      role = "final";
+      step_end.clear();
+      soft_floor = in.soft_floor;  // a finish takes its run's setup
+    }
+    seeds = {c.input_start};
+  } else if (!c.preview_run.empty()) {
+    in = carve_read_run_record(ask.runs_dir, c.preview_run, "carve.preview_run");
+    have_in = true;
+    if (in.mode != "carve_path" || in.role != "preview")
+      throw JobError("\"carve.preview_run\" names run " + c.preview_run + ", which is not a preview (" + in.mode + ", " +
+                     in.role + ")");
+    if (in.process != c.process)
+      throw JobError("\"carve.preview_run\": run " + c.preview_run + " is a " + in.process + " preview; this final is " +
+                     c.process + " (a final has its preview's process)");
+    if (in.seeds != c.start_seeds)
+      throw JobError("\"carve.preview_run\": run " + c.preview_run + " ran the seeds " + carve_int_list(in.seeds) +
+                     "; this final asks " + carve_int_list(c.start_seeds) + " (a final runs its preview's seeds)");
+    if (!in.rungs.empty() && in.rungs != c.rungs)
+      throw JobError("\"carve.rungs\": a final uses its preview's weight steps (run " + c.preview_run + ": " +
+                     carve_num_list(in.rungs) + ")");
+  }
+  // The fingerprint's carve part is the process and the effective weight steps (job_setup_hash). A redo or a
+  // finish states neither: it runs its input run's, so they are hashed (and recorded) from that run's record.
+  std::vector<double> rungs = c.rungs;
+  JobDescription hashed = job_in;
+  if (redo || finish) {
+    if (in.rungs.empty())
+      throw JobError("run " + c.input_run + "'s record names no weight steps (\"rungs\"): it was made by an older "
+                     "build; carve it again");
+    rungs = in.rungs;
+    hashed.carve.process = process;
+    hashed.carve.rungs = rungs;
+  }
+  const std::string setup_hash = job_setup_hash(hashed, job_dir, soft_floor);
+  if (have_in && in.setup_hash != setup_hash)
+    throw JobError("the setup changed since this preview: run " + (c.preview_run.empty() ? c.input_run : c.preview_run) +
+                   " was made with setup " + in.setup_hash + ", this job's is " + setup_hash);
+
+  // ── THE RECORD ──
+  const bool to = process == "topology_optimization";
+  std::string head = "{\"kind\": \"carve_run\", \"run\": " + json_str(c.run) + ", \"mode\": " + json_str(mode) +
+                     ", \"process\": " + json_str(process) + ", \"role\": " + json_str(role) +
+                     ", \"exact\": " + (mode == "carve_path" && to ? json_str(c.exact) : std::string("null")) +
+                     ", \"step_end\": " + (step_end.empty() ? std::string("null") : json_str(step_end)) +
+                     ", \"check_frames\": " + (mode == "carve_path" ? json_str(c.check_frames) : std::string("null")) +
+                     ", \"soft_floor\": " + (soft_floor ? "true" : "false") +
+                     ", \"resolution\": " + std::to_string(job.resolution) +
+                     ", \"resolution_used\": " + std::to_string(job.resolution) +
+                     ", \"setup_hash\": " + json_str(setup_hash) + ", \"rungs\": " + carve_num_list(rungs);
+  if (mode == "carve_path")
+    head += ", \"preview_run\": " + (c.preview_run.empty() ? std::string("null") : json_str(c.preview_run));
+  else
+    head += std::string(", \"preview_run\": ") + (redo ? json_str(c.input_run) : std::string("null")) +
+            ", \"input\": {\"run\": " + json_str(c.input_run) + ", \"start\": " + std::to_string(c.input_start) +
+            ", \"step\": " + std::to_string(c.input_step) + ", \"round\": " +
+            (c.input_round < 0 ? std::string("\"end\"") : std::to_string(c.input_round)) + "}" +
+            (finish ? ", \"input_frame\": \"final\"" : "");
+  struct StartState {
+    int seed;
+    std::string state = "waiting", reason, carve_json;
+  };
+  std::vector<StartState> starts;
+  for (const int s : seeds) starts.push_back(StartState{s});
+  bool passes = true;
+  std::string reason, run_state = "running";
+  auto write_record = [&]() {
+    std::string j = head + ",\n  \"starts\": [";
+    for (std::size_t q = 0; q < starts.size(); ++q)
+      j += std::string(q ? "," : "") + "\n    {\"seed\": " + std::to_string(starts[q].seed) + ", \"kind\": " +
+           (starts[q].seed == 0 ? "\"main_blob\"" : "\"random\"") + ", \"dir\": " +
+           json_str("start" + std::to_string(starts[q].seed)) + ", \"state\": " + json_str(starts[q].state) +
+           (starts[q].reason.empty() ? std::string() : ", \"reason\": " + json_str(starts[q].reason)) + "}";
+    j += "\n  ],\n  \"state\": " + json_str(run_state);
+    if (redo || finish)
+      j += std::string(", \"passes\": ") + (run_state == "done" ? (passes ? "true" : "false") : "null") +
+           ", \"reason\": " + json_str(reason);
+    carve_write_whole(record_path, j + "\n}\n");
+  };
+  std::filesystem::create_directories(run_dir, ec);
+  write_record();
+  std::fprintf(stderr, "[carve job] %s run %s: %s, %s%s; setup %s; record %s\n", mode.c_str(), c.run.c_str(),
+               process.c_str(), role.c_str(),
+               have_in ? (" (from run " + (c.preview_run.empty() ? c.input_run : c.preview_run) + ")").c_str() : "",
+               setup_hash.c_str(), record_path.c_str());
+
+  CarveModeResult result;
+  result.run_json = record_path;
+  auto run_engine = [&](StartState& st, const std::function<CarveJobResult()>& go) {
+    st.state = "running";
+    write_record();
+    try {
+      st.carve_json = go().summary_path;
+      st.state = "done";
+    } catch (const JobError& e) {
+      st.state = "failed";
+      st.reason = e.what();
+      std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, e.what());
+    } catch (const SolverStopped& e) {
+      st.state = "failed";
+      st.reason = std::string("the solver stopped: ") + e.what();
+      std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, st.reason.c_str());
+    } catch (...) {
+      st.state = "failed";
+      st.reason = "stopped by an error (see the log)";
+      run_state = "failed";
+      write_record();
+      throw;
+    }
+    write_record();
+  };
+  if (mode == "carve_path") {
+    // One start after another (B2: Topology Optimization runs the main blob once; Generative Design its seeds).
+    for (StartState& st : starts)
+      run_engine(st, [&]() {
+        CarveOptions o;
+        o.start_seed = st.seed;
+        o.run_dir = run_dir;
+        o.rungs = c.rungs;
+        o.step_end = carve_step_end_for_key(c.step_end);
+        if (c.settle_stated) {
+          o.settle_cubes = c.settle_cubes;
+          o.settle_rounds = c.settle_rounds;
+          o.settle_cap = c.settle_cap;
+        }
+        if (c.snap_every_stated) o.snap_every = c.snap_every;
+        carve_check_frames_from_name(c.check_frames, &o.check_frames);
+        o.remove_only = !to;  // Generative Design is remove only
+        o.threads = ask.threads > 0 ? ask.threads : 0;
+        return carve_job(job, job_dir, join_path(run_dir, "start" + std::to_string(st.seed)), materials, rules, o);
+      });
+  } else if (redo) {
+    run_engine(starts.front(), [&]() {
+      CarveRedoAsk r;
+      r.runs_dir = ask.runs_dir;
+      r.run_id = c.run;
+      r.input.input_run = c.input_run;
+      r.input.input_start = c.input_start;
+      r.input.input_step = c.input_step;
+      r.input.input_round = c.input_round;
+      if (c.settle_stated) {
+        r.settle_set = true;
+        r.settle_cubes = c.settle_cubes;
+        r.settle_rounds = c.settle_rounds;
+        r.settle_cap = c.settle_cap;
+      }
+      if (c.snap_every_stated) {
+        r.snap_set = true;
+        r.snap_every = c.snap_every;
+      }
+      r.threads = ask.threads > 0 ? ask.threads : -1;  // -1: the input run's own
+      return carve_redo_job(job, job_dir, materials, rules, r);
+    });
+  } else {
+    run_engine(starts.front(), [&]() {
+      CarveFinishAsk f;
+      f.runs_dir = ask.runs_dir;
+      f.run_id = c.run;
+      f.input.input_run = c.input_run;
+      f.input.input_start = c.input_start;
+      f.input.input_step = c.input_step;
+      f.input.input_round = c.input_round;
+      f.keep_as_is = c.keep_as_is;
+      f.grid_resolution = c.grid_resolution;
+      f.tubes = c.tubes;
+      f.round_box = c.round_box;
+      f.threads = ask.threads > 0 ? ask.threads : 0;
+      return carve_finish_job(job, job_dir, materials, rules, f);
+    });
+  }
+
+  // ── THE RESULT: each start's carve.json gets the record; a redo's and a finish's passes come up to it ──
+  int done = 0;
+  for (StartState& st : starts) {
+    if (st.state != "done") {
+      ++result.failed_starts;
+      continue;
+    }
+    ++done;
+    carve_add_job_block(st.carve_json, head + ", \"start\": {\"seed\": " + std::to_string(st.seed) +
+                                           ", \"kind\": " + (st.seed == 0 ? "\"main_blob\"" : "\"random\"") + "}}");
+    result.summaries.push_back(st.carve_json);
+    if (redo || finish) {
+      try {
+        std::ifstream cj(st.carve_json);
+        const std::string text((std::istreambuf_iterator<char>(cj)), std::istreambuf_iterator<char>());
+        const fj::Value doc = fj::parse(text, st.carve_json);
+        const fj::Value& at = redo ? fj::require(doc, "redo", st.carve_json) : doc;
+        passes = fj::as_bool(fj::require(at, "passes", st.carve_json), "passes");
+        reason = fj::as_string(fj::require(at, "reason", st.carve_json), "reason");
+      } catch (const std::exception& e) {
+        passes = false;
+        reason = std::string("the result did not read: ") + e.what();
+      }
+    }
+  }
+  if (done == 0) {
+    passes = false;
+    reason = starts.empty() ? "no start" : starts.front().reason;
+  }
+  run_state = done > 0 ? "done" : "failed";
+  write_record();
+  result.passes = passes;
+  result.state = run_state;
+  std::printf("CARVE run=%s mode=%s process=%s role=%s state=%s starts=%zu failed=%d passes=%s setup_hash=%s\n",
+              c.run.c_str(), mode.c_str(), process.c_str(), role.c_str(), run_state.c_str(), starts.size(),
+              result.failed_starts, (redo || finish) ? (passes ? "1" : "0") : "-", setup_hash.c_str());
+  std::fflush(stdout);
+  if (done == 0) throw JobError("carve job: run " + c.run + " made no result: " + reason);
+  return result;
+}

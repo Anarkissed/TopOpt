@@ -261,4 +261,38 @@ struct CarveFinishAsk {
 CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                                 const SettingsRules& rules, const CarveFinishAsk& ask);
 
+// THE JOB MODES (stage 7 step 9; to_carve_job.inc; the keys in stage-7-app-plan.md section B2, parsed and checked by
+// parse_job into JobDescription::carve). `topopt-cli run <job.json> --runs DIR` with mode "carve_path",
+// "carve_redo" or "carve_finish" runs the carve the dev doors run, the keys mapped one to one:
+//   carve_path   -> carve_job, one start after another (carve.start_seeds; Topology Optimization the main blob
+//                   once), into <runs>/<carve.run>/start<seed>/: carve.rungs, carve.step_end (B2's "preview10" is
+//                   CarveStepEnd::Net10), carve.settle, carve.snap_every, carve.check_frames; Generative Design is
+//                   remove only;
+//   carve_redo   -> carve_redo_job (input.*, carve.settle, carve.snap_every);
+//   carve_finish -> carve_finish_job (input.*, finish.tubes, finish.round_box, finish.grid_resolution).
+// The FRAME, REDO and FINISH lines go to stdout as the engine makes them, then one CARVE line (run, mode, process,
+// role, state, starts, passes, setup_hash). Inputs are named by run, start, step and round, never by a file path.
+// Before anything runs: the run id must be new in the runs folder; a redo's input must be a Topology Optimization
+// preview on this grid, a finish's a final frame (a final path's or a redo's), a final's preview a preview with
+// the same process, seeds and steps; and their setup_hash (job_setup_hash) must be this job's, else "the setup
+// changed since this preview". The run's record, <runs>/<carve.run>/run.json, is written before the first start
+// and at the end (and goes into each start's carve.json as "job"): run, mode, process, role, exact, step_end,
+// check_frames, soft_floor, resolution and resolution_used, setup_hash, the pairing (preview_run, input,
+// input_frame), every start's seed, kind and state, the run's state, and a redo's or finish's passes and reason.
+// A start that fails is recorded and the next one runs; throws JobError when the job is refused or no start made
+// a result.
+struct CarveModeAsk {
+  std::string runs_dir;  // the project's runs folder (the worker's --runs; the iPad bridge passes its own)
+  int threads = 0;       // > 0: the solver's threads (topopt-cli --threads); 0: each engine's own default
+};
+struct CarveModeResult {
+  std::string run_json;                // <runs>/<carve.run>/run.json
+  std::vector<std::string> summaries;  // each start's carve.json that was made
+  std::string state;                   // "done" (at least one start made its result)
+  bool passes = true;                  // carve_redo / carve_finish: the result passes (B2)
+  int failed_starts = 0;
+};
+CarveModeResult carve_mode_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                               const SettingsRules& rules, const CarveModeAsk& ask);
+
 }  // namespace topopt

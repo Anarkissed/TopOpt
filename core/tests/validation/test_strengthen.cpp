@@ -20,7 +20,9 @@
 //   (f) a version's fine run starts from the passing coarse design, its loose
 //       pieces taken out (ruling 2026-10-25: don't carry specks across grids);
 //   (g) every coarse run but the pass's first starts from the previous coarse
-//       design, cleaned (reviewer's order 2026-10-26).
+//       design, cleaned (reviewer's order 2026-10-26);
+//   (h) stage 7 steps 9 and 10: an old job FILE with "loads.generative": true still
+//       parses and runs, its files byte for byte those of the same file without it.
 //
 // Eigen (minimize_plastic) on a mesh part, OCCT-free; the parametric level set,
 // capped at a few iterations.
@@ -35,6 +37,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -395,6 +399,41 @@ int main() {
     CHECK(g.report_json.find("\"strengthen\"") == std::string::npos &&
               g.pipeline.growth_ladder,
           "(e) without the key: the growth ladder, no strengthen block");
+
+    // ── (h) stage 7 steps 9 and 10: an OLD job FILE with "loads.generative": true still parses and runs (the key
+    // is read and ignored with one log line; the old Generative search is gone), and its files are the same bytes
+    // as the same file without the key. ──
+    {
+      auto job_text = [&](bool generative) {
+        return std::string("{\"model\": \"strengthen_bar.stl\", \"material\": \"PLA\", \"mode\": \"minimize_plastic\", "
+                           "\"resolution\": 32, \"plsm\": {\"enabled\": true, \"max_iterations\": 6}, "
+                           "\"design_box\": {\"min\": [0, -3, -3], \"max\": [40, 13, 13]}, "
+                           "\"output\": {\"report\": \"report.json\", \"mesh_format\": \"stl\", \"mesh_prefix\": \"variant\"}, "
+                           "\"loads\": {\"minimize_plastic\": false, \"redesign\": \"strengthen\", ") +
+               (generative ? "\"generative\": true, " : "") + "\"layer_height_mm\": 0.2, \"build_dir\": [0, 0, 1], " +
+               "\"anchor_face_ids\": [" + std::to_string(face_facing(model, -1, 0, 0)) + "], \"groups\": [{\"face_ids\": [" +
+               std::to_string(face_facing(model, 1, 0, 0)) + "], \"force\": [0, 0, -50]}]}}";
+      };
+      auto run_file = [&](bool generative, const std::string& tag) {
+        const std::string path = dir + "/strengthen_old_" + tag + ".json";
+        std::ofstream(path) << job_text(generative);
+        const JobDescription j = load_job_file(path);
+        CHECK(j.loads.generative == generative, "(h) the old file parses, loads.generative read");
+        return run_job(j, dir, dir + "/strengthen_out_old_" + tag, materials, rules, false, RunObservability{});
+      };
+      const RunJobResult on = run_file(true, "gen");
+      const RunJobResult off = run_file(false, "plain");
+      auto bytes = [](const std::string& p) {
+        std::ifstream in(p, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      };
+      bool same = !on.mesh_paths.empty() && on.mesh_paths.size() == off.mesh_paths.size();
+      for (std::size_t i = 0; same && i < on.mesh_paths.size(); ++i)
+        same = bytes(on.mesh_paths[i]) == bytes(off.mesh_paths[i]) && !bytes(on.mesh_paths[i]).empty();
+      CHECK(on.report_json.find("\"strengthen\"") != std::string::npos,
+            "(h) the old generative job runs Strengthen (its report has the strengthen block)");
+      CHECK(same, "(h) loads.generative: true gives the same files, byte for byte, as the job without it");
+    }
   } catch (const std::exception& e) {
     ++g_failures;
     std::fprintf(stderr, "FAIL: threw: %s\n", e.what());
