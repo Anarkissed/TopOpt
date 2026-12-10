@@ -726,8 +726,7 @@ public enum SendToLatticeCopy {
     /// The button's caption (3 words).
     public static let title = "Send to Lattice"
     /// Its (i): what it does, in plain words.
-    public static let info = "Opens the Lattice stage on this shape, ready for its lattice. "
-        + "Zone boxes place the lattice on it, and the walls marked on the part carry over."
+    public static let info = "Opens the Lattice stage on this shape. Place the lattice with zone boxes."
     /// The centred pop-up's words when the shape can't go yet: the entry's own reason (`VariantEntry.lattice`), as a sentence.
     public static func blocked(_ reason: String?) -> String {
         guard let r = reason, let first = r.first else { return unreadable }

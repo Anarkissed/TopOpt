@@ -135,7 +135,7 @@ final class SendToLatticeTests: XCTestCase {
     func testTheWords() {
         XCTAssertEqual(SendToLatticeCopy.title, "Send to Lattice")
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5)
-        XCTAssertFalse(SendToLatticeCopy.info.isEmpty)
+        XCTAssertEqual(SendToLatticeCopy.info, "Opens the Lattice stage on this shape. Place the lattice with zone boxes.")
         XCTAssertFalse(SendToLatticeCopy.info.lowercased().contains("kept part"), "never shown to him")
         XCTAssertEqual(SendToLatticeCopy.blocked("pick one first"), "Pick one first.")
         XCTAssertEqual(SendToLatticeCopy.blocked(nil), SendToLatticeCopy.unreadable)
