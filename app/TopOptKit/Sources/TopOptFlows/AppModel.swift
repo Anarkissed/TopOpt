@@ -358,8 +358,11 @@ public final class AppModel: ObservableObject {
     /// not a second builder: the load case, the resolution, the material, the
     /// protections and the lattice block must be the ones the user configured,
     /// and re-authoring them is how two front-ends drift.
+    /// ★ release 29 item 1 (LatticeReview's spec, approved 12-01): the Lattice stage's checked job reads only Topology's loads
+    /// and anchors — its protections are the fixed-face skins alone (`ProjectModel.latticeStageProtections`), never Topology's
+    /// Protect. Flexible keeps today's request (not in this item).
     public func makeLatticeRunRequest() -> RunRequest? {
-        guard let base = makeRunRequest() else { return nil }
+        guard let base = makeRunRequest(lattice: true, latticeStage: true) else { return nil }
         return base.withJobMode("lattice_part")
     }
 
@@ -367,12 +370,22 @@ public final class AppModel: ObservableObject {
     /// lattice block, whatever the Lattice stage left switched on. The lattice rides only the runs that say so (⌃ "Optimize,
     /// then lattice", the Lattice stage's and page's own Optimize), so the default keeps every other caller as it was.
     public func makeRunRequest(lattice withLattice: Bool = true) -> RunRequest? {
+        makeRunRequest(lattice: withLattice, latticeStage: false)
+    }
+
+    /// `latticeStage`: the Lattice stage's own checked job (`makeLatticeRunRequest`), which reads no Topology Protect.
+    private func makeRunRequest(lattice withLattice: Bool, latticeStage: Bool) -> RunRequest? {
         guard let project, let file = project.importedFile,
               let materialsPath, let rulesPath else { return nil }
         // ★ ONE emission for the protections AND the lattice regions (ruling 2): a protected,
         // latticed face is protected to the depth its prism emits, so both read the same regions
-        let emission = project.latticeJobRegions()
-        let protections = project.faceProtectionSpecs(emission: emission)
+        let main = project.latticeJobMainRegions()
+        // ★ release 29 (the reviewer's fork 2, 12-09, (a)): Topology's own Optimize that carries the lattice ("Optimize, then
+        // lattice", the Lattice page's Optimize) is Topology's run, started where his Protect is set — it sends release 28's
+        // request byte for byte (`topologyLatticeJobRegions`: Protect keep and skin as release 28 laid them), so a Protect +
+        // Anchor whole face is protected at his Protect depth there, never the skin's D (LatticeReview's B1)
+        let topologyRun = withLattice && !latticeStage
+        let emission = topologyRun ? project.topologyLatticeJobRegions(main: main) : project.latticeJobRegions(main: main)
         // The lattice block, gated by the core-read certifiable limits (handoff
         // 2026-07-29-lattice-mode-ui). runSpec returns nil unless lattice mode is on and
         // the settings are runnable-as-certified, so a non-lattice project yields the
@@ -392,10 +405,26 @@ public final class AppModel: ObservableObject {
         let latticeSpec = withLattice ? project.latticeRunSpec(emission: emission) : nil
         // ★ release 27 item 3: the fixed-face skins' protections ride a job that carries the lattice, and only one — each at
         // the deepest face region naming its face that core keeps in `regions` (its depth tie); Topology's own Optimize sends
-        // exactly what it did
-        let jobProtections = latticeSpec.map {
-            project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart)
-        } ?? protections
+        // exactly what it did.
+        // ★ release 29 item 1: Topology's Protect is Topology's — its Optimize, and the Optimize that carries the lattice (with
+        // no lattice block it reads the lattice groups' own slabs, never a skin); the Lattice stage's checked job reads none
+        // of it (`latticeStageProtections`). Flexible keeps today's request.
+        let jobProtections: FaceProtectionSpecs
+        if latticeStage, project.usesLatticeList {
+            jobProtections = latticeSpec.map { project.latticeStageProtections(emission: emission, wholePart: $0.wholePart) }
+                ?? ([], FaceProtection.defaultDepthMM, [], [], [], [])
+        } else if topologyRun {
+            // ★ fork 2: release 28's reading of release 28's emission, as 4ce123c2 sent it
+            let protections = project.faceProtectionSpecs(emission: emission, topologyProtect: true)
+            jobProtections = latticeSpec.map {
+                project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart, topologyProtect: true)
+            } ?? protections
+        } else {
+            let protections = project.faceProtectionSpecs(emission: latticeSpec == nil ? main : emission)
+            jobProtections = latticeSpec.map {
+                project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart)
+            } ?? protections
+        }
         // ★ B6 (note 23b): a job carrying the lattice leaves out the Topology groups switched off in Lattice Setup
         let leftOut = latticeSpec == nil ? [] : project.latticeLeftOutGroups
         let lc = project.loadCase(leavingOut: leftOut)

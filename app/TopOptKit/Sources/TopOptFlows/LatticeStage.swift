@@ -243,8 +243,9 @@ public enum LatticeSetupCopy {
     /// ★ Release (2): while a group's switch is off — the one run that can't leave it out (pick (a), asked 11-06 09:49Z).
     public static let resultKeepsGroups =
         "Lattice an optimized result keeps every group: it is checked under the loads it was optimized with."
-    /// While a switched-off group carries Protect or Keep clear: the job still applies them (the reviewer asked 09:49Z).
-    public static let protectStillApplies = "Protect and Keep clear still apply to switched-off groups."
+    /// While a switched-off group carries Keep clear: the job still applies it (the reviewer asked 09:49Z). ★ release 29 item 1:
+    /// Protect left these words with the lattice job (the Lattice stage reads only Topology's loads and anchors).
+    public static let keepClearStillApplies = "Keep clear still applies to switched-off groups."
 
     // ★ B6 s2b — the role picker (notes 24, 27) and the open Topology panel's hint (23c)
     public static let protectSkin = "Protect skin"

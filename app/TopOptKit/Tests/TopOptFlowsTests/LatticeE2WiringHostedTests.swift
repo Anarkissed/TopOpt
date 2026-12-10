@@ -142,19 +142,23 @@ final class LatticeE2WiringHostedTests: XCTestCase {
         XCTAssertTrue(Set(unheld.anchorFaceIDs).isSubset(of: before.anchorFaceIDs), "the other hold stays")
         for s in unheld.scenarios { XCTAssertTrue(gone.isDisjoint(with: s.anchorFaceIDs), "★ in \(s.name) too") }
 
-        // (b), the reviewer's ruling 10:45Z: Protect and Keep clear always apply. The pad's second hold carries the Protect
-        // (Group D): switched off, its hold leaves the job, its Protect stays, and one line says so.
+        // (b), the reviewer's ruling 10:45Z: Keep clear always applies. ★ RE-PINNED by release 29 item 1 (LatticeReview's
+        // spec, approved 12-01: the Lattice stage reads only Topology's loads and anchors): Protect no longer does — the
+        // pad's second hold carries the Protect (Group D): switched off, its hold leaves the job and its Protect never
+        // reached it (the checked job's protections are the fixed-face skins alone), and the (i) says Keep clear's words.
         XCTAssertNil(h.frames.all["latticeProtectStillApplies"], "no Protect is off yet")
         let protected = try XCTUnwrap(p.selection.groups.first { p.force.isProtected($0.id) }, "the pad's Protect (Group D)")
-        let protections = try XCTUnwrap(app.makeLatticeRunRequest()).faceProtections
-        XCTAssertFalse(protections.isEmpty)
+        let protections = try XCTUnwrap(app.makeLatticeRunRequest())
+        XCTAssertFalse(protections.faceProtections.isEmpty, "★ the fixed-face skins reach the job (an empty list passes the subset)")
+        XCTAssertTrue(Set(protections.faceProtections).isSubset(of: Set(p.latticeAnchorSkinFaces().map { Int(p.runFaceID($0.face)) })),
+                      "★ the job's protections: the fixed-face skins alone, no Protect")
         _ = try h.probe("latticeInclude-\(protected.id.uuidString)", "a hold that carries a Protect has its switch")
         p.lattice.topologyExcluded.insert(protected.id)
         h.pump(0.5)
         XCTAssertNil(h.frames.all["latticeProtectStillApplies"], "★ 11-22: no note inside the panel")
-        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.protectStillApplies), "★ Protect still applies: the (i)")
-        XCTAssertEqual(try XCTUnwrap(app.makeLatticeRunRequest()).faceProtections, protections, "★ the job keeps the Protect")
-        XCTAssertEqual(LatticeSetupCopy.protectStillApplies, "Protect and Keep clear still apply to switched-off groups.")
+        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.keepClearStillApplies), "★ Keep clear still applies: the (i)")
+        XCTAssertFalse(TopologyViewCopy.panelInfo.contains("Protect"), "★ the (i) names no Protect")
+        XCTAssertEqual(LatticeSetupCopy.keepClearStillApplies, "Keep clear still applies to switched-off groups.")
         // a Protect-only group shows no switch, and a stored "off" for it (an older s2a project) leaves nothing out
         let used = Set(p.selection.groups.flatMap(\.faces))
         let free = try XCTUnwrap((0..<64).map { FaceID($0) }.first { !used.contains($0) && p.viewerMesh?.faceIDs.contains($0) == true })

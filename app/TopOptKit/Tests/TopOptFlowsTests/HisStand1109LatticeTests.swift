@@ -33,7 +33,6 @@ final class LatticeCurvedFaceDepthTests: XCTestCase {
 final class HisStand1109LatticeTests: XCTestCase {
     override func tearDown() {
         LatticeRegionEmission.controlBoreAtItsRadius = false
-        ProjectModel.controlProtectNotKept = false
         super.tearDown()
     }
 
@@ -229,10 +228,12 @@ final class HisStand1109LatticeTests: XCTestCase {
         XCTAssertEqual(nowRounds, 0, "★ solid under every outside round, to his 4 mm")
     }
 
-    /// ★ 2.3: what Topology protects stays solid under the lattice to the Protect skin depth (his Settings, 5 mm): an
-    /// exclude per protected face no lattice group names, at that depth, and none latticed within it (less a voxel).
+    /// ★ 2.3, RE-PINNED by release 29 item 1 (LatticeReview's spec, approved by the reviewer 12-01 08:12Z: the Lattice stage
+    /// reads only Topology's loads and anchors). His 11-09 rule — what Topology protects stays solid under the lattice — is
+    /// withdrawn: the faces he protects that no lattice group names (the slot) reach the lattice job as nothing but a fixed
+    /// face's skin, and Topology's own job still holds them at his Protect depth.
     @MainActor
-    func testHisProtectedFacesStaySolidToTheProtectDepth() throws {
+    func testHisProtectedFacesReachTheLatticeJobAsNothing() throws {
         let s = try Self.restore()
         let pm = s.pm
         let depth = pm.force.faceProtectDepthMM
@@ -242,29 +243,23 @@ final class HisStand1109LatticeTests: XCTestCase {
         let kept = protected.subtracting(named)
         XCTAssertFalse(kept.isEmpty, "premise: he protects faces no lattice group names (the slot)")
         let regions = pm.latticeJobRegions().regions
-        let keeps = regions.filter { $0.role == .exclude && $0.selectableKey?.contains(ProjectModel.protectKeepGroupID.uuidString) == true }
-        XCTAssertFalse(keeps.isEmpty, "★ the protected faces reach the job as No lattice")
-        for r in keeps where r.kind == .face { XCTAssertEqual(r.depthMM, depth, accuracy: 1e-6, "★ at the Protect skin depth") }
-        // core's depth tie: every face region naming a protected face sits at that face's protection depth
-        let prot = pm.faceProtectionSpecs()
-        for (id, d) in zip(prot.faceIDs, prot.depthsMM) {
-            for r in regions where r.kind == .face && r.faceID == id && !r.sectorPiece {
-                XCTAssertEqual(r.depthMM, d, accuracy: 1e-6, "★ core's depth tie on face \(id)")
-            }
+        let skin = LatticeAnchorSkin.groupID.uuidString
+        for f in kept {
+            let run = Int(pm.runFaceID(f))
+            XCTAssertFalse(regions.contains { $0.kind == .face && $0.faceID == run && !$0.sectorPiece
+                && $0.selectableKey?.contains(skin) != true }, "★ face \(f): no Protect region in the lattice job")
         }
-        let nowR = Self.latticedUnder(kept, depthMM: depth, Self.occupancy(s), s.mesh)
-        let near = nowR.latticed
-        ProjectModel.controlProtectNotKept = true
-        let before = Self.latticedUnder(kept, depthMM: depth, Self.occupancy(s), s.mesh).latticed
-        let jobBefore = pm.latticeJobRegions().regions.count
-        ProjectModel.controlProtectNotKept = false
-        print("HIS1109 2.3 points under his protected faces (to \(depth) mm) on lattice: now \(near) of \(nowR.probed) · before \(before) · regions \(regions.count) (before \(jobBefore))")
-        XCTAssertGreaterThan(before, 0, "control: the rule before lattices there")
-        XCTAssertEqual(near, 0, "★ solid under every protected face, to his Protect skin")
+        // Topology's own job: his Protect depth on those faces, as before
+        let prot = pm.faceProtectionSpecs(emission: pm.latticeJobMainRegions())
+        for (f, d) in zip(prot.viewerFaceIDs, prot.depthsMM) where kept.contains(f) {
+            XCTAssertEqual(d, depth, accuracy: 1e-6, "★ Topology still holds face \(f) at his Protect depth")
+        }
+        let under = Self.latticedUnder(kept, depthMM: depth, Self.occupancy(s), s.mesh)
+        print("HIS1109 2.3 (release 29) points under his protected faces (to \(depth) mm) on lattice: \(under.latticed) of \(under.probed) · regions \(regions.count)")
     }
 
-    /// ★ 2.3: a protected face a lattice group names keeps that group's say (Lattice on a protected face is the barrier
-    /// model): no Protect keep on it, and its own prism stays.
+    /// ★ 2.3: a protected face a lattice group names keeps that group's say: its own prism stays. (Release 29 item 1: no
+    /// Protect keep exists anywhere now — the Lattice stage reads no Topology Protect.)
     @MainActor
     func testAProtectedFaceALatticeGroupNamesKeepsItsSay() throws {
         let s = try Self.restore()
@@ -277,7 +272,5 @@ final class HisStand1109LatticeTests: XCTestCase {
         let regions = pm.latticeJobRegions().regions
         let on = regions.filter { $0.faceID == run }
         XCTAssertTrue(on.contains { $0.role == LatticeGroupRole.include }, "★ his Lattice prism stays")
-        XCTAssertFalse(on.contains { $0.selectableKey?.contains(ProjectModel.protectKeepGroupID.uuidString) == true },
-                       "★ no Protect keep over a face his lattice group names")
     }
 }
