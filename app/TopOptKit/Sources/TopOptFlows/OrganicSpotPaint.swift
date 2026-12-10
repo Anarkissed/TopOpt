@@ -132,7 +132,19 @@ public enum OrganicSpotPaint {
         let fillC = SIMD4<Float>(fill.x, fill.y, fill.z, fillAlpha)
         for t in 0..<triangles where painted[t] { tints[3 * t] = fillC; tints[3 * t + 1] = fillC; tints[3 * t + 2] = fillC }
 
-        // ── the outline: each coloured triangle's edges not shared with another coloured triangle ──
+        let out = outline(flatPositions: p, flatNormals: n, painted: painted, colour: line)
+        var h = Hasher()
+        h.combine(ids); h.combine(count); h.combine(out.count); h.combine(triangles)
+        return Result(tints: tints, outline: out, painted: count, grown: grown, key: h.finalize())
+    }
+
+    /// The outline round the `painted` triangles of a flat mesh: each painted triangle's edges not shared with another painted
+    /// triangle, as a thin three-sided tube lying on the surface (model mm; position + premultiplied rgba, stride 7). Shared
+    /// with the failure notice's "Show me" (FailureSpotPaint).
+    static func outline(flatPositions p: [Float], flatNormals n: [Float], painted: [Bool], colour line: SIMD3<Float>) -> [Float] {
+        let triangles = min(p.count, n.count, painted.count * 9) / 9
+        let vertexCount = triangles * 3
+        guard triangles > 0 else { return [] }
         var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
         for v in 0..<vertexCount { let q = SIMD3(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]); lo = simd_min(lo, q); hi = simd_max(hi, q) }
         let diag = simd_length(hi - lo)
@@ -169,9 +181,7 @@ public enum OrganicSpotPaint {
                 push(p0); push(p1); push(p2); push(p0); push(p2); push(p3)
             }
         }
-        var h = Hasher()
-        h.combine(ids); h.combine(count); h.combine(out.count); h.combine(triangles)
-        return Result(tints: tints, outline: out, painted: count, grown: grown, key: h.finalize())
+        return out
     }
 }
 

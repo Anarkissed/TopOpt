@@ -115,10 +115,15 @@ public struct RemoteRunnerConfig: Sendable {
 }
 
 /// A remote-run failure, mapped to a message the run flow surfaces like any other.
-public struct RemoteRunError: Error, CustomStringConvertible {
+public struct RemoteRunError: FailureNoticeCarrying, CustomStringConvertible {
     public let message: String
+    /// ★ TO stage 5, section 7: the worker's error event's `failure` block (the run's own reason, or the worker's
+    /// out_of_memory / stopped_unexpectedly): the pop-up says it. nil: a client-side failure (the Mac unreachable, a file that
+    /// would not fetch), said on the button as before.
+    public var failure: FailureNotice?
     public var description: String { message }
-    public init(_ message: String) { self.message = message }
+    public init(_ message: String, failure: FailureNotice? = nil) { self.message = message; self.failure = failure }
+    public var failureNotice: FailureNotice? { failure }
 }
 
 /// The active remote job, persisted so a slept/relaunched iPad can RE-ATTACH to a
@@ -348,6 +353,8 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
     /// A terminal event was delivered.
     private var terminal = false
     private var terminalError: String?
+    /// ★ TO stage 5, section 7: the error event's `failure` block, read with `terminalError`.
+    private var terminalFailure: FailureNotice?
     private var terminalCancelled = false
     /// True when the terminal state came from the WORKER (a done/error/cancelled
     /// event) rather than a client-side abort (a mesh-fetch failure). Only a
@@ -569,6 +576,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             lock.lock()
             let uc = userCancelled
             let te = terminalError
+            let tf = terminalFailure
             let tc = terminalCancelled
             let tm = terminal
             let ended = streamEnded
@@ -589,7 +597,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
                 // (a mesh-fetch failure via failStream) leaves the Mac's work + the
                 // record intact, so a later attempt can still re-attach.
                 if fromWorker { clearOwnRecord() }
-                throw RemoteRunError(te)
+                throw RemoteRunError(te, failure: tf)
             }
             if tc {
                 clearOwnRecord()
@@ -1701,6 +1709,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
         case "error":
             lock.lock()
             terminalError = (ev["message"] as? String) ?? "remote run failed"
+            terminalFailure = FailureNotice.parse(ev["failure"])   // ★ TO stage 5, section 7
             terminal = true; terminalFromWorker = true
             lock.unlock()
             tick.signal()
@@ -2187,5 +2196,10 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
     /// task resets the per-connection cursor exactly as the network path does).
     func testFeedSSE(_ data: Data, task: URLSessionDataTask) {
         urlSession(eventSession, dataTask: task, didReceive: data)
+    }
+    /// ★ TO stage 5, section 7: the terminal error the stream delivered, and its `failure` block, as the run will throw them.
+    var testTerminalError: RemoteRunError? {
+        lock.lock(); defer { lock.unlock() }
+        return terminalError.map { RemoteRunError($0, failure: terminalFailure) }
     }
 }

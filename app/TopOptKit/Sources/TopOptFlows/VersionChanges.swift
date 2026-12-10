@@ -134,7 +134,7 @@ public enum VersionChanges {
         if out.isEmpty, settingsOnly(a) != settingsOnly(b) {
             var x = settingsOnly(a), y = settingsOnly(b)
             x.id = y.id; x.name = y.name; x.savedAt = y.savedAt; x.optimized = y.optimized
-            x.latticePageManual = y.latticePageManual; x.schemaVersion = y.schemaVersion
+            x.latticePageManual = y.latticePageManual; x.schemaVersion = y.schemaVersion; x.notesSeen = y.notesSeen
             x.modelFileName = y.modelFileName; x.originalFileName = y.originalFileName
             // two copies set up apart (other group ids) are compared group to group by the lines above (by id, by name, by
             // the same faces), never by their ids

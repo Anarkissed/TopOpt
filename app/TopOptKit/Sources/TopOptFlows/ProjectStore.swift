@@ -98,6 +98,10 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     public var generative: Bool?
     /// Release 27: Calm surface. Written only when Manual, so older files decode and save as before.
     public var calmSurface: CalmSurface?
+    /// ★ Release 29 (the reviewer's 12-09 B): the notes he has seen on this version's results (each opens by itself once), so a
+    /// note he closed stays closed after a restart. A view state, never a setting (`LibrarySettings.same` leaves it out). nil —
+    /// never written — until a note is seen, so older files decode and save as before.
+    public var notesSeen: VersionNotesSeen?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -108,7 +112,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
-                generative: Bool? = nil, calmSurface: CalmSurface? = nil) {
+                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -132,7 +136,19 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.plateUp = plateUp
         self.generative = generative
         self.calmSurface = calmSurface
+        self.notesSeen = notesSeen
     }
+}
+
+/// ★ Release 29 (the reviewer's 12-09 B: "Remember 'seen' per version IN THE PROJECT"): the notes seen on one version's results —
+/// each result's own note (`DroppedPiecesWords.seenKey`), kept in that version's project file. `version` is the folder they
+/// were seen in: a copy of the file in another folder (a draft, the next version, a duplicate) has seen none of its own notes.
+public struct VersionNotesSeen: Codable, Equatable, Sendable {
+    public var version: UUID
+    /// Sorted, so the same notes always write the same bytes.
+    public var keys: [String]
+    public init(version: UUID, keys: [String] = []) { self.version = version; self.keys = keys.sorted() }
+    public func contains(_ key: String, in folder: UUID) -> Bool { version == folder && keys.contains(key) }
 }
 
 /// ★★ A PROJECT THE STORE CANNOT READ (maintainer, 2026-10-01, round 3 ruling c): "The project store

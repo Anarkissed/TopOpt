@@ -91,6 +91,8 @@ public struct VariantBodies: Equatable, Sendable {
     public let bridges: Int
     public let bridgeVoxels: Int
     public let bridgeHolds: [BridgeHold]
+    /// ★ Release 29 (C, D): the pieces the export dropped and those a kept part joins (DroppedPieces); nil: none.
+    public var pieces: DroppedPieces? = nil
 
     public static func decode(_ b: [String: Any]?) -> VariantBodies? {
         guard let b else { return nil }
@@ -102,7 +104,7 @@ public struct VariantBodies: Equatable, Sendable {
                              anchoredPiecesLost: int(b["anchored_pieces_lost"]),
                              lostAnchorFaceIDs: (b["lost_anchor_face_ids"] as? [Any] ?? []).map(int),
                              bridges: int(b["bridges"]), bridgeVoxels: int(b["bridge_voxels"]),
-                             bridgeHolds: holds)
+                             bridgeHolds: holds, pieces: DroppedPieces.decode(b))
     }
 }
 
@@ -143,6 +145,11 @@ public struct StrengthenReport: Equatable, Sendable {
     /// ★ THE NEW LADDER (ruling 2026-10-26 13:12): the safety margin the versions were built for. nil = a report from the
     /// 25/50/75 % ladder, whose cards keep their old titles.
     public var safetyMargin: Double? = nil
+
+    /// ★ Release 29 (F1, "not held"): the part as drawn was refused before its solve. core's analyze refuses a drawing none of
+    /// whose pieces reaches an anchor and measures nothing, so the reference carries no grams and no margin. It is said as
+    /// "Anchor this part" (FailureNotice `not_held`), never as a mass of 0.
+    public var asDrawnRefused: Bool { originalMassGrams <= 0 && asDrawnMargin <= 0 }
 
     public static func decode(_ s: [String: Any]?) -> StrengthenReport? {
         guard let s else { return nil }
@@ -285,8 +292,9 @@ public enum StrengthenText {
                 lines.append(v.note.isEmpty ? "Unreachable in this design space" : plain(v.note))
             } else {
                 lines.append("Margin " + String(format: "%.2f", v.verifiedMargin) + "×")
-                lines.append(String(format: "%.1f", v.massGrams) + " g · "
-                             + percent(v.massFractionOfOriginal) + " % of the original")
+                // ★ release 29 (F1): no share of a drawing that was refused before its solve (it has no grams)
+                lines.append(String(format: "%.1f", v.massGrams) + " g"
+                             + (s.asDrawnRefused ? "" : " · " + percent(v.massFractionOfOriginal) + " % of the original"))
                 if !v.note.isEmpty { lines.append(plain(v.note)) }
             }
             // ★ load scenarios: the card names its governing scenario ("Worst case: <name> · N×", after core's note) — a
