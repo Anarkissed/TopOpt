@@ -96,6 +96,8 @@ add_library(topopt
   src/io/threemf_stream.cpp
   # His print orientation (P3): the part's overhangs painted as support enforcers (support_paint.hpp).
   src/io/support_paint.cpp
+  # Stage 7 step 20: a run's frames.bin read back and meshed for the app (carve_frames_read.hpp).
+  src/io/carve_frames_read.cpp
   src/io/segment.cpp
   src/io/part.cpp
   src/io/face_tag.cpp

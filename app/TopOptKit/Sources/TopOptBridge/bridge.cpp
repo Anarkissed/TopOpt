@@ -4160,3 +4160,125 @@ std::string bridge_guard_run(const char* where, const std::function<void()>& bod
 }
 
 }  // namespace topoptbridge
+
+// ── ★ STAGE 7 STEP 20: A RUN'S FRAMES, LISTED AND MESHED (TOGenerative; the header's own note) ─────────────────
+#include <list>
+#include <memory>
+#include <mutex>
+#include "topopt/carve_frames_read.hpp"
+
+namespace topoptbridge {
+
+namespace {
+
+// One reader per frames file (the header and the frame list read once, then refreshed), and the last meshes made.
+struct CarveFramesCache {
+  std::mutex mu;
+  std::list<std::pair<std::string, std::shared_ptr<topopt::CarveFramesReader>>> readers;   // most recent first
+  struct Mesh {
+    std::string path;
+    std::size_t index;
+    bool shown;
+    std::shared_ptr<const ImportedMesh> mesh;
+  };
+  std::list<Mesh> meshes;   // most recent first
+  static constexpr std::size_t kReaders = 4, kMeshes = 8;
+
+  std::shared_ptr<topopt::CarveFramesReader> reader(const std::string& path) {
+    for (auto it = readers.begin(); it != readers.end(); ++it)
+      if (it->first == path) {
+        readers.splice(readers.begin(), readers, it);
+        return it->second;
+      }
+    auto r = std::make_shared<topopt::CarveFramesReader>(path);
+    readers.emplace_front(path, r);
+    if (readers.size() > kReaders) readers.pop_back();
+    return r;
+  }
+  // A frames file made anew under the same path (a re-run): drop what was read of the old one.
+  void forget(const std::string& path) {
+    readers.remove_if([&](const auto& e) { return e.first == path; });
+    meshes.remove_if([&](const Mesh& m) { return m.path == path; });
+  }
+};
+
+CarveFramesCache& carve_frames_cache() {
+  static CarveFramesCache c;
+  return c;
+}
+
+ImportedMesh carve_flatten(const topopt::TriangleMesh& m) {
+  ImportedMesh out;
+  out.vertices.reserve(m.vertices.size() * 3);
+  for (const auto& v : m.vertices) {
+    out.vertices.push_back(static_cast<float>(v.x));
+    out.vertices.push_back(static_cast<float>(v.y));
+    out.vertices.push_back(static_cast<float>(v.z));
+  }
+  out.indices.reserve(m.triangles.size() * 3);
+  for (const auto& t : m.triangles) {
+    out.indices.push_back(t[0]);
+    out.indices.push_back(t[1]);
+    out.indices.push_back(t[2]);
+  }
+  out.vertex_count = static_cast<int32_t>(m.vertices.size());
+  out.triangle_count = static_cast<int32_t>(m.triangle_count());
+  return out;
+}
+
+}  // namespace
+
+CarveFramesListing carve_frames_list(const std::string& frames_path, BridgeError& err) {
+  return guarded_err("carve_frames_list", err, [&]() -> CarveFramesListing {
+    CarveFramesCache& c = carve_frames_cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    std::shared_ptr<topopt::CarveFramesReader> r = c.reader(frames_path);
+    try {
+      r->refresh();
+    } catch (const std::exception&) {
+      // The file was made anew (a re-run): read it from the start.
+      c.forget(frames_path);
+      r = c.reader(frames_path);
+    }
+    CarveFramesListing out;
+    out.nx = r->nx(), out.ny = r->ny(), out.nz = r->nz();
+    out.spacing = r->spacing();
+    out.frames.reserve(r->frames().size());
+    for (const topopt::CarveFrameInfo& f : r->frames()) {
+      CarveFrameSummary s;
+      s.step = static_cast<int32_t>(f.step);
+      s.round = static_cast<int32_t>(f.round);
+      s.flags = f.flags;
+      s.pieces = f.pieces;
+      s.share = f.share;
+      s.grams = f.grams;
+      s.margin = f.margin;
+      s.seconds = f.seconds;
+      out.frames.push_back(s);
+    }
+    return out;
+  });
+}
+
+ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, bool shown, BridgeError& err) {
+  return guarded_err("carve_frame_mesh", err, [&]() -> ImportedMesh {
+    if (index < 0) throw std::out_of_range("carve_frame_mesh: no frame " + std::to_string(index));
+    const std::size_t k = static_cast<std::size_t>(index);
+    // One lock over the whole call: refresh() appends to the reader's frame list, which mesh() reads.
+    CarveFramesCache& c = carve_frames_cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    for (auto it = c.meshes.begin(); it != c.meshes.end(); ++it)
+      if (it->path == frames_path && it->index == k && it->shown == shown) {
+        c.meshes.splice(c.meshes.begin(), c.meshes, it);
+        return *it->mesh;
+      }
+    std::shared_ptr<topopt::CarveFramesReader> r = c.reader(frames_path);
+    if (k >= r->frames().size()) r->refresh();
+    auto m = std::make_shared<const ImportedMesh>(carve_flatten(r->mesh(k, shown)));
+    c.meshes.push_front({frames_path, k, shown, m});
+    if (c.meshes.size() > CarveFramesCache::kMeshes) c.meshes.pop_back();
+    return *m;
+  });
+}
+
+}  // namespace topoptbridge

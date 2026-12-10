@@ -281,3 +281,12 @@ endif()
 add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
 target_link_libraries(test_to_fine_finish PRIVATE topopt)
 add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
+
+# Stage 7 step 20: the app's frames.bin reader on hand-made files (stored and deflated). Pure C++, under a second.
+add_executable(test_to_carve_frames_read tests/unit/test_to_carve_frames_read.cpp)
+target_link_libraries(test_to_carve_frames_read PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_read PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_read PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
