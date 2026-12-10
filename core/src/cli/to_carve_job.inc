@@ -345,6 +345,8 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       f.grid_resolution = c.grid_resolution;
       f.tubes = c.tubes;
       f.round_box = c.round_box;
+      f.mirror_plane = c.mirror_plane;  // empty without finish.mirror (step 13)
+      f.mirror_keep = c.mirror_keep;
       f.threads = ask.threads > 0 ? ask.threads : 0;
       return carve_finish_job(job, job_dir, materials, rules, f);
     });

@@ -255,6 +255,7 @@ struct CarveFinishAsk {
   int grid_resolution = 0;          // finish.grid_resolution; 0 = the job's root resolution
   bool tubes = false;               // finish.tubes
   std::string round_box = "floor";  // finish.round_box: "floor", "walls", "off"
+  std::string mirror_plane, mirror_keep;  // finish.mirror (step 13): "x"/"y"/"z", "low"/"high"; empty = none
   int threads = 0;                  // the finish's threads (0: the machine's cores, at most 8); the bytes never change
   bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
 };
