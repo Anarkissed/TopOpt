@@ -26,6 +26,9 @@ public enum CarvePickPlan: Equatable, Sendable {
     case finish(CarveFrameRef)
     /// "Picked step only": redo the preview frame's step, then finish the frame the redo matched.
     case redoThenFinish(pick: CarveFrameRef)
+    /// "Picked step only", the step already redone (shown as Final): finish the frame that redo matched, once its record
+    /// says it passes (a redo whose matched frame fails is never finished).
+    case finishRedo(run: String, start: Int)
     /// "Whole path alongside": the careful frame at this place is not in yet.
     case waitForFinal
 
@@ -42,7 +45,7 @@ public enum CarvePickPlan: Equatable, Sendable {
                 guard let c = bar.finalFrame(for: f) else { return .waitForFinal }
                 return .finish(CarveFrameRef(c.track.start, c.frame))
             case .pickedStepOnly:
-                if showFinal, let c = bar.finalFrame(for: f) { return .finish(CarveFrameRef(c.track.start, c.frame)) }
+                if showFinal, let t = bar.redoneSteps[f.step] { return .finishRedo(run: t.start.run, start: t.start.seed) }
                 return .redoThenFinish(pick: CarveFrameRef(bar.path.start, f))
             }
         }
@@ -57,8 +60,9 @@ public struct CarveFinishedResult: Equatable, Sendable {
     public let reason: String
     public let margin: Double?
     public let grams: Double?
-    /// Kept parts the file check found missing or loose ("Loses a part").
+    /// Kept parts the file check found missing or loose ("Loses a part"), of `partCount`.
     public let lostParts: Int
+    public let partCount: Int
     public let mirror: CarveMirrorChoice?
     /// The three planes' match (finish.mirror_match), for the Mirror button's suggestion.
     public let mirrorMatch: [String: Double]
@@ -82,9 +86,14 @@ public struct CarveFinishedResult: Equatable, Sendable {
         var match: [String: Double] = [:]
         for (k, v) in fin["mirror_match"] as? [String: Any] ?? [:] { if let d = num(v) { match[k] = d } }
         return CarveFinishedResult(start: s, passes: (r["passes"] as? Bool) ?? false, reason: r["reason"] as? String ?? "",
-                                   margin: margin, grams: grams, lostParts: lost, mirror: mirror, mirrorMatch: match,
-                                   fileURL: store.finishedURL(s))
+                                   margin: margin, grams: grams, lostParts: lost, partCount: parts.count, mirror: mirror,
+                                   mirrorMatch: match, fileURL: store.finishedURL(s))
     }
+
+    /// The engine's verdict and every kept part in the file. (The engine's `passes` already fails a kept part that is
+    /// missing or loose: its file check writes it into `reason`. The parts are read again here so a record that says
+    /// otherwise is never offered.)
+    public var holds: Bool { passes && lostParts == 0 }
 
     /// "Holds 9.4x, 101 g": a finished result's numbers are from its own full check.
     public var numbers: String? {
@@ -141,6 +150,19 @@ public enum CarvePickWords {
     public static let stillRunningTitle = "Still running"
     public static let stillRunningText = "Try another start once this run ends."
     public static let finished = "Finished"
+    /// A pick that stopped for a technical reason (never a verdict on the shape); the technical text goes in its log.
+    public static let stoppedTitle = "Finishing paused"
+    public static let stoppedText = "Pick the shape again to try once more."
+}
+
+/// The frame the "Picked" card shows (the automatic flow moves it to each frame it tries).
+public struct CarvePickedFrame: Equatable, Sendable {
+    public let start: CarveRunStart
+    public let index: Int
+    public let numbers: String?
+    public init(start: CarveRunStart, index: Int, numbers: String?) {
+        self.start = start; self.index = index; self.numbers = numbers
+    }
 }
 
 @MainActor
@@ -148,7 +170,9 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     public enum Phase: Equatable {
         case idle, redoing, finishing, done
         case waiting               // "Whole path alongside": the careful frame is not in yet
-        case failed(String)        // the reason (a redo or a finish that does not pass, or a run that stopped)
+        case failed(String)        // a VERDICT: the redo or the finish ran and its check does not pass (the reason)
+        case cancelled             // Close: stopped by him, nothing said
+        case error(String)         // stopped for a technical reason (no worker, a file that did not come back): never a verdict
     }
 
     public nonisolated let id = UUID()
@@ -160,6 +184,10 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     @Published public private(set) var result: CarveFinishedResult?
     @Published public private(set) var mirrors: [CarveFinishedResult] = []
     @Published public private(set) var mirroring = false
+    /// The frame the "Picked" card shows.
+    @Published public var picked: CarvePickedFrame?
+    /// Called when a redo run has ended in the version (the bar's redone steps change).
+    public var onRunsChanged: (() -> Void)?
     /// The careful frame that was finished (Mirror finishes the same one).
     public private(set) var finished: CarveFrameRef?
     let cancelFlag = CarveCancel()
@@ -195,9 +223,23 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                              seeds: [seed], resolution: CarveFinishJobs.chosenResolution(job) ?? template.resolution,
                              materialsPath: template.materialsPath, rulesPath: template.rulesPath)
         let end = try await runner.run(rj, store: store, resume: false, callbacks: CarveRunCallbacks(), cancel: cancelFlag)
-        guard end.state == .done else {
-            throw TopOptError(message: end.message ?? (end.state == .cancelled ? "Cancelled" : "The run stopped early."))
+        if end.state == .cancelled || cancelFlag.isCancelled { throw PickStop.cancelled }
+        guard end.state == .done else { throw TopOptError(message: end.message ?? "The run stopped early.") }
+    }
+
+    enum PickStop: Error { case cancelled }
+
+    /// The frame a done redo matched, when its record says it passes; else the phase says why (a verdict) and nil.
+    private func matchedFrame(ofRedo redoRun: String, start: Int) throws -> CarveFrameRef? {
+        guard let rec = store.record(CarveRunStart(run: redoRun, seed: start)),
+              let m = CarveFinishJobs.matched(redoRecord: rec, redoRun: redoRun, start: start) else {
+            throw TopOptError(message: "The exact shape did not come back (no matched frame in \(redoRun)'s record).")
         }
+        guard m.passes else {
+            phase = .failed(m.reason)
+            return nil
+        }
+        return m.frame
     }
 
     /// A redo of this same frame already in the version (its run.json names it), when it is whole.
@@ -238,35 +280,49 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                     redoRun = newRun()
                     try await runJob(try CarveFinishJobs.redo(path: job, pick: pick, run: redoRun), run: redoRun,
                                      seed: pick.start)
+                    onRunsChanged?()
                 }
-                guard let rec = store.record(CarveRunStart(run: redoRun, seed: pick.start)),
-                      let m = CarveFinishJobs.matched(redoRecord: rec, redoRun: redoRun, start: pick.start) else {
-                    throw TopOptError(message: "The exact shape did not come back.")
-                }
-                guard m.passes else {
-                    phase = .failed(m.reason)
-                    return false
-                }
-                frame = m.frame
+                guard let m = try matchedFrame(ofRedo: redoRun, start: pick.start) else { return false }
+                frame = m
+            case .finishRedo(let redoRun, let start):
+                guard let m = try matchedFrame(ofRedo: redoRun, start: start) else { return false }
+                frame = m
             }
             phase = .finishing
             let finRun = newRun()
             try await runJob(try CarveFinishJobs.finish(path: job, frame: frame, run: finRun, choice: choice),
                              run: finRun, seed: frame.start)
             guard let r = CarveFinishedResult.read(store, CarveRunStart(run: finRun, seed: frame.start)) else {
-                throw TopOptError(message: "The finished shape did not come back.")
+                throw TopOptError(message: "The finished shape did not come back (no record or file in \(finRun)).")
             }
             finished = frame
             result = r
-            if r.passes {
+            if r.holds {
                 phase = .done
             } else {
                 phase = .failed(r.lostParts > 0 ? CarvePickWords.losesAPart : r.reason)
             }
-            return r.passes
+            return r.holds
         } catch {
-            phase = .failed((error as? TopOptError)?.message ?? error.localizedDescription)
+            phase = Self.stop(error, cancelled: cancelFlag.isCancelled)
             return false
+        }
+    }
+
+    /// A thrown stop: his Close, or a technical error (never a verdict on the shape).
+    static func stop(_ error: Error, cancelled: Bool) -> Phase {
+        if cancelled || error is PickStop || error is CancellationError { return .cancelled }
+        return .error((error as? TopOptError)?.message ?? error.localizedDescription)
+    }
+
+    /// Says how the pick ended, in a centred pop-up: a verdict, a wait, or a technical stop (its text in the log).
+    /// Nothing for Close, and nothing while it runs or when it is done (the panel shows it).
+    public func say() {
+        switch phase {
+        case .failed(let why): AppPopups.shared.show(CarvePickWords.failedTitle, CarvePickWords.failedText(why))
+        case .waiting: AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
+        case .error(let log): AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText, log: log)
+        case .idle, .redoing, .finishing, .done, .cancelled: break
         }
     }
 
@@ -288,13 +344,16 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 }
             }
         } catch {
-            AppPopups.shared.show(CarvePickWords.failedTitle, (error as? TopOptError)?.message ?? error.localizedDescription)
+            if case .error(let log) = Self.stop(error, cancelled: cancelFlag.isCancelled) {
+                AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText, log: log)
+            }
         }
     }
 
     /// "Optimize, then Lattice": the lightest frame that passes on checked numbers, finished; if its finish fails, the
     /// next lightest (at most three). Returns the passing result, or nil after saying "No shape passes" in a centred
-    /// pop-up (nothing failing is ever sent on).
+    /// pop-up (nothing failing is ever sent on). A Close or a technical stop ends it there: no verdict is said for
+    /// shapes it never checked (a technical stop says so in its own pop-up).
     public func autoPick(_ bar: CarveTimelineBarModel, tracks: [CarveTimelineTrack]) async -> CarveFinishedResult? {
         for c in CarveAutoPick.passing(tracks).prefix(CarveAutoPick.tries) {
             let plan: CarvePickPlan
@@ -308,8 +367,13 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 guard let f = bar.finalFrame(for: c.frame) else { continue }
                 plan = .finish(CarveFrameRef(f.track.start, f.frame))
             }
+            picked = CarvePickedFrame(start: c.track.start, index: c.frame.index, numbers: CarveTimelineWords.numbers(c.frame))
             if await run(plan), let r = result { return r }
-            if cancelFlag.isCancelled { return nil }
+            switch phase {
+            case .cancelled: return nil
+            case .error: say(); return nil
+            default: continue   // a verdict: the next lightest
+            }
         }
         AppPopups.shared.show(CarvePickWords.nonePassTitle, CarvePickWords.nonePassText)
         return nil
@@ -326,15 +390,20 @@ extension CarvePickFlow {
     }
 
     /// The redo runs of a preview start, by the preview step each redoes (the bar turns a picked step's segment blue when
-    /// its redone step arrives). The last run of a step, by name order, when there are two.
+    /// its redone step arrives). The latest of a step, by its run record's time, when there are two.
     public nonisolated static func redoneSteps(store: CarveFrameStore, of start: CarveRunStart) -> [Int: CarveTimelineTrack] {
         var out: [Int: CarveTimelineTrack] = [:]
+        var when: [Int: (Date, String)] = [:]
         for run in store.runs() where run != start.run {
             guard let r = record(store, run: run), (r["mode"] as? String) == "carve_redo",
                   let input = r["input"] as? [String: Any], (input["run"] as? String) == start.run,
                   (input["start"] as? NSNumber)?.intValue == start.seed,
                   let step = (input["step"] as? NSNumber)?.intValue,
                   let track = CarveTimelineTrack.load(CarveRunStart(run: run, seed: start.seed), from: store) else { continue }
+            let t = (try? store.runJSONURL(run: run).resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? .distantPast
+            if let w = when[step], (w.0, w.1) > (t, run) { continue }
+            when[step] = (t, run)
             out[step] = track
         }
         return out
@@ -368,5 +437,81 @@ extension CarveAutoPick {
         carve["start_seeds"] = [seed]
         j["carve"] = carve
         return j
+    }
+}
+
+// MARK: - the run's picks (the screen's Pick, Try another start, and Optimize then Lattice when the run ends)
+
+extension CarveRun {
+    /// Pick on the bar: the plan for the selected frame, run to its finished result. Blocked while the run is going
+    /// (the bar greys Pick until it ends): a pick is a heavy job of its own.
+    public func startPick(_ track: CarveTimelineTrack, _ frame: CarveTimelineFrame) {
+        guard !isRunning, let bar, let sel = selected, let runner,
+              let plan = CarvePickPlan.of(bar, selected: sel, showFinal: showFinal) else { return }
+        if plan == .waitForFinal {
+            AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
+            return
+        }
+        let flow = newPickFlow(runner)
+        flow.picked = CarvePickedFrame(start: track.start, index: frame.index, numbers: CarveTimelineWords.numbers(frame))
+        pick = flow
+        Task { @MainActor in
+            await flow.run(plan)
+            flow.say()
+        }
+    }
+
+    /// Close on the pick's panel: its run stops (nothing is said), and the run's panel shows again.
+    public func closePick() {
+        pick?.cancel()
+        pick = nil
+    }
+
+    /// "Optimize, then Lattice", from finish(_:) when the run is done: the lightest passing shape on checked numbers,
+    /// finished and handed to Lattice; "No shape passes" when there is none.
+    func startAutoPick() {
+        guard let hand = autoLattice, let runner else { return }
+        guard let bar else {
+            AppPopups.shared.show(CarvePickWords.nonePassTitle, CarvePickWords.nonePassText)
+            return
+        }
+        let tracks = starts.isEmpty ? [bar.path] : starts.compactMap { CarveTimelineTrack.load($0, from: store) }
+        let flow = newPickFlow(runner)
+        pick = flow
+        Task { @MainActor in
+            if let r = await flow.autoPick(bar, tracks: tracks) { hand(r) }
+        }
+    }
+
+    /// Generative Design's "Try another start": the path's own job (kept with the run; the run's bytes for a run from
+    /// before step 21) as a new run of one start, one seed above the highest.
+    public func tryAnotherStart() {
+        guard job.process == .generativeDesign, let runner else { return }
+        guard !isRunning else {
+            AppPopups.shared.show(CarvePickWords.stillRunningTitle, CarvePickWords.stillRunningText)
+            return
+        }
+        do {
+            let kept = store.job(run: job.run)
+            guard let path = try kept ?? (JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any]) else {
+                throw TopOptError(message: "the run's job did not read back")
+            }
+            let seed = CarveAutoPick.nextSeed(starts.map(\.seed) + job.seeds)
+            let newRun = store.newRunID()
+            let data = try CarveJob.data(try CarveAutoPick.anotherStart(path: path, run: newRun, seed: seed))
+            let rj = CarveRunJob(projectID: job.projectID, run: newRun, jobJSON: data, modelPath: job.modelPath,
+                                 projectName: job.projectName, process: job.process, exact: job.exact, seeds: [seed],
+                                 resolution: job.resolution, materialsPath: job.materialsPath, rulesPath: job.rulesPath)
+            CarveRunCenter.shared.start(rj, versionLabel: versionLabel, exact: projectExact, runner: runner, store: store)
+        } catch {
+            AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText,
+                                  log: (error as? TopOptError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    private func newPickFlow(_ runner: CarveRunning) -> CarvePickFlow {
+        let flow = CarvePickFlow(template: job, store: store, runner: runner, choice: .forVersion(store))
+        flow.onRunsChanged = { [weak self] in self?.reload(runsChanged: true) }
+        return flow
     }
 }

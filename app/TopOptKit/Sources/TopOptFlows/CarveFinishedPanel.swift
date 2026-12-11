@@ -66,10 +66,6 @@ extension CarveFinishChoice {
 
 public struct CarveFinishedPanel: View {
     @ObservedObject var flow: CarvePickFlow
-    /// The picked frame (its start and index), drawn on the left.
-    let picked: CarveRunStart
-    let pickedIndex: Int
-    let pickedNumbers: String?
     let projectName: String
     /// Send to Lattice (step 22); nil until Lattice's hand-over is wired, and then the button stays grey.
     let onSendToLattice: ((CarveFinishedResult) -> Void)?
@@ -80,18 +76,18 @@ public struct CarveFinishedPanel: View {
     @State private var mirrorImages: [String: CGImage] = [:]
     @State private var shareURLs: [URL] = []
 
-    public init(flow: CarvePickFlow, picked: CarveRunStart, pickedIndex: Int, pickedNumbers: String?, projectName: String,
-                onSendToLattice: ((CarveFinishedResult) -> Void)?, onClose: @escaping () -> Void) {
-        self.flow = flow; self.picked = picked; self.pickedIndex = pickedIndex; self.pickedNumbers = pickedNumbers
-        self.projectName = projectName; self.onSendToLattice = onSendToLattice; self.onClose = onClose
+    public init(flow: CarvePickFlow, projectName: String, onSendToLattice: ((CarveFinishedResult) -> Void)?,
+                onClose: @escaping () -> Void) {
+        self.flow = flow; self.projectName = projectName; self.onSendToLattice = onSendToLattice; self.onClose = onClose
     }
 
-    private var passing: CarveFinishedResult? { flow.result.flatMap { $0.passes ? $0 : nil } }
+    /// Only a finished shape that holds (the engine's pass, every kept part in) is exported or sent on.
+    private var passing: CarveFinishedResult? { flow.result.flatMap { $0.holds ? $0 : nil } }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: DS.Space.m) {
             HStack(alignment: .top, spacing: DS.Space.m) {
-                card(CarvePickWords.picked, image: pickedImage, numbers: pickedNumbers, working: nil)
+                card(CarvePickWords.picked, image: pickedImage, numbers: flow.picked?.numbers, working: nil)
                 card(CarvePickWords.finished, image: finishedImage, numbers: finishedLine, working: workingWords)
             }
             if !flow.mirrors.isEmpty || flow.mirroring {
@@ -137,10 +133,23 @@ public struct CarveFinishedPanel: View {
         .transaction { $0.animation = nil }   // ★ his "live preview: just swap"
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("carve-pick-panel")
-        .task { pickedImage = Self.frameImage(flow.store, picked, pickedIndex) }
-        .onChange(of: flow.result) { r in finishedImage = r.flatMap { Self.fileImage($0.fileURL) } }
-        .onChange(of: flow.mirrors) { ms in
-            for m in ms where mirrorImages[m.start.run] == nil { mirrorImages[m.start.run] = Self.fileImage(m.fileURL) }
+        // the pictures are read, welded and drawn off the main thread, then swapped in
+        .task(id: flow.picked) {
+            pickedImage = nil
+            guard let p = flow.picked else { return }
+            let store = flow.store
+            pickedImage = await Task.detached { Picture(Self.frameImage(store, p.start, p.index)) }.value.image
+        }
+        .task(id: flow.result) {
+            finishedImage = nil
+            guard let url = flow.result?.fileURL else { return }
+            finishedImage = await Task.detached { Picture(Self.fileImage(url)) }.value.image
+        }
+        .task(id: flow.mirrors) {
+            for m in flow.mirrors where mirrorImages[m.start.run] == nil {
+                let url = m.fileURL
+                mirrorImages[m.start.run] = await Task.detached { Picture(Self.fileImage(url)) }.value.image
+            }
         }
         .sheet(isPresented: Binding(get: { !shareURLs.isEmpty }, set: { if !$0 { shareURLs = [] } })) {
             if !shareURLs.isEmpty { ShareSheet(items: shareURLs) }
@@ -184,32 +193,67 @@ public struct CarveFinishedPanel: View {
 
     // MARK: pictures and files
 
-    static func frameImage(_ store: CarveFrameStore, _ s: CarveRunStart, _ index: Int) -> CGImage? {
+    nonisolated static func frameImage(_ store: CarveFrameStore, _ s: CarveRunStart, _ index: Int) -> CGImage? {
         guard let mesh = try? store.mesh(s, frame: index) else { return nil }
         let vm = ViewerMesh(vertices: mesh.vertices, indices: mesh.indices, faceIDs: [], smoothShaded: true)
         return MeshThumbnail.cgImage(for: vm, size: 560, transparent: true)
     }
 
-    static func fileImage(_ url: URL) -> CGImage? {
+    nonisolated static func fileImage(_ url: URL) -> CGImage? {
         guard let m = CarveFinishedMesh.read(url) else { return nil }
         let vm = ViewerMesh(vertices: m.vertices, indices: m.indices, faceIDs: [], smoothShaded: true)
         return MeshThumbnail.cgImage(for: vm, size: 560, transparent: true)
     }
 
-    private var stem: String { (projectName.isEmpty ? "TopOpt" : projectName) + "-finished" }
+    /// The export's file name: the project's name as the Files app keeps it (no slash or colon), never empty.
+    nonisolated static func stem(_ projectName: String) -> String {
+        let safe = ChosenExport.fileSafe(projectName).trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        return (safe.isEmpty ? "TopOpt" : safe) + "-finished"
+    }
 
+    /// The 3MF (Bambu Studio's file), written off the main thread; a write that fails says so.
     private func export3MF() {
-        guard let r = passing, let m = CarveFinishedMesh.read(r.fileURL) else { return }
-        let data = PartsThreeMF.write([PartsThreeMF.Object(name: stem, vertices: m.vertices, indices: m.indices)],
-                                      title: projectName.isEmpty ? stem : projectName)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(stem + ".3mf")
-        if (try? data.write(to: url, options: .atomic)) != nil { shareURLs = [url] }
+        guard let r = passing else { return }
+        let stem = Self.stem(projectName), title = projectName.isEmpty ? stem : projectName, src = r.fileURL
+        Task {
+            let out = await Task.detached { () -> Result<URL, Error> in
+                Result {
+                    guard let m = CarveFinishedMesh.read(src) else {
+                        throw TopOptError(message: "the finished file did not read: \(src.lastPathComponent)")
+                    }
+                    let data = PartsThreeMF.write([PartsThreeMF.Object(name: stem, vertices: m.vertices, indices: m.indices)],
+                                                  title: title)
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent(stem + ".3mf")
+                    try data.write(to: url, options: .atomic)
+                    return url
+                }
+            }.value
+            shared(out)
+        }
     }
 
     private func exportSTL() {
         guard let r = passing else { return }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(stem + ".stl")
-        try? FileManager.default.removeItem(at: url)
-        if (try? FileManager.default.copyItem(at: r.fileURL, to: url)) != nil { shareURLs = [url] }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(Self.stem(projectName) + ".stl")
+        shared(Result {
+            try? FileManager.default.removeItem(at: url)
+            try FileManager.default.copyItem(at: r.fileURL, to: url)
+            return url
+        })
     }
+
+    private func shared(_ out: Result<URL, Error>) {
+        switch out {
+        case .success(let url): shareURLs = [url]
+        case .failure(let e):
+            AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText,
+                                  log: (e as? TopOptError)?.message ?? e.localizedDescription)
+        }
+    }
+}
+
+/// A drawn picture handed back from a background task.
+struct Picture: @unchecked Sendable {
+    let image: CGImage?
+    init(_ image: CGImage?) { self.image = image }
 }

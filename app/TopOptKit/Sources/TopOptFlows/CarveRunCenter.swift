@@ -95,6 +95,12 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// ★ Step 21: "Optimize, then Lattice": set by the run's caller; when the run ends, the lightest passing shape is
     /// finished and handed here (nothing failing is ever handed on).
     public var autoLattice: ((CarveFinishedResult) -> Void)?
+    /// ★ Step 21: the pick in progress or done (its panel shows over the run's); kept by the run, so the automatic
+    /// flow goes on with the screen closed or the run in the background.
+    @Published public internal(set) var pick: CarvePickFlow?
+    /// ★ Step 21: the version's other runs around this one (redone steps, starts), read when runs change, not per frame.
+    private var redoneFor: CarveRunStart?
+    private var redone: [Int: CarveTimelineTrack] = [:]
     /// Seconds from Run to the first frame on screen.
     public private(set) var firstFrameSeconds: Double?
     public private(set) var finalRun: String?
@@ -145,16 +151,20 @@ public final class CarveRun: ObservableObject, Identifiable {
     func noteFinal(_ run: String) { finalRun = run; reload() }
 
     /// The shown start's frames, from the version (the engine lists them), its bar and its latest picture.
-    func reload() {
+    func reload(runsChanged: Bool = false) {
         let start = shownStart ?? CarveRunStart(run: job.run, seed: shownSeed)
-        if job.process == .generativeDesign {   // ★ step 21
-            starts = CarvePickFlow.versionStarts(store: store, run: job.run, seeds: job.seeds)
+        if runsChanged || redoneFor != start {   // ★ step 21: the version's runs, read again only when they change
+            if job.process == .generativeDesign {
+                starts = CarvePickFlow.versionStarts(store: store, run: job.run, seeds: job.seeds)
+            }
+            redone = job.process == .topologyOptimization ? CarvePickFlow.redoneSteps(store: store, of: start) : [:]
+            redoneFor = start
         }
         guard let track = CarveTimelineTrack.load(start, from: store) else { return }
         var careful: CarveTimelineTrack?
         if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: start.seed), from: store) }
         bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful,
-                            redone: CarvePickFlow.redoneSteps(store: store, of: start))
+                            redone: redone)
         let count = track.frames.count
         guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
         frameCount = count
@@ -189,7 +199,8 @@ public final class CarveRun: ObservableObject, Identifiable {
         case .failed: phase = .failed(end.message ?? "The run stopped early.")
         case .none: phase = .failed(end.message ?? "The run stopped early.")
         }
-        reload()
+        reload(runsChanged: true)
+        if end.state == .done, autoLattice != nil { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
 
     func fail(_ error: Error) {

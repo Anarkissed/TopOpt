@@ -9,9 +9,6 @@ import TopOptKit
 public struct CarveRunScreen: View {
     @ObservedObject var run: CarveRun
     let onClose: () -> Void
-    /// ★ Step 21: the pick in progress (its panel shows over the run's).
-    @State private var pick: CarvePickFlow?
-    @State private var pickedAt: (start: CarveRunStart, index: Int, numbers: String?)?
 
     public init(run: CarveRun, onClose: @escaping () -> Void) {
         self.run = run
@@ -24,17 +21,14 @@ public struct CarveRunScreen: View {
         } else {
             ZStack {
                 Color.black.opacity(0.45).ignoresSafeArea()
-                if let flow = pick, let at = pickedAt {
-                    CarveFinishedPanel(flow: flow, picked: at.start, pickedIndex: at.index, pickedNumbers: at.numbers,
-                                       projectName: run.job.projectName,
-                                       onSendToLattice: run.autoLattice,
-                                       onClose: { pick = nil; pickedAt = nil })
+                if let flow = run.pick {   // ★ step 21: the pick's panel over the run's
+                    CarveFinishedPanel(flow: flow, projectName: run.job.projectName, onSendToLattice: run.autoLattice,
+                                       onClose: { run.closePick() })
                 } else {
                     panel
                 }
             }
             .transaction { $0.animation = nil }   // ★ his "live preview: just swap"
-            .onChange(of: run.phase) { p in if p == .done, run.autoLattice != nil { autoPick() } }
         }
     }
 
@@ -73,10 +67,11 @@ public struct CarveRunScreen: View {
                                      run.shownStart = s.run == run.job.run ? nil : s
                                      if s.run == run.job.run { run.shownSeed = s.seed }
                                      run.selected = nil
-                                     run.reload()
+                                     run.reload(runsChanged: true)
                                  },
-                                 onTryAnotherStart: { tryAnotherStart() },
-                                 onPick: { track, frame in startPick(track, frame) })
+                                 pickEnabled: !run.isRunning,   // ★ step 21: Pick waits for the run to end
+                                 onTryAnotherStart: { run.tryAnotherStart() },
+                                 onPick: { track, frame in run.startPick(track, frame) })
                     .background(DSParts.publish("carveRunBar"))
                     .accessibilityIdentifier("carve-run-bar")
             }
@@ -121,60 +116,5 @@ public struct CarveRunScreen: View {
         .said(words)
         .background(DSParts.publish("carveRunChip"))
         .accessibilityIdentifier("carve-run-chip")
-    }
-
-    // MARK: ★ step 21: pick, Try another start, Optimize then Lattice
-
-    private func startPick(_ track: CarveTimelineTrack, _ frame: CarveTimelineFrame) {
-        guard let bar = run.bar, let sel = run.selected, let runner = run.runner,
-              let plan = CarvePickPlan.of(bar, selected: sel, showFinal: run.showFinal) else { return }
-        if plan == .waitForFinal {
-            AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
-            return
-        }
-        let flow = CarvePickFlow(template: run.job, store: run.store, runner: runner,
-                                 choice: .forVersion(run.store))
-        pickedAt = (track.start, frame.index, CarveTimelineWords.numbers(frame))
-        pick = flow
-        Task { @MainActor in
-            let ok = await flow.run(plan)
-            if !ok, case .failed(let why) = flow.phase {
-                AppPopups.shared.show(CarvePickWords.failedTitle, CarvePickWords.failedText(why))
-            }
-        }
-    }
-
-    private func tryAnotherStart() {
-        guard run.job.process == .generativeDesign, let runner = run.runner,
-              let path = run.store.job(run: run.job.run) else { return }
-        guard !run.isRunning else {
-            AppPopups.shared.show(CarvePickWords.stillRunningTitle, CarvePickWords.stillRunningText)
-            return
-        }
-        let seed = CarveAutoPick.nextSeed(run.starts.map(\.seed) + run.job.seeds)
-        let newRun = run.store.newRunID()
-        guard let job = try? CarveAutoPick.anotherStart(path: path, run: newRun, seed: seed),
-              let data = try? CarveJob.data(job) else { return }
-        let rj = CarveRunJob(projectID: run.job.projectID, run: newRun, jobJSON: data, modelPath: run.job.modelPath,
-                             projectName: run.job.projectName, process: run.job.process, exact: run.job.exact,
-                             seeds: [seed], resolution: run.job.resolution, materialsPath: run.job.materialsPath,
-                             rulesPath: run.job.rulesPath)
-        CarveRunCenter.shared.start(rj, versionLabel: run.versionLabel, exact: run.projectExact, runner: runner,
-                                    store: run.store)
-    }
-
-    /// "Optimize, then Lattice": the lightest passing shape on checked numbers, finished, handed to Lattice.
-    private func autoPick() {
-        guard let bar = run.bar, let runner = run.runner, let hand = run.autoLattice else { return }
-        let tracks = run.starts.isEmpty ? [bar.path]
-            : run.starts.compactMap { CarveTimelineTrack.load($0, from: run.store) }
-        let flow = CarvePickFlow(template: run.job, store: run.store, runner: runner, choice: .forVersion(run.store))
-        if let first = CarveAutoPick.passing(tracks).first {
-            pickedAt = (first.track.start, first.frame.index, CarveTimelineWords.numbers(first.frame))
-            pick = flow
-        }
-        Task { @MainActor in
-            if let r = await flow.autoPick(bar, tracks: tracks) { hand(r) }
-        }
     }
 }

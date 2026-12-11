@@ -11,11 +11,16 @@ final class StubPickRunner: CarveRunning, @unchecked Sendable {
     var jobs: [[String: Any]] = []
     var redoPasses = true
     var finishPasses: [Bool] = []
+    /// A technical stop (no worker, a file that did not come back) or his Close, instead of the job's files.
+    var throwing: Error?
+    var ending: CarveRunState?
 
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
         let j = try XCTUnwrap(try JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any])
         jobs.append(j)
+        if let e = throwing { throw e }
+        if let state = ending { return CarveRunEnd(state: state) }
         let seed = job.seeds.first ?? 0
         let sd = store.startDir(CarveRunStart(run: job.run, seed: seed))
         try FileManager.default.createDirectory(at: sd, withIntermediateDirectories: true)
@@ -57,6 +62,7 @@ final class CarvePickFlowTests: XCTestCase {
     private let id = UUID()
 
     override func setUpWithError() throws {
+        AppPopups.shared.current = nil
         root = FileManager.default.temporaryDirectory.appendingPathComponent("CarvePickFlowTests-\(UUID().uuidString)")
         projects = ProjectStore(rootDir: root)
         let dir = root.appendingPathComponent(id.uuidString, isDirectory: true)
@@ -65,6 +71,7 @@ final class CarvePickFlowTests: XCTestCase {
     }
 
     override func tearDownWithError() throws {
+        AppPopups.shared.current = nil   // a pop-up left up would cover the next test's screen (and catch its clicks)
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -204,8 +211,8 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(CarvePickPlan.of(pick, selected: 1, showFinal: false),
                        .redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 0, round: nil)))
         XCTAssertEqual(CarvePickPlan.of(pick, selected: 2, showFinal: true),
-                       .finish(CarveFrameRef(run: "run-redo", start: 0, step: 0, round: nil)),
-                       "a step already redone, shown as Final, is finished as it is")
+                       .finishRedo(run: "run-redo", start: 0),
+                       "a step already redone, shown as Final: its redo's matched frame, once its record passes")
         XCTAssertNil(CarvePickPlan.of(pick, selected: 99, showFinal: false))
     }
 
@@ -246,6 +253,29 @@ final class CarvePickFlowTests: XCTestCase {
         try Data("solid x\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\n endloop\n endfacet\nendsolid\n"
             .utf8).write(to: url)
         XCTAssertEqual(CarveFinishedMesh.read(url)?.indices.count, 3)
+    }
+
+    func testAResultHoldsOnlyWithEveryKeptPartIn() throws {
+        let s = CarveRunStart(run: "run-fin", seed: 0)
+        let store = CarveFrameStore(projectID: id, store: projects)
+        try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
+        try Self.tetraSTL().write(to: store.finishedURL(s))
+        try JSONSerialization.data(withJSONObject: [
+            "mode": "carve_finish", "passes": true, "check": ["margin": 2.0, "printed_grams": 50.0],
+            "parts": [["present": true, "joined": true], ["present": true, "joined": false]]] as [String: Any])
+            .write(to: store.carveJSONURL(s))
+        let r = try XCTUnwrap(CarveFinishedResult.read(store, s))
+        XCTAssertEqual(r.lostParts, 1)
+        XCTAssertEqual(r.partCount, 2)
+        XCTAssertFalse(r.holds, "a loose kept part is never offered, whatever the record's passes says")
+    }
+
+    func testTheExportNameIsAFileName() {
+        XCTAssertEqual(CarveFinishedPanel.stem("Motor/Mount: v2"), "Motor-Mount- v2-finished")
+        XCTAssertEqual(CarveFinishedPanel.stem("../.."), "--finished", "no slash, no leading dot")
+        XCTAssertFalse(CarveFinishedPanel.stem("../x").contains("/"))
+        XCTAssertEqual(CarveFinishedPanel.stem(".."), "TopOpt-finished")
+        XCTAssertEqual(CarveFinishedPanel.stem(""), "TopOpt-finished")
     }
 
     func testTheFinishSectionComesFromTheVersion() {
@@ -324,6 +354,95 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish"], "Generative Design: finished, never redone")
     }
 
+    func testAStepShownAsFinalIsFinishedOnlyWhenItsRedoPasses() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.redoPasses = false
+        let first = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        first.runNames = ["run-redo1"]
+        _ = await first.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)))
+        let shown = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        shown.runNames = ["run-fin1"]
+        let ok = await shown.run(.finishRedo(run: "run-redo1", start: 0))
+        XCTAssertFalse(ok)
+        XCTAssertEqual(shown.phase, .failed("the redone step holds 1.31x, under 1.50x"))
+        XCTAssertEqual(runner.jobs.count, 1, "the failing redo is never finished")
+        // a redo that passes: its matched frame is the one finished
+        let good = StubPickRunner()
+        let store2 = CarveFrameStore(projectID: id, store: projects)
+        let redo = CarvePickFlow(template: try template(toPath()), store: store2, runner: good, choice: CarveFinishChoice())
+        redo.runNames = ["run-redo2", "run-fin2"]
+        _ = await redo.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 5, round: nil)))
+        let again = CarvePickFlow(template: try template(toPath()), store: store2, runner: good, choice: CarveFinishChoice())
+        again.runNames = ["run-fin3"]
+        let ok2 = await again.run(.finishRedo(run: "run-redo2", start: 0))
+        XCTAssertTrue(ok2)
+        XCTAssertEqual((good.jobs.last?["input"] as? [String: Any])?["run"] as? String, "run-redo2")
+    }
+
+    func testCloseIsNotAVerdict() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.ending = .cancelled
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        flow.runNames = ["run-redo1"]
+        let ok = await flow.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)))
+        XCTAssertFalse(ok)
+        XCTAssertEqual(flow.phase, .cancelled)
+        flow.say()
+        XCTAssertNil(AppPopups.shared.current, "Close says nothing")
+    }
+
+    func testATechnicalStopIsNotAVerdict() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.throwing = TopOptError(message: "the worker did not answer")
+        let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store, runner: runner,
+                                 choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1"]
+        _ = await flow.run(.finish(CarveFrameRef(run: "run-gd", start: 0, step: 1, round: nil)))
+        XCTAssertEqual(flow.phase, .error("the worker did not answer"))
+        flow.say()
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.stoppedTitle, "its own pop-up, never \"does not pass\"")
+        // the automatic flow stops there: no next candidate, and no "No shape passes" for shapes it never checked
+        AppPopups.shared.current = nil
+        let gd = track("run-gd", [frame(0, step: 0, round: 10, end: true, grams: 120),
+                                  frame(1, step: 1, round: 20, end: true, grams: 90)])
+        let bar = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: gd)
+        let auto = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store, runner: runner,
+                                 choice: CarveFinishChoice())
+        auto.runNames = ["run-fin2", "run-fin3"]
+        let r = await auto.autoPick(bar, tracks: [gd])
+        XCTAssertNil(r)
+        XCTAssertEqual(runner.jobs.count, 2, "one try, then it stops")
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.stoppedTitle)
+    }
+
+    func testNoShapePassesIsSaidInACentredPopUp() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let gd = track("run-gd", [frame(0, step: 0, round: 1, checked: false)])
+        let bar = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: gd)
+        let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store,
+                                 runner: StubPickRunner(), choice: CarveFinishChoice())
+        let r = await flow.autoPick(bar, tracks: [gd])
+        XCTAssertNil(r)
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle)
+        XCTAssertEqual(AppPopups.shared.current?.text, CarvePickWords.nonePassText)
+    }
+
+    func testTheRunsEndStartsOptimizeThenLattice() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let run = CarveRun(job: try template(gdPath(), process: .generativeDesign), versionLabel: "v1",
+                           projectExact: .pickedStepOnly, store: store)
+        run.runner = StubPickRunner()
+        var handed = 0
+        run.autoLattice = { _ in handed += 1 }
+        run.finish(CarveRunEnd(state: .done))
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle,
+                       "started by the run's end itself (no screen): a run with no frame has no shape to send")
+        XCTAssertEqual(handed, 0)
+    }
+
     func testMirrorFinishesTheSameFrameTwiceOnTheSuggestedPlane() async throws {
         let store = CarveFrameStore(projectID: id, store: projects)
         let runner = StubPickRunner()
@@ -353,9 +472,11 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertNotNil(r)
         XCTAssertEqual(runner.jobs.compactMap { ($0["input"] as? [String: Any])?["step"] as? Int }, [1, 0],
                        "the lightest (90 g) first, then the next")
+        XCTAssertEqual(flow.picked?.index, 0, "the Picked card shows the frame that was finished, not the first one tried")
         let none = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store,
                                  runner: runner, choice: CarveFinishChoice())
         let nothing = await none.autoPick(bar, tracks: [track("run-gd", [frame(0, step: 0, round: 1, checked: false)])])
         XCTAssertNil(nothing, "no shape passes: nothing is handed on")
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle)
     }
 }

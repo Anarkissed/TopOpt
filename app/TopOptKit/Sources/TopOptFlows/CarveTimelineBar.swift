@@ -39,10 +39,13 @@ public struct CarveTimelineBar: View {
     public let startCount: Int
     public let onSelectStart: (Int) -> Void
     public let onTryAnotherStart: () -> Void
+    /// ★ Step 21: false while the run is going (Pick waits for it to end).
+    public let pickEnabled: Bool
     public let onPick: (CarveTimelineTrack, CarveTimelineFrame) -> Void
 
     public init(model: CarveTimelineBarModel, selected: Binding<Int?>, showFinal: Binding<Bool>, startPosition: Int,
-                startCount: Int, onSelectStart: @escaping (Int) -> Void, onTryAnotherStart: @escaping () -> Void,
+                startCount: Int, onSelectStart: @escaping (Int) -> Void, pickEnabled: Bool = true,
+                onTryAnotherStart: @escaping () -> Void,
                 onPick: @escaping (CarveTimelineTrack, CarveTimelineFrame) -> Void) {
         self.model = model
         self._selected = selected
@@ -51,6 +54,7 @@ public struct CarveTimelineBar: View {
         self.startCount = startCount
         self.onSelectStart = onSelectStart
         self.onTryAnotherStart = onTryAnotherStart
+        self.pickEnabled = pickEnabled
         self.onPick = onPick
     }
 
@@ -82,8 +86,8 @@ public struct CarveTimelineBar: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
-                .disabled(!canPickShown)
-                .opacity(canPickShown ? 1 : 0.4)
+                .disabled(!canPickShown || !pickEnabled)
+                .opacity(canPickShown && pickEnabled ? 1 : 0.4)
                 .accessibilityIdentifier("carve.timeline.pick")
             }
         }
