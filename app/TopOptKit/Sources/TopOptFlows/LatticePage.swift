@@ -250,9 +250,11 @@ public struct LatticePage: View {
     // `anyIncludeDeclared` is read from the EMITTED regions, not from groupRoles,
     // because standalone include primitives and non-protected groups' includes
     // count too — an include anywhere means only the include union is latticed.
+    // ★ release 29 item 1 (LatticeReview's spec, approved 12-01): the Lattice stage reads only Topology's loads and anchors, so
+    // on the lattice list a protected group is a face like any other here — no row (`latticeReadsProtect`; Flexible as before).
     private var frozenRegionRows: [FrozenRegionLatticeStatus.Row] {
         FrozenRegionLatticeStatus.rows(
-            protectedGroups: force.protectedGroups(in: groups),
+            protectedGroups: force.protectedGroups(in: groups).filter { project.latticeReadsProtect($0.id) },
             roles: project.lattice.groupRoles,
             anyIncludeDeclared:
                 !project.latticeStartsWhole && LatticeJobIncludeGate.hasIncludeWall(project.latticeJobRegions().regions))

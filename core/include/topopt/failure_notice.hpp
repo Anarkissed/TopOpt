@@ -69,8 +69,23 @@ inline constexpr FailureWords kFailureCatalogue[] = {
      "This keep-clear zone sits across the only way from the load to an anchor.",
      "Make it {mm} mm or smaller, or move it aside.", true},
     {"load_unheld", "Join this piece",
-     "This loaded piece stands apart from every anchor.",
+     "This loaded piece doesn't touch any anchor face, so nothing holds it.",
      "Join it to the rest of the part, or add an anchor on it.", true},
+    // Release 29 (F1/F2, "not held": a piece is held only when it reaches an anchor).
+    // Neither carries a place yet, so neither offers "Show me".
+    {"not_held", "Anchor this part",
+     "This part doesn't touch any anchor face, so nothing holds it.",
+     "Add an anchor on it, or join it to an anchored piece.", false},
+    {"anchor_line", "Widen the anchor",
+     "This part touches its anchors only along one line.",
+     "Anchor a face, or add a second anchor.", false},
+    {"kept_part_loose", "Join your protected face",
+     "One protected face ended up on a piece that doesn't touch any anchor face, "
+     "so nothing holds it.",
+     "Pick a heavier version, or add an anchor on that piece.", false},
+    {"moves_too_far", "Check the anchors",
+     "Under its load this part moves more than ten times its own size.",
+     "Hold it with a larger anchor, or lower the load.", false},
     {"solve_stalled", "Thicken this area",
      "This area is held so loosely that the maths keeps moving.",
      "Thicken it or join it to the rest; an anchor near it also works.", true},
@@ -106,6 +121,21 @@ inline std::string failure_code_for_rejection(const std::string& reason) {
   if (reason == "rung diverging (objective exploded)") return "version_ran_away";
   if (reason == "iteration time budget exceeded") return "version_too_slow";
   if (reason == "the load has no path to a mount") return "load_unheld";
+  // Release 29 (F1/F2): the reason alone, or after a scenario's name
+  // ("Scenario “X”: not held: ...", scenario_not_held_reason).
+  auto ends = [&](const char* tail) {
+    const std::string t(tail);
+    return reason.size() >= t.size() &&
+           reason.compare(reason.size() - t.size(), t.size(), t) == 0;
+  };
+  if (ends("not held: the part reaches no anchor")) return "not_held";
+  if (ends("not held: a loaded piece reaches no anchor")) return "load_unheld";
+  if (ends("not held: the part touches its anchors only along a line, so it can turn"))
+    return "anchor_line";
+  if (ends("not held: one of your kept parts is not joined to the part"))
+    return "kept_part_loose";
+  if (ends("not held: the part moves more than ten times its own size under the load"))
+    return "moves_too_far";
   if (reason.rfind("rung non-convergent", 0) == 0 ||
       reason.find("did not converge") != std::string::npos)
     return "solve_stalled";

@@ -23,6 +23,8 @@ public struct RunScreen: View {
     /// ★ TO rebuild A-05 (agreed 2026-11-25): the too-weak-as-drawn pop-up's Strengthen — the setup's own Strengthen, then
     /// the run. nil: the pop-up offers Close alone.
     var onStrengthen: (() -> Void)? = nil
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" — the workspace lights the place on the part. nil: no Show me.
+    var onShowMe: ((FailureNotice) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     /// ★ notes29: Reduce Motion, or Settings › Skip all animations.
@@ -33,13 +35,15 @@ public struct RunScreen: View {
     @ObservedObject private var mac = LatticeMacMake.shared
 
     public init(model: RunModel, materialName: String, resolution: Int,
-                onRetry: @escaping () -> Void = {}, version: String? = nil, onStrengthen: (() -> Void)? = nil) {
+                onRetry: @escaping () -> Void = {}, version: String? = nil, onStrengthen: (() -> Void)? = nil,
+                onShowMe: ((FailureNotice) -> Void)? = nil) {
         self.model = model
         self.materialName = materialName
         self.resolution = resolution
         self.onRetry = onRetry
         self.version = version
         self.onStrengthen = onStrengthen
+        self.onShowMe = onShowMe
     }
 
     public var body: some View {
@@ -144,7 +148,21 @@ public struct RunScreen: View {
     // MARK: - Failure sheet (design-consistent, not an alert)
 
     @ViewBuilder private var failureSheet: some View {
-        if let failure = model.failure, !model.failureShowsOnButton {   // ★ B1 (O1): engine text is a line on the button, not this card
+        if case .notice(let n) = model.failure {
+            // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"): the ONE centred pop-up for a failure
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.dismissFailure() }
+                FailureNoticeCard(
+                    notice: n,
+                    showMe: n.offersShowMe ? onShowMe.map { show in { model.dismissFailure(); show(n) } } : nil,
+                    runAgain: n.offersRunAgain ? { model.dismissFailure(); onRetry() } : nil,
+                    close: { model.dismissFailure() })
+                    .background(CornerPairStyle.publish("runFailureSheet"))   // B1: hosted tests see whether a card is up
+                    .transition(.scale(scale: 0.97).combined(with: .opacity))
+            }
+        } else if let failure = model.failure, !model.failureShowsOnButton {   // ★ B1 (O1): engine text is a line on the button, not this card
             ZStack {
                 Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
                     .ignoresSafeArea()

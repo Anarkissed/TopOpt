@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "topopt/face_overrides.hpp"
+#include "topopt/job.hpp"
 #include "topopt/lattice_layout_file.hpp"
 #include "topopt/lattice_layout_mesh.hpp"
 #include "topopt/lattice_layout_organic.hpp"
@@ -713,12 +714,48 @@ void test_the_print_files_cell_lay() {
   CHECK(found);
 }
 
+// ── 4. A LOAD AT A POINT (release 29) ─────────────────────────────────────────────────────────────────────────────
+// The strength job turned into the print frame: a group's point_offset_mm (his move, a model-frame direction) is
+// turned as its force is, in loads.groups and in a scenario's groups. A group without it keeps its defaults, bit for
+// bit (no -0). RED CONTROL: the turned move is not the move as given.
+void test_the_job_turns_a_point_offset() {
+  PrintFrame f;
+  CHECK(print_frame_for_up({-1, 0, 0}, f));
+  TriangleMesh m;
+  m.vertices = {{-7, -3, -5}, {30, 22, 18}, {4, -9, 11}};
+  m.triangles = {{0, 1, 2}};
+  print_frame_set_base(f, m);
+  JobDescription job;
+  JobLoadGroup plain;
+  plain.face_ids = {0};
+  plain.force = {0.0, 0.0, -50.0};
+  JobLoadGroup moved = plain;
+  moved.has_point_offset = true;
+  moved.point_offset = {6.5, -2.0, 17.0};
+  job.loads.groups = {plain, moved};
+  JobScenario sc;
+  sc.name = "Two";
+  sc.groups = {moved};
+  job.loads.scenarios = {sc};
+  turn_job_description(f, job);
+  const Vec3 want = f.dir_to_print({6.5, -2.0, 17.0});
+  auto same = [](const Vec3& a, const Vec3& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
+  CHECK(same(job.loads.groups[1].point_offset, want));
+  CHECK(job.loads.groups[1].has_point_offset);
+  CHECK(same(job.loads.scenarios[0].groups[0].point_offset, want));
+  CHECK(!same(want, {6.5, -2.0, 17.0}));   // RED CONTROL: the frame really turns it
+  const Vec3& z = job.loads.groups[0].point_offset;
+  CHECK(!job.loads.groups[0].has_point_offset && z.x == 0.0 && z.y == 0.0 && z.z == 0.0 && !std::signbit(z.x) &&
+        !std::signbit(z.y) && !std::signbit(z.z));
+}
+
 }  // namespace
 
 int main() {
   test_turns();
   test_the_print_files_lay();
   test_the_print_files_cell_lay();
+  test_the_job_turns_a_point_offset();
   std::printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "PASS", g_checks, g_fail);
   return g_fail ? 1 : 0;
 }

@@ -16,7 +16,8 @@ public struct OrganicStrengthAnswer: Equatable, Sendable {
     public var accepted: Bool
     /// "pass", "fail", "not_proven", "not_checked" (any other word is kept as sent).
     public var verdict: String
-    /// The not-checked reason (too_big, did_not_settle, no_load, load_on_empty_space, stopped, error, bearing_anchors), or "".
+    /// The not-checked reason (too_big, did_not_settle, no_load, load_on_empty_space, stopped, error, bearing_anchors,
+    /// point_load), or "".
     public var reason: String
     public var passLine: Double?
     public var passAllowance: Double?
@@ -99,7 +100,20 @@ public struct OrganicStrengthAnswer: Equatable, Sendable {
         case "stopped": return "Check was stopped"
         case "error": return "Check hit an error"
         case "bearing_anchors": return "Bolted holds: strength not checked"
+        // ★ Release 29 (his 12-09: "Yes. Place whatever text is there now."): core's break check declines a load placed
+        // beyond the face. TEMPORARY: goes away when LatticeReview's release 30 fix (the break check reads a load at a
+        // point) lands.
+        case "point_load": return "Load sits beyond the face"
         default: return "Strength not checked"
+        }
+    }
+
+    /// The (i) behind a not-checked reason, when it has one.
+    public static func reasonInfo(_ r: String) -> String? {
+        switch r {
+        // ★ Release 29 (his 12-09), TEMPORARY with "point_load" above: goes when the break check reads a load at a point
+        case "point_load": return "The strength check reads loads on the face itself. Move the load onto the face to check it."
+        default: return nil
         }
     }
 
@@ -149,8 +163,9 @@ public struct OrganicStrengthAnswer: Equatable, Sendable {
         }
     }
 
-    /// The (i) behind a not-proven line: every word it gives, each once.
+    /// The (i) behind a not-proven line: every word it gives, each once; behind a not-checked line, its reason's (i), if any.
     public var info: String? {
+        if kind == .notChecked || kind == .other { return Self.reasonInfo(reason) }
         guard kind == .notProven else { return nil }
         var seen = Set<String>()
         let t = (notProvenBecause.map(Self.provenWords) + thinRegions.map { Self.regionWords($0.kind) }).filter { seen.insert($0).inserted }

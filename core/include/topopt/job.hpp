@@ -897,6 +897,13 @@ struct JobLoadGroup {
   // a group that names no regions is byte-identical).
   std::vector<int> region_ids;
   Vec3 force{0.0, 0.0, 0.0};           // fx, fy, fz in N
+  // A LOAD AT A POINT (release 29; "point_offset_mm", optional, also in a
+  // scenario's groups; spec: docs/design/to-rebuild/stages/stage-5-load-point.md).
+  // His move, in mm in the model frame, from the area centre of the group's faces
+  // and regions as the engine places them: the force acts there. Absent = today's
+  // load, byte for byte; [0, 0, 0] = the same loads, bit for bit.
+  bool has_point_offset = false;
+  Vec3 point_offset{0, 0, 0};
 };
 
 // LOAD SCENARIOS (loads.scenarios): one load case, its groups and the anchors ON in it.
@@ -1587,6 +1594,12 @@ struct AnalyzeJobResult {
   // has none; `analysis` is then the worst scenario's), and the first unheld one's name.
   std::vector<ScenarioReport> scenarios;
   std::string unheld_scenario;
+  // NOT HELD (release 29, F1; analyze.hpp solve_not_held_rule): the refused version's
+  // reason, word for word ("" = held). Rules (i) and (ii) refuse before any solve:
+  // `analysis` then stays the default (not accepted, no field) and no fields.bin or
+  // analysis.json is written, only analysis_report.json with this reason. The
+  // ten-times bound (F1b) refuses a converged analysis; its fields stay as solved.
+  std::string not_held;
   bool analyzed_mesh = false;          // true iff a substitute mesh was re-voxelized
   std::string analyzed_mesh_path;      // that mesh's path ("" when analyzing the solid)
   double voxel_mass_grams = 0.0;       // analysis.mass_grams (the re-analyzed voxel mass)

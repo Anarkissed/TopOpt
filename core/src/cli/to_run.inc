@@ -2817,14 +2817,20 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
         const std::string drawn_dir = join_path(out_dir, "as_drawn_check");
         const AnalyzeJobResult drawn =
             analyze_job(job, job_dir, drawn_dir, materials, rules, "", {});
-        result.pipeline.report.as_drawn.evaluated = true;
-        result.pipeline.report.as_drawn.margin = drawn.analysis.margin_effective;
-        result.pipeline.report.as_drawn.required = drawn.margin_required;
         std::error_code rm;
         std::filesystem::remove_all(drawn_dir, rm);
-        std::fprintf(stderr, "[as drawn] no version passed; the part as drawn stands at "
-                     "%.3g against %.3g\n",
-                     drawn.analysis.margin_effective, drawn.margin_required);
+        if (!drawn.not_held.empty()) {
+          // Release 29 (F1): a drawing that is not held has no margin to show.
+          std::fprintf(stderr, "[as drawn] no version passed; the part as drawn is %s\n",
+                       drawn.not_held.c_str());
+        } else {
+          result.pipeline.report.as_drawn.evaluated = true;
+          result.pipeline.report.as_drawn.margin = drawn.analysis.margin_effective;
+          result.pipeline.report.as_drawn.required = drawn.margin_required;
+          std::fprintf(stderr, "[as drawn] no version passed; the part as drawn stands at "
+                       "%.3g against %.3g\n",
+                       drawn.analysis.margin_effective, drawn.margin_required);
+        }
       } catch (const std::exception& e) {
         std::fprintf(stderr, "[as drawn] could not be checked: %s\n", e.what());
       }
@@ -3217,6 +3223,7 @@ std::vector<std::string> refinish_job(const JobDescription& job, const std::stri
     std::string a_err;
     try {
       a = analyze_job(job, job_dir, join_path(out_dir, "a"), materials, rules, a_stl, {});
+      if (!a.not_held.empty()) a_err = a.not_held;  // release 29 (F1): no margin to show
     } catch (const std::exception& e) {
       a_err = e.what();
     }

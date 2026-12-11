@@ -81,7 +81,8 @@ final class TopologyInLatticeRulesTests: XCTestCase {
         XCTAssertEqual(WorkspaceStageVisibility.of(.lattice, editingFaces: true, topologyInLattice: true), .editingFaces)
         // the two notes that sat in the panel are its (i)'s words now
         XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.resultKeepsGroups))
-        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.protectStillApplies))
+        // ★ RE-PINNED by release 29 item 1: Keep clear's words alone (Protect no longer reaches the lattice job)
+        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.keepClearStillApplies))
         XCTAssertEqual(TopologyViewCopy.hideKeepClears, "Hide keep clears")
         XCTAssertLessThanOrEqual(TopologyViewCopy.hideKeepClears.split(separator: " ").count, 5, "his 5-word rule")
     }

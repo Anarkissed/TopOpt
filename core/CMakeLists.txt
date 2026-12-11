@@ -1474,6 +1474,26 @@ if(Eigen3_FOUND)
     SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
   add_test(NAME analyze_fixed_design COMMAND test_analyze_fixed_design)
 
+  # Release 29, F1 ("not held": a piece is held only when it reaches a support):
+  # the rule analyze_job applies before each certification solve (made grids, no
+  # solve), the ten-times bound on a made field, and rule (i) through analyze_job on
+  # the demo job with a made cube away from its anchors.
+  add_executable(test_not_held tests/unit/test_not_held.cpp)
+  target_link_libraries(test_not_held PRIVATE topopt)
+  target_compile_definitions(test_not_held PRIVATE
+    DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo"
+    MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+    SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
+    CLI_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  add_test(NAME not_held COMMAND test_not_held)
+
+  # Release 29, F2: with no Load voxel the export carries the bodies that reach an
+  # anchor (carrying_body_shells), not the single largest shell. Hand-made grids, no
+  # solve.
+  add_executable(test_carrying_bodies_no_load tests/unit/test_carrying_bodies_no_load.cpp)
+  target_link_libraries(test_carrying_bodies_no_load PRIVATE topopt)
+  add_test(NAME carrying_bodies_no_load COMMAND test_carrying_bodies_no_load)
+
   # THE CERTIFICATION SOLVE IS NOT PURE, AND THIS IS THE BAND THAT FACT JUSTIFIES
   # (task 2026-08-08-lattice-variant-margin-tolerance). Reproduces, in process, the
   # Krylov-recycler divergence that made `lattice_variant` refuse all four rungs of

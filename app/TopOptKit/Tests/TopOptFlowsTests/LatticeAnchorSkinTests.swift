@@ -4,7 +4,7 @@
 //     depth, and core's own parser (in process, no CLI run) accepts it — the depth tie holds;
 //   · D: the fixed cell, the swept / Auto window's top, the largest per-face cell, half an include naming the face;
 //   · an include naming the fixed face deeper: the protection is the include's depth, the skin inside it;
-//   · off: nothing added; a typed depth: used; Protect on the face: Protect's depth, no second skin;
+//   · off: nothing added; a typed depth: used; Protect on the face: the skin at D like any face (release 29 item 1);
 //   · a plain Topology run: the job as before, byte for byte;
 //   · an older project (no new keys) gets the skin and re-saves the same bytes;
 //   · the new engine's print-file settings carry the skin (Structural at D, Organic at the slab default).
@@ -231,7 +231,10 @@ final class LatticeAnchorSkinTests: XCTestCase {
                         "control: a protection shallower than its deepest region is refused")
     }
 
-    /// ★ Off for the group: nothing added (the job of the rule before); a typed depth: used; Protect on the face: its own depth.
+    /// ★ Off for the group: nothing added (the job of the rule before); a typed depth: used; Protect on the face: the skin at D.
+    /// ★ RE-PINNED by release 29 item 1 (LatticeReview's spec, approved 12-01: the Lattice stage reads only Topology's loads
+    /// and anchors): Protect on the fixed face no longer takes the skin off it — it is skinned at D, protected at D, and the
+    /// checked job carries no Protect keep and no Protect depth.
     func testOffTypedAndProtect() throws {
         let c = try cube()
         let p = c.p
@@ -252,16 +255,18 @@ final class LatticeAnchorSkinTests: XCTestCase {
         XCTAssertEqual(p.latticeAnchorSkinDepthMM(group: c.anchor), 7.5, accuracy: 1e-9, "the row shows it")
         p.setLatticeAnchorSkinDepthMM(c.anchor, mm: nil)
         XCTAssertTrue(p.lattice.anchorSkinDepthMM.isEmpty, "cleared: back to the default")
-        // Protect on the fixed face: Protect's depth, no skin
+        // Protect on the fixed face: the skin at D, as on any fixed face (release 29 item 1)
+        let d = p.latticeAnchorSkinRule().depthMM(c.anchorFace)
         try protectKeepingTheAnchor(p, c.anchorFace, via: c.faces[5])
         XCTAssertTrue(p.force.kind(for: c.anchor).isAnchor, "premise: the anchor keeps its face")
         p.force.faceProtectDepthMM = 3
-        XCTAssertTrue(p.latticeAnchorSkinFaces().isEmpty, "★ the face is Protect's")
+        XCTAssertEqual(p.latticeAnchorSkinFaces().map(\.face), [c.anchorFace], "★ the face Protect holds is skinned")
         let (doc, o) = try job(try XCTUnwrap(c.app.makeLatticeRunRequest()))
         obj = o
-        XCTAssertEqual(protections(obj)[Int(c.anchorFace)] ?? 0, 3, accuracy: 1e-9, "★ Protect's depth kept")
-        XCTAssertEqual(faceRegions(obj, face: c.anchorFace).count, 1, "Protect's own keep, no second skin")
-        XCTAssertFalse(c.p.latticeJobRegions().regions.contains { $0.selectableKey == LatticeAnchorSkin.key(c.anchorFace) })
+        XCTAssertEqual(protections(obj)[Int(c.anchorFace)] ?? 0, d, accuracy: 1e-9, "★ protected at D, not Protect's 3 mm")
+        XCTAssertEqual(faceRegions(obj, face: c.anchorFace).count, 1, "★ one region: the skin, no Protect keep")
+        XCTAssertEqual(depth(faceRegions(obj, face: c.anchorFace).first), d, accuracy: 1e-9, "★ the skin at D")
+        XCTAssertTrue(c.p.latticeJobRegions().regions.contains { $0.selectableKey == LatticeAnchorSkin.key(c.anchorFace) })
         XCTAssertNil(TopOptKit.jobSchemaError(doc))
     }
 
@@ -325,6 +330,8 @@ final class LatticeAnchorSkinTests: XCTestCase {
     /// D in both engines (no Protect keep holds lattice out of a piece; it was skipped before), and core's own parser accepts
     /// the job. Protect's region protection never names a piece another Topology group holds (`surfaceEffectiveRegions`'
     /// one claim, ProjectModel), so the piece is protected once — by the skin, at D — never twice.
+    /// ★ RE-PINNED by release 29 item 1 (LatticeReview's spec, approved 12-01): his Protect depth deeper than D no longer
+    /// deepens the piece's skin (LatticeReview 11-30 14:41Z's max(D, Protect depth) went with Protect) — it stays at D.
     /// CONTROL: the anchor's skin off — no piece skin in either engine.
     func testAnAnchoredPieceProtectAlsoHoldsIsSkinnedAndKeepsItsProtection() throws {
         let c = try cube()
@@ -369,15 +376,15 @@ final class LatticeAnchorSkinTests: XCTestCase {
         let skin = LatticeLayoutPreview.settings(p).protect.filter { !$0.pieces.isEmpty }
         XCTAssertEqual(skin.count, 1, "★ the print file skins the piece")
         XCTAssertEqual(skin.first?.depthMM ?? 0, 3, accuracy: 1e-9, "★ at the old job's D")
-        // ★ LatticeReview 11-30 14:41Z: his Protect depth DEEPER than D wins (his setting is never shrunk by a default)
+        // ★ release 29 item 1: his Protect depth DEEPER than D moves nothing — the piece's skin stays at D in both engines
         p.force.faceProtectDepthMM = 4.5
         let deep = p.latticeJobRegions().regions.filter { $0.selectableKey == LatticeAnchorSkin.key(region: pieces[0]) }
-        XCTAssertTrue(!deep.isEmpty && deep.allSatisfy { abs($0.depthMM - 4.5) < 1e-9 }, "★ the old job's piece skin at 4.5")
+        XCTAssertTrue(!deep.isEmpty && deep.allSatisfy { abs($0.depthMM - 3) < 1e-9 }, "★ the old job's piece skin still at D")
         let (deepDoc, deepObj) = try job(try XCTUnwrap(c.app.makeLatticeRunRequest()))
-        XCTAssertEqual(protections(deepObj)[Int(pieces[0])], [4.5], "★ its protection at 4.5")
+        XCTAssertEqual(protections(deepObj)[Int(pieces[0])], [3], "★ its protection at D")
         XCTAssertNil(TopOptKit.jobSchemaError(deepDoc), "★ core's own parser accepts it")
-        XCTAssertEqual(LatticeLayoutPreview.settings(p).protect.first { !$0.pieces.isEmpty }?.depthMM ?? 0, 4.5,
-                       accuracy: 1e-9, "★ the print file's piece skin at 4.5")
+        XCTAssertEqual(LatticeLayoutPreview.settings(p).protect.first { !$0.pieces.isEmpty }?.depthMM ?? 0, 3,
+                       accuracy: 1e-9, "★ the print file's piece skin at D")
         p.force.faceProtectDepthMM = 2.5
         // CONTROL: the anchor's skin off — no piece skin in either engine
         p.setLatticeAnchorSkin(c.anchor, on: false)
@@ -385,9 +392,11 @@ final class LatticeAnchorSkinTests: XCTestCase {
         XCTAssertFalse(LatticeLayoutPreview.settings(p).protect.contains { !$0.pieces.isEmpty })
     }
 
-    /// ★ #362's review 3: an ANCHOR face Protect also holds keeps Protect in the old job, and the print file gets a skin at
-    /// that face's Protect depth (Protect itself never reaches the new engine). A non-anchor Protect face gets none here.
-    func testAProtectedAnchorFaceIsSolidInThePrintFileAtItsProtectDepth() throws {
+    /// ★ #362's review 3: an ANCHOR face Protect also holds is solid in the print file at the depth the old job holds it to.
+    /// A non-anchor Protect face gets none here.
+    /// ★ RE-PINNED by release 29 item 1 (LatticeReview's spec, approved 12-01): that depth is now the skin's D in both engines
+    /// (it was his Protect depth, Protect's keep in the old job) — Topology's Protect reaches neither job.
+    func testAProtectedAnchorFaceIsSolidInThePrintFileAtTheCheckedDepth() throws {
         let c = try cube()
         let p = c.p
         try protectKeepingTheAnchor(p, c.anchorFace, via: c.faces[5])
@@ -397,14 +406,16 @@ final class LatticeAnchorSkinTests: XCTestCase {
         p.force.setProtected(other, true)
         XCTAssertEqual(p.latticeAnchorSkinGroups.first?.faces, [c.anchorFace], "premise: the anchor keeps its face")
         p.force.faceProtectDepthMM = 3
-        XCTAssertTrue(p.latticeAnchorSkinFaces().isEmpty, "premise: the face is Protect's in the old job")
-        let specs = p.faceProtectionSpecs(emission: p.latticeJobRegions())
-        let oldDepth = try XCTUnwrap(zip(specs.viewerFaceIDs, specs.depthsMM).first { $0.0 == c.anchorFace }?.1)
-        XCTAssertEqual(oldDepth, 3, accuracy: 1e-9)
+        let d = p.latticeAnchorSkinRule().depthMM(c.anchorFace)
+        XCTAssertNotEqual(d, 3, accuracy: 1e-9, "premise: D is not his Protect depth")
+        XCTAssertEqual(p.latticeAnchorSkinFaces().map(\.face), [c.anchorFace], "★ the face is the skin's in the old job")
+        let obj = try job(try XCTUnwrap(c.app.makeLatticeRunRequest())).obj
+        let oldDepth = try XCTUnwrap(protections(obj)[Int(c.anchorFace)], "the checked job holds the bolted face")
+        XCTAssertEqual(oldDepth, d, accuracy: 1e-9, "★ the checked job holds it at D")
         let s = LatticeLayoutPreview.settings(p)
         let skin = s.protect.filter { $0.faces.contains(Int32(c.anchorFace)) }
         XCTAssertEqual(skin.count, 1, "★ the print file holds the bolted face solid")
-        XCTAssertEqual(skin.first?.depthMM ?? 0, oldDepth, accuracy: 1e-9, "★ at its Protect depth in the old job")
+        XCTAssertEqual(skin.first?.depthMM ?? 0, oldDepth, accuracy: 1e-9, "★ at the depth the checked job holds it to")
         XCTAssertFalse(s.protect.contains { $0.faces.contains(Int32(c.faces[3])) }, "★ a non-anchor Protect face: not here")
     }
 

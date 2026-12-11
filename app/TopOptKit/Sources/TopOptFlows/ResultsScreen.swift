@@ -191,6 +191,7 @@ public struct ResultsScreen: View {
                 printUp: SIMD3<Float>? = nil, chosenFace: Bool = false,
                 orientation: PrintOrientationHost? = nil,
                 placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)? = nil,   // ★ TO rebuild: a pad's face by its plain name
+                firstSight: (@MainActor (String) -> Bool)? = nil,   // ★ release 29 (12-09 B): a note seen, kept in the version
                 certify: OrganicCertifyCard? = nil) {
         // `resultsModel` is a TEST SEAM (the M7 /app/ house style — the run is tested
         // through an injected scheduler / runner / notifier the same way). The screen
@@ -206,6 +207,7 @@ public struct ResultsScreen: View {
             loadLocations: loadLocations,
             loadDirections: loadDirections, anchorPoints: anchorPoints, solidWallMM: solidWallMM)
             if let placeName { m.placeName = placeName }
+            if let firstSight { m.firstSight = firstSight }
             return m
         }())
         self.liveOutcome = outcome
@@ -356,7 +358,8 @@ public struct ResultsScreen: View {
                           loadFlowKey: loadFlowKey,
                           loadFlowGuides: loadFlowGuides,
                           bodyAlpha: bodyAlpha,
-                          spotFaces: certifyPaint?.outline, spotKey: certifyPaint?.key ?? 0)
+                          // ★ release 29 (C): where pieces of this version fell off, boxed (the certify wizard's outline first)
+                          spotFaces: certifyPaint?.outline ?? droppedPaint?.faces, spotKey: certifyPaint?.key ?? droppedPaint?.key ?? 0)
                 .loadMotion(ramp: loadRamp, patch: motion?.patch)   // ★ notes25: Bend / Break run the load
                 .loadLight(loadLight)   // ★ notes26 (C5): Load paths' light, emitted and haloed
                 // ★ tap-to-explore, the Lattice key's process (his iPad 2026-10-27): while the key is open a tap on the
@@ -453,7 +456,7 @@ public struct ResultsScreen: View {
         }
         // ★ his ask 2026-10-27: the Scenario menu changes the views — the picked scenario's own fields, from rest
         .onChange(of: scenarioPick) { p in model.viewScenario = p; stressProbe = nil; applyMotion(layers.motion) }
-        .onChange(of: model.selectedIndex) { _ in stressProbe = nil }
+        .onChange(of: model.selectedIndex) { _ in stressProbe = nil; sayPieces() }   // ★ release 29 (C, D)
         // ★ one at a time: opening the key folds Checks and closes Details; opening either minimises the key
         .onChange(of: stressKeyMinimized) { m in
             if !m { withAnimation(DS.Motion.sheetIn) { checksOpen = false; detailsOpen = false } }
@@ -500,6 +503,7 @@ public struct ResultsScreen: View {
             // A variant streamed in (or the final outcome landed) — merge it. Merge
             // `trigger.outcome`, NEVER `self.liveOutcome`: see `MergeTrigger`.
             model.update(from: trigger.outcome)
+            sayPieces()   // ★ release 29 (C, D): the final report names what fell off
         }
         .onAppear {
             // HOW A LATTICED VARIANT REACHES ITS MESH (task 2026-08-07-lattice-
@@ -522,6 +526,7 @@ public struct ResultsScreen: View {
             if let v = takeOpenOn?(), let t = model.tabs.first(where: { $0.variantIndex == v && !$0.isLatticed }) { model.select(t.index) }
             model.stressOn = layers.stress
             applyMotion(nil)
+            sayPieces()   // ★ release 29 (C, D)
         }
         .sheet(isPresented: Binding(
             get: { if case .ready = videoExport.state { return true } else { return false } },
@@ -1435,6 +1440,40 @@ public struct ResultsScreen: View {
                                     answer: model.latticeAnswer,   // ★ notes25 C3: a print file's one strength line
                                     printing: printing)   // ★ notes27: how it prints, in his words
                 .map { model.withStrengthenedLegend($0) }   // ★ notes27: its legend when its struts are lit
+            + piecesCheck   // ★ release 29 (C, D): pieces that fell off, or that a kept part joins
+    }
+
+    // MARK: ★ release 29 (C, D; his ruling 12-08: no refusal by share — he decides by picking the version or not)
+
+    /// The selected version's dropped and joined pieces (its report's `bodies`); nil: none.
+    private var selectedPieces: DroppedPieces? { model.selected.flatMap { model.droppedPieces($0) } }
+
+    /// The centred note for them: where each fell off, in plain words, along the part's up as it is drawn.
+    private var piecesNote: DroppedPiecesWords.Note? {
+        guard let p = selectedPieces, let mesh = viewerMesh, !mesh.bounds.isEmpty else { return nil }
+        let up = SIMD3<Double>(printSettle.inverse.act(SIMD3<Float>(0, 1, 0)))
+        return DroppedPiecesWords.note(p, partMin: SIMD3<Double>(mesh.bounds.min), partMax: SIMD3<Double>(mesh.bounds.max), up: up)
+    }
+
+    /// What fell off, boxed on the version's 3D view (always, while it is shown: no setting).
+    private var droppedPaint: FailureSpotPaint.Drawing? {
+        guard let p = selectedPieces, !p.dropped.isEmpty, let mesh = viewerMesh, !mesh.bounds.isEmpty else { return nil }
+        return FailureSpotPaint.drawing(boxes: p.boxes, partDiagonal: simd_length(mesh.bounds.max - mesh.bounds.min))
+    }
+
+    /// Its row among the checks: the title, the grams in all, the note behind its (i), the pieces lit when it opens.
+    private var piecesCheck: [ResultsCheck] {
+        guard let p = selectedPieces, let n = piecesNote else { return [] }
+        return [DroppedPiecesWords.check(p, note: n)]
+    }
+
+    /// The note opens by itself the first time a version with pieces is shown — once each, kept in the version's project file
+    /// (★ release 29, the reviewer's 12-09 B: a note he closed stays closed after a restart; another version says its own).
+    private func sayPieces() {
+        guard let p = selectedPieces, let n = piecesNote, let tab = model.selected else { return }
+        let key = DroppedPiecesWords.seenKey(variant: tab.variantIndex, p)
+        guard model.firstSight?(key) ?? DroppedPiecesWords.firstTime("\(model.projectName)·\(version ?? "")·" + key) else { return }
+        AppPopups.shared.help(n.title, n.text)
     }
 
     /// Bottom left: the streaming pill, a latticed version's mesh state, then the Versions panel.

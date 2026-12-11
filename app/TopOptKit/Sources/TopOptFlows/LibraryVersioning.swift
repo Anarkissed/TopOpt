@@ -69,6 +69,7 @@ enum LibrarySettings {
         x.projectCADFaces = s.projectCADFaces ?? true
         x.faceRegions = s.faceRegions ?? FaceRegionModel()
         x.latticePageManual = nil   // ★ 11-10 (img08): the Lattice page's Auto │ Manual is a view pick, never a setting
+        x.notesSeen = nil   // ★ release 29 (12-09 B): the notes seen on its results, a view state, never a setting
         return x
     }
 }

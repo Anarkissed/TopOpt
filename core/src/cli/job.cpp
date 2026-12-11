@@ -205,7 +205,21 @@ class JsonParser {
     }
     JsonValue v;
     v.type = JsonValue::Type::Number;
-    v.num = std::stod(s_.substr(start, pos_ - start));
+    // std::stod throws on a number a double cannot hold (1e999 overflows; a
+    // tiny one such as 1e-999 underflows and is reported the same way). The
+    // grammar above has already checked the text, so invalid_argument is not
+    // expected, but both become the parser's own JobError rather than escaping
+    // as a crash (the reviewer's ruling (3), 2026-12-09).
+    const std::string text = s_.substr(start, pos_ - start);
+    try {
+      v.num = std::stod(text);
+    } catch (const std::out_of_range&) {
+      pos_ = start;
+      fail("number out of range: " + text);
+    } catch (const std::invalid_argument&) {
+      pos_ = start;
+      fail("invalid number: " + text);
+    }
     return v;
   }
 
@@ -785,13 +799,20 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
     // groups: optional (empty => self-weight fallback). Each group's faces are
     // {"faces":[selectors]} OR {"face_ids":[ids]}, plus a "force":[fx,fy,fz].
     // One "groups" array (loads.groups, or a LOAD SCENARIO's own) into `into`.
+    // `path` is the array's place in the job ("loads.groups" or
+    // "loads.scenarios[k].groups"), for the messages that name one group.
     auto parse_groups = [&](const JsonValue& gs, const char* what,
+                            const std::string& path,
                             std::vector<JobLoadGroup>& into) {
       if (gs.type != JsonValue::Type::Array)
         schema_fail(std::string("\"") + what + "\" must be an array");
+      std::size_t gi = 0;
       for (const JsonValue& gv : gs.arr) {
+        const std::size_t index = gi++;
         require_object(gv, "a loads group");
-        reject_unknown_keys(gv, {"faces", "face_ids", "region_ids", "force"},
+        reject_unknown_keys(gv,
+                            {"faces", "face_ids", "region_ids", "force",
+                             "point_offset_mm"},
                             "a loads group");
         JobLoadGroup grp;
         if (const JsonValue* fs = find_key(gv, "faces"))
@@ -808,11 +829,30 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
               "\"region_ids\"");
         grp.force = parse_vec3(require_key(gv, "force", "a loads group"),
                                "a loads group force");
+        // A LOAD AT A POINT (release 29; stage-5-load-point.md, "Spec for #362"):
+        // his move in mm from the area centre of the group's faces. Absent = the
+        // group as before. Exactly 3 finite numbers; no range check (a far point
+        // is allowed, and it is a lever).
+        if (const JsonValue* pv = find_key(gv, "point_offset_mm")) {
+          const std::string bad = path + "[" + std::to_string(index) +
+                                  "].point_offset_mm: give three numbers in mm";
+          if (pv->type != JsonValue::Type::Array || pv->arr.size() != 3)
+            schema_fail(bad);
+          double d[3];
+          for (std::size_t c = 0; c < 3; ++c) {
+            const JsonValue& e = pv->arr[c];
+            if (e.type != JsonValue::Type::Number || !std::isfinite(e.num))
+              schema_fail(bad);
+            d[c] = e.num;
+          }
+          grp.has_point_offset = true;
+          grp.point_offset = Vec3{d[0], d[1], d[2]};
+        }
         into.push_back(std::move(grp));
       }
     };
     if (const JsonValue* gs = find_key(lv, "groups"))
-      parse_groups(*gs, "loads.groups", job.loads.groups);
+      parse_groups(*gs, "loads.groups", "loads.groups", job.loads.groups);
     // LOAD SCENARIOS (the reviewer's overnight ruling of 2026-10-26 03:45; the shared
     // key): [{"name", "groups": [as loads.groups], "anchor_face_ids": [its ON
     // anchors]}], sent only with two or more (then loads.groups / anchor_face_ids
@@ -824,7 +864,10 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       if (ss->type != JsonValue::Type::Array)
         schema_fail("\"loads.scenarios\" must be an array");
       std::vector<JobScenario> scenarios;
+      std::size_t si = 0;
       for (const JsonValue& sv : ss->arr) {
+        const std::string scenario_path =
+            "loads.scenarios[" + std::to_string(si++) + "].groups";
         require_object(sv, "a load scenario");
         reject_unknown_keys(sv, {"name", "groups", "anchor_face_ids", "anchor_region_ids"},
                             "a load scenario");
@@ -835,7 +878,7 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
         // 2026-10-26): plain lines, the scenario named in curly quotes.
         const std::string named = "Scenario \u201C" + sc.name + "\u201D";
         parse_groups(require_key(sv, "groups", "a load scenario"), "a scenario's groups",
-                     sc.groups);
+                     scenario_path, sc.groups);
         if (sc.groups.empty()) schema_fail(named + " has no load");
         // Either list may be empty (that kind of anchor is OFF in it); not both.
         auto ids_or_none = [](const JsonValue& v, const char* what) {

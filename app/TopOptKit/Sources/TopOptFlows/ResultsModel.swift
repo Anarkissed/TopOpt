@@ -888,6 +888,9 @@ public final class ResultsModel: ObservableObject {
     public private(set) var trueLoads = TrueLoadsReport()
     /// ★ TO rebuild: a pad's face or cut piece by its plain name (the workspace's `ProjectModel.padPlaceName`); nil → "A face".
     public var placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)?
+    /// ★ Release 29 (the reviewer's 12-09 B): true the first time a result's note (`DroppedPiecesWords.seenKey`) shows on this
+    /// version, kept in its project file (`AppModel.firstSight(ofNote:in:)`); nil (previews, tests): while the app is open.
+    public var firstSight: (@MainActor (String) -> Bool)?
     public private(set) var reportBlocks: RunReportBlocks?   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — the strengthen cards + bodies (RedesignToStrengthen.swift)
 
     /// THE HEADLINE OF A GROWTH RUN: how much plastic the SELECTED variant adds and
@@ -1448,6 +1451,13 @@ public final class ResultsModel: ObservableObject {
     public func piecesFlag(_ tab: ResultVariantVM) -> StrengthenText.PiecesFlag? {
         guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
         return StrengthenText.piecesFlag(printedFraction: accepted[tab.variantIndex].printedFraction, in: b)
+    }
+    /// ★ Release 29 (C, D): the pieces the export of the accepted variant `tab` dropped, or that a kept part joins (its row
+    /// matched as the pieces flag's: by printed fraction); nil: none, or a latticed tab.
+    public func droppedPieces(_ tab: ResultVariantVM) -> DroppedPieces? {
+        guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
+        let pf = accepted[tab.variantIndex].printedFraction
+        return b.rows.first { $0.accepted && abs($0.printedFraction - pf) < 1e-4 }?.bodies?.pieces
     }
     public func isBridged(_ tab: ResultVariantVM) -> Bool { tab.latticeAlternative == nil && accepted.indices.contains(tab.variantIndex) && reportBlocks.map { StrengthenText.isBridged(printedFraction: accepted[tab.variantIndex].printedFraction, in: $0) } == true }   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — bodies.bridges > 0
 

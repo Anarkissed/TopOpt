@@ -178,6 +178,9 @@ class Job:
         # round, as its own job; `next` is that job's id (on this job's record before its `done`), so the iPad follows it.
         self.then_file = False
         self.next = None
+        # ★ TO stage 5, section 7: set by a cancel BEFORE it kills the child, so the run thread never reads the kill as a
+        # failure (a run the user cancelled carries no failure block), whichever thread gets there first.
+        self.cancelling = False
         # Timestamps (epoch seconds). created = submit; started = promoted to
         # running; finished = terminal.
         self.created_at = time.time()
@@ -449,6 +452,7 @@ class Scheduler:
                 if job.paused:
                     _signal_child(job, signal.SIGCONT)
                     job.paused = False
+                job.cancelling = True
                 job.proc.kill()
             job.emit({"type": "cancelled"})
             return "killed"
@@ -622,8 +626,8 @@ def run_job_thread(job):
     log.close()
 
     try:
-        if job.state == "cancelled":
-            return  # a DELETE already posted the terminal event
+        if job.state == "cancelled" or job.cancelling:
+            return  # a DELETE already posted (or is posting) the terminal event
         if rc == 0:
             nxt = None
             if job.then_file:
@@ -642,15 +646,35 @@ def run_job_thread(job):
                 done["next"] = job.next
             job.emit(done)
         else:
-            msg = "".join(stderr_buf).strip() or f"topopt-cli exited with code {rc}"
+            stderr_text = "".join(stderr_buf)
+            msg = stderr_text.strip() or f"topopt-cli exited with code {rc}"
             ev = {"type": "error", "returncode": rc, "message": msg}
-            # ★ 362 11-23: a refused lattice file says WHY in its own report (ok:false, code, why); carry that
-            # plain reason on the error (and so on the job record) instead of the raw stderr tail.
-            why, code = _report_reason(job.out_dir)
-            if why:
-                ev["message"] = why
-            if code:
-                ev["code"] = code
+            # ★ TO stage 5, section 7 (the failure notice; his yes 2026-11-29 "Yes, opens by itself"): a run or analyze
+            # that ends on an error writes ONE reason in its report (`failure`: code, title, cause, fix, show_me, place,
+            # detail). That block goes on the error event, and its code with it, instead of the whole stderr; the message
+            # becomes its plain sentence. stderr stays the log (worker.log, above).
+            failure = _report_failure(job)
+            if failure is not None:
+                ev["failure"] = failure
+                if failure.get("code"):
+                    ev["code"] = failure["code"]
+                plain = failure.get("cause") or failure.get("title")
+                if plain:
+                    ev["message"] = plain
+            else:
+                # ★ 362 11-23: a refused lattice file says WHY in its own report (ok:false, code, why); carry that
+                # plain reason on the error (and so on the job record) instead of the raw stderr tail.
+                why, code = _report_reason(job.out_dir)
+                if why:
+                    ev["message"] = why
+                if code:
+                    ev["code"] = code
+                if why is None and code is None:
+                    # No report at all: the CLI died before it could write one. The worker names it from the exit
+                    # status (stage 5's layer 3); the message stays as it was.
+                    failure = worker_failure(rc, stderr_text)
+                    ev["failure"] = failure
+                    ev["code"] = failure["code"]
             job.emit(ev)
     finally:
         if SCHED is not None:
@@ -722,6 +746,76 @@ def _chained_file_job(job):
     if CFG.rules:
         cmd += ["--rules", CFG.rules]
     return Job(new_id, tmp2, out2, cmd, project_name=job.project_name)
+
+
+# ★ TO stage 5, section 7: the words for the two failures the WORKER names (the CLI died with no report). A small copy of
+# core's catalogue, word for word: core/include/topopt/failure_notice.hpp, kFailureCatalogue (his approved words; change
+# them there first, then here). Neither points at a place, so neither offers "Show me".
+WORKER_FAILURE_WORDS = {
+    "out_of_memory": {
+        "title": "Lower the detail level",
+        "cause": "At this detail level the part needs more memory than this Mac has free.",
+        "fix": "Lower the detail level, or close other apps and run it again.",
+    },
+    "stopped_unexpectedly": {
+        "title": "Run it once more",
+        "cause": "The run stopped before it could report why.",
+        "fix": "Run it again; if it stops again, send us the report.",
+    },
+}
+
+# How much of the engine's stderr the worker's `detail` keeps (its tail: the last words before it stopped).
+WORKER_FAILURE_DETAIL_CHARS = 4000
+
+
+def worker_failure(rc, stderr_text=""):
+    """The failure block for a CLI that exited non-zero and wrote no report: killed by SIGKILL (macOS ends a process that
+    runs out of memory this way) -> out_of_memory; any other exit -> stopped_unexpectedly. `detail` (behind "Show the
+    details") holds the exit status and the tail of stderr, the engine's own words to send to us."""
+    code = "out_of_memory" if rc == -signal.SIGKILL else "stopped_unexpectedly"
+    if rc is not None and rc < 0:
+        try:
+            name = signal.Signals(-rc).name
+        except ValueError:
+            name = "signal %d" % -rc
+        detail = "topopt-cli was stopped by %s (exit status %d) before it wrote a report." % (name, rc)
+    else:
+        detail = "topopt-cli exited with code %s before it wrote a report." % rc
+    tail = (stderr_text or "").strip()
+    if tail:
+        detail += "\n\n" + tail[-WORKER_FAILURE_DETAIL_CHARS:]
+    words = WORKER_FAILURE_WORDS[code]
+    return {"code": code, "title": words["title"], "cause": words["cause"], "fix": words["fix"],
+            "show_me": False, "detail": detail}
+
+
+def _report_failure(job):
+    """The `failure` block of a failed run's own report (report.json, or the name the job gives in `output.report`) or
+    of an analyze job's analysis_report.json; None when there is none. Best-effort: a missing or unreadable report
+    changes nothing."""
+    names = []
+    try:
+        with open(os.path.join(job.tmpdir, "job.json")) as f:
+            doc = json.load(f)
+        out = doc.get("output") if isinstance(doc, dict) else None
+        name = out.get("report") if isinstance(out, dict) else None
+        if isinstance(name, str) and name and os.path.basename(name) == name:
+            names.append(name)
+    except (OSError, ValueError):
+        pass
+    for name in ("report.json", "analysis_report.json"):
+        if name not in names:
+            names.append(name)
+    for name in names:
+        try:
+            with open(os.path.join(job.out_dir, name)) as f:
+                rep = json.load(f)
+        except (OSError, ValueError):
+            continue
+        failure = rep.get("failure") if isinstance(rep, dict) else None
+        if isinstance(failure, dict) and failure.get("code"):
+            return failure
+    return None
 
 
 def _report_reason(out_dir):

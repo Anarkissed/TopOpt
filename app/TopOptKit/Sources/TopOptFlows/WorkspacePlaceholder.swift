@@ -825,6 +825,9 @@ public struct WorkspacePlaceholder: View {
     @State private var aimDragFromTail = true
     /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
     @ObservedObject private var aimPopups = AimPopups.shared
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" marks its place through the same shared spot as the print
+    /// file's refusal (LatticeFileSpot), its lit area with it (a shared holder, not more @State here).
+    @ObservedObject private var fileSpot = LatticeFileSpot.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
@@ -1360,6 +1363,7 @@ public struct WorkspacePlaceholder: View {
                           layoutBars: newEngineDrawn ? newEngine.drawn(stressField: stressViewOn ? latticeStressField : nil,
                                                                        stressKey: latticeStressFieldKey) : nil,   // ★ the new engine's bars, in the old preview's colour key (Install 3)
                           flexibleLattice: flexibleMain.layer(project, stage: stage, pageUp: fullScreenPageUp))   // Flexible (PR #362) H3: the main page's lattice + its squish loop (FlexibleMainStage.swift)
+                .failureSpot(failureSpotLit)   // ★ TO stage 5, section 7: a failure's "Show me" — its place lit while its marker is up
                 .onEmptyTap { emptyTapClears() }   // ★ his iPad 10-26 (5): a tap on empty space clears the selection
                 .latticeGrowth(newEngineDrawn ? newEngine.growth : nil)   // ★ his 11-22: watch the Organic lattice grow
                 .latticeBuild(newEngineDrawn ? newEngine.build : nil)   // ★ notes29: a regular lattice built on screen, floor by floor
@@ -1846,7 +1850,8 @@ public struct WorkspacePlaceholder: View {
                           }
                           project.minimizePlastic = false
                           startRun(lattice: false)
-                      })
+                      },
+                      onShowMe: { showFailurePlace($0) })   // ★ TO stage 5, section 7
                 // ★ notes25: the print file's chain ends while the cards' host is away (a full-screen page up, gravity being set)
                 // — its stop is still said at once in the centred pop-up
                 .onChange(of: run.phase) { ph in
@@ -1934,6 +1939,7 @@ public struct WorkspacePlaceholder: View {
                               chosenFace: !project.buildOrientation.isInferredFromGravity,
                               orientation: printOrientationHost(for: outcome),   // ★ notes27 P6/P7: "Print orientation"
                               placeName: { [project] in project.padPlaceName($0) },   // ★ TO rebuild: each pad's face by its plain name
+                              firstSight: { [project, model] in model.firstSight(ofNote: $0, in: project) },   // ★ release 29 (12-09 B)
                               certify: stage == .lattice ? certifyCard : nil)   // ★ Organic cut 2: his certify wizard (★ notes25: the print file's, in the Lattice stage)
                     .ignoresSafeArea()
                     .onAppear { startCertifyWalk(); model.resultsMounted.mounted = true }   // ★ 11-23
@@ -2477,6 +2483,7 @@ public struct WorkspacePlaceholder: View {
 
     private func startRun(lattice: Bool) {
         guard canOptimize(lattice: lattice) else { return }
+        if LatticeFileSpot.shared.lit != nil { LatticeFileSpot.shared.clear() }   // ★ TO stage 5, section 7: the last failure's place goes
         // ★ B1 (note 4): a remembered Mac that is not found yet is looked for first, never refused as missing
         if compute.wantsRemote, compute.activeRemote == nil { macRetryLattice = lattice; findTheMac { startRun(lattice: lattice) }; return }
         // Pre-flight (099 D3): if EVERY load group is zero-force or on a sub-voxel
@@ -2573,7 +2580,13 @@ public struct WorkspacePlaceholder: View {
         // underneath reads through, which is the whole point of turning the
         // view on.
         let roleAlpha: Float = stressViewOn ? Self.stressUnderlayAlpha : 1
-        for g in selection.groups where !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
+        // ★ release 29 (his 12-09: "You should see only the topology colours when the topology selections modal is open"; the
+        // reviewer's reading 12-09): on Lattice Setup the faces wear ONE stage's colours — Topology's (Protect included) while
+        // its Topology panel is open, the Lattice stage's own (the last loop) while it is closed. Display only; Flexible keeps
+        // Topology's list and is unchanged.
+        let latticeColoursOnly = latticeSetupUp && !latticeTopologyOpen && project.usesLatticeList
+        var topologyLit: Set<FaceID> = []
+        for g in selection.groups where !latticeColoursOnly && !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
             let c = force.tint(for: g)
             var v = SIMD4<Float>(Float(c.r), Float(c.g), Float(c.b), roleAlpha)
             // ★ an anchor switched off in the open scenario is drawn DIMMED (addendum 03:32), never hidden
@@ -2582,14 +2595,18 @@ public struct WorkspacePlaceholder: View {
             for f in groupTintedFaces(g) where SelectionArrowRule.pieceDrawn(group: g.id, piece: Int(f), hidden: hiddenPieces) {
                 // ★ his ask 2026-10-26: one piece picked — it keeps the group's colour, the group's other faces fade
                 tints[f] = picked == nil || picked == Int(f) ? v : SIMD4<Float>(v.x, v.y, v.z, v.w * 0.35)
+                topologyLit.insert(f)
             }
         }
         // Handoff 124 — a protected face gets the UNIQUE protect mint-teal, applied
         // AFTER the role tints so it wins: the mesh shader recognises this exact
         // colour and draws a CROSSHATCH over the face ("preserved", distinct from the
         // red clearance VOLUMES that read "forbidden").
+        // ★ release 29 item 1 (his answer 12-09: "remove it"): Topology's page draws it, and Lattice Setup while its Topology
+        // panel is open (his 12-09, above); the rest of the Lattice stage and its preview draw no Protect colour
+        // (`protectColourShows`)
         let p = Self.protectFaceRGB
-        for g in selection.groups where force.isProtected(g.id)
+        for g in selection.groups where protectColourShows(g.id)
                 && !project.groupView.isHidden(g.id) {
             for f in groupTintedFaces(g) {
                 tints[f] = SIMD4<Float>(p.x, p.y, p.z, roleAlpha)
@@ -2610,8 +2627,23 @@ public struct WorkspacePlaceholder: View {
                 }
             }
         }
-        if LatticeSetupHandles.recordLive { LatticeSetupHandles.latticeTinted = lit }
+        if LatticeSetupHandles.recordLive {
+            LatticeSetupHandles.latticeTinted = lit
+            LatticeSetupHandles.topologyTinted = topologyLit
+            LatticeSetupHandles.protectTinted = Set(tints.filter { $0.value.x == p.x && $0.value.y == p.y && $0.value.z == p.z }.keys)
+        }
         return tints
+    }
+
+    /// ★ release 29 item 1 (his answer 12-09, "remove it"): TOPOLOGY'S PROTECT COLOUR (the mint-teal crosshatch) IS TOPOLOGY'S
+    /// — drawn on Topology's page, and (his 12-09: "You should see only the topology colours when the topology selections
+    /// modal is open") on Lattice Setup while its Topology panel is open. The rest of the Lattice stage and its preview
+    /// (Lattice Setup with the panel closed, the Lattice page and the strut preview's tints, all fed from `roleTints`) draw
+    /// none: the Lattice stage reads only Topology's loads and anchors. Display only. Flexible's lattice still reads Protect
+    /// (`latticeReadsProtect`), so its stage keeps the colour.
+    private func protectColourShows(_ group: UUID) -> Bool {
+        (stage == .topology && !showLatticePage) || (latticeSetupUp && latticeTopologyOpen)
+            ? force.isProtected(group) : project.latticeReadsProtect(group)
     }
 
     /// ★ EVERY FACE A GROUP CONTAINS — BY EITHER MEMBERSHIP.
@@ -4237,7 +4269,7 @@ public struct WorkspacePlaceholder: View {
         guard let ctx = latticeVariantContext, let art = ctx.artifacts else { return nil }
         // The regions as the stage sends them (bar Z11; ruling a, 2026-09-30): each face wall
         // as its full prism on the original part, face_id included as provenance, so core's
-        // depth tie checks it against the protection this variant's run froze.
+        // depth tie checks it against the protection this job carries (★ release 29 item 1: the skins').
         let emission = given ?? project.variantLatticeJobRegions()
         // ★ RULING (c) (2026-09-30): no include wall ⇒ no document — core would lattice the
         // WHOLE variant. The backstop for all three callers (the forecast, Check sizes, the
@@ -4255,9 +4287,15 @@ public struct WorkspacePlaceholder: View {
         // validates as a fraction in (0, 1]. On the maintainer's growth run the
         // rung is 1.1 and every attempt died at schema validation. Both values
         // now come from the variant itself.
+        // ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): the variant's protections are the main Lattice job's — the
+        // anchors' skins from this emission, never Topology's Protect from the retained run (only the loads and anchors pass
+        // to the Lattice stage)
         guard let spec = project.latticeRunSpec(emission: emission),
               let json = try? RelatticeJobBuilder.build(
-                original: art.jobJSON, variant: ctx, lattice: spec) else { return nil }
+                original: art.jobJSON, variant: ctx, lattice: spec,
+                protections: project.variantJobProtections(
+                    emission: emission, wholePart: spec.wholePart,
+                    resolution: RelatticeJobBuilder.resolution(of: art.jobJSON) ?? project.quality.resolution)) else { return nil }
         // ★ RULING 3 (2026-09-30): core's OWN parser on this very document — the same core the
         // worker runs (RelatticeRun refuses a worker whose fingerprint differs) — so a job core
         // refuses (an old run's protection at another depth than the wall today) is said before
@@ -5723,9 +5761,10 @@ public struct WorkspacePlaceholder: View {
             h.combine(g.id)
             for f in g.faces { h.combine(f) }
             for r in g.regionIDs { h.combine(r) }      // ★ a group has TWO memberships
-            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin, a Protect's take it off them
+            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin. ★ release 29 item 1: Protect reaches only
+            // Flexible's lattice (`latticeReadsProtect`), so on the lattice list it bakes nothing again
             h.combine(force.kind(for: g.id).isAnchor)
-            h.combine(force.isProtected(g.id))
+            h.combine(project.latticeReadsProtect(g.id))
         }
         for r in project.faceRegions.regions { h.combine(r.id) }
         let l = project.lattice
@@ -12330,7 +12369,7 @@ public struct WorkspacePlaceholder: View {
             // latticing it — core's `lattice.regions` are geometry predicates and
             // a region is a voxel set (PR 331 §6). Three words, not silence.
             if !project.latticeReachesTheRun(ref), role != nil {
-                Text(LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id)))
+                Text(LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id)))
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(DS.Color.warning.color)
                     .padding(.vertical, 2).padding(.horizontal, 5)
@@ -12654,7 +12693,7 @@ public struct WorkspacePlaceholder: View {
         let removable: Bool = { if case .primitive = ref { return false }; return true }()
         VStack(alignment: .leading, spacing: 0) {
             DSRow(.face, key: "latticeFace-\(ref.key)", name: project.latticeRowName(ref),
-                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id))
+                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id))
                       : value.isEmpty ? nil : value,
                   selected: picked, tag: latticeAlsoIn(ref, g),
                   // ★ B6 N2 — ★ 11-09 (2.1): only where its prism (and so its handle) is drawn
@@ -12888,7 +12927,8 @@ public struct WorkspacePlaceholder: View {
                         .background(DSParts.publish("latticeTopologyLine"))
                     Spacer(minLength: 0)
                     // ★ his iPad notes 11-22 ("NOTHING cuts into the modal"): release (2)'s two notes (a result's re-lattice keeps
-                    // every group; Protect and Keep clear still apply to switched-off groups) are this (i)'s words now
+                    // every group; Keep clear still applies to switched-off groups — release 29: Protect no longer reaches the
+                    // lattice) are this (i)'s words now
                     InfoPopoverButton(text: TopologyViewCopy.panelInfo, id: "latticeTopologyInfo", label: "About these switches")
                         .background(DSParts.publish("latticeTopologyInfo"))
                 }
@@ -13103,7 +13143,7 @@ public struct WorkspacePlaceholder: View {
         let drawer = LatticeRegionDrawer.make(
             card: card,
             depthMM: project.latticeSlabDepthMM(ref, in: g.id),
-            held: force.isProtected(g.id),
+            held: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: the lattice list shows no Protect
             latticeReachesTheRun: project.latticeReachesTheRun(ref),
             perRegionDensity: perRegionDensity,
             densityFirst: aesthetic && project.lattice.singleCellMembers,
@@ -13220,7 +13260,7 @@ public struct WorkspacePlaceholder: View {
         }
         return LatticeFaceRoleGate.block(
             kind: force.kind(for: g.id),
-            protected: force.isProtected(g.id),
+            protected: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: Flexible's alone
             // EXPLICIT only — an anchored bore's AUTO bolt clearance is a derived
             // default, not a declaration, and must not refuse a real anchor.
             keepClearOn: force.keepClearAffix(for: g.id) == .on)
@@ -14736,11 +14776,15 @@ public struct WorkspacePlaceholder: View {
 
     /// ★ B1 (note 38, the app half): an anchor, load or protection holds a piece left with no faces (core would refuse the
     /// job with its own text: "face region 107 …"). One line on the button, before anything is sent.
-    private var emptyRegionRefusal: String? {
+    private var emptyRegionRefusal: String? { emptyRegionRefusal(protect: { force.isProtected($0) }) }
+
+    /// The same, counting Protect where the run sends it: Topology's runs (`force.isProtected`), or ★ release 29 item 1 the
+    /// Lattice stage's own run, which sends no Topology Protect on the lattice list (`latticeReadsProtect`).
+    private func emptyRegionRefusal(protect: (UUID) -> Bool) -> String? {
         guard !FaceRegionSend.empty(project.faceRegions.regions).isEmpty else { return nil }
         for g in selection.groups {
             let k = force.kind(for: g.id)
-            guard k.isAnchor || k.isLoad || force.isProtected(g.id) else { continue }
+            guard k.isAnchor || k.isLoad || protect(g.id) else { continue }
             if g.regionIDs.contains(where: { project.runRegionIDs([$0]).isEmpty }) { return FaceRegionSend.refusalLine }
         }
         return nil
@@ -14880,7 +14924,7 @@ public struct WorkspacePlaceholder: View {
         LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
                                       regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)
             ?? latticeSettingsRefusal
-            ?? emptyRegionRefusal   // ★ B1 (note 38): the lattice run sends the same regions
+            ?? emptyRegionRefusal(protect: { project.latticeReadsProtect($0) })   // ★ B1 (note 38): the regions it sends
             ?? organicButtonRefusal   // ★ Organic cut 1: off until the export install
     }
 
@@ -16956,6 +17000,46 @@ extension WorkspacePlaceholder {
         } else {
             AppPopups.shared.show(p.title, p.text, log: log, action: acts.first)
         }
+    }
+
+    /// ★ TO stage 5, section 7 ("Show me", his 10-24: "I don't see face numbers. Show me"): the failure's place on the part as
+    /// drawn — its faces, the job's loads and anchors, or the part inside its box (FailureSpotPaint) — lit, the view turned to
+    /// it, and the marker beside it (its tap raises the pop-up again; its x takes the light away). Never a face number.
+    func showFailurePlace(_ n: FailureNotice) {
+        viewOriginal = true
+        guard let mesh = stageMesh, !mesh.isEmpty else { return }
+        let place = n.place
+        var runFaces = Set(place.faces)
+        if place.loadAndAnchors {   // the job's loads and anchors, as the run knew them
+            let lc = project.loadCase()
+            runFaces.formUnion(lc.anchorFaceIDs)
+            runFaces.formUnion(lc.loadGroups.flatMap(\.faceIDs))
+        }
+        let ids = project.effectivePaintFaceIDs() ?? mesh.faceIDs
+        var lit = ids.count == mesh.triangleCount
+            ? FailureSpotPaint.lit(faceIDs: ids, runFaces: runFaces, runFaceID: { Int(project.runFaceID($0)) })
+            : [Bool](repeating: false, count: mesh.triangleCount)
+        var boxes: [FailureSpotPaint.Box] = []
+        if let b = place.box {
+            let box = FailureSpotPaint.Box(lo: SIMD3<Float>(b.lo), hi: SIMD3<Float>(b.hi))
+            boxes.append(box)
+            for (i, on) in FailureSpotPaint.lit(flatPositions: mesh.flat.positions, inside: box).enumerated()
+            where on && i < lit.count { lit[i] = true }
+        }
+        let d = FailureSpotPaint.drawing(flatPositions: mesh.flat.positions, flatNormals: mesh.flat.normals, lit: lit, boxes: boxes)
+        let b = mesh.bounds
+        // ★ release 29 (the reviewer's 12-09 C): turned to FACE the place (an underside from below), with the part around it:
+        // from its side, a little from above (or below), at the whole part's distance — never one face filling the screen
+        cameraModel.adopt(FailureSpotPaint.camera(cameraModel.camera, showing: d, centre: b.center, settle: settleQuat,
+                                                  radius: b.radius))
+        let run = self.run
+        LatticeFileSpot.shared.mark(d.centre, version: project.id, reopen: { run.showAgain(n) }, lit: d)
+    }
+
+    /// The lit place of a failure's "Show me", while its marker is up on this part.
+    var failureSpotLit: FailureSpotPaint.Drawing? {
+        guard let s = fileSpot.spot, s.version == project.id else { return nil }
+        return fileSpot.lit
     }
 
     /// ★ notes25 ("Show me"): the view turns to the spot (the part's own mm) and the spot is marked on the part.

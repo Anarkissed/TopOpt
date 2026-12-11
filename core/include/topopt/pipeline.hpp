@@ -204,6 +204,11 @@ struct MinimizePlasticOptions {
     std::vector<std::size_t> part_voxels;
   };
   std::vector<AnchorVoxels> anchor_voxels;
+  // Release 29 (C, D, E): the job's keep regions (job.hpp keep_regions), read only to
+  // tell which bodies touch a kept part (VariantReport::dropped_pieces), which pieces a
+  // kept part joins (joined_by_kept_part) and whether a kept part is loose. The design
+  // mask stays the authority for the solve. Empty (the default) changes nothing.
+  std::vector<KeepRegion> keep_regions;
 
   // CORE LIST item 50 — "Redesign to strengthen" (run_job's strengthen_part drives
   // one-rung calls with these). All three default off, so every other run is
@@ -1127,6 +1132,34 @@ inline constexpr const char* kAnchorDetachedReason = "anchored piece detached";
 // the ladder goes on), with this reason in its place.
 inline constexpr const char* kLoadUnheldReason = "the load has no path to a mount";
 
+// NOT HELD (release 29, F1 + F2; analyze.hpp solve_not_held_rule): a piece is held
+// only when it reaches a support ("anchor" in the user's words). Each a refused
+// version's rejection_reason.
+inline constexpr const char* kNotHeldNoAnchorReason = "not held: the part reaches no anchor";
+inline constexpr const char* kNotHeldLoadedPieceReason =
+    "not held: a loaded piece reaches no anchor";
+inline constexpr const char* kNotHeldAnchorLineReason =
+    "not held: the part touches its anchors only along a line, so it can turn";
+// Release 29 (E, his 12-03 save rule): a kept part that sits loose in the file. Set at
+// the export (MinimizePlasticVariant::kept_part_loose), refused in the finish re-check.
+inline constexpr const char* kNotHeldKeptPartLooseReason =
+    "not held: one of your kept parts is not joined to the part";
+inline constexpr const char* kNotHeldMovesTooFarReason =
+    "not held: the part moves more than ten times its own size under the load";
+// The reason for a not-held rule (analyze.hpp: 1 to 4); "" for 0.
+inline const char* not_held_reason(int not_held) {
+  return not_held == kNotHeldNoAnchor      ? kNotHeldNoAnchorReason
+         : not_held == kNotHeldLoadedPiece ? kNotHeldLoadedPieceReason
+         : not_held == kNotHeldMovesTooFar ? kNotHeldMovesTooFarReason
+         : not_held == kNotHeldAnchorLine  ? kNotHeldAnchorLineReason
+                                           : "";
+}
+// The same under one load scenario, named the way scenario_unheld_reason names it:
+// "Scenario “X”: not held: ...".
+inline std::string scenario_not_held_reason(const std::string& name, int not_held) {
+  return "Scenario \u201C" + name + "\u201D: " + not_held_reason(not_held);
+}
+
 // REAL BOLTS (bearing anchors; the reviewer's ruling of 2026-10-25 21:45): more than
 // kAnchorsSlidingShare (analyze.hpp) of the anchors' total reaction is carried by the weak sliding
 // (tangential) springs, so the anchors cannot hold the load in some direction: the
@@ -1276,6 +1309,11 @@ struct MinimizePlasticVariant {
   // The driver appends only accepted variants to the JobReport, and stops after
   // the first rejected (too-weak) rung.
   bool accepted = false;
+  // Release 29 (E): a printed voxel inside one of the job's keep regions lies on a body
+  // that holds no Fixture voxel (on a grid with one): a kept part loose in the file.
+  // Handed to FinishBlock::kept_part_loose by the export; refused in the finish
+  // re-check after "the part reaches no anchor".
+  bool kept_part_loose = false;
 
   // ── THE ANALYTIC DESIGN (task 2026-08-10-plsm-production, S1(d)) ──────────
   //

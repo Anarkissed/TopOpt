@@ -27,6 +27,7 @@
 //       item 47 rejects the rung, the receipt naming the bridge that did not hold;
 //   (f) the bridge is at least 2 x wall_loops x wall_line_width thick when the job
 //       carries walls (else the min feature).
+//   (g) a stalled hold solve (CG capped) reads no stress field (release 29 R5).
 // Eigen (minimize_plastic), OCCT-free.
 
 #include "topopt/fea.hpp"
@@ -73,7 +74,7 @@ void clamp_voxel_nodes(const VoxelGrid& g, int i, int j, int k, std::vector<Diri
 MinimizePlasticResult run(const VoxelGrid& part, const std::vector<DirichletBC>& bcs,
                           const DesignMask& frozen, bool bridge, const SettingsRules& rules,
                           Vec3 force = Vec3{0.0, 0.0, -2.0}, int wall_loops = 0,
-                          double wall_line_width_mm = 0.45) {
+                          double wall_line_width_mm = 0.45, int cg_cap = 0) {
   MinimizePlasticOptions o;
   o.volume_fraction_ladder = {0.26};
   o.margin_stop = 1.5;
@@ -90,6 +91,7 @@ MinimizePlasticResult run(const VoxelGrid& part, const std::vector<DirichletBC>&
                                             part.origin.z + part.nz * part.spacing}};
   o.design_mask = frozen;
   o.bridge_pieces = bridge;
+  o.simp.cg_max_iterations = cg_cap;  // 0 = the default, as every case but (g)
   return minimize_plastic(part, fdm(), "fdm", bcs, rules, o);
 }
 
@@ -268,6 +270,25 @@ int main() {
     CHECK(!wl.bridge_holds.empty() && wl.bridge_holds.front().size_mm >= 8.0 &&
               wl.bridge_holds.front().thickenings == 0 && wl.bridge_holds.front().held,
           "(f) with walls the bridge starts at 2 x 5 loops x 0.8 mm = 8 mm");
+
+    // (g) release 29 R5: a STALLED hold solve. With the CG capped at 75 iterations the
+    // rung's own solves converge on (d)'s part but the bridge's hold solve does not
+    // (measured 2026-12-08: caps 65-88 do this; 64 and under stall the rung itself, 89
+    // and over converge the hold). The stalled solve leaves no stress field: nothing is
+    // read from it (before the fix the read ran past an empty field), its margin is 0,
+    // so the bridge is thickened three times and lifted, and item 47 rejects the rung.
+    const MinimizePlasticResult stalled =
+        run(g, bcs, frozen, true, rules, Vec3{0.0, 0.0, -1500.0}, 0, 0.45, 75);
+    line("hold (g)", stalled);
+    const VariantReport& st = stalled.evaluated.front().report;
+    CHECK(!stalled.evaluated.front().optimization.non_convergent,
+          "(g) the rung's own solves converge under the cap");
+    bool zero = !st.bridge_holds.empty();
+    for (const BridgeHoldReport& h : st.bridge_holds)
+      zero = zero && !h.held && h.thickenings == 3 && h.hold_margin == 0.0;
+    CHECK(zero, "(g) a stalled hold solve reads no field: margin 0, thickened 3 times, lifted");
+    CHECK(!stalled.evaluated.front().accepted && st.rejection_reason == kAnchorDetachedReason,
+          "(g) the piece it held is let go and item 47 rejects the rung");
   }
 
   if (g_failures == 0) {

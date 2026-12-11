@@ -345,10 +345,11 @@ final class LatticeSectorOutlineTests: XCTestCase {
         XCTAssertNotEqual(unprotected.headline?.verdict, .outOfRegime, "★ never 'Out of regime'")
         let protected = LatticeRegionDrawer.make(card: nil, depthMM: 7, held: true, latticeReachesTheRun: false)
         XCTAssertEqual(protected.headline?.text, "Not latticed")
-        // the row chip reads the group's protection
+        // the row chip reads the group's protection — ★ RE-PINNED by release 29 item 1: through the Lattice stage's one rule
+        // (`latticeReadsProtect`: none on the lattice list, Flexible's as before)
         var root = URL(fileURLWithPath: #filePath); for _ in 0..<3 { root.deleteLastPathComponent() }
         let wp = try String(contentsOf: root.appendingPathComponent("Sources/TopOptFlows/WorkspacePlaceholder.swift"), encoding: .utf8)
-        XCTAssertTrue(wp.contains("Text(LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id)))"),
+        XCTAssertTrue(wp.contains("Text(LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id)))"),
                       "the row chip reads the words")
     }
 

@@ -115,10 +115,15 @@ public struct RemoteRunnerConfig: Sendable {
 }
 
 /// A remote-run failure, mapped to a message the run flow surfaces like any other.
-public struct RemoteRunError: Error, CustomStringConvertible {
+public struct RemoteRunError: FailureNoticeCarrying, CustomStringConvertible {
     public let message: String
+    /// ★ TO stage 5, section 7: the worker's error event's `failure` block (the run's own reason, or the worker's
+    /// out_of_memory / stopped_unexpectedly): the pop-up says it. nil: a client-side failure (the Mac unreachable, a file that
+    /// would not fetch), said on the button as before.
+    public var failure: FailureNotice?
     public var description: String { message }
-    public init(_ message: String) { self.message = message }
+    public init(_ message: String, failure: FailureNotice? = nil) { self.message = message; self.failure = failure }
+    public var failureNotice: FailureNotice? { failure }
 }
 
 /// The active remote job, persisted so a slept/relaunched iPad can RE-ATTACH to a
@@ -348,6 +353,8 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
     /// A terminal event was delivered.
     private var terminal = false
     private var terminalError: String?
+    /// ★ TO stage 5, section 7: the error event's `failure` block, read with `terminalError`.
+    private var terminalFailure: FailureNotice?
     private var terminalCancelled = false
     /// True when the terminal state came from the WORKER (a done/error/cancelled
     /// event) rather than a client-side abort (a mesh-fetch failure). Only a
@@ -569,6 +576,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             lock.lock()
             let uc = userCancelled
             let te = terminalError
+            let tf = terminalFailure
             let tc = terminalCancelled
             let tm = terminal
             let ended = streamEnded
@@ -589,7 +597,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
                 // (a mesh-fetch failure via failStream) leaves the Mac's work + the
                 // record intact, so a later attempt can still re-attach.
                 if fromWorker { clearOwnRecord() }
-                throw RemoteRunError(te)
+                throw RemoteRunError(te, failure: tf)
             }
             if tc {
                 clearOwnRecord()
@@ -1063,6 +1071,23 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
                 return entry
             }
         }
+        // Handoff 124 — the face protections: the ONE writer (`writeFaceProtections`), shared with a variant's job
+        // (RelatticeJobBuilder, release 29 item 1: it carries the Lattice stage's own protections).
+        Self.writeFaceProtections(into: &loads, faceIDs: request.faceProtections, depthMM: request.faceProtectionDepthMM,
+                                  depthsMM: request.faceProtectionDepthsMM, regionIDs: request.faceProtectionRegionIDs,
+                                  regionDepthsMM: request.faceProtectionRegionDepthsMM)
+        job["loads"] = loads
+        // ★ EXACT PROTECT (ruling 2026-10-26 23:44): core's keep_regions, at the job's top level. Empty ⇒ omitted.
+        if !request.keepRegions.isEmpty { job["keep_regions"] = request.keepRegions.map(\.json) }
+        return try JSONSerialization.data(withJSONObject: job)
+    }
+
+    /// THE FACE PROTECTIONS ON THE WIRE — `loads.face_protections` (and `face_protection_depth_mm`), the ONE writer: the
+    /// optimize job (`buildJobJSON`) and ★ release 29 item 1 a variant's re-lattice job (`RelatticeJobBuilder`, which carries the
+    /// Lattice stage's own protections in place of the retained run's). Moved VERBATIM from `buildJobJSON`, so every job's
+    /// bytes are what they were.
+    static func writeFaceProtections(into loads: inout [String: Any], faceIDs: [Int], depthMM: Double, depthsMM: [Double],
+                                     regionIDs: [RegionID], regionDepthsMM: [Double]) {
         // Handoff 124 — Face protections (preserve-skin): the raw face ids + the
         // ONE global depth. The worker's build_production_loadcase freezes each
         // face's part-solid skin FrozenSolid, identically to the local bridge
@@ -1072,20 +1097,20 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
         // OBJECT form goes out instead — {"face_id", "depth_mm"} per face — so the
         // worker freezes exactly the slab that face's lattice region will fill.
         // With no per-face depth the bare-id form is emitted, unchanged.
-        if !request.faceProtections.isEmpty {
-            let depths = request.faceProtectionDepthsMM
-            let perFace = depths.count == request.faceProtections.count
-                && zip(request.faceProtections, depths).contains {
-                    $0.1 > 0 && abs($0.1 - request.faceProtectionDepthMM) > 1e-9
+        if !faceIDs.isEmpty {
+            let depths = depthsMM
+            let perFace = depths.count == faceIDs.count
+                && zip(faceIDs, depths).contains {
+                    $0.1 > 0 && abs($0.1 - depthMM) > 1e-9
                 }
             if perFace {
-                loads["face_protections"] = zip(request.faceProtections, depths).map {
+                loads["face_protections"] = zip(faceIDs, depths).map {
                     ["face_id": $0.0, "depth_mm": $0.1] as [String: Any]
                 }
             } else {
-                loads["face_protections"] = request.faceProtections
-                if request.faceProtectionDepthMM > 0 {
-                    loads["face_protection_depth_mm"] = request.faceProtectionDepthMM
+                loads["face_protections"] = faceIDs
+                if depthMM > 0 {
+                    loads["face_protection_depth_mm"] = depthMM
                 }
             }
         }
@@ -1094,29 +1119,25 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
         // it throughout — the schema refuses a mix of bare ids and objects, and
         // the two must agree on ONE form. Face protections already in the bare
         // form above are promoted here rather than left to clash.
-        if !request.faceProtectionRegionIDs.isEmpty {
+        if !regionIDs.isEmpty {
             var entries: [[String: Any]] = []
-            let faceDepths = request.faceProtectionDepthsMM
-            for (k, f) in request.faceProtections.enumerated() {
+            let faceDepths = depthsMM
+            for (k, f) in faceIDs.enumerated() {
                 var e: [String: Any] = ["face_id": f]
                 if k < faceDepths.count, faceDepths[k] > 0 { e["depth_mm"] = faceDepths[k] }
                 entries.append(e)
             }
-            let regionDepths = request.faceProtectionRegionDepthsMM
-            for (k, r) in request.faceProtectionRegionIDs.enumerated() {
+            let regionDepths = regionDepthsMM
+            for (k, r) in regionIDs.enumerated() {
                 var e: [String: Any] = ["region_id": r]
                 if k < regionDepths.count, regionDepths[k] > 0 { e["depth_mm"] = regionDepths[k] }
                 entries.append(e)
             }
             loads["face_protections"] = entries
-            if request.faceProtectionDepthMM > 0 {
-                loads["face_protection_depth_mm"] = request.faceProtectionDepthMM
+            if depthMM > 0 {
+                loads["face_protection_depth_mm"] = depthMM
             }
         }
-        job["loads"] = loads
-        // ★ EXACT PROTECT (ruling 2026-10-26 23:44): core's keep_regions, at the job's top level. Empty ⇒ omitted.
-        if !request.keepRegions.isEmpty { job["keep_regions"] = request.keepRegions.map(\.json) }
-        return try JSONSerialization.data(withJSONObject: job)
     }
 
     // MARK: HTTP sessions
@@ -1701,6 +1722,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
         case "error":
             lock.lock()
             terminalError = (ev["message"] as? String) ?? "remote run failed"
+            terminalFailure = FailureNotice.parse(ev["failure"])   // ★ TO stage 5, section 7
             terminal = true; terminalFromWorker = true
             lock.unlock()
             tick.signal()
@@ -2187,5 +2209,10 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
     /// task resets the per-connection cursor exactly as the network path does).
     func testFeedSSE(_ data: Data, task: URLSessionDataTask) {
         urlSession(eventSession, dataTask: task, didReceive: data)
+    }
+    /// ★ TO stage 5, section 7: the terminal error the stream delivered, and its `failure` block, as the run will throw them.
+    var testTerminalError: RemoteRunError? {
+        lock.lock(); defer { lock.unlock() }
+        return terminalError.map { RemoteRunError($0, failure: terminalFailure) }
     }
 }
