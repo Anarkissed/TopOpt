@@ -265,6 +265,26 @@ final class CarvePickHostedTests: XCTestCase {
         XCTAssertTrue(CGImageDestinationFinalize(gif), "the GIF is written")
     }
 
+    /// ★ his 12-11 words (Organic in the background "should minimize to the top of the screen ... if you tap it, it comes
+    /// back"; 362's ask): while Organic's making runs in the background, its chip is at the top; a tap brings its card back.
+    func testOrganicInTheBackgroundShowsTheTopChipAndATapBringsItsCardBack() throws {
+        let (_, p, _) = try project()
+        let mac = LatticeMacMake.shared
+        mac.begin(project: p.id, path: nil, run: p.run, cancel: {})
+        defer { mac.ended() }
+        let h = AppBuildHost(LatticeMacMakeModal(), size: AppBuildHost.moreSpace, test: self)
+        h.pump(1)
+        _ = try h.onScreen("macMakeModal", "premise: the card while it makes")
+        try h.tap("macMakeBackground", "Run in the Background", settle: 1)
+        XCTAssertNil(h.frames.all["macMakeModal"], "★ the card is gone")
+        let chip = try h.probe("macMakeChip", "★ the chip", minHit: 44)
+        XCTAssertLessThan(chip.midY, AppBuildHost.moreSpace.height * 0.15, "★ at the top of the screen")
+        XCTAssertEqual(chip.midX, AppBuildHost.moreSpace.width / 2, accuracy: 2, "★ centred, as the optimize run's")
+        try h.tap("macMakeChip", "★ the chip brings the card back", settle: 1)
+        _ = try h.onScreen("macMakeModal", "★ the card again")
+        XCTAssertNil(h.frames.all["macMakeChip"], "★ the chip gone with the card up")
+    }
+
     func testGenerativeDesignSwitchesItsStartsOnResults() throws {
         let (r, p, store) = try project()
         let cr = try doneRun(p, store: store, generative: true)
