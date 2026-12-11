@@ -98,7 +98,12 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// ★ Step 21: the pick in progress or done (its panel shows over the run's); kept by the run, so the automatic
     /// flow goes on with the screen closed or the run in the background.
     @Published public internal(set) var pick: CarvePickFlow?
+    /// ★ Step 21: the pick's work, so a new pick starts only after a closed one has wound down.
+    var pickTask: Task<Void, Never>?
+    /// ★ Step 21: the automatic flow, before its panel opens (Close, a new Run or iOS's stop cancel it too).
+    var autoFlow: CarvePickFlow?
     /// ★ Step 21: the version's other runs around this one (redone steps, starts), read when runs change, not per frame.
+    private var runsRead = false
     private var redoneFor: CarveRunStart?
     private var redone: [Int: CarveTimelineTrack] = [:]
     /// Seconds from Run to the first frame on screen.
@@ -153,11 +158,13 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// The shown start's frames, from the version (the engine lists them), its bar and its latest picture.
     func reload(runsChanged: Bool = false) {
         let start = shownStart ?? CarveRunStart(run: job.run, seed: shownSeed)
-        if runsChanged || redoneFor != start {   // ★ step 21: the version's runs, read again only when they change
-            if job.process == .generativeDesign {
-                starts = CarvePickFlow.versionStarts(store: store, run: job.run, seeds: job.seeds)
-            }
-            redone = job.process == .topologyOptimization ? CarvePickFlow.redoneSteps(store: store, of: start) : [:]
+        // ★ step 21: the version's other runs, read again only when they change (a run's end, a redo's end)
+        if job.process == .generativeDesign, runsChanged || !runsRead {
+            starts = CarvePickFlow.versionStarts(store: store, run: job.run, seeds: job.seeds)
+        }
+        runsRead = true
+        if job.process == .topologyOptimization, runsChanged || redoneFor != start {
+            redone = CarvePickFlow.redoneSteps(store: store, of: start)
             redoneFor = start
         }
         guard let track = CarveTimelineTrack.load(start, from: store) else { return }
@@ -230,6 +237,7 @@ public final class CarveRunCenter: ObservableObject {
         let store = store ?? CarveFrameStore(projectID: job.projectID)
         let run = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
         run.runner = runner   // ★ step 21: a pick's jobs go to the same runner
+        runs[job.projectID]?.closePick()   // ★ step 21: a pick of the run this one replaces stops (never hands on unseen)
         if resume { run.markResumed() }
         runs[job.projectID] = run
         let onDevice = runner is BridgeCarveRunner
@@ -381,7 +389,10 @@ public enum CarveBackgroundWork {
         let runs = CarveRunCenter.shared.pickUpStopped(announce: false)
         guard !runs.isEmpty else { task.setTaskCompleted(success: true); return }
         task.expirationHandler = {
-            Task { @MainActor in for r in runs where r.isRunning { r.systemStop = true; r.cancel() } }
+            Task { @MainActor in
+                for r in runs where r.isRunning { r.systemStop = true; r.cancel() }
+                for r in runs { r.closePick() }   // ★ step 21: a pick stops too (the run's end starts the auto pick again)
+            }
         }
         Task { @MainActor in
             while runs.contains(where: { $0.isRunning }) { try? await Task.sleep(nanoseconds: 1_000_000_000) }

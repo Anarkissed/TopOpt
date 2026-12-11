@@ -246,7 +246,7 @@ public struct CarveFinishedPanel: View {
         switch out {
         case .success(let url): shareURLs = [url]
         case .failure(let e):
-            AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText,
+            AppPopups.shared.show(CarvePickWords.exportAgainTitle, CarvePickWords.exportAgainText,
                                   log: (e as? TopOptError)?.message ?? e.localizedDescription)
         }
     }

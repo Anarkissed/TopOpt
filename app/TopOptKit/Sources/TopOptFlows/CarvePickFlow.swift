@@ -153,6 +153,12 @@ public enum CarvePickWords {
     /// A pick that stopped for a technical reason (never a verdict on the shape); the technical text goes in its log.
     public static let stoppedTitle = "Finishing paused"
     public static let stoppedText = "Pick the shape again to try once more."
+    /// Try another start could not build its job (the technical text goes in the log).
+    public static let anotherStartTitle = "Run it from Setup"
+    public static let anotherStartText = "This run's setup did not read back here. Run it again from Setup for a new start."
+    /// Export could not write its file.
+    public static let exportAgainTitle = "Export once more"
+    public static let exportAgainText = "The file did not save this time. Tap Export again."
 }
 
 /// The frame the "Picked" card shows (the automatic flow moves it to each frame it tries).
@@ -188,6 +194,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     @Published public var picked: CarvePickedFrame?
     /// Called when a redo run has ended in the version (the bar's redone steps change).
     public var onRunsChanged: (() -> Void)?
+    /// Called when the automatic flow starts finishing a frame (its panel opens then, never empty).
+    public var onTrying: (() -> Void)?
     /// The careful frame that was finished (Mirror finishes the same one).
     public private(set) var finished: CarveFrameRef?
     let cancelFlag = CarveCancel()
@@ -368,6 +376,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 plan = .finish(CarveFrameRef(f.track.start, f.frame))
             }
             picked = CarvePickedFrame(start: c.track.start, index: c.frame.index, numbers: CarveTimelineWords.numbers(c.frame))
+            onTrying?()
             if await run(plan), let r = result { return r }
             switch phase {
             case .cancelled: return nil
@@ -455,16 +464,22 @@ extension CarveRun {
         let flow = newPickFlow(runner)
         flow.picked = CarvePickedFrame(start: track.start, index: frame.index, numbers: CarveTimelineWords.numbers(frame))
         pick = flow
-        Task { @MainActor in
+        let before = pickTask
+        pickTask = Task { @MainActor in
+            await before?.value   // a pick closed just now winds down first
+            guard !flow.cancelFlag.isCancelled else { return }
             await flow.run(plan)
             flow.say()
         }
     }
 
-    /// Close on the pick's panel: its run stops (nothing is said), and the run's panel shows again.
+    /// Close on the pick's panel: its run stops (nothing is said), and the run's panel shows again. Also when this run
+    /// is replaced by a new Run, or iOS stops the app's background work.
     public func closePick() {
         pick?.cancel()
         pick = nil
+        autoFlow?.cancel()
+        autoFlow = nil
     }
 
     /// "Optimize, then Lattice", from finish(_:) when the run is done: the lightest passing shape on checked numbers,
@@ -477,8 +492,15 @@ extension CarveRun {
         }
         let tracks = starts.isEmpty ? [bar.path] : starts.compactMap { CarveTimelineTrack.load($0, from: store) }
         let flow = newPickFlow(runner)
-        pick = flow
-        Task { @MainActor in
+        autoFlow?.cancel()
+        autoFlow = flow
+        flow.onTrying = { [weak self, weak flow] in   // the panel opens with the first frame tried, never empty
+            if let self, let flow, self.pick == nil { self.pick = flow }
+        }
+        let before = pickTask
+        pickTask = Task { @MainActor in
+            await before?.value
+            guard !flow.cancelFlag.isCancelled else { return }
             if let r = await flow.autoPick(bar, tracks: tracks) { hand(r) }
         }
     }
@@ -504,7 +526,7 @@ extension CarveRun {
                                  resolution: job.resolution, materialsPath: job.materialsPath, rulesPath: job.rulesPath)
             CarveRunCenter.shared.start(rj, versionLabel: versionLabel, exact: projectExact, runner: runner, store: store)
         } catch {
-            AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText,
+            AppPopups.shared.show(CarvePickWords.anotherStartTitle, CarvePickWords.anotherStartText,
                                   log: (error as? TopOptError)?.message ?? error.localizedDescription)
         }
     }

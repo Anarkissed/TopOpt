@@ -67,7 +67,7 @@ public struct CarveRunScreen: View {
                                      run.shownStart = s.run == run.job.run ? nil : s
                                      if s.run == run.job.run { run.shownSeed = s.seed }
                                      run.selected = nil
-                                     run.reload(runsChanged: true)
+                                     run.reload()
                                  },
                                  pickEnabled: !run.isRunning,   // ★ step 21: Pick waits for the run to end
                                  onTryAnotherStart: { run.tryAnotherStart() },

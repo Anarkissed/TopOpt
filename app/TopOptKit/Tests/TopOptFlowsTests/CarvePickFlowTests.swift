@@ -424,8 +424,11 @@ final class CarvePickFlowTests: XCTestCase {
         let bar = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: gd)
         let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store,
                                  runner: StubPickRunner(), choice: CarveFinishChoice())
+        var tried = 0
+        flow.onTrying = { tried += 1 }
         let r = await flow.autoPick(bar, tracks: [gd])
         XCTAssertNil(r)
+        XCTAssertEqual(tried, 0, "no frame tried: the panel never opens behind the pop-up")
         XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle)
         XCTAssertEqual(AppPopups.shared.current?.text, CarvePickWords.nonePassText)
     }
@@ -441,6 +444,20 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle,
                        "started by the run's end itself (no screen): a run with no frame has no shape to send")
         XCTAssertEqual(handed, 0)
+    }
+
+    func testClosingAPickStopsItsWorkAndTheAutomaticFlow() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        let shown = CarvePickFlow(template: run.job, store: store, runner: StubPickRunner(), choice: CarveFinishChoice())
+        let auto = CarvePickFlow(template: run.job, store: store, runner: StubPickRunner(), choice: CarveFinishChoice())
+        run.pick = shown
+        run.autoFlow = auto
+        run.closePick()   // also what a new Run (CarveRunCenter.start) and iOS's stop do to the run they replace
+        XCTAssertNil(run.pick)
+        XCTAssertNil(run.autoFlow)
+        XCTAssertTrue(shown.cancelFlag.isCancelled)
+        XCTAssertTrue(auto.cancelFlag.isCancelled, "never hands an old shape on, unseen")
     }
 
     func testMirrorFinishesTheSameFrameTwiceOnTheSuggestedPlane() async throws {
