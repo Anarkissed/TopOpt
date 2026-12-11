@@ -7,6 +7,7 @@
 // run; without them, the small fixtures (nothing of a real part is in the repository).
 #if canImport(AppKit) && canImport(MetalKit)
 import XCTest
+import ImageIO
 import SwiftUI
 import AppKit
 import MetalKit
@@ -211,6 +212,40 @@ final class CarvePickHostedTests: XCTestCase {
         h.pump(2)
         _ = try h.onScreen("carveResultsScreen", "★ the path again")
         _ = try h.onScreen("carveResultsBar", "★ its timeline bar, ready to pick again")
+    }
+
+    /// ★ his 12-11 ask ("Can you provide a gif or video of the animation?"): the "Finishing carve" pop-up's scene, one 7 s
+    /// cycle at 15 frames a second, drawn by the app's own `CarvingProgressScene.draw`, written as a looping GIF beside the
+    /// pictures. Skipped when no picture folder is given.
+    func testWriteTheCarvingSceneAsAGIF() throws {
+        guard let dir = ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"], !dir.isEmpty else {
+            throw XCTSkip("no picture folder")
+        }
+        let fps = 15.0, n = Int(CarvingProgressScene.cycle * fps)
+        let url = URL(fileURLWithPath: dir).appendingPathComponent("finishing_carve.gif")
+        let gif = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "com.compuserve.gif" as CFString, n, nil))
+        CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
+        let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / fps]] as CFDictionary
+        for i in 0..<n {
+            let t = Double(i) / fps
+            let card = VStack(spacing: DS.Space.m) {
+                Canvas { g, size in CarvingProgressScene.draw(g, size, t: t) }.frame(width: 640, height: 230)
+                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
+                Text(LatticeMacMakeCopy.clock(t)).dsStyle(DS.TypeScale.body).monospacedDigit()
+                    .foregroundStyle(DS.Color.textSecondary.color)
+            }
+            .padding(.horizontal, DS.Space.xl2).padding(.vertical, DS.Space.xl)
+            .frame(width: 880)
+            .background(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous).fill(DS.Surface.menu.color))
+            .padding(24)
+            .background(DS.Color.background.color)
+            .environment(\.colorScheme, .dark)
+            let r = ImageRenderer(content: card)
+            r.scale = 1
+            let img = try XCTUnwrap(r.cgImage, "frame \(i)")
+            CGImageDestinationAddImage(gif, img, frameProps)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(gif), "the GIF is written")
     }
 
     func testGenerativeDesignSwitchesItsStartsOnResults() throws {
