@@ -252,6 +252,129 @@ void carve_write_frame_stl(const std::string& sdir, const CarveFrameFile& frames
   write_stl_file(join_path(sdir, std::string(nm) + "_shown.stl"), marching_cubes(G, frames.read_back(f, true), 0.5));
 }
 
+// ── RESUME (stage 7 step 15, the engine half): resume.json, a start's record of its last step end that is not the
+// path's end, written at each one (carve_job). Everything a later step reads from the steps before it: where it
+// carries on, the step design and remove-only limit it starts from, frames.bin's length to that step's end frame,
+// the frame list and the steps' records as carve.json will list them, the first split, the last checked shape's
+// weight (the "about" grams between step ends), and the estimate and check counts. Doubles that feed a frame are
+// kept exactly (hex floats).
+std::string carve_hex(double x) {
+  char b[48];
+  std::snprintf(b, sizeof(b), "%a", x);
+  return std::string("\"") + b + "\"";
+}
+struct CarveResumeRecord {
+  std::size_t next = 0;             // the step (index into the ladder) the run carries on at
+  std::vector<double> ladder;       // the steps' targets, as this start's run made them (they must be the same)
+  std::uint64_t frames_bytes = 0;   // frames.bin up to the last step end frame
+  std::vector<CarveFrame> frames;   // the frames written so far
+  std::string rungs_json;           // carve.json's "rungs" entries so far
+  std::string fill_path, state_path;
+  std::vector<double> fill;         // the last step's design, exactly
+  int first_split = -1;
+  double about_af = 0.0, about_g = 0.0, estimate_s = 0.0, frame_check_s = 0.0, t = 0.0;
+  int estimates = 0, frames_checked = 0, frames_refused = 0;
+  std::vector<int> resumed_at;      // the steps earlier carries-on began at
+};
+CarveResumeRecord carve_read_resume(const std::string& path, const std::string& cdir, std::size_t n) {
+  namespace fj = flexible::json;
+  std::ifstream in(path);
+  if (!in)
+    throw JobError("carve: resume: this start has no step end to carry on from (" + path + "): run it from its start");
+  const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const fj::Value doc = fj::parse(text, path);
+  auto num = [&](const fj::Value& o, const char* k) { return fj::as_number(fj::require(o, k, path), k); };
+  auto hex = [&](const fj::Value& o, const char* k) {
+    const std::string v = fj::as_string(fj::require(o, k, path), k);
+    char* end = nullptr;
+    const double x = std::strtod(v.c_str(), &end);
+    if (end == v.c_str()) throw JobError("carve: resume: " + path + ": \"" + k + "\" is not a number");
+    return x;
+  };
+  if (fj::as_int(fj::require(doc, "version", path), "version") != 1)
+    throw JobError("carve: resume: " + path + " is from another build");
+  CarveResumeRecord r;
+  r.next = static_cast<std::size_t>(fj::as_int(fj::require(doc, "next_step", path), "next_step"));
+  for (const fj::Value& x : fj::as_array(fj::require(doc, "ladder", path), "ladder").arr) {
+    const std::string v = fj::as_string(x, "ladder");
+    r.ladder.push_back(std::strtod(v.c_str(), nullptr));
+  }
+  r.frames_bytes = static_cast<std::uint64_t>(num(doc, "frames_bytes"));
+  r.rungs_json = fj::as_string(fj::require(doc, "rungs_json", path), "rungs_json");
+  r.fill_path = join_path(cdir, fj::as_string(fj::require(doc, "fill", path), "fill"));
+  const std::string st = fj::as_string(fj::require(doc, "state", path), "state");
+  if (!st.empty()) r.state_path = join_path(cdir, st);
+  r.first_split = fj::as_int(fj::require(doc, "first_split", path), "first_split");
+  r.about_af = hex(doc, "about_af");
+  r.about_g = hex(doc, "about_g");
+  r.t = hex(doc, "t");
+  r.estimates = fj::as_int(fj::require(doc, "estimates", path), "estimates");
+  r.estimate_s = num(doc, "estimate_s");
+  r.frames_checked = fj::as_int(fj::require(doc, "frames_checked", path), "frames_checked");
+  r.frames_refused = fj::as_int(fj::require(doc, "frames_refused", path), "frames_refused");
+  r.frame_check_s = num(doc, "frame_check_s");
+  for (const fj::Value& x : fj::as_array(fj::require(doc, "resumed_at", path), "resumed_at").arr)
+    r.resumed_at.push_back(fj::as_int(x, "resumed_at"));
+  for (const fj::Value& x : fj::as_array(fj::require(doc, "frames", path), "frames").arr) {
+    CarveFrame f;
+    f.step = fj::as_int(fj::require(x, "step", path), "step");
+    f.round = fj::as_int(fj::require(x, "round", path), "round");
+    f.flags = static_cast<std::uint32_t>(num(x, "flags"));
+    f.pieces = fj::as_int(fj::require(x, "pieces", path), "pieces");
+    f.share = hex(x, "share");
+    f.grams = hex(x, "grams");
+    f.margin = hex(x, "margin");
+    f.estimate = hex(x, "estimate");
+    f.t = hex(x, "t");
+    f.joined = fj::as_int(fj::require(x, "joined", path), "joined");
+    f.check_s = hex(x, "check_s");
+    f.check_refused = fj::as_string(fj::require(x, "check_refused", path), "check_refused");
+    f.offset = static_cast<std::uint64_t>(num(x, "offset"));
+    f.bytes = static_cast<std::uint32_t>(num(x, "bytes"));
+    r.frames.push_back(f);
+  }
+  // The last step's design, exactly as the stopped run saved it (raw little-endian float64).
+  std::ifstream fin(r.fill_path, std::ios::binary);
+  r.fill.resize(n);
+  fin.read(reinterpret_cast<char*>(r.fill.data()), static_cast<std::streamsize>(n * sizeof(double)));
+  if (!fin || fin.gcount() != static_cast<std::streamsize>(n * sizeof(double)) || fin.peek() != EOF)
+    throw JobError("carve: resume: the last step's design " + r.fill_path + " is not this run's grid");
+  return r;
+}
+void carve_write_resume(const std::string& path, const CarveResumeRecord& r) {
+  std::string j = "{\"version\": 1, \"next_step\": " + std::to_string(r.next) + ", \"ladder\": [";
+  for (std::size_t q = 0; q < r.ladder.size(); ++q) j += (q ? ", " : "") + carve_hex(r.ladder[q]);
+  j += "], \"frames_bytes\": " + std::to_string(r.frames_bytes) + ", \"fill\": " + json_str(r.fill_path) +
+       ", \"state\": " + json_str(r.state_path) + ", \"first_split\": " + std::to_string(r.first_split) +
+       ", \"about_af\": " + carve_hex(r.about_af) + ", \"about_g\": " + carve_hex(r.about_g) + ", \"t\": " +
+       carve_hex(r.t) + ", \"estimates\": " + std::to_string(r.estimates) + ", \"estimate_s\": " +
+       std::to_string(r.estimate_s) + ", \"frames_checked\": " + std::to_string(r.frames_checked) +
+       ", \"frames_refused\": " + std::to_string(r.frames_refused) + ", \"frame_check_s\": " +
+       std::to_string(r.frame_check_s) + ", \"resumed_at\": [";
+  for (std::size_t q = 0; q < r.resumed_at.size(); ++q) j += (q ? ", " : "") + std::to_string(r.resumed_at[q]);
+  j += "],\n \"frames\": [";
+  for (std::size_t q = 0; q < r.frames.size(); ++q) {
+    const CarveFrame& f = r.frames[q];
+    j += std::string(q ? "," : "") + "\n  {\"step\": " + std::to_string(f.step) + ", \"round\": " +
+         std::to_string(f.round) + ", \"flags\": " + std::to_string(f.flags) + ", \"pieces\": " +
+         std::to_string(f.pieces) + ", \"share\": " + carve_hex(f.share) + ", \"grams\": " + carve_hex(f.grams) +
+         ", \"margin\": " + carve_hex(f.margin) + ", \"estimate\": " + carve_hex(f.estimate) + ", \"t\": " +
+         carve_hex(f.t) + ", \"joined\": " + std::to_string(f.joined) + ", \"check_s\": " + carve_hex(f.check_s) +
+         ", \"check_refused\": " + json_str(f.check_refused) + ", \"offset\": " + std::to_string(f.offset) +
+         ", \"bytes\": " + std::to_string(f.bytes) + "}";
+  }
+  j += "\n ],\n \"rungs_json\": " + json_str(r.rungs_json) + "\n}\n";
+  // whole or not at all: a stop while it is written leaves the one before
+  {
+    std::ofstream out(path + ".part", std::ios::binary | std::ios::trunc);
+    out << j;
+    if (!out) throw JobError("carve: cannot write " + path + ".part");
+  }
+  std::error_code ec;
+  std::filesystem::rename(path + ".part", path, ec);
+  if (ec) throw JobError("carve: cannot write " + path + ": " + ec.message());
+}
+
 }  // namespace
 
 CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
@@ -476,18 +599,36 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   std::fprintf(stderr, "[carve] optimiser: %s, seed \"%s\", margin stop %.3g, %s basis\n",
                o.plsm.mode == PlsmMode::Parametric ? "level set" : "NOT the level set", o.plsm.seed.c_str(),
                o.margin_stop, o.volume_basis_domain ? "design-space" : "part");
+  // ── RESUME (stage 7 step 15, the engine half): a stopped start carries on from its last step end ──
+  CarveResumeRecord resumed;
+  if (opt.resume) {
+    if (redo) throw JobError("carve: a redo is one step: it is run again, not carried on");
+    if (!opt.resume_state.empty()) throw JobError("carve: resume reads its own limit; give no resume state");
+    resumed = carve_read_resume(join_path(cdir, "resume.json"), cdir, n);
+    if (resumed.ladder != rungs || resumed.next == 0 || resumed.next >= rungs.size())
+      throw JobError("carve: resume: the stopped run's steps are not this run's (its record: step " +
+                     std::to_string(resumed.next) + " of " + std::to_string(resumed.ladder.size()) + ")");
+    if (opt.remove_only && resumed.state_path.empty())
+      throw JobError("carve: resume: the stopped run saved no remove-only limit");
+    std::fprintf(stderr, "[carve] resume: carrying on at step %zu of %zu from %s (frames.bin cut back to %llu "
+                         "bytes, %zu frames kept)\n",
+                 resumed.next, rungs.size(), resumed.fill_path.c_str(),
+                 static_cast<unsigned long long>(resumed.frames_bytes), resumed.frames.size());
+    resumed.resumed_at.push_back(static_cast<int>(resumed.next));
+  }
   // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
   if (opt.remove_only) {
     o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
-    if (!opt.resume_state.empty()) {
+    const std::string state_in = opt.resume ? resumed.state_path : opt.resume_state;
+    if (!state_in.empty()) {
       std::string err;
-      if (!plsm_remove_only_load(o.plsm.remove_only.get(), opt.resume_state, &err))
+      if (!plsm_remove_only_load(o.plsm.remove_only.get(), state_in, &err))
         throw JobError("carve: the resume state: " + err);
       std::fprintf(stderr, "[carve] resume: the remove-only limit of the step before, from %s (%zu samples, %zu "
                            "grid values)\n",
-                   opt.resume_state.c_str(), o.plsm.remove_only->last_samples.size(),
+                   state_in.c_str(), o.plsm.remove_only->last_samples.size(),
                    o.plsm.remove_only->last_grid.size());
-      json += ", \"resume_state\": \"" + opt.resume_state + "\"";
+      json += ", \"resume_state\": \"" + state_in + "\"";
     }
     std::fprintf(stderr,
                  "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
@@ -495,12 +636,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                  "are\n");
     json += ", \"remove_only\": true";
   }
-  IterationCsvWriter csv(join_path(cdir, "iterations.csv"));
+  // A carried-on start writes its own (the stopped run's stay as they were).
+  const std::string csv_tag = opt.resume ? ".resume" + std::to_string(resumed.next) : std::string();
+  IterationCsvWriter csv(join_path(cdir, "iterations" + csv_tag + ".csv"));
   // Every step's skin move per iteration (settle.csv) and the run's own strength probes (probes.csv,
   // the run's estimate, every margin_probe_every iterations).
-  std::ofstream settle_csv(join_path(cdir, "settle.csv"));
+  std::ofstream settle_csv(join_path(cdir, "settle" + csv_tag + ".csv"));
   settle_csv << "rung,iter,symdiff_mm3,skin_mm2,moved_mm,moved_cubes,quiet\n";
-  std::ofstream probes_csv(join_path(cdir, "probes.csv"));
+  std::ofstream probes_csv(join_path(cdir, "probes" + csv_tag + ".csv"));
   probes_csv << "rung,iter,run_margin_estimate,load_path_ok\n";
   std::size_t rung_now = 0;
   o.on_iteration = [&](std::size_t, std::size_t, const SimpIterationObservation& ob) { csv.append(rung_now, ob); };
@@ -534,7 +677,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
           (dp_have ? "false" : "true") + ", \"triangles\": " + std::to_string(drawn.mesh.triangles.size()) +
           ", \"trim_zone_cubes\": " + std::to_string(drawn.trim.zone.size()) + ", \"seconds\": " +
           std::to_string(drawn.seconds) + "}";
-  CarveFrameFile frames(join_path(cdir, "frames.bin"), G, keptm, drawn.trim);
+  CarveFrameFile frames(join_path(cdir, "frames.bin"), G, keptm, drawn.trim, opt.resume ? resumed.frames_bytes : 0);
   // A redo's frames are its input start's (start<K>): they carry K.
   const std::string start_label = redo                 ? std::to_string(opt.redo.input_start)
                                   : opt.start_seed >= 0 ? std::to_string(opt.start_seed)
@@ -552,7 +695,21 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // A REDO (carve_redo_job): its end frame and how that step ended, for the match below.
   std::size_t redo_end_frame = static_cast<std::size_t>(-1);
   bool redo_end_fails = false, redo_end_breaks = false;
-  auto since = [&]() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count(); };
+  if (opt.resume) {
+    frame_list = resumed.frames;
+    about_af = resumed.about_af;
+    about_g = resumed.about_g;
+    estimates = resumed.estimates;
+    estimate_s = resumed.estimate_s;
+    frames_checked = resumed.frames_checked;
+    frames_refused = resumed.frames_refused;
+    frame_check_s = resumed.frame_check_s;
+  }
+  const double t_base = opt.resume ? resumed.t : 0.0;  // a carried-on start's frames go on from the last one's time
+  auto since = [&]() {
+    return t_base + std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count();
+  };
+  const int start_no = redo ? opt.redo.input_start : opt.start_seed;
   auto frame_out = [&](CarveFrame& f, const std::vector<double>& d) {
     frames.add(f, d);
     frame_list.push_back(f);
@@ -566,6 +723,21 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                 static_cast<unsigned long long>(f.offset), f.bytes);
     std::fflush(stdout);
     if (opt.frames_stl) carve_write_frame_stl(sdir, frames, f, G, d);
+    if (opt.on_frame) {
+      CarveFrameEvent e;
+      e.start_seed = start_no;
+      e.step = f.step;
+      e.round = f.round;
+      e.flags = f.flags;
+      e.pieces = f.pieces;
+      e.share = f.share;
+      e.grams = f.grams;
+      e.margin = f.margin;
+      e.seconds = f.t;
+      e.offset = f.offset;
+      e.bytes = f.bytes;
+      opt.on_frame(e);
+    }
   };
   o.plsm.on_margin_probe = [&](int, const PlsmMarginProbe& mp) {
     // Step 8b: the probe read as the full check reads it (its gated margin, the job's infill knockdown in), never
@@ -591,6 +763,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       return;
     }
     last_round = *ev.density;  // the step's last round, as made (before the rejoin)
+    if (opt.on_round) opt.on_round(static_cast<int>(rung_now), ev.iteration);
     if (!carve_frame_due(ev, opt.snap_every)) return;
     CarveFrame f;
     f.step = static_cast<int>(rung_now);
@@ -639,9 +812,18 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   std::shared_ptr<const KeepClearCut> keep_cut_once;
   std::vector<double> seed_design = fill;
   json += ",\n  \"rungs\": [\n";
+  const std::size_t rungs_at = json.size();  // the steps' records start here (resume.json keeps them)
+  if (opt.resume) {  // the stopped run's steps, as it made them
+    seed_design = resumed.fill;
+    first_split_step = resumed.first_split;
+    json += resumed.rungs_json;
+  }
+  o.cancel = opt.cancel;  // read by the optimiser once a round
   std::string path_tail;  // where and why the path ended
-  for (std::size_t r = 0; r < rungs.size(); ++r) {
+  for (std::size_t r = opt.resume ? resumed.next : 0; r < rungs.size(); ++r) {
     const std::size_t rs = r + static_cast<std::size_t>(opt.step_base);  // the path's step number (a redo's own)
+    if (opt.cancel && opt.cancel->load())
+      throw CarveCancelled("carve: cancelled before step " + std::to_string(rs));
     rung_now = rs;
     probe_now = -1.0;
     last_round.clear();
@@ -653,6 +835,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const auto t0 = std::chrono::steady_clock::now();
     MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
     const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    if (res.cancelled) throw CarveCancelled("carve: cancelled in step " + std::to_string(rs));
     if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(rs) + " made no design");
     const MinimizePlasticVariant& v = res.evaluated.front();
     const VoxelGrid& sg = res.solved_grid;
@@ -838,6 +1021,32 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       if (!plsm_remove_only_save(*o.plsm.remove_only, sp, &err))
         std::fprintf(stderr, "[carve] rung %zu: the resume state was not saved: %s\n", r, err.c_str());
     }
+    // STAGE 7 STEP 15: what a stopped run needs to carry on after this step (a later step remains; not a redo)
+    if (!redo && !last && rho.size() == n) {
+      CarveResumeRecord rec;
+      rec.next = r + 1;
+      rec.ladder = rungs;
+      rec.frames_bytes = frames.size();
+      rec.frames = frame_list;
+      rec.rungs_json = json.substr(rungs_at);
+      rec.fill_path = "rung" + std::to_string(rs) + ".fill.f64";
+      rec.state_path = opt.remove_only && o.plsm.remove_only ? "rung" + std::to_string(r) + ".state.bin" : "";
+      rec.first_split = first_split_step;
+      rec.about_af = about_af;
+      rec.about_g = about_g;
+      rec.t = frame_list.empty() ? 0.0 : frame_list.back().t;
+      rec.estimates = estimates;
+      rec.estimate_s = estimate_s;
+      rec.frames_checked = frames_checked;
+      rec.frames_refused = frames_refused;
+      rec.frame_check_s = frame_check_s;
+      rec.resumed_at = resumed.resumed_at;
+      try {
+        carve_write_resume(join_path(cdir, "resume.json"), rec);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[carve] rung %zu: the resume record was not saved: %s\n", rs, e.what());
+      }
+    }
     // The path's end: the step that fails or breaks is kept above (its file, check, saved design and
     // frame) and the ladder stops there; else the ladder's last step. A redo's one step is not a path's end.
     if (last && redo) {
@@ -971,10 +1180,20 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // Step 8b: the frames' own estimates, how many and their seconds all told.
   json += ",\n  \"estimates\": {\"count\": " + std::to_string(estimates) + ", \"seconds\": " + std::to_string(estimate_s) + "}";
   std::fprintf(stderr, "[carve] the frames' own estimates: %d, %.1f s all told\n", estimates, estimate_s);
+  if (!resumed.resumed_at.empty()) {
+    json += ",\n  \"resumed_at_steps\": [";
+    for (std::size_t q = 0; q < resumed.resumed_at.size(); ++q)
+      json += (q ? ", " : "") + std::to_string(resumed.resumed_at[q]);
+    json += "]";
+  }
   json += ",\n  \"seconds\": " +
           std::to_string(std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count()) + "\n}\n";
   const std::string summary = join_path(cdir, "carve.json");
   std::ofstream(summary) << json;
+  {
+    std::error_code rm;
+    std::filesystem::remove(join_path(cdir, "resume.json"), rm);  // the start is whole: nothing to carry on
+  }
   CarveJobResult result;
   result.summary_path = summary;
   return result;
@@ -997,6 +1216,9 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
   const std::string text((std::istreambuf_iterator<char>(cj)), std::istreambuf_iterator<char>());
   CarveOptions o;
   o.redo = in;
+  o.cancel = ask.cancel;
+  o.on_frame = ask.on_frame;
+  o.on_round = ask.on_round;
   try {
     const fj::Value doc = fj::parse(text, cj_path);
     const fj::Value* rec = fj::find(doc, "recipe");

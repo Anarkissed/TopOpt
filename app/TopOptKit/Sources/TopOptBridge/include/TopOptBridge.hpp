@@ -931,6 +931,72 @@ LatticeJobResult run_lattice_job(const std::string& job_path,
                                  const std::string& rules_path,
                                  BridgeError& err);
 
+// ---------------------------------------------------------------------------
+// ★ STAGE 7 STEP 15 (the engine half): THE CARVE ON THE IPAD. The same job.json the worker runs
+// (`topopt-cli run <job.json> --runs DIR`; modes carve_path, carve_redo, carve_finish, B2), through core's own
+// parser and core's own carve_mode_job, so an on-device carve and a worker carve are the same run. Its files go
+// under `runs_dir`/<carve.run>/ (run.json, start<seed>/frames.bin and carve.json, ...), exactly as the worker's.
+//
+// `frame_fn` (may be null): once per frame as it goes to frames.bin, with its numbers and where its record sits
+// (read it from start<start_seed>/frames.bin at `offset`, `bytes` long). `round_fn` (may be null): once per
+// optimiser round (start_seed, step, round), for progress. Both run on the carving thread, must not throw, and
+// the pointer they get lives only for the call. `cancel_flag` (may be null): read once a round (in the round
+// callback's turn); when it is true the round under way ends, the run's record says "cancelled", `cancelled` is
+// set and NOTHING is thrown (err stays ok). A finish is not cancelled part way (it ends in 1-4 minutes at Fast).
+// The solver runs on the performance cores only (carve_performance_threads). On failure returns an empty
+// result and sets `err`.
+struct CarveFrameInfo {
+  int32_t start_seed = 0;
+  int32_t step = 0;
+  int32_t round = 0;
+  uint32_t flags = 0;    // frames.bin's: step end 1, grams checked 2, margin checked 4, margin about 8,
+                         // first split 16, path end 32, fails 64, breaks 128
+  int32_t pieces = 0;
+  double share = 0.0;    // its weight, a share of the start's
+  double grams = -1.0;   // printed grams (-1 = none)
+  double margin = -1.0;  // strength, x the load (-1 = none)
+  double seconds = 0.0;  // since the carve began
+  uint64_t offset = 0;   // its record in frames.bin
+  uint32_t bytes = 0;
+};
+using CarveFrameFn = void (*)(void* ctx, const CarveFrameInfo* frame);
+using CarveRoundFn = void (*)(void* ctx, int32_t start_seed, int32_t step, int32_t round);
+struct CarveRunResult {
+  std::string run_json;                // <runs_dir>/<carve.run>/run.json
+  std::vector<std::string> summaries;  // each start's carve.json that was made
+  std::string state;                   // "done", "cancelled" or "failed" (as run.json says)
+  bool passes = false;                 // carve_redo / carve_finish: the result passes (B2)
+  int32_t failed_starts = 0;
+  bool cancelled = false;
+  bool resumed = false;                // resume_carve_job carried a stopped run on
+  int32_t threads_used = 0;
+  double wall_seconds = 0.0;
+};
+CarveRunResult run_carve_job(const std::string& job_path, const std::string& job_dir,
+                             const std::string& runs_dir, const std::string& materials_path,
+                             const std::string& rules_path, CarveRoundFn round_fn,
+                             CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                             BridgeError& err);
+// Carry on the STOPPED run the job names (`carve.run`; carve_run_state "stopped", a carve_path only), with the
+// run's own job.json: its finished starts are kept, a start stopped after a step end carries on from it (the
+// same step designs as an unbroken run, byte for byte), a start with none runs from its beginning. Any other
+// state, or a job whose setup changed since, is refused (err).
+CarveRunResult resume_carve_job(const std::string& job_path, const std::string& job_dir,
+                                const std::string& runs_dir, const std::string& materials_path,
+                                const std::string& rules_path, CarveRoundFn round_fn,
+                                CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                                BridgeError& err);
+// The performance cores (hw.perflevel0.physicalcpu; else the physical cores; at least 1): the carve's threads.
+int32_t carve_performance_threads();
+// About how much memory a carve run of this job takes, in GB (2^30 bytes): the worker's table (2.1 / 3.8 /
+// 9.0 GB at resolution 64 / 96 / 128, by cube count between), the job's root resolution. Its starts run one
+// after another, so they do not add. 0 and `err` set when the job does not read.
+double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err);
+// A run's state from its files alone: "none", "done", "cancelled", "failed" or "stopped" (it was running and
+// nothing runs it now; it kept work to carry on from: resume_carve_job). Do not ask about a run this app is
+// running now. "" and `err` set only when the folder cannot be read.
+std::string carve_run_state(const std::string& runs_dir, const std::string& run, BridgeError& err);
+
 OptimizeResult run_minimize_plastic_loadcase(
     const std::string& step_path, const std::string& material_name,
     const std::string& materials_path, const std::string& rules_path,
