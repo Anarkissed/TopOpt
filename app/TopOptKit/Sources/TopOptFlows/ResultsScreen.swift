@@ -1730,7 +1730,9 @@ public struct ResultsScreen: View {
                 ResultsChecksAndDetails(checks: checks, checksOpen: $checksOpen, openCheck: $openCheck, detailsOpen: $detailsOpen,
                                         tab: $detailsTab, versionTitle: selectedRow?.title ?? "",
                                         rows: { model.printing = printing; return model.detailRows($0, version: selectedRow) }, pill: crowded,   // ★ notes27
-                                        link: { _ in startOrientation() })   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        link: { _ in startOrientation() },   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        strengthStated: ResultsChecks.strengthStated(margin: selectedRow?.margin, answer: model.latticeAnswer,
+                                                                                     struts: model.reportBlocks?.latticeFile))   // ★ #362
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)

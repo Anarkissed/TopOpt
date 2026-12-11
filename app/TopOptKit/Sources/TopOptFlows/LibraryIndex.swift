@@ -143,6 +143,10 @@ public struct LibraryVersion: Codable, Equatable, Sendable {
     public var pickedResult: Int?
     /// A few numbers per result, so a card never decodes the 20 MB results file. nil until known.
     public var summary: [ResultSummary]?
+    /// ★ #362 (12-11): the tile rule (`LibraryTileWords.rule`) `summary` was worked out under; nil (never written) = before the
+    /// rule had a number. An older one is worked out again from the results file; marks, names, notes, picks and pictures are
+    /// never touched. Left out when nil, so a library.json written before reads (and saves) as it was.
+    public var summaryRule: Int?
     /// Storage trimmed this version to the result he picked (its other results are gone; Re-run brings
     /// them back). nil = never trimmed.
     public var trimmed: Bool?

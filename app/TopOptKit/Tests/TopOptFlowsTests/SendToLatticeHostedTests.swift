@@ -200,6 +200,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         h.pump(2)
         try h.picture("6_worker_relattice_after.png")
         try h.picture("7_relattice_no_layer_warning.png")   // ★ #362 (12-11): no interlayer number stated → no layer check
+        try h.picture("9_checks_header_unknown.png")   // ★ #362: the same result, its Checks header no longer "All good"
         let stated = RelatticeStated.facts(
             receipt: Data(#"{"lattice_margin_worst_case": 1.8, "lattice_accepted": true, "lattice_mass_grams": 7.5}"#.utf8),
             provenance: nil)

@@ -9,6 +9,7 @@ import XCTest
 import simd
 @testable import TopOptFlows
 @testable import TopOptKit
+import TopOptDesign
 
 final class SendToLatticeTests: XCTestCase {
 
@@ -274,6 +275,100 @@ final class SendToLatticeTests: XCTestCase {
 
     /// ★ #362 (12-11): a Library tile whose result states no margin reads unknown ("n/a", the words' existing mark), never
     /// "Strong enough"; a stated pass and a stated fail read as today; a Flexible version's tile is left exactly as it is.
+    /// ★ #362 (12-11): the Checks header says "All good" only with the strength stated and nothing to look at; with none stated
+    /// it reads the existing unknown "n/a"; a row to look at reads as today.
+    @MainActor func testTheChecksHeaderSaysAllGoodOnlyWithAStatedStrength() {
+        let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                meshTriangleCount: 1, worstCaseMargin: 0, accepted: true, v3Passes: true,
+                                interlayerMargin: 0, meshVertices: tri, meshIndices: [0, 1, 2])
+        let tab = ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0]
+        // the picture-7 result: no margin, no answer, no struts
+        let none = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertFalse(ResultsChecks.strengthStated(margin: 0, answer: nil, struts: nil))
+        XCTAssertFalse(ResultsChecks.strengthStated(margin: nil, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false).text, "n/a", "★ unknown strength: never All good")
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false).tint, DS.Color.textSecondary)
+        // a stated pass
+        let pass = ResultsChecks.checks(tab: tab, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertTrue(ResultsChecks.strengthStated(margin: 2, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true).text, "All good", "★ a stated pass: as today")
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true).tint, DS.Color.okGreen)
+        // a stated fail, and a warning with nothing stated: how many to look at, as today
+        let fail = ResultsChecks.checks(tab: tab, margin: 1.2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertTrue(ResultsChecks.strengthStated(margin: 1.2, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true).text, "1 to look at")
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true).tint, DS.Color.warning)
+        let thin = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 2, bridged: false)
+        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: false).text, "1 to look at")
+    }
+
+    /// ★ #362 (12-11): the "Strong enough" chip uses the tile's rule — an "n/a" result is not in it; stated passes, Flexible
+    /// results and a load on bare vines filter as before; a stated fail stays out.
+    func testTheStrongEnoughChipKeepsOnlyWhatTheTileCallsStated() {
+        let na = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5, marginWords: "n/a")
+        let pass = ResultSummary(massGrams: 11, worstCaseMargin: 2, accepted: true, achievedVolumeFraction: 0.5)
+        let fail = ResultSummary(massGrams: 11, worstCaseMargin: 1.1, accepted: false, achievedVolumeFraction: 0.5)
+        let flexible = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5)
+        let vines = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5,
+                                  marginWords: OrganicBareVines.title)
+        XCTAssertFalse(LibraryTileWords.strongEnough(na), "★ n/a is not in the chip")
+        XCTAssertTrue(LibraryTileWords.strongEnough(pass), "★ a stated pass stays")
+        XCTAssertFalse(LibraryTileWords.strongEnough(fail))
+        XCTAssertTrue(LibraryTileWords.strongEnough(flexible), "Flexible: as today")
+        XCTAssertTrue(LibraryTileWords.strongEnough(vines), "bare vines: as today (accepted)")
+        // the words the chip reads are the tile's own
+        XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), na.marginWords)
+    }
+
+    /// ★ #362 (12-11): a summary kept from before the tile rule (no rule number, the old "Strong enough" words) is worked out again
+    /// on the next read; his stars stay.
+    @MainActor func testAnOldCachedSummaryIsWorkedOutAgainUnderTheNewRule() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2l-rule-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root.appendingPathComponent("store", isDirectory: true))
+        let src = root.appendingPathComponent("import", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let model = src.appendingPathComponent("Bracket.stl")
+        try ParityLibraryShots.boxSTL(SIMD3(60, 30, 20)).write(to: model, atomically: true, encoding: .utf8)
+        let snap = ProjectSnapshot(id: UUID(), name: "Bracket", material: "PA12", process: .fdm, modelFileName: "model.stl",
+                                   originalFileName: "Bracket.stl", savedAt: Date(timeIntervalSince1970: 100),
+                                   selection: SelectionModel(), force: ForceModel(), quality: .fast, optimized: true)
+        try store.save(snap, modelSource: model)
+        let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                meshTriangleCount: 1, worstCaseMargin: 0, accepted: true, v3Passes: true,
+                                meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], meshIndices: [0, 1, 2])
+        let o = OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: 1, computedRemotely: true)
+        try store.saveResults(try OutcomeCodec.encode(OutcomeCodec.dto(from: o)), id: snap.id)
+        let library = LibraryModel(store: store)
+        library.refresh()
+        _ = library.proposal()
+        try library.group(projectName: "Test project", partIDs: nil)
+        library.setStars(4, folder: snap.id, result: 0)
+        // the index as an older app left it: the old words (none: "Strong enough"), no rule number
+        var index = try XCTUnwrap(store.loadLibrary())
+        let p = try XCTUnwrap(index.parts.firstIndex { $0.versions.contains { $0.folderID == snap.id } })
+        let i = try XCTUnwrap(index.parts[p].versions.firstIndex { $0.folderID == snap.id })
+        index.parts[p].versions[i].summary = [ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5)]
+        index.parts[p].versions[i].summaryRule = nil
+        try store.saveLibrary(index)
+        XCTAssertFalse(String(decoding: try Data(contentsOf: store.libraryURL), as: UTF8.self).contains("summaryRule"),
+                       "premise: an older file has no rule number (nil is left out)")
+        let again = LibraryModel(store: store)
+        again.refresh()
+        XCTAssertEqual(again.version(snap.id)?.summary?.first.map(LibraryStyle.verdictSymbol)?.label, "Strong enough",
+                       "premise: the old words")
+        XCTAssertTrue(LibraryTileWords.isStale(try XCTUnwrap(again.version(snap.id))))
+        let done = expectation(description: "summaries")
+        again.loadSummaries { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        let s = try XCTUnwrap(again.version(snap.id)?.summary?.first)
+        XCTAssertEqual(s.marginWords, "n/a", "★ worked out again under today's rule")
+        XCTAssertEqual(LibraryStyle.verdictSymbol(s).label, "n/a")
+        XCTAssertEqual(again.version(snap.id)?.summaryRule, LibraryTileWords.rule)
+        XCTAssertEqual(again.version(snap.id)?.mark(for: 0).stars, 4, "★ his stars stay")
+        XCTAssertFalse(LibraryTileWords.isStale(try XCTUnwrap(again.version(snap.id))), "read once, not every time")
+    }
+
     @MainActor func testTheLibraryTileReadsUnknownOnlyWhenNothingIsStated() {
         XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), "n/a", "★ unknown")
         XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 1.8, accepted: true, flexible: false), "a stated pass: today's")

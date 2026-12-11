@@ -573,6 +573,7 @@ public final class LibraryModel: ObservableObject {
             .filter { v in
                 snapshots[v.folderID]?.optimized == true
                     && (v.summary == nil && v.trimmed != true
+                        || LibraryTileWords.isStale(v)   // ★ #362: worked out under an older tile rule
                         || (v.summary ?? []).indices.contains { !hasClearPicture(CompareItem(folder: v.folderID, result: $0)) })
             }
             .map(\.folderID)
@@ -583,15 +584,17 @@ public final class LibraryModel: ObservableObject {
             decode(folder) { [weak self] results in
                 guard let self else { return }
                 if let results {
-                    if self.version(folder)?.summary == nil {
+                    let fresh = self.version(folder)?.summary == nil
+                    if fresh || self.version(folder).map(LibraryTileWords.isStale) == true {
                         self.edit(folder) { v in
                             v.summary = results.map {
                                 ResultSummary(massGrams: $0.massGrams, worstCaseMargin: $0.margin,
                                               accepted: $0.accepted, achievedVolumeFraction: $0.fraction, word: $0.word,
                                               marginWords: $0.marginWords)   // ★ notes30
                             }
+                            v.summaryRule = LibraryTileWords.rule   // ★ #362: worked out under today's rule
                         }
-                        self.settleComparePicks()   // ★ 11-22: its results are known now
+                        if fresh { self.settleComparePicks() }   // ★ 11-22: its results are known now (a re-worked one: known before)
                     }
                     for r in results where !self.hasClearPicture(CompareItem(folder: folder, result: r.index)) {
                         self.storeThumbnail(for: CompareItem(folder: folder, result: r.index), mesh: r.mesh)
@@ -903,6 +906,15 @@ public final class LibraryModel: ObservableObject {
 /// stated fail reads as today; a Flexible version's tile is left exactly as it is (its results carry no strength certificate,
 /// and its tiles keep their own look); a load on bare vines keeps its own words.
 enum LibraryTileWords {
+    /// The rule's number, kept with each version's summary (`LibraryVersion.summaryRule`): bump it whenever what the words say
+    /// changes, so a summary worked out under an older rule is worked out again (`LibraryModel.loadSummaries`).
+    static let rule = 1
+    /// A kept summary from before this rule.
+    static func isStale(_ v: LibraryVersion) -> Bool { v.summary != nil && (v.summaryRule ?? 0) < rule }
+    /// ★ #362 (12-11): the "Strong enough" chip keeps a result its check kept whose tile does not read unknown — the same rule
+    /// as the tile, read from the words it wrote. Flexible and stated results filter as before.
+    static func strongEnough(_ s: ResultSummary) -> Bool { s.accepted && s.marginWords != LayerShear.unknown.label }
+
     static func words(bareVines: String?, shownMargin: Double, accepted: Bool, flexible: Bool) -> String? {
         if let w = bareVines { return w }
         guard !flexible, accepted, shownMargin == 0 else { return nil }

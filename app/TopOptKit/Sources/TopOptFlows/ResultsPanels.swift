@@ -166,6 +166,22 @@ public struct ResultsPrinting: Equatable, Sendable {
 }
 
 public enum ResultsChecks {
+    /// ★ #362 (12-11): the Checks header. A row to look at: how many, as today. Nothing to look at: "All good" only when the
+    /// strength is stated; with none stated, the existing unknown wording ("n/a", as its row and tile read), never "All good".
+    public static func header(_ checks: [ResultsCheck], strengthStated: Bool) -> (text: String, tint: RGBA) {
+        let warns = checks.filter { $0.kind == .warn }.count
+        if warns > 0 { return ("\(warns) to look at", DS.Color.warning) }
+        return strengthStated ? ("All good", DS.Color.okGreen) : (LayerShear.unknown.label, DS.Color.textSecondary)
+    }
+
+    /// ★ #362 (12-11): whether a strength line is stated — the same inputs `checks` draws its strength lines from: the print
+    /// file's answer, a margin above 0 (0 is unstated), or the struts' own line.
+    public static func strengthStated(margin: Double?, answer: LatticeStrengthAnswer?, struts: LatticeFileStrength?) -> Bool {
+        if let a = answer, a.governing != nil || a.organic != nil { return true }
+        if let m = margin, m > 0 { return true }
+        return struts?.strutsLine != nil
+    }
+
     /// One line + one sub-line each, in his order: strength, scenarios, layers, how to print, thin spots.
     public static func checks(tab: ResultVariantVM?, margin: Double?, required: Double, safetyMargin: Double?,
                               scenarios: [ScenarioResult], thinJoints: Int, bridged: Bool,
@@ -697,11 +713,12 @@ struct ResultsChecksAndDetails: View {
     var pill = false
     /// ★ notes27: a row's link opened (the orientation row's "Print orientation").
     var link: ((ResultsCheck) -> Void)? = nil
+    /// ★ #362 (12-11): the result states its strength (`ResultsChecks.strengthStated`); false: the header never says "All good".
+    var strengthStated = true
 
     /// ★ LOOK PER SCREEN (R-c, mockup #topo-results): §4.3's panel, 300 pt as the mockup draws it; its header says how many
     /// to look at, in the warning colour ("All good" in green).
     var body: some View {
-        let warns = checks.filter { $0.kind == .warn }.count
         var panel = DSPanel(key: "resultsChecks", title: "Checks", width: Self.width, foldedPill: pill, open: $checksOpen) {
             ForEach(checks) { c in
                 // ★ B4 (note 14): a tap opens it — its places light on the part — and a second tap closes it
@@ -713,7 +730,7 @@ struct ResultsChecksAndDetails: View {
                     .dsPanelRow("resultsCheckRow-" + c.id)
             }
         }
-        panel.countLabel = (warns == 0 ? "All good" : "\(warns) to look at", warns == 0 ? DS.Color.okGreen : DS.Color.warning)
+        panel.countLabel = ResultsChecks.header(checks, strengthStated: strengthStated)
         return panel
             // open, under the view buttons; ★ his note 2026-10-27: folded, it drops out of the middle of the screen, down by
             // Export (R-a: just above the corner)
