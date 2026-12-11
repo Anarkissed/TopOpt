@@ -522,6 +522,12 @@ public struct WorkspacePlaceholder: View {
     /// and carries the ladder, the sim and the receipt, which the wizard
     /// deliberately does not.
     @State private var showLatticeWizard = false
+    /// ★ STEP 22 (his 12-11): the shape Send to Lattice sent to a project with no lattice type yet, held while the splash asks;
+    /// a Structural or Aesthetic pick opens the variant page on it.
+    @State private var sendToLatticeHeld: SendToLatticeHeld?
+    /// ★ #362 (12-11): the shape a send is still opening (from the call until its page is up, the splash's wait included) — a
+    /// repeat call for it in that window is ignored (step 21's hand-off and a tap must never make two versions).
+    @State private var sendToLatticeOpening: SendToLatticeShape?
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
     /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
@@ -1704,11 +1710,13 @@ public struct WorkspacePlaceholder: View {
                     // Written straight away: the choice is permanent, so it must not
                     // depend on some later save to survive a relaunch.
                     model.persistCurrentProject()
+                    if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }   // ★ STEP 22: on the sent shape
                 } onChooseFlexible: {
                     project.lattice.flexible = .newSetup()   // Flexible (PR #362) H38': a new setup reads nothing in from Topology (his Img7)
                     showLatticeWizard = false   // Flexible (PR #362) H38: choosing Flexible lands on the Lattice page; the Squish page never opens by itself (his answer)
                     model.persistCurrentProject()
-                } onExit: { exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
+                } onExit: { sendToLatticeHeld = nil; sendToLatticeOpening = nil; exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
                 .transition(.opacity)
                 .zIndex(50)
                 // ★ B4: the reset's one-step Undo, over the selector it brought up
@@ -1917,10 +1925,10 @@ public struct WorkspacePlaceholder: View {
                               // page): the selected variant's own field rides in as the
                               // demand field; the results overlay steps aside so the
                               // page (mounted above the workspace stage) is visible.
-                              onLattice: { idx in
-                                  viewOriginal = true
-                                  openLatticePage(variantIndex: idx)
-                              },
+                              // ★ release 30, stage 7 step 22: it is Send to Lattice (`sendToLattice`), on Topology's
+                              // Results only (the Lattice stage's Results are a print file's); a TEMPORARY button there
+                              // until step 21's results screen calls `sendToLattice` itself
+                              onLattice: stage == .topology ? { (idx: Int) in sendTopologyResultToLattice(idx) } : nil,
                               // AJ2: the entry is DECIDED HERE, before the page can be
                               // reached, and a blocked one carries its own reason on the
                               // disabled control. (★ B4: Smooth's entry went with its page.)
@@ -4301,6 +4309,101 @@ public struct WorkspacePlaceholder: View {
         latticeForecast.clear()
     }
 
+    // MARK: ★ SEND TO LATTICE (release 30, stage 7 step 22; his 12-10 "Definitely A")
+
+    /// ★ SEND TO LATTICE — THE ONE ENTRY a finished pick goes to the Lattice stage by (step 21's results screen calls it).
+    /// It opens the Lattice stage on the pick's OWN shape through the existing "Lattice this variant" path: the variant
+    /// page (`showLatticePage`) with this context, so the shape is drawn, face tapping is off (an optimized shape has no
+    /// faces: `LatticeVariantAuthoring`), zone boxes place the lattice, and its run is `startRelatticeRun`'s
+    /// `lattice_variant` job on this design.bin — no lattice code changes.
+    /// - design: the pick's design.bin. The new engine's pick: the finish's one-variant design.bin (stage 7 step 14);
+    ///   today's Topology result: the run's retained ladder container.
+    /// - job: the job document the pick was made under (its load case; the lattice job is built from it).
+    /// - requestedVolumeFraction: which block of the container (nil: its only one, the new engine's pick).
+    /// - field: the run's own von Mises field when it kept one (Auto density with no sim, B6); nil when it kept none.
+    /// - machine: where the pick was solved (an on-device result kept no design file: the entry says so).
+    /// The entry is gated exactly as "Lattice this variant" is (`VariantEntry.lattice`, AJ2): a blocked one opens nothing
+    /// and says why in the centred pop-up.
+    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],
+                       variantIndex: Int = 0, requestedVolumeFraction: Double? = nil, massGrams: Double = 0,
+                       field: LatticeDemandField? = nil, machine: SolvingMachine) {
+        let block = DesignContainerBlock.read(design).flatMap { c -> DesignContainerBlock? in
+            if let vf = requestedVolumeFraction { return c.blocks.first { $0.requestedVolumeFraction == vf } }
+            return c.blocks.count == 1 ? c.blocks[0] : nil
+        }
+        let shape = SendToLatticeShape(variantIndex: variantIndex, fingerprint: block?.fingerprint)
+        guard !SendToLatticeRule.ignoresRepeat(opening: sendToLatticeOpening, sending: shape) else { return }   // ★ already opening
+        let facts = VariantEntryFacts(
+            hasGeometry: !meshVertices.isEmpty && !meshIndices.isEmpty, machine: machine,
+            retainedJob: job, retainedDesign: design, runGeneratedLattice: false,
+            modelPath: project.importedFile?.path, workerSelected: compute.wantsRemote,
+            runInFlight: run.phase == .running,
+            requestedVolumeFraction: block?.requestedVolumeFraction ?? requestedVolumeFraction ?? 0)
+        let gate = VariantEntry.lattice(facts)
+        guard gate.enabled else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.blocked(gate.reason))
+            return
+        }
+        guard let ctx = LatticeVariantContext.fromPick(
+            design: design, job: job, meshVertices: meshVertices, meshIndices: meshIndices, runName: project.name,
+            variantIndex: variantIndex, requestedVolumeFraction: requestedVolumeFraction, massGrams: massGrams,
+            field: field) else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.unreadable)
+            return
+        }
+        sendToLatticeOpening = shape   // in flight until its page is up (`openSentShape`) or the splash is left
+        goToStage(.lattice)   // ★ his ruling: the Lattice STAGE, on that shape
+        if showLatticePage { closeLatticePage() }   // an earlier send's page steps aside
+        let held = SendToLatticeHeld(
+            context: ctx, field: field,
+            mesh: ViewerMesh(vertices: meshVertices, indices: meshIndices, faceIDs: [], faceGeometry: [],
+                             pseudoFaces: false, smoothShaded: true))
+        // ★ his 12-11 (corrected): no lattice chosen yet → the splash asks (today's first-visit rule), the shape held for the pick;
+        // a lattice already chosen → that lattice opens on the sent shape at once, as a NEW VERSION (the old one kept)
+        guard !SendToLatticeRule.splashAsks(typeChosen: project.lattice.stageMode != nil || project.lattice.flexible != nil) else {
+            sendToLatticeHeld = held
+            return
+        }
+        sendToLatticeHeld = nil
+        // the version chip's own "Save and start a new version" (VersionMoves.swift): this version saved and kept as it is, the
+        // workspace moved in place to the next one — only for a Library version (outside the Library there are no versions)
+        if model.library.mode == .library, model.library.version(project.id) != nil, run.phase != .running {
+            model.saveAndStartNewVersion()
+        }
+        openSentShape(held)
+    }
+
+    /// ★ STEP 22: the splash's Structural / Aesthetic pick — the variant page's state, as `openLatticePage` sets it for a
+    /// variant (no organic spans: a pick carries none).
+    private func openSentShape(_ held: SendToLatticeHeld) {
+        latticeOrganicSpans = nil
+        latticeOrganicReceipt = nil
+        latticePageVariantField = held.field
+        latticeVariantContext = held.context
+        latticeVariantMesh = held.mesh
+        viewOriginal = true
+        showLatticePage = true
+        // ★ #362 (12-11): the page is up — after this turn a send works as today (a repeat in the same turn was ignored)
+        DispatchQueue.main.async { sendToLatticeOpening = nil }
+    }
+
+    /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's picked version through Send
+    /// to Lattice — the run's retained container and job, the variant's own shape and field. `accepted` is Results' accepted
+    /// variant index (Pick this), turned into the run's own index.
+    private func sendTopologyResultToLattice(_ accepted: Int) {
+        guard let o = topologyOutcome, let index = ResultsPick.all(accepted, in: o) else { return }
+        let v = o.variants[index]
+        let art = project.relatticeArtifacts
+        let field: LatticeDemandField? = v.vonMisesField.isEmpty ? nil : LatticeDemandField(
+            vonMises: v.vonMisesField, stressTensor: v.stressTensorField.map(Double.init),
+            nx: o.gridNx, ny: o.gridNy, nz: o.gridNz, origin: o.gridOrigin, spacingMM: o.spacing,
+            provenance: .variant(runName: project.name, variantIndex: index, date: nil))
+        sendToLattice(design: art?.designBin ?? Data(), job: art?.jobJSON ?? Data(),
+                      meshVertices: v.meshVertices, meshIndices: v.meshIndices, variantIndex: index,
+                      requestedVolumeFraction: v.requestedVolumeFraction, massGrams: v.massGrams,
+                      field: field, machine: SolvingMachine.of(o))
+    }
+
     /// LATTICE THIS VARIANT (bar Z7). Submits the `lattice_variant` job against
     /// the RETAINED design + the RETAINED job document — no ladder runs. Refused
     /// (with the reason already on the button) when the run kept neither, and
@@ -4468,10 +4571,9 @@ public struct WorkspacePlaceholder: View {
         }
         // ★ B1 (note 4): a remembered Mac not found yet is looked for first
         if compute.wantsRemote, compute.activeRemote == nil { findTheMac { startRelatticeRun() }; return }
-        guard let config = compute.activeRemote else {
-            model.toast = "Latticing a variant runs on a Mac worker — pick one in Compute."
-            return
-        }
+        // ★ his 12-11 ("I definitely want lattices to be able to run on the iPad alone as well"): no Mac chosen → this iPad
+        // runs the same job (`RelatticeOnDevice`); a Mac chosen → the worker, as before
+        let config = compute.activeRemote
         guard let file = project.importedFile else {
             model.toast = "Can’t re-lattice — the model file is missing."
             return
@@ -4501,10 +4603,11 @@ public struct WorkspacePlaceholder: View {
             return
         }
         // ★ B4 (T2): a re-lattice NO LONGER opens Results — the run lands as a dot and a message
-        let inputs = RelatticeRun.Inputs(
-            config: config, modelPath: file.path, jobJSON: job.json,
+        let inputs = config.map { RelatticeRun.Inputs(
+            config: $0, modelPath: file.path, jobJSON: job.json,
             designBin: art.designBin, projectName: project.name,
-            requestedVolumeFraction: ctx.requestedVolumeFraction)
+            requestedVolumeFraction: ctx.requestedVolumeFraction) }
+        let modelPath = file.path, designBin = art.designBin, jobJSON = job.json, vf = ctx.requestedVolumeFraction
         // THE RECEIPT WAS BEING THROWN AWAY (task
         // 2026-08-05-lattice-retention-app-control, S4). `RelatticeRun.run` has
         // always fetched the variant's graded lattice receipt and this call site
@@ -4516,8 +4619,16 @@ public struct WorkspacePlaceholder: View {
         // the per-region rows the job asked for (`report_region_cells`, set by Auto's posture)
         // are the rows kept — a second, unresolved build here would have dropped them.
         let echo = job.spec
-        run.runner = { _, _, _ in
-            let result = try RelatticeRun.run(inputs)
+        run.runner = { req, progress, _ in
+            let result: RelatticeResult
+            if let inputs {
+                result = try RelatticeRun.run(inputs)
+            } else {
+                _ = progress(0, 1, 0)   // one tick, as every on-device lattice run gives (no iterations to relay)
+                result = try RelatticeOnDevice.run(jobJSON: jobJSON, designBin: designBin, modelPath: modelPath,
+                                                   requestedVolumeFraction: vf, materialsPath: req.materialsPath,
+                                                   rulesPath: req.rulesPath)
+            }
             // ★ THE ORGANIC PREVIEW'S SOURCE (2026-09-02): the run's emitted spans and
             // its receipt, kept for the next bake. An unparseable or empty span file is
             // nil — the preview then falls back to the trace and SAYS so, rather than
@@ -4553,7 +4664,11 @@ public struct WorkspacePlaceholder: View {
         guard let request = model.makeRunRequest() else { return }
         if stoppedForTinyPiece(request) { model.toast = TinyCutPiece.toast; return }   // ★ his 11-16 (Install 3): no fix line here
         closeLatticePage()
-        run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        if config != nil {
+            run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        } else {
+            run.start(request.withJobMode("lattice_variant"))   // ★ his 12-11: here, a lattice run (the run card says Latticing)
+        }
     }
 
     private var latticePageOverlay: some View {
@@ -4599,11 +4714,8 @@ public struct WorkspacePlaceholder: View {
                             }
                             if on, strutScene == nil { buildStrutScene() }
                         }),
-                    baseCanOptimize: canOptimize(lattice: true),
-                    baseSummary: force.optimizeSummary(
-                        in: selection.groups,
-                        latticeRoleGroups: latticeRoleGroupIDs),
-                    onOptimize: { requestRun(lattice: true) },
+                    // ★ release 30, stage 7 step 22 (his 12-10 "Definitely A"): the page's own Optimize (the old ladder,
+                    // then the lattice, in one job) is gone; a shape comes here by Send to Lattice (`sendToLattice`)
                     onRelattice: { startRelatticeRun() },
                     onClose: { closeLatticePage() },
                     onBackToSetup: { closeLatticePage() },
@@ -16767,8 +16879,9 @@ extension WorkspacePlaceholder {
         if model.saveAsNewProjectForLattice(id: project.id) == nil { model.toast = RerunCard.copyFailedToast }
     }
 
-    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) its five, in the design's order: Lattice the original
-    /// part · Optimize, then lattice · Lattice an optimized result › · Preview only · Export…
+    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) in the design's order: Lattice the original part ·
+    /// Lattice an optimized result › · Preview only · Export… (★ release 30, stage 7 step 22, his 12-10 "Definitely A": its
+    /// "Optimize, then lattice" went with the Lattice page's Optimize)
     var latticeSplit: some View {
         HStack(spacing: DSParts.cornerGap) {   // §4.18, 12 pt apart
             // ★ Organic cut 2 (his certify wizard): once every pop-up has gone through, his re-check question is asked here
@@ -16783,7 +16896,6 @@ extension WorkspacePlaceholder {
 
     /// The Lattice ⌃'s rows (★ his 11-22: its drawer's — the menu's items, gates and taps, in its order).
     var latticeMoreItems: [CornerMoreItem] {
-        let thenLattice = optimizeThenLatticeOK
         let results = latticeResultChoices
         // ★ B2 (Q3 (c)) → B6: what the lattice builds on ("on −35 %") is ⌃'s to say now, under the result it came from
         let builtOn = LatticeStageCopy.builtOn(achievedVolumeFraction: latticeVariantContext?.achievedVolumeFraction)
@@ -16795,10 +16907,6 @@ extension WorkspacePlaceholder {
         }
         items.append(.action(LatticeSetupCopy.original, line: latticeThisSummary, enabled: canLatticeThis, id: "lattice-split-core") {
             requestLatticeRun()
-        })
-        items.append(.action(TopologyRunCopy.optimizeThenLattice, line: optimizeThenLatticeLine, enabled: thenLattice,
-                             id: "lattice-split-optimize") {
-            if thenLattice { macNotAnswering = false; runCouldntFinish = false; requestRun(lattice: true) }
         })
         // no results yet: a greyed line; with results, "›" opens them in place
         items.append(.list(LatticeSetupCopy.optimizedResult,
@@ -17570,4 +17678,11 @@ extension WorkspacePlaceholder {
            saved?.page == VersionViewState.pageCells, project.lattice.stageMode != nil { showLatticeWizard = true }
         VersionViewOpen.settled[project.id] = home.rawValue
     }
+}
+
+/// ★ STEP 22 (his 12-11): the shape Send to Lattice sent, held while the Lattice splash asks which lattice.
+private struct SendToLatticeHeld {
+    let context: LatticeVariantContext
+    let field: LatticeDemandField?
+    let mesh: ViewerMesh
 }

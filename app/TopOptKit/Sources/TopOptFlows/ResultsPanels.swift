@@ -114,13 +114,16 @@ public enum ResultsVersions {
         let x = twoDecimals ? StrengthWords.x : Self.x   // ★ notes25 C3: a print file's margin always with two decimals
         // ★ notes30 (362's review): a load on bare vines has no valid margin — its words in the number's place, no tick
         let words = tab.marginWords
-        let verdict = words ?? (tab.latticeAccepted == false ? "not certified" : x(margin) + " ✓")
+        // ★ #362 (12-11): no margin stated (0) is unknown — "n/a" as an unknown mass reads, never "0.0× ✓"
+        let stated = margin > 0
+        let verdict = words ?? (tab.latticeAccepted == false ? "not certified" : stated ? x(margin) + " ✓" : ResultsModel.massNA)
         let piecesLine = pieces.map { " · in \($0) pieces" } ?? ""
         return ResultsVersionRow(id: "t\(tab.index)", title: title,
                                  subtitle: (tab.isRecommended ? "Recommended · " : "") + tab.massLabel + " · " + verdict + piecesLine,
-                                 recommended: tab.isRecommended, tabIndex: tab.index, margin: words == nil ? margin : nil,
+                                 recommended: tab.isRecommended, tabIndex: tab.index, margin: words == nil && stated ? margin : nil,
                                  massLabel: tab.massLabel, headline: headline ?? tab.headlineLabel,
-                                 value: tab.massLabel + " · " + (words ?? (tab.latticeAccepted == false ? "not certified" : x(margin)))
+                                 value: tab.massLabel + " · " + (words ?? (tab.latticeAccepted == false ? "not certified"
+                                                                    : stated ? x(margin) : ResultsModel.massNA))
                                      + piecesLine,
                                  marginWords: words)
     }

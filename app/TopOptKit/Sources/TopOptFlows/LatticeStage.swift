@@ -178,7 +178,7 @@ public enum LatticeSetupCopy {
     /// The fix line just above the corner (§4.18, N4) and its one tap.
     public static let noSettings = "No lattice settings yet"
     public static let openLattice = "Open Lattice"
-    /// ⌃'s five (note 21), in its order; Optimize, then lattice is `TopologyRunCopy.optimizeThenLattice`.
+    /// ⌃'s rows (note 21), in its order (★ release 30, stage 7 step 22: its "Optimize, then lattice" is gone).
     public static let original = "Lattice the original part"
     public static let optimizedResult = "Lattice an optimized result"
     public static let previewOnly = "Preview only"

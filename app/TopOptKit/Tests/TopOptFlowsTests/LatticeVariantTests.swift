@@ -52,30 +52,15 @@ final class LatticeVariantTests: XCTestCase {
             field: field(), artifacts: artifacts, unavailable: unavailable)
     }
 
-    private func surface(enabled: Bool = true) -> LatticeOptimizeSurface {
-        LatticeOptimizeSurface(enabled: enabled, label: "Optimize",
-                               sub: "1 anchor · 1 load")
+    // MARK: Z7 — one clearly-labelled action (★ release 30, stage 7 step 22: "Optimize from scratch" is gone)
+
+    func testNoVariantNoAction() {
+        XCTAssertNil(LatticePageActions.compute(variant: nil, running: false).relattice,
+                     "with no variant there is nothing to re-lattice")
     }
 
-    // MARK: Z7 — two clearly-labelled actions, never one surprising one
-
-    func testWorkspaceEntryKeepsTheSingleOptimizeButton() {
-        let a = LatticePageActions.compute(variant: nil,
-                                           optimizeSurface: surface(),
-                                           running: false)
-        XCTAssertNil(a.relattice,
-                     "Z7: with no variant there is nothing to re-lattice, so no second button")
-        XCTAssertEqual(a.optimize.label, "Optimize")
-        XCTAssertEqual(a.optimize.sub, "1 anchor · 1 load",
-                       "Z7: the workspace entry's button is unchanged")
-        XCTAssertTrue(a.optimize.enabled)
-        XCTAssertTrue(a.optimize.primary)
-    }
-
-    func testVariantEntryOffersTwoDistinctlyLabelledActions() {
-        let a = LatticePageActions.compute(variant: context(),
-                                           optimizeSurface: surface(),
-                                           running: false)
+    func testVariantEntryOffersLatticeThisVariant() {
+        let a = LatticePageActions.compute(variant: context(), running: false)
         let re = try! XCTUnwrap(a.relattice)
         XCTAssertEqual(re.label, "Lattice this variant")
         XCTAssertTrue(re.enabled)
@@ -84,22 +69,13 @@ final class LatticeVariantTests: XCTestCase {
                       "Z7: the action names the variant it will act on — got \(re.sub)")
         XCTAssertTrue(re.sub.contains("no ladder"),
                       "Z7: and says what it will NOT do — got \(re.sub)")
-
-        XCTAssertEqual(a.optimize.label, "Optimize from scratch",
-                       "Z7: the ladder action is labelled as the ladder, not as 'Optimize'")
-        XCTAssertTrue(a.optimize.sub.contains("re-runs the whole ladder"),
-                      "Z7: and says so in its sub-line — got \(a.optimize.sub)")
-        XCTAssertFalse(a.optimize.primary)
-        XCTAssertNotEqual(re.label, a.optimize.label,
-                          "Z7: the two actions can never be mistaken for each other")
     }
 
     func testRelatticeIsRefusedWithAReasonWhenTheRunKeptNoDesign() {
         for why in [RelatticeUnavailable.computedOnDevice,
                     .runPredatesDesignStore, .designNotTransferred] {
             let a = LatticePageActions.compute(
-                variant: context(artifacts: nil, unavailable: why),
-                optimizeSurface: surface(), running: false)
+                variant: context(artifacts: nil, unavailable: why), running: false)
             let re = try! XCTUnwrap(a.relattice)
             XCTAssertFalse(re.enabled,
                            "Z7: cannot lattice a variant whose design was not kept")
@@ -109,12 +85,9 @@ final class LatticeVariantTests: XCTestCase {
         }
     }
 
-    func testRunningDisablesBothActions() {
-        let a = LatticePageActions.compute(variant: context(),
-                                           optimizeSurface: surface(),
-                                           running: true)
+    func testRunningDisablesTheAction() {
+        let a = LatticePageActions.compute(variant: context(), running: true)
         XCTAssertFalse(try! XCTUnwrap(a.relattice).enabled)
-        XCTAssertFalse(a.optimize.enabled)
     }
 
     func testTheVariantIsNamedUnambiguously() {
@@ -297,15 +270,14 @@ final class LatticeVariantTests: XCTestCase {
 
     /// The re-lattice button and the forecast drawer carry the refusal — pure, no SwiftUI.
     func testTheRelatticeButtonAndTheForecastCarryTheIncludeRefusal() throws {
-        let ok = LatticePageActions.compute(variant: context(), optimizeSurface: surface(), running: false)
+        let ok = LatticePageActions.compute(variant: context(), running: false)
         XCTAssertEqual(ok.relattice?.enabled, true, "control: no refusal ⇒ enabled")
-        let refused = LatticePageActions.compute(variant: context(), optimizeSurface: surface(), running: false,
+        let refused = LatticePageActions.compute(variant: context(), running: false,
                                                  jobRefusal: LatticeJobIncludeGate.nothingSetToLattice)
         XCTAssertEqual(refused.relattice?.enabled, false, "★ never lattice the whole variant")
         XCTAssertEqual(refused.relattice?.sub, "nothing set to lattice", "★ in the stage's words")
-        XCTAssertEqual(refused.optimize, ok.optimize, "Optimize from scratch is untouched")
         // running and a run that kept no design still say their own reason first
-        let running = LatticePageActions.compute(variant: context(), optimizeSurface: surface(), running: true,
+        let running = LatticePageActions.compute(variant: context(), running: true,
                                                  jobRefusal: LatticeJobIncludeGate.nothingSetToLattice)
         XCTAssertEqual(running.relattice?.sub, VariantEntry.latticeQueuedReason)
         // the drawer says why instead of "Checking…" for a question never sent

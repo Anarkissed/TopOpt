@@ -651,15 +651,19 @@ public final class LibraryModel: ObservableObject {
                 let up = PrintDraw.up(frame: PrintFrameTurn.of(report: o.reportJSON),
                                       orientation: BuildOrientation(plateUp: snap?.plateUp), gravity: snap?.force.gravity)
                 let marginWords = OrganicBareVines.marginWords(reportJSON: o.reportJSON)   // ★ notes30: a load on bare vines
+                let flexible = snap?.lattice?.flexible != nil
+                let infill = (snap?.printParams ?? .fdmDefault).infillPercent
                 return o.variants.enumerated().map { i, v in
-                    LibraryResult(index: i,
+                    let shown = ShownMargin.of(v, infillPercent: infill)
+                    return LibraryResult(index: i,
                                   mesh: ViewerMesh(vertices: v.meshVertices, indices: v.meshIndices, faceIDs: [],
                                                    smoothShaded: true),
                                   // ★ release 26 (his 11-29, "one number"): the shown margin, as Results shows it
                                   massGrams: v.massGrams,
-                                  margin: ShownMargin.of(v, infillPercent: (snap?.printParams ?? .fdmDefault).infillPercent),
+                                  margin: shown,
                                   fraction: v.achievedVolumeFraction, accepted: v.accepted, word: words[i], printUp: up,
-                                  marginWords: marginWords)
+                                  marginWords: LibraryTileWords.words(bareVines: marginWords, shownMargin: shown,
+                                                                      accepted: v.accepted, flexible: flexible))
                 }
             }()
             DispatchQueue.main.async { done(results) }
@@ -891,5 +895,17 @@ public final class LibraryModel: ObservableObject {
             for r in variants.indices where r != 0 { try? fm.removeItem(at: url(CompareItem(folder: folder, result: r))) }
         }
         resultsCache[folder] = nil
+    }
+}
+
+/// ★ #362 (12-11): a Library tile whose result STATES no margin (shown margin 0, a result kept) reads unknown — the existing
+/// "n/a" in the words' place, with the words' existing mark — never "Strong enough" beside a made-up 0.0×. A stated pass or a
+/// stated fail reads as today; a Flexible version's tile is left exactly as it is (its results carry no strength certificate,
+/// and its tiles keep their own look); a load on bare vines keeps its own words.
+enum LibraryTileWords {
+    static func words(bareVines: String?, shownMargin: Double, accepted: Bool, flexible: Bool) -> String? {
+        if let w = bareVines { return w }
+        guard !flexible, accepted, shownMargin == 0 else { return nil }
+        return LayerShear.unknown.label   // "n/a"
     }
 }

@@ -57,6 +57,8 @@ public struct ResultsScreen: View {
     /// the lattice page with THIS variant's own von Mises field as the demand field
     /// (auto density with no sim — bar B6's variants entry). Invoked with the
     /// selected variant's index. nil hides the affordance.
+    /// ★ Release 30, stage 7 step 22: it is "Send to Lattice" now (the workspace's `sendToLattice`), a TEMPORARY button
+    /// beside Details (`sendToLatticeButton`) until step 21's results screen takes it.
     var onLattice: ((Int) -> Void)?
     /// THE ENTRY GATE (task 2026-08-03-variant-entry-gating-and-retention, AJ2; ★ B4: Smooth's went with its page).
     /// Given a variant index, whether "Lattice" may be tapped for it and,
@@ -1517,6 +1519,7 @@ public struct ResultsScreen: View {
                 withAnimation(DS.Motion.sheetIn) { detailsOpen.toggle() }
             }
             .accessibilityIdentifier("results-details")
+            sendToLatticeButton
         } run: {
             let line = exportLine
             // ★ notes30 (his 11-27): a print file's line is "Turn on manual supports", its (i) beside the button says where
@@ -1540,6 +1543,28 @@ public struct ResultsScreen: View {
                 }
             } else {
                 exportFailureLine
+            }
+        }
+    }
+
+    /// ★ RELEASE 30, STAGE 7 STEP 22 — TEMPORARY (step 21's results screen moves it): "Send to Lattice" on the PICKED shape
+    /// (Pick this; `pickedVariant`), its (i) beside it. ★ His 12-10 words: grey until a shape is picked
+    /// (`SendToLatticeRule`). It sends that shape to the Lattice stage (`onLattice`, the workspace's `sendToLattice`), whose
+    /// own gate says, in a centred pop-up, why one can't go yet. Absent with no `onLattice` (the Lattice stage's own Results).
+    @ViewBuilder private var sendToLatticeButton: some View {
+        if let send = onLattice {
+            let picked = pickedVariant.flatMap { v in model.tabs.first { $0.variantIndex == v && !$0.isLatticed } }
+            let on = SendToLatticeRule.enabled(shapePicked: picked != nil)
+            HStack(spacing: 0) {
+                DSGlassButton(SendToLatticeCopy.title, systemImage: "square.grid.3x3.fill", key: "resultsSendToLattice") {
+                    if on, let p = picked { send(p.variantIndex) }
+                }
+                .disabled(!on)
+                .opacity(on ? 1 : 0.45)
+                .background { if !on { DSParts.publish("resultsSendToLatticeGrey") } }   // hosted tests: grey
+                .accessibilityIdentifier("results-send-to-lattice")
+                AppInfoButton(title: SendToLatticeCopy.title, text: SendToLatticeCopy.info, id: "results-send-to-lattice-info")
+                    .background(DSParts.publish("resultsSendToLatticeInfo"))
             }
         }
     }

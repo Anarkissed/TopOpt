@@ -83,8 +83,7 @@ final class LatticeTypesEvidenceGen: XCTestCase {
         pm.pane = .topology
         let page = LatticePage(model: AppModel(materialsPath: nil), project: p, run: RunModel(),
                                sim: LatticeSimModel(), page: pm, previewOn: .constant(false),
-                               baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-                               onOptimize: {}, onClose: {}, onBackToSetup: {}, staticRender: true)
+                               onClose: {}, onBackToSetup: {}, staticRender: true)
         capture(page, name: "picker_topology_pane.png", size: CGSize(width: 1366, height: 1850))
     }
 
