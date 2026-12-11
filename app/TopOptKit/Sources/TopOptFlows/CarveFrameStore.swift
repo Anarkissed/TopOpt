@@ -133,8 +133,26 @@ public struct CarveFrameStore {
                                  handOffPending: (r["hand_off_pending"] as? Bool) ?? false)
     }
 
-    /// The version's runs whose finished shape still waits to be sent to Lattice.
-    public func pendingHandOffRuns() -> [String] { runs().filter { appRecord(run: $0).handOffPending } }
+    /// The version's runs whose finished shape still waits to be sent to Lattice, the latest first (by its engine record's
+    /// time, run.json).
+    public func pendingHandOffRuns() -> [String] {
+        runs().filter { appRecord(run: $0).handOffPending }.sorted { recordDate($0) > recordDate($1) }
+    }
+
+    /// A new Run: no older run's shape waits any more (it would send an old shape later).
+    public func clearPendingHandOffs() {
+        for run in pendingHandOffRuns() {
+            var r = appRecord(run: run)
+            r.handOffPending = false
+            try? saveAppRecord(run: run, r)
+        }
+    }
+
+    /// The time of a run's engine record (run.json); the distant past without one.
+    public func recordDate(_ run: String) -> Date {
+        (try? runJSONURL(run: run).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            ?? .distantPast
+    }
 
     /// ★ Step 21: the run's job, as sent; nil when the run has none (a run from before step 21).
     public func job(run: String) -> [String: Any]? {

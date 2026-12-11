@@ -1,0 +1,265 @@
+// CarvePickHostedTests.swift — ★ Stage 7 step 21 (his 12-11: picking is on the RESULTS PAGE, the model LARGE, the planned
+// bar, Generative Design's starts switched there). A done carve run: the run screen's Pick opens Topology's Results page
+// (the run screen leaves); the model fills it above one dock; a pick shows the finished shape in the same viewer; Send to
+// Lattice leaves for the splash with nothing drawn over it. Generative Design switches its starts on the same page.
+// Pictures with APP_BUILD_SHOT_DIR (TEST_RUNNER_APP_BUILD_SHOT_DIR under xcodebuild). With CARVE_PATH_FRAMES /
+// CARVE_GD_FRAMES (a run's frames.bin) and CARVE_FINISHED_STL (a finish's finished.stl) the pictures show a real part's
+// run; without them, the small fixtures (nothing of a real part is in the repository).
+#if canImport(AppKit) && canImport(MetalKit)
+import XCTest
+import SwiftUI
+import AppKit
+import MetalKit
+import TopOptDesign
+@testable import TopOptFlows
+@testable import TopOptKit
+
+@MainActor
+final class CarvePickHostedTests: XCTestCase {
+    override func setUp() async throws {
+        let key = SendToLatticeHostedTests.key
+        let saved = UserDefaults.standard.data(forKey: key)
+        UserDefaults.standard.set(try JSONEncoder().encode(ComputeChoice.local), forKey: key)   // this device, no Mac
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            AppPopups.shared.current = nil
+            CarveRunCenter.shared.reset()
+        }
+    }
+
+    /// The page with its model drawn under its chrome (an offscreen test window draws nothing in a 3D view): the TOP 3D
+    /// view's own renderer offscreen at the page's pixel size, then the page's bitmap over it (ParityLatticeSetupShots's
+    /// method; the top view, since the workspace's own viewer sits under the Results page).
+    private func shot(_ h: AppBuildHost, _ name: String) throws {
+        guard let dir = ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] else { return }
+        h.pump(0.6)
+        h.view.layoutSubtreeIfNeeded()
+        let cached = try XCTUnwrap(h.view.bitmapImageRepForCachingDisplay(in: h.view.bounds))
+        h.view.cacheDisplay(in: h.view.bounds, to: cached)
+        let W = cached.pixelsWide, H = cached.pixelsHigh
+        func rgba(_ w: Int, _ hh: Int) throws -> NSBitmapImageRep {
+            try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: hh, bitsPerSample: 8,
+                                           samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                           colorSpaceName: .deviceRGB, bytesPerRow: w * 4, bitsPerPixel: 32))
+        }
+        let chrome = try rgba(W, H)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: chrome)
+        NSColor.clear.set()
+        CGRect(x: 0, y: 0, width: W, height: H).fill()
+        cached.draw(in: CGRect(x: 0, y: 0, width: W, height: H))
+        NSGraphicsContext.restoreGraphicsState()
+        let bg = DS.Color.background
+        let clear = MTLClearColor(red: bg.r, green: bg.g, blue: bg.b, alpha: 1)
+        let sx = CGFloat(W) / h.view.bounds.width, sy = CGFloat(H) / h.view.bounds.height
+        var found: (f: CGRect, pw: Int, ph: Int, px: [UInt8])?
+        for mtk in ParityLatticeSetupShots.mtkViews(h.view).reversed() {   // the top one that draws a part
+            guard let mr = mtk.delegate as? MeshRenderer else { continue }
+            let f = mtk.convert(mtk.bounds, to: h.view)
+            let pw = Int((f.width * sx).rounded()), ph = Int((f.height * sy).rounded())
+            if let px = mr.renderOffscreen(width: pw, height: ph, clear: clear) { found = (f, pw, ph, px); break }
+        }
+        guard let part = found else {   // no part on this page (a splash): the page as drawn
+            try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            try XCTUnwrap(cached.representation(using: .png, properties: [:]))
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            return
+        }
+        let x0 = Int((part.f.minX * sx).rounded()), yTop = Int(((h.view.bounds.height - part.f.maxY) * sy).rounded())
+        let out = try rgba(W, H)
+        let c = try XCTUnwrap(chrome.bitmapData), o = try XCTUnwrap(out.bitmapData)
+        var counts: [UInt32: Int] = [:]
+        for y in stride(from: max(0, yTop), to: min(H, yTop + part.ph), by: 7) {
+            for x in stride(from: max(0, x0), to: min(W, x0 + part.pw), by: 7) {
+                let i = (y * W + x) * 4
+                counts[UInt32(c[i]) << 16 | UInt32(c[i + 1]) << 8 | UInt32(c[i + 2]), default: 0] += 1
+            }
+        }
+        let key = counts.max { $0.value < $1.value }?.key ?? 0
+        let backdrop = (Int(key >> 16 & 255), Int(key >> 8 & 255), Int(key & 255))
+        let back = (Int(bg.r * 255), Int(bg.g * 255), Int(bg.b * 255))
+        for y in 0..<H { for x in 0..<W {
+            let i = (y * W + x) * 4
+            var a = Int(c[i + 3])
+            let px = x - x0, py = y - yTop
+            var under = back
+            if px >= 0, py >= 0, px < part.pw, py < part.ph {
+                let s = (py * part.pw + px) * 4; under = (Int(part.px[s + 2]), Int(part.px[s + 1]), Int(part.px[s]))   // BGRA
+                if abs(Int(c[i]) - backdrop.0) <= 3, abs(Int(c[i + 1]) - backdrop.1) <= 3,
+                   abs(Int(c[i + 2]) - backdrop.2) <= 3 { a = 0 }
+            }
+            let cr = a == 0 ? 0 : Int(c[i]), cg = a == 0 ? 0 : Int(c[i + 1]), cb = a == 0 ? 0 : Int(c[i + 2])
+            o[i] = UInt8(min(255, cr + under.0 * (255 - a) / 255))
+            o[i + 1] = UInt8(min(255, cg + under.1 * (255 - a) / 255))
+            o[i + 2] = UInt8(min(255, cb + under.2 * (255 - a) / 255))
+            o[i + 3] = 255
+        } }
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        try XCTUnwrap(out.representation(using: .png, properties: [:]))
+            .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+    }
+
+    nonisolated static func env(_ k: String) -> URL? {
+        // a file that is not here (another agent's run, cleaned up) is no file: the stand-in's frames instead
+        ProcessInfo.processInfo.environment[k].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+    }
+
+    /// This version's carve run, done (the stand-in bridge); its frames a real run's when the environment names them.
+    private func doneRun(_ p: ProjectModel, store: CarveFrameStore, generative: Bool) throws -> CarveRun {
+        CarveRunCenter.shared.reset()
+        let path = try CarveJob.data(["mode": "carve_path", "resolution": 64, "material": "PLA",
+                                      "loads": ["safety_margin": 1.5] as [String: Any],
+                                      "carve": ["run": "run-standin", "role": "final",
+                                                "process": generative ? "generative_design" : "topology_optimization"]
+                                        as [String: Any]])
+        let job = CarveRunJob(projectID: p.id, run: "run-standin", jobJSON: path, modelPath: Step18Fixtures.cubeSTL.path,
+                              projectName: "Cube", process: generative ? .generativeDesign : .topologyOptimization,
+                              exact: .pickedStepOnly, seeds: generative ? [0, 1, 2] : [0], resolution: 64)
+        let cr = CarveRunCenter.shared.start(job, versionLabel: "v1", exact: .pickedStepOnly,
+                                             runner: HostedFinishRunner(), store: store)
+        Step18Fixtures.waitUntil(10) { cr.phase != .running }
+        XCTAssertEqual(cr.phase, .done, "premise: the run is done")
+        let fm = FileManager.default
+        let s0 = CarveRunStart(run: "run-standin", seed: 0)
+        if let real = Self.env(generative ? "CARVE_GD_FRAMES" : "CARVE_PATH_FRAMES") {
+            try? fm.removeItem(at: store.framesURL(s0))
+            try fm.copyItem(at: real, to: store.framesURL(s0))
+        }
+        if generative {   // its other starts (the mockup's: the same part's run cut at other points)
+            for (seed, key) in [(1, "CARVE_GD_FRAMES_2"), (2, "CARVE_GD_FRAMES_3")] {
+                let sk = CarveRunStart(run: "run-standin", seed: seed)
+                try fm.createDirectory(at: store.framesURL(sk).deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? fm.removeItem(at: store.framesURL(sk))
+                try fm.copyItem(at: Self.env(key) ?? store.framesURL(s0), to: store.framesURL(sk))
+            }
+        } else if let careful = Self.env("CARVE_CAREFUL_FRAMES") {   // the Final, part of the way along
+            let f0 = CarveRunStart(run: "run-final", seed: 0)
+            try fm.createDirectory(at: store.framesURL(f0).deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Step18Fixtures.runJSON("run-final")
+                .write(to: store.framesURL(f0).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("run.json"))
+            try? fm.removeItem(at: store.framesURL(f0))
+            try fm.copyItem(at: careful, to: store.framesURL(f0))
+            cr.noteFinal("run-final")
+        }
+        cr.reload(runsChanged: true)
+        return cr
+    }
+
+    private func project() throws -> (FlexibleHisProject.Restored, ProjectModel, CarveFrameStore) {
+        let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
+        let p = r.project
+        p.lattice.flexible = nil
+        p.lattice.clearLatticeType()   // no type yet: a send's splash asks, on this same version
+        if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }
+        return (r, p, CarveFrameStore(projectID: p.id, store: r.app.library.store))
+    }
+
+    func testPickingIsOnTheResultsPageTheModelLargeThenTheShapesResults() throws {
+        let (r, p, store) = try project()
+        guard Self.env("CARVE_PATH_FRAMES") != nil, Self.env("CARVE_CAREFUL_FRAMES") != nil else {
+            throw XCTSkip("the pictures need a real carve path and its careful run (CARVE_PATH_FRAMES, CARVE_CAREFUL_FRAMES)")
+        }
+        let cr = try doneRun(p, store: store, generative: false)
+        let frames = try XCTUnwrap(cr.bar?.path.frames, "premise: the path's frames")
+        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.moreSpace, test: self)
+        h.pump(3)
+        cr.selected = frames.first { cr.bar?.path.canPick($0) == true }?.index   // a frame that can be picked
+        h.pump(1)
+        // the run screen's Pick opens Results (picking is there)
+        try h.tap("carveTimelinePick", "the run screen's Pick")
+        h.pump(2)
+        let page = try h.onScreen("carveResultsScreen", "★ Topology's Results page, the carve run's")
+        XCTAssertNil(h.frames.all["carveRunScreen"], "★ the run's screen leaves for Results")
+        XCTAssertGreaterThan(page.width * page.height, 0.9 * AppBuildHost.moreSpace.width * AppBuildHost.moreSpace.height,
+                             "★ the page fills the view")
+        let dock = try h.onScreen("carveResultsBar", "★ the planned bar, in the dock")
+        XCTAssertGreaterThan(dock.minY, AppBuildHost.moreSpace.height * 0.6, "★ the dock is over the bottom only")
+        _ = try h.probe("carveResults-play", "★ Play, large, bottom left", minHit: 64)
+        _ = try h.probe("carveResults-back", "★ ◀, large", minHit: 64)
+        cr.selected = frames.first?.index
+        h.pump(2)
+        try shot(h, "1_path_the_start.png")
+        cr.selected = frames[min(frames.count - 1, 5)].index   // inside the Final's reach so far
+        h.pump(3)
+        try shot(h, "2_path_the_final_catching_up.png")
+        // ★ his 12-11 note: once picked, the shape is finished, then goes to the regular Results page, with all its details
+        try h.tap("carveResultsPick", "★ Pick this shape")
+        Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
+        XCTAssertNil(h.frames.all["carveResultsScreen"], "★ the finished shape leaves the path for the regular Results page")
+        _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page, its Details")
+        h.pump(4)
+        try shot(h, "3_picked_shape_on_the_results_page.png")
+        if h.frames.all["resultsDetailsButton"] != nil {
+            try h.tap("resultsDetailsButton", "Details")
+            h.pump(2)
+            try shot(h, "4_picked_shape_its_details.png")
+        }
+    }
+
+    func testGenerativeDesignSwitchesItsStartsOnResults() throws {
+        let (r, p, store) = try project()
+        let cr = try doneRun(p, store: store, generative: true)
+        XCTAssertEqual(cr.starts.count, 3, "premise: three starts")
+        func openResults(_ h: AppBuildHost) throws {
+            h.pump(3)
+            cr.selected = cr.bar.flatMap { b in b.path.frames.first { b.path.canPick($0) } }?.index   // a pickable frame
+            h.pump(1)
+            try h.tap("carveTimelinePick", "the run screen's Pick")
+            h.pump(2)
+            _ = try h.onScreen("carveResultsScreen", "★ Topology's Results page")
+        }
+        // the same screen size as every other picture of this page (the 13" with More Space)
+        do {
+            let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.moreSpace, test: self)
+            try openResults(h)
+            let list = try h.onScreen("resultsVersion-start1", "★ the versions on the left: start 1")
+            let tabs = try h.onScreen("capsuleResults", "★ the tab row's Results")
+            XCTAssertGreaterThan(list.minY, tabs.maxY, "★ the list starts below the tab row")
+            cr.selected = cr.bar?.path.frames.last?.index
+            h.pump(3)
+            try shot(h, "5_gd_versions_on_the_left.png")
+            try h.tap("resultsVersion-start2", "start 2")
+            h.pump(3)
+            XCTAssertEqual(cr.bar?.path.start.seed, 1, "★ the page shows start 2's path")
+            try shot(h, "6_gd_start_2.png")
+            try h.tap("resultsVersion-start1", "start 1")
+            h.pump(2)
+        }
+        // ★ his rule: the same screen on an 11", the same page scaled down evenly (compare with picture 5)
+        let h11 = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape11, test: self)
+        try openResults(h11)
+        _ = try h11.probe("carveResults-play", "★ Play, scaled with the 11\" screen, still easy to touch", minHit: 44)
+        cr.selected = cr.bar?.path.frames.last?.index
+        h11.pump(3)
+        try shot(h11, "7_same_as_5_on_an_11inch.png")
+    }
+}
+
+/// The stand-in engine for the path; a pick's finish writes the motor mount's finished file (or a frame's shape) with
+/// the check the real finish gave it (10.3×, 130.7 g printed).
+final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
+    let path = BridgeCarveRunner(bridge: StandInCarveBridge(total: 6))
+    func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
+             cancel: CarveCancel) async throws -> CarveRunEnd {
+        let j = try JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any] ?? [:]
+        guard j["mode"] as? String == "carve_finish" else {
+            return try await path.run(job, store: store, resume: resume, callbacks: callbacks, cancel: cancel)
+        }
+        let s = CarveRunStart(run: job.run, seed: job.seeds.first ?? 0)
+        try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: [
+            "mode": "carve_finish", "passes": true, "reason": "",
+            "check": ["margin": 10.27, "printed_grams": 130.7],
+            "parts": [["part": 1, "present": true, "joined": true]], "finish": [:] as [String: Any]
+        ] as [String: Any]).write(to: store.carveJSONURL(s))
+        if let u = CarvePickHostedTests.env("CARVE_FINISHED_STL") {
+            try? FileManager.default.removeItem(at: store.finishedURL(s))
+            try FileManager.default.copyItem(at: u, to: store.finishedURL(s))
+        } else {
+            try CarvePickFlowTests.tetraSTL().write(to: store.finishedURL(s))
+        }
+        return CarveRunEnd(state: .done)
+    }
+}
+#endif

@@ -9,10 +9,13 @@ import TopOptKit
 public struct CarveRunScreen: View {
     @ObservedObject var run: CarveRun
     let onClose: () -> Void
+    /// ★ Step 21 (his 12-11): picking is on the Results page; Pick here opens it at this frame.
+    let onOpenResults: (() -> Void)?
 
-    public init(run: CarveRun, onClose: @escaping () -> Void) {
+    public init(run: CarveRun, onClose: @escaping () -> Void, onOpenResults: (() -> Void)? = nil) {
         self.run = run
         self.onClose = onClose
+        self.onOpenResults = onOpenResults
     }
 
     public var body: some View {
@@ -21,13 +24,7 @@ public struct CarveRunScreen: View {
         } else {
             ZStack {
                 Color.black.opacity(0.45).ignoresSafeArea()
-                if let flow = run.pick {   // ★ step 21: the pick's panel over the run's
-                    CarveFinishedPanel(flow: flow, projectName: run.job.projectName,
-                                       onSendToLattice: run.canSendToLattice ? { run.sendToLattice($0) } : nil,
-                                       onClose: { run.closePick() })
-                } else {
-                    panel
-                }
+                panel
             }
             .transaction { $0.animation = nil }   // ★ his "live preview: just swap"
         }
@@ -70,9 +67,9 @@ public struct CarveRunScreen: View {
                                      run.selected = nil
                                      run.reload()
                                  },
-                                 pickEnabled: !run.isRunning,   // ★ step 21: Pick waits for the run to end
+                                 pickEnabled: !run.isRunning && onOpenResults != nil,   // ★ step 21: when the run ends
                                  onTryAnotherStart: { run.tryAnotherStart() },
-                                 onPick: { track, frame in run.startPick(track, frame) })
+                                 onPick: { _, _ in onOpenResults?() })   // ★ his 12-11: picking is on Results
                     .background(DSParts.publish("carveRunBar"))
                     .accessibilityIdentifier("carve-run-bar")
             }

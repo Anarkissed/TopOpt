@@ -41,11 +41,13 @@ public struct CarveTimelineBar: View {
     public let onTryAnotherStart: () -> Void
     /// ★ Step 21: false while the run is going (Pick waits for it to end).
     public let pickEnabled: Bool
+    /// ★ Step 21: the Results page's dock draws its own numbers and "Pick this shape": the bar then is the bar only.
+    public let showsPickRow: Bool
     public let onPick: (CarveTimelineTrack, CarveTimelineFrame) -> Void
 
     public init(model: CarveTimelineBarModel, selected: Binding<Int?>, showFinal: Binding<Bool>, startPosition: Int,
                 startCount: Int, onSelectStart: @escaping (Int) -> Void, pickEnabled: Bool = true,
-                onTryAnotherStart: @escaping () -> Void,
+                showsPickRow: Bool = true, onTryAnotherStart: @escaping () -> Void,
                 onPick: @escaping (CarveTimelineTrack, CarveTimelineFrame) -> Void) {
         self.model = model
         self._selected = selected
@@ -55,6 +57,7 @@ public struct CarveTimelineBar: View {
         self.onSelectStart = onSelectStart
         self.onTryAnotherStart = onTryAnotherStart
         self.pickEnabled = pickEnabled
+        self.showsPickRow = showsPickRow
         self.onPick = onPick
     }
 
@@ -69,26 +72,29 @@ public struct CarveTimelineBar: View {
                 if model.process == .topologyOptimization { previewFinal }
             }
             box
-            HStack {
-                Text(numbers ?? " ")
-                    .font(DS.TypeScale.bodyStrong.font)
-                    .foregroundStyle(DS.Color.textPrimary.color)
-                    .accessibilityIdentifier("carve.timeline.numbers")
-                Spacer(minLength: 12)
-                Button {
-                    if let s = shown { onPick(s.track, s.frame) }
-                } label: {
-                    Text(CarveTimelineWords.pick).font(DS.TypeScale.bodyStrong.font)
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 22)
-                        .frame(minWidth: 88, minHeight: 44)   // the app's 44 pt touch rule (U3)
-                        .background(Capsule().fill(DS.Color.accent.color))
-                        .contentShape(Capsule())
+            if showsPickRow {
+                HStack {
+                    Text(numbers ?? " ")
+                        .font(DS.TypeScale.bodyStrong.font)
+                        .foregroundStyle(DS.Color.textPrimary.color)
+                        .accessibilityIdentifier("carve.timeline.numbers")
+                    Spacer(minLength: 12)
+                    Button {
+                        if let s = shown { onPick(s.track, s.frame) }
+                    } label: {
+                        Text(CarveTimelineWords.pick).font(DS.TypeScale.bodyStrong.font)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 22)
+                            .frame(minWidth: 88, minHeight: 44)   // the app's 44 pt touch rule (U3)
+                            .background(Capsule().fill(DS.Color.accent.color))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canPickShown || !pickEnabled)
+                    .opacity(canPickShown && pickEnabled ? 1 : 0.4)
+                    .accessibilityIdentifier("carve.timeline.pick")
+                    .background(DSParts.publish("carveTimelinePick"))
                 }
-                .buttonStyle(.plain)
-                .disabled(!canPickShown || !pickEnabled)
-                .opacity(canPickShown && pickEnabled ? 1 : 0.4)
-                .accessibilityIdentifier("carve.timeline.pick")
             }
         }
         .padding(14)

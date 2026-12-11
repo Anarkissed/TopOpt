@@ -99,6 +99,9 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// ★ Step 21: the automatic flow's shape is not sent yet (kept with the run: a return Home, a closed workspace or
     /// iOS's stop leaves it waiting, and the version's next open sends it).
     public internal(set) var handOffPending = false { didSet { if handOffPending != oldValue { saveAppRecord() } } }
+    /// ★ Step 21: the automatic flow stopped for a technical reason in this app open: it is tried again once per open,
+    /// then the shape waits until he picks one himself.
+    var handOffStopped = false
     /// ★ Step 21: the shape being sent to Lattice this turn (a second send of it in the same turn is ignored).
     var sendingToLattice: CarveRunStart?
     /// ★ Step 21: the pick in progress or done (its panel shows over the run's); kept by the run, so the automatic
@@ -225,6 +228,14 @@ public final class CarveRun: ObservableObject, Identifiable {
         if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
 
+    /// ★ Step 21: a done run of the version, made again for its Results page (no automatic flow: that is
+    /// `resumeHandOff`'s, when a hand-off waits).
+    func restoreDone(finalRun f: String?) {
+        if let f { finalRun = f }
+        phase = .done
+        reload(runsChanged: true)
+    }
+
     func fail(_ error: Error) {
         phase = .failed((error as? RemoteRunError)?.message ?? (error as? TopOptError)?.message
                         ?? error.localizedDescription)
@@ -273,6 +284,7 @@ public final class CarveRunCenter: ObservableObject {
         let run = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
         run.runner = runner   // ★ step 21: a pick's jobs go to the same runner
         runs[job.projectID]?.closePick()   // ★ step 21: a pick of the run this one replaces stops (never hands on unseen)
+        if !resume { store.clearPendingHandOffs() }   // ★ step 21: no older run's shape waits to be sent any more
         if resume { run.markResumed() }
         runs[job.projectID] = run
         let onDevice = runner is BridgeCarveRunner
@@ -336,6 +348,38 @@ public final class CarveRunCenter: ObservableObject {
     /// Tests: forget every run.
     func reset() { runs = [:] }
 
+    /// ★ Step 21: the version's Results page after a relaunch: its latest done carve path (never a final, which names a
+    /// preview), made again from its kept job, closed (its running screen does not pop up). Nil when a run is here already
+    /// or the version has none (or only runs from before step 21, which kept no job).
+    @discardableResult
+    public func restoreLatest(store: CarveFrameStore, versionLabel: String, exact: ExactShape, runner: CarveRunning,
+                              keptJob: (String) -> CarveRunJob?) -> CarveRun? {
+        guard runs[store.projectID] == nil else { return nil }
+        let paths = store.runs().filter { run in
+            guard let r = CarvePickFlow.record(store, run: run) else { return false }
+            return (r["mode"] as? String) == "carve_path" && (r["state"] as? String) == "done"
+                && (r["preview_run"] as? String) == nil
+        }.sorted { store.recordDate($0) > store.recordDate($1) }
+        for run in paths {
+            guard let job = keptJob(run) else { continue }
+            let r = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
+            r.runner = runner
+            runs[store.projectID] = r
+            r.restoreDone(finalRun: Self.finalRun(of: run, in: store))
+            return r
+        }
+        return nil
+    }
+
+    /// "Whole path alongside": the done final run whose engine record names `run` as its preview (the latest).
+    static func finalRun(of run: String, in store: CarveFrameStore) -> String? {
+        store.runs().filter { other in
+            guard let r = CarvePickFlow.record(store, run: other) else { return false }
+            return (r["mode"] as? String) == "carve_path" && (r["preview_run"] as? String) == run
+                && (r["state"] as? String) == "done"
+        }.max { store.recordDate($0) < store.recordDate($1) }
+    }
+
     /// ★ Step 21: the version is open again (its workspace appears, or its Results): an "Optimize, then Lattice" shape
     /// that still waits is sent (`resumeHandOff`). After the app was closed, the run is made again from its kept job
     /// (`keptJob`, the workspace's) when its engine record says it is done, and its end starts the automatic flow again.
@@ -352,7 +396,9 @@ public final class CarveRunCenter: ObservableObject {
             let r = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
             r.runner = runner
             runs[store.projectID] = r
-            r.finish(CarveRunEnd(state: .done))   // its end again: the automatic flow (thenLattice, kept with the run)
+            // its end again (the automatic flow: thenLattice, kept with the run), with its careful path when "Whole path
+            // alongside" ran one (the final whose record names this run as its preview)
+            r.finish(CarveRunEnd(state: .done, finalRun: Self.finalRun(of: run, in: store)))
             return
         }
     }

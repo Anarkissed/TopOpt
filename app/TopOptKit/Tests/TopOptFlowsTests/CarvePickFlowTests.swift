@@ -278,11 +278,11 @@ final class CarvePickFlowTests: XCTestCase {
     }
 
     func testTheExportNameIsAFileName() {
-        XCTAssertEqual(CarveFinishedPanel.stem("Motor/Mount: v2"), "Motor-Mount- v2-finished")
-        XCTAssertEqual(CarveFinishedPanel.stem("../.."), "--finished", "no slash, no leading dot")
-        XCTAssertFalse(CarveFinishedPanel.stem("../x").contains("/"))
-        XCTAssertEqual(CarveFinishedPanel.stem(".."), "TopOpt-finished")
-        XCTAssertEqual(CarveFinishedPanel.stem(""), "TopOpt-finished")
+        XCTAssertEqual(CarveFinishedExport.stem("Motor/Mount: v2"), "Motor-Mount- v2-finished")
+        XCTAssertEqual(CarveFinishedExport.stem("../.."), "--finished", "no slash, no leading dot")
+        XCTAssertFalse(CarveFinishedExport.stem("../x").contains("/"))
+        XCTAssertEqual(CarveFinishedExport.stem(".."), "TopOpt-finished")
+        XCTAssertEqual(CarveFinishedExport.stem(""), "TopOpt-finished")
     }
 
     func testTheFinishSectionComesFromTheVersion() {
@@ -534,10 +534,13 @@ final class CarvePickFlowTests: XCTestCase {
         let fs = CarveFrameStore(projectID: vid, store: projects)
         defer { CarveResumeRecords.remove(vid, run: Step18Fixtures.job(vid).run); CarveRunCenter.shared.reset() }
         hook { _, _ in true }
+        try fs.saveAppRecord(run: "run-old", CarveRunAppRecord(thenLattice: true, handOffPending: true))
         let bridge = StandInCarveBridge(total: 6, stopAfter: 3)
         let first = CarveRunCenter.shared.start(Step18Fixtures.job(vid), versionLabel: "v3", exact: .pickedStepOnly,
                                                 runner: BridgeCarveRunner(bridge: bridge), store: fs)
         first.thenLattice = true
+        XCTAssertFalse(fs.appRecord(run: "run-old").handOffPending, "a new Run: an older run's shape no longer waits")
+        try fs.saveAppRecord(run: "run-old2", CarveRunAppRecord(thenLattice: true, handOffPending: true))
         Step18Fixtures.waitUntil(10) { first.phase != .running }
         XCTAssertEqual(first.phase, .stopped, "iOS stopped it")
         XCTAssertTrue(fs.appRecord(run: first.job.run).thenLattice, "kept in the app's own record beside the run (never a core key)")
@@ -546,6 +549,7 @@ final class CarvePickFlowTests: XCTestCase {
         let picked = CarveRunCenter.shared.pickUpStopped(bridge: bridge, announce: false, projects: projects)
         let r = try XCTUnwrap(picked.first)
         XCTAssertTrue(r.thenLattice, "the picked-up run is still Optimize, then Lattice")
+        XCTAssertTrue(fs.appRecord(run: "run-old2").handOffPending, "a pick-up is no new Run: it clears nothing")
         Step18Fixtures.waitUntil(10) { r.phase != .running }
         XCTAssertEqual(r.phase, .done)
         XCTAssertTrue(r.autoFlow != nil || AppPopups.shared.current?.title == CarvePickWords.nonePassTitle,
@@ -620,6 +624,12 @@ final class CarvePickFlowTests: XCTestCase {
             .write(to: store.runJSONURL(run: "run-path"))
         try store.saveAppRecord(run: "run-path", CarveRunAppRecord(thenLattice: true, handOffPending: true))
         XCTAssertEqual(store.pendingHandOffRuns(), ["run-path"])
+        // "Whole path alongside": its final names it as its preview (a redo names it too, and is not a final)
+        for (run, mode) in [("run-final", "carve_path"), ("run-redo9", "carve_redo")] {
+            try FileManager.default.createDirectory(at: store.runDir(run), withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["mode": mode, "state": "done", "preview_run": "run-path"])
+                .write(to: store.runJSONURL(run: run))
+        }
         let job = try XCTUnwrap(CarveRunJob.kept(run: "run-path", store: store, modelPath: "/tmp/m.step", projectName: "Bracket",
                                                  resolution: 48, materialsPath: "", rulesPath: "", exact: .pickedStepOnly))
         XCTAssertEqual(job.resolution, 64, "the kept job's own grid")
@@ -629,9 +639,54 @@ final class CarvePickFlowTests: XCTestCase {
                                              runner: StubPickRunner()) { _ in job }
         let run = try XCTUnwrap(CarveRunCenter.shared.run(for: id), "made again from its kept job")
         XCTAssertEqual(run.phase, .done)
+        XCTAssertEqual(run.finalRun, "run-final", "with its careful path back (#362: else alongside could never pick)")
         XCTAssertTrue(run.thenLattice)
         XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle, "its end ran the automatic flow")
         XCTAssertFalse(store.appRecord(run: "run-path").handOffPending)
+    }
+
+    /// #362 (12-11): "Whole path alongside" with no careful frame in yet is not "No shape passes": it is not ready, and
+    /// the hand-off keeps waiting.
+    func testAlongsideWithoutItsCarefulFramesIsNotReadyNotAVerdict() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let preview = track("run-path", [frame(0, step: 0, round: 10, end: true, grams: 90)])
+        let bar = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview)
+        let runner = StubPickRunner()
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        let r = await flow.autoPick(bar, tracks: [preview])
+        XCTAssertNil(r)
+        XCTAssertEqual(flow.phase, .waiting)
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.waitTitle, "said as not ready")
+        XCTAssertNotEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle)
+        XCTAssertTrue(runner.jobs.isEmpty, "never finished from the preview")
+    }
+
+    /// #362 (12-11): a technical stop is tried again once per app open, then the shape waits for his own pick.
+    func testATechnicalStopIsTriedOncePerOpen() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let (run, _) = try await heldRun(store)
+        run.pick = nil
+        run.handOffStopped = true   // this open's automatic flow stopped for a technical reason
+        hook { _, _ in true }
+        run.resumeHandOff()
+        XCTAssertNil(run.autoFlow, "not again in this open (no \"Finishing paused\" on every tap)")
+        XCTAssertTrue(run.handOffPending, "still waiting")
+        let reopened = CarveRun(job: run.job, versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        XCTAssertFalse(reopened.handOffStopped, "the next app open tries once more")
+        XCTAssertTrue(reopened.handOffPending)
+    }
+
+    func testTheWaitingRunsAreTheLatestFirst() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        for (run, age) in [("run-b", 300.0), ("run-a", 10.0), ("run-c", 100.0)] {
+            try store.saveAppRecord(run: run, CarveRunAppRecord(thenLattice: true, handOffPending: true))
+            try Data("{}".utf8).write(to: store.runJSONURL(run: run))
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-age)],
+                                                  ofItemAtPath: store.runJSONURL(run: run).path)
+        }
+        XCTAssertEqual(store.pendingHandOffRuns(), ["run-a", "run-c", "run-b"], "by the engine record's time, not the name")
+        store.clearPendingHandOffs()
+        XCTAssertTrue(store.pendingHandOffRuns().isEmpty)
     }
 
     func testAnOldWorkspaceNeverClearsANewOnesHook() {

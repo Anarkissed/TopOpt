@@ -841,6 +841,8 @@ public struct WorkspacePlaceholder: View {
     @State private var deleteLatticeStageAsk = false
     /// ★ Stage 7 step 18: the carve run whose finished screen he closed.
     @State private var closedCarveRun: UUID?
+    /// ★ STEP 21: the pick whose finished shape is on the regular Results page (a new pick shows the path again).
+    @State private var carvePickOnResults: UUID?
     /// ★ step 21: this workspace's Send to Lattice hook (CarveRunCenter), cleared by its token when the workspace goes
     @State private var carveSendToken: UUID?
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
@@ -926,6 +928,7 @@ public struct WorkspacePlaceholder: View {
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
                     carveSendToken = CarveRunCenter.shared.setSendToLattice { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
                     CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
+                    restoreCarveResults()   // ★ step 21: Results has the version's latest done carve path after a relaunch
                     resumeCarveHandOff()   // ★ step 21: an "Optimize, then Lattice" shape that waited is sent now
                     if RerunCard.takeRunOnOpen(for: project.id) { let l = RerunCard.takeRunOnOpenLattice(); if canOptimize(lattice: l) { startRun(lattice: l) } else { model.toast = RerunCard.copyNotReadyToast } }
                     // B4: a copy made to choose a lattice type (or the lattice card's Save as new) opens on Lattice
@@ -1861,7 +1864,8 @@ public struct WorkspacePlaceholder: View {
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
             // ★ stage 7 step 18: the carve's running screen (this version's run; an old version's keeps going on its own)
             if let cr = carveRuns.run(for: project.id), cr.id != closedCarveRun {
-                CarveRunScreen(run: cr, onClose: { closedCarveRun = cr.id })
+                CarveRunScreen(run: cr, onClose: { closedCarveRun = cr.id },
+                               onOpenResults: { openTopologyPage(.results) })   // ★ his 12-11: picking is on Results
             }
             RunScreen(model: run,                               // M7.7: progress card + failure sheets
                       materialName: project.material,
@@ -1889,7 +1893,18 @@ public struct WorkspacePlaceholder: View {
             // Sidecar ended his app) — it opens as the app comes back; one already up stays
             // ★ notes25 (his 11-23, Img 4/5): each stage's Results shows its OWN result — Topology a Topology run's, the Lattice
             // stage a print file's (RunModel.outcome(lattice:)); one version keeps both
-            if let outcome = stageOutcome, outcome.variants.contains(where: { $0.accepted }), !viewOriginal,
+            // ★ step 21 (his 12-11): Topology's Results page for a carve run — the model large, the bar, Pick, the finish
+            if stage == .topology, !viewOriginal, !showTopologySetupPage, let cr = carveResult,
+               model.sceneActive || model.resultsMounted.mounted {
+                CarveResultsScreen(run: cr, camera: cameraModel, projectName: project.name,
+                                   topLeftBlock: AnyView(ZStack(alignment: .topLeading) {   // the top-left block and the tab row,
+                                       resultsTopLeftBlock.padding(.top, chromeGeometry.safeTop)   // in their usual places
+                                       topologyCapsuleOverlay
+                                   }),
+                                   onFinished: { flow, r, mesh in showPickedOnResults(flow, r, mesh) })
+                    .onAppear { model.resultsMounted.mounted = true }
+                    .onDisappear { model.resultsMounted.mounted = false }
+            } else if let outcome = stageOutcome, outcome.variants.contains(where: { $0.accepted }), !viewOriginal,
                model.sceneActive || model.resultsMounted.mounted {
                 ResultsScreen(projectName: project.name, outcome: outcome,
                               materialName: project.material,
@@ -1971,7 +1986,8 @@ public struct WorkspacePlaceholder: View {
             // is Topology's page, reached from its capsule and its "Open Results" line.
             // ★ B3: on Topology the capsule rides over its Results page too (the way back to Setup),
             // and a landed run says so here — it never opens Results by itself.
-            if stage == .topology, !fullScreenPageUp, viewerMesh != nil, topologyResultsPageUp, !resultsFullScreen { topologyCapsuleOverlay }
+            if stage == .topology, !fullScreenPageUp, viewerMesh != nil, topologyResultsPageUp, !resultsFullScreen,
+               carveResult == nil { topologyCapsuleOverlay }   // ★ step 21: the carve Results page draws it, scaled with the page
             // ★ his notes 11-23: and the Lattice stage's over its Results (a print file's), the way back to editing
             if stage == .lattice, !fullScreenPageUp, viewerMesh != nil, latticeResultsPageUp, !resultsFullScreen,
                model.sceneActive || model.resultsMounted.mounted { latticeCapsuleOverlay }
@@ -4403,6 +4419,7 @@ public struct WorkspacePlaceholder: View {
         guard run.job.projectID == project.id else { return false }
         do {
             let h = try CarveLatticeHandOff.read(r, store: run.store, runName: project.name)
+            closedCarveRun = run.id   // the run's screen steps aside for the Lattice stage (its splash or its page)
             sendToLattice(design: h.design, job: h.job, meshVertices: h.vertices, meshIndices: h.indices,
                           massGrams: h.grams, field: h.field,
                           machine: .dispatched(remote: !(run.runner is BridgeCarveRunner),
@@ -4412,6 +4429,53 @@ public struct WorkspacePlaceholder: View {
                                   log: (error as? TopOptError)?.message ?? error.localizedDescription)
         }
         return true
+    }
+
+    /// ★ STEP 21: this version's carve run with frames, for its Results page.
+    private var carveResult: CarveRun? {
+        carveRuns.run(for: project.id).flatMap { $0.bar != nil && ($0.pick == nil || $0.pick?.id != carvePickOnResults) ? $0 : nil }
+    }
+
+    /// ★ STEP 21 (his 12-11 note): a picked carve shape, finished and holding, on the regular Results page — its mesh,
+    /// its printed grams and the finish's own check (which already counts the infill, so the page's knockdown is undone).
+    /// The share of the part is the shape's enclosed volume over the imported part's.
+    private func showPickedOnResults(_ flow: CarvePickFlow, _ r: CarveFinishedResult, _ mesh: ViewerMesh) {
+        guard carvePickOnResults != flow.id else { return }
+        let shape = (vertices: mesh.positions, indices: mesh.indices.map { Int32(bitPattern: $0) })
+        let part = viewerMesh.map { ($0.positions, $0.indices.map { Int32(bitPattern: $0) }) }
+        let knockdown = FailureLoad.infillKnockdown(percent: Double(project.printParams.infillPercent))
+        Task { @MainActor in
+            let made = await Task.detached(operation: { () -> (mesh: (vertices: [Float], indices: [Int32]), share: Double) in
+                let whole = part.map { MeshExport.meshVolume(vertices: $0.0, indices: $0.1) } ?? 0
+                let mine = MeshExport.meshVolume(vertices: shape.vertices, indices: shape.indices)
+                return (shape, whole > 0 ? min(1, max(0, mine / whole)) : 0)
+            }).value
+            guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
+            let margin = (r.margin ?? 0) / (knockdown > 0 ? knockdown : 1)
+            project.run.restoreOutcome(OptimizeOutcome(variants: [
+                OptimizeVariant(requestedVolumeFraction: made.share, achievedVolumeFraction: made.share, massGrams: r.grams ?? 0,
+                                supportVolumeVoxels: 0, meshTriangleCount: made.mesh.indices.count / 3, worstCaseMargin: margin,
+                                accepted: true, v3Passes: r.passes, meshVertices: made.mesh.vertices, meshIndices: made.mesh.indices)
+            ], stoppedOnMargin: false, cancelled: false, acceptedCount: 1))
+            carvePickOnResults = flow.id
+        }
+    }
+
+    /// ★ STEP 21: Topology has Results: the old engine's variants, or a carve run's frames.
+    private var hasTopologyResults: Bool { acceptedVariantCount > 0 || carveResult != nil }
+
+    /// ★ STEP 21: the version's latest done carve path made again (after a relaunch), closed, for its Results page.
+    private func restoreCarveResults() {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let request = model.makeRunRequest(lattice: false)
+        let exact = project.carve.exactShape
+        if let cr = CarveRunCenter.shared.restoreLatest(store: store, versionLabel: versionLabel ?? "", exact: exact,
+                                                        runner: CarveRunFlow.runner(remote: compute.activeRemote),
+                                                        keptJob: { run in
+            request.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
+        }) {
+            closedCarveRun = cr.id
+        }
     }
 
     /// ★ STEP 21: this version is open again: an "Optimize, then Lattice" shape that waited (Home, the app closed, iOS's
@@ -15275,11 +15339,11 @@ extension WorkspacePlaceholder {
     var latticeResultsPageUp: Bool { !viewOriginal && latticeResultCount > 0 }
 
     /// The Results page is up: open (not "Original"), and there is something on it.
-    var topologyResultsPageUp: Bool { !viewOriginal && acceptedVariantCount > 0 }
+    var topologyResultsPageUp: Bool { !viewOriginal && hasTopologyResults }   // ★ step 21: a carve run's Results too
 
     /// The page the capsule lights.
     private var topologyPage: TopologyPage {
-        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0, setupOpen: showTopologySetupPage)
+        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: hasTopologyResults, setupOpen: showTopologySetupPage)
     }
 
     /// ★ TO Settings page: a capsule segment's page — Optimize (the Selections, today's page), Setup (the settings page) or
@@ -15294,7 +15358,7 @@ extension WorkspacePlaceholder {
             showTopologySetupPage = true
         case .results:
             showTopologySetupPage = false; viewOriginal = false
-            closedCarveRun = nil   // ★ step 21: this version's carve run (its bar, its pick) comes back with Results
+            if let cr = carveRuns.run(for: project.id) { closedCarveRun = cr.id }   // ★ step 21: Results shows it, not the run screen
             resumeCarveHandOff()   // … and a shape that waited for Lattice is sent
         }
     }
@@ -15302,7 +15366,7 @@ extension WorkspacePlaceholder {
     /// ● Topology ⌄ | Optimize | Setup | Results | ✂ (★ TO Settings page: the app-wide law, StageTabLaw) — where the lattice
     /// and surface stages put their back button.
     @ViewBuilder var topologyCapsuleOverlay: some View {
-        let has = acceptedVariantCount > 0
+        let has = hasTopologyResults   // ★ step 21: a carve run's Results too
         let gate = LatticeEntryButtonGate.compute(gravitySet: force.gravityIsSet,
                                                   anchors: force.anchorCount(in: selection.groups),
                                                   loads: force.loadCount(in: selection.groups))

@@ -370,6 +370,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     public func autoPick(_ bar: CarveTimelineBarModel, tracks: [CarveTimelineTrack]) async -> CarveFinishedResult? {
         working = true
         defer { working = false }
+        var notReady = 0   // "Whole path alongside": candidates whose careful frame is not in yet
         for c in CarveAutoPick.passing(tracks).prefix(CarveAutoPick.tries) {
             let plan: CarvePickPlan
             switch (bar.process, bar.exact) {
@@ -379,7 +380,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 plan = .redoThenFinish(pick: CarveFrameRef(c.track.start, c.frame))
             case (.topologyOptimization, .wholePathAlongside):
                 // never finished from the preview: only a frame whose careful frame is in
-                guard let f = bar.finalFrame(for: c.frame) else { continue }
+                guard let f = bar.finalFrame(for: c.frame) else { notReady += 1; continue }
                 plan = .finish(CarveFrameRef(f.track.start, f.frame))
             }
             picked = CarvePickedFrame(start: c.track.start, index: c.frame.index, numbers: CarveTimelineWords.numbers(c.frame))
@@ -390,6 +391,11 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
             case .error: say(); return nil
             default: continue   // a verdict: the next lightest
             }
+        }
+        if notReady > 0 {   // not "No shape passes": the careful frames it needs are not in yet
+            phase = .waiting
+            say()
+            return nil
         }
         AppPopups.shared.show(CarvePickWords.nonePassTitle, CarvePickWords.nonePassText)
         return nil
@@ -497,7 +503,7 @@ extension CarveRun {
     public func resumeHandOff() {
         guard handOffPending, thenLattice, phase == .done else { return }
         if let r = pick?.result, r.holds { sendToLattice(r); return }
-        if autoFlow?.working == true { return }
+        if autoFlow?.working == true || handOffStopped { return }   // a technical stop waits for his own pick
         startAutoPick()
     }
 
@@ -542,7 +548,9 @@ extension CarveRun {
             if let r = await flow.autoPick(bar, tracks: tracks) {
                 self.sendToLattice(r)
             } else if case .error = flow.phase {
-                // a technical stop: the hand-off waits, and the version's next open tries again
+                self.handOffStopped = true   // the hand-off waits: tried again once in the next app open, not on every tap
+            } else if case .waiting = flow.phase {
+                // "Whole path alongside" without its careful frames yet: the hand-off waits
             } else if !flow.cancelFlag.isCancelled {
                 self.handOffPending = false   // no shape passes: nothing to send, said in its pop-up
             }
