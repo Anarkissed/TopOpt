@@ -305,7 +305,7 @@ final class Notes25FlowTests: XCTestCase {
         let rs = try FlexibleSource.code("RunScreen.swift")
         XCTAssertTrue(rs.contains("if !(model.outcome?.variants.isEmpty ?? true) || mac.covers(model) {"))
         let flow = try FlexibleSource.code("LatticePrintFlow.swift")
-        XCTAssertTrue(flow.contains("if mac.isMaking(projectID) { mac.reopen(); return }"))
+        XCTAssertTrue(flow.contains("if mac.isMaking(projectID) { return }"))   // ★ his 12-11 ruling: the chip brings the card back
         let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
         let start = try XCTUnwrap(ws.range(of: "    private func startLatticeRun(_ request: RunRequest) {"))
         let body = String(ws[start.upperBound...].prefix(4800))

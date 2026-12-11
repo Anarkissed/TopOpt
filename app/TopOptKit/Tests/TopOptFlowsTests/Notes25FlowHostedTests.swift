@@ -100,8 +100,11 @@ final class Notes25FlowHostedTests: XCTestCase {
             XCTAssertEqual(upNow(h), [], "\(name): ★ in the background: no pop-up at all")
             XCTAssertEqual(run.phase, .running, "\(name): ★ the run goes on")
             XCTAssertNotNil(h.frames.all["latticeMakingFile"], "\(name): ★ the Lattice button shows it")
+            // ★ his 12-11 ruling (chip only): the Lattice button no longer brings the card back; the chip at the top does
             try h.tap("latticeButton", "\(name): the Lattice button while it runs", settle: 1)
-            XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ its tap brings the same card back")
+            XCTAssertEqual(upNow(h), [], "\(name): ★ the button's tap brings no card back")
+            try h.tap("macMakeChip", "\(name): the chip at the top", settle: 1)
+            XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the chip's tap brings the same card back")
 
             // Cancel stops the chain
             try h.tap("macMakeCancel", "\(name): Cancel", settle: 1)
@@ -192,8 +195,8 @@ final class Notes25FlowHostedTests: XCTestCase {
             _ = try h.probe("macMakeCancel", "\(name): ★ Cancel")
             try h.tap("macMakeBackground", "\(name): Run in the Background", settle: 0.6)
             XCTAssertEqual(upNow(h), [], "\(name): ★ in the background: no card, no pill")
-            try h.tap("latticeButton", "\(name): the Lattice button", settle: 0.6)
-            XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the button brings it back")
+            try h.tap("macMakeChip", "\(name): the chip at the top", settle: 0.6)   // ★ his 12-11 ruling: chip only
+            XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the chip brings it back")
 
             var waited = 0.0
             while run.phase == .running, waited < 15 { h.pump(0.25); waited += 0.25 }
@@ -283,7 +286,7 @@ final class Notes25FlowHostedTests: XCTestCase {
                 XCTAssertGreaterThan(LatticeLayoutPreview.solidPopUpsHeld, held, "\(name): premise: the lay landed all solid")
                 XCTAssertEqual(LatticeLayoutPreview.solidPopUpsRaised, raised, "\(name): ★ it raised nothing")
                 XCTAssertEqual(upNow(h), [], "\(name): ★ in the background: still nothing up")
-                try h.tap("latticeButton", "\(name): the Lattice button", settle: 0.6)
+                try h.tap("macMakeChip", "\(name): the chip at the top", settle: 0.6)   // ★ his 12-11 ruling: chip only
                 XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the card comes back alone")
             }
             AppPopups.shared.current = nil
