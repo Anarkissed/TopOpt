@@ -107,6 +107,30 @@ public struct CarveFrameStore {
         try data.write(to: jobURL(run: run), options: .atomic)
     }
 
+    /// ★ Step 21: the app's own record of a run, beside the engine's (never a core key): what the app must remember
+    /// across iOS's stop — today whether the run is "Optimize, then Lattice" (its automatic flow carries on when the
+    /// run is picked up).
+    public func appRecordURL(run: String) -> URL { runDir(run).appendingPathComponent("app.json") }
+
+    /// Keeps "Optimize, then Lattice" with the run (only when on; off is the default and writes nothing).
+    public func saveThenLattice(run: String, _ on: Bool) throws {
+        guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
+        let url = appRecordURL(run: run)
+        guard on else { try? fm.removeItem(at: url); return }
+        guard projectStore.holdsProject(id: projectID) else {
+            throw TopOptError(message: "this version is gone; the run's record is not kept")
+        }
+        try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["then_lattice": true]).write(to: url, options: .atomic)
+    }
+
+    /// Whether the run is "Optimize, then Lattice" (its app record says so).
+    public func thenLattice(run: String) -> Bool {
+        guard let data = try? Data(contentsOf: appRecordURL(run: run)),
+              let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
+        return (r["then_lattice"] as? Bool) ?? false
+    }
+
     /// ★ Step 21: the run's job, as sent; nil when the run has none (a run from before step 21).
     public func job(run: String) -> [String: Any]? {
         guard let data = try? Data(contentsOf: jobURL(run: run)) else { return nil }

@@ -72,6 +72,7 @@ final class CarvePickFlowTests: XCTestCase {
 
     override func tearDownWithError() throws {
         AppPopups.shared.current = nil   // a pop-up left up would cover the next test's screen (and catch its clicks)
+        CarveRunCenter.shared.onSendToLattice = nil
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -439,7 +440,8 @@ final class CarvePickFlowTests: XCTestCase {
                            projectExact: .pickedStepOnly, store: store)
         run.runner = StubPickRunner()
         var handed = 0
-        run.autoLattice = { _ in handed += 1 }
+        CarveRunCenter.shared.onSendToLattice = { _, _ in handed += 1 }
+        run.thenLattice = true
         run.finish(CarveRunEnd(state: .done))
         XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle,
                        "started by the run's end itself (no screen): a run with no frame has no shape to send")
@@ -458,6 +460,94 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertNil(run.autoFlow)
         XCTAssertTrue(shown.cancelFlag.isCancelled)
         XCTAssertTrue(auto.cancelFlag.isCancelled, "never hands an old shape on, unseen")
+    }
+
+    /// A finish's files in the version, as the engine writes them (design.bin and job.json too).
+    private func finished(_ store: CarveFrameStore, run: String, holds: Bool = true) throws -> CarveFinishedResult {
+        let s = CarveRunStart(run: run, seed: 0)
+        try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
+        try Self.tetraSTL().write(to: store.finishedURL(s))
+        try Data([1, 2, 3, 4]).write(to: store.designURL(s))
+        var job = toPath()
+        job["mode"] = "carve_finish"
+        job["carve"] = ["run": run]
+        job["input"] = ["run": "run-redo1", "start": 0, "step": 0, "round": "end"]
+        job["finish"] = ["round_box": "floor"]
+        try store.saveJob(run: run, data: try CarveJob.data(job))
+        try JSONSerialization.data(withJSONObject: [
+            "mode": "carve_finish", "passes": holds, "check": ["margin": 2.2, "printed_grams": 61.5],
+            "parts": [["present": true, "joined": true]]] as [String: Any]).write(to: store.carveJSONURL(s))
+        return try XCTUnwrap(CarveFinishedResult.read(store, s))
+    }
+
+    func testTheHandOffToLatticeIsTheFinishsOwnFiles() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let r = try finished(store, run: "run-fin1")
+        let h = try CarveLatticeHandOff.read(r, store: store, runName: "Bracket")
+        XCTAssertEqual(h.design, Data([1, 2, 3, 4]), "step 14's design.bin, unchanged")
+        let job = try XCTUnwrap(try JSONSerialization.jsonObject(with: h.job) as? [String: Any])
+        XCTAssertNil(job["carve"]); XCTAssertNil(job["input"]); XCTAssertNil(job["finish"])
+        XCTAssertEqual(job["material"] as? String, "PLA", "the load case travels as it is")
+        XCTAssertNotNil(job["loads"])
+        XCTAssertEqual(h.vertices.count, 12)
+        XCTAssertEqual(h.grams, 61.5)
+        XCTAssertNil(h.field, "no fields.bin: no field of its own")
+        try FileManager.default.removeItem(at: store.designURL(r.start))
+        XCTAssertThrowsError(try CarveLatticeHandOff.read(r, store: store, runName: "Bracket"))
+    }
+
+    func testTheAutomaticHandOffAndATapInTheSameTurnSendOnce() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let r = try finished(store, run: "run-fin1")
+        let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        XCTAssertFalse(run.canSendToLattice, "no hook: the panel's button is grey")
+        var sent = 0
+        CarveRunCenter.shared.onSendToLattice = { _, _ in sent += 1 }
+        XCTAssertTrue(run.canSendToLattice)
+        run.sendToLattice(r)   // the automatic flow's hand-off
+        run.sendToLattice(r)   // his tap on Send to Lattice, in the same turn
+        XCTAssertEqual(sent, 1, "one send, one new version")
+        let next = expectation(description: "the next turn")
+        DispatchQueue.main.async {
+            run.sendToLattice(r)
+            XCTAssertEqual(sent, 2, "a later send works as before")
+            next.fulfill()
+        }
+        wait(for: [next], timeout: 2)
+        let failing = try finished(store, run: "run-fin2", holds: false)
+        run.sendToLattice(failing)
+        XCTAssertEqual(sent, 2, "a shape that does not hold is never sent")
+    }
+
+    /// #362 (12-11): "Optimize, then Lattice" survives iOS's stop: kept in the app's own record beside the run, restored when
+    /// the run is picked up, so the picked-up run's end still starts the automatic flow.
+    func testOptimizeThenLatticeSurvivesIOSsStop() throws {
+        CarveRunCenter.shared.reset()
+        let vid = try Step18Fixtures.version(projects)
+        let fs = CarveFrameStore(projectID: vid, store: projects)
+        defer { CarveResumeRecords.remove(vid, run: Step18Fixtures.job(vid).run); CarveRunCenter.shared.reset() }
+        CarveRunCenter.shared.onSendToLattice = { _, _ in }
+        let bridge = StandInCarveBridge(total: 6, stopAfter: 3)
+        let first = CarveRunCenter.shared.start(Step18Fixtures.job(vid), versionLabel: "v3", exact: .pickedStepOnly,
+                                                runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        first.thenLattice = true
+        Step18Fixtures.waitUntil(10) { first.phase != .running }
+        XCTAssertEqual(first.phase, .stopped, "iOS stopped it")
+        XCTAssertTrue(fs.thenLattice(run: first.job.run), "kept in the app's own record beside the run (never a core key)")
+        XCTAssertNil(first.autoFlow, "a stopped run starts no automatic flow")
+        CarveRunCenter.shared.reset()
+        let picked = CarveRunCenter.shared.pickUpStopped(bridge: bridge, announce: false, projects: projects)
+        let r = try XCTUnwrap(picked.first)
+        XCTAssertTrue(r.thenLattice, "the picked-up run is still Optimize, then Lattice")
+        Step18Fixtures.waitUntil(10) { r.phase != .running }
+        XCTAssertEqual(r.phase, .done)
+        XCTAssertTrue(r.autoFlow != nil || AppPopups.shared.current?.title == CarvePickWords.nonePassTitle,
+                      "its end started the automatic flow")
+        r.closePick()
+        // a run that is not Optimize, then Lattice writes no record
+        let plain = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v3", projectExact: .pickedStepOnly,
+                             store: CarveFrameStore(projectID: id, store: projects))
+        XCTAssertFalse(plain.thenLattice)
     }
 
     func testMirrorFinishesTheSameFrameTwiceOnTheSuggestedPlane() async throws {

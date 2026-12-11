@@ -22,7 +22,8 @@ public struct CarveRunScreen: View {
             ZStack {
                 Color.black.opacity(0.45).ignoresSafeArea()
                 if let flow = run.pick {   // ★ step 21: the pick's panel over the run's
-                    CarveFinishedPanel(flow: flow, projectName: run.job.projectName, onSendToLattice: run.autoLattice,
+                    CarveFinishedPanel(flow: flow, projectName: run.job.projectName,
+                                       onSendToLattice: run.canSendToLattice ? { run.sendToLattice($0) } : nil,
                                        onClose: { run.closePick() })
                 } else {
                     panel

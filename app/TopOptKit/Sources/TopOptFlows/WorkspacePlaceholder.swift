@@ -920,6 +920,7 @@ public struct WorkspacePlaceholder: View {
                     topoNotice.version = versionLabel   // ★ B3: "v8 is ready"
                     learnWhatThisVersionRanWith()   // ★ B5 (note 3): "Same settings as v6" after a reopen
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
+                    CarveRunCenter.shared.onSendToLattice = { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
                     CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
                     if RerunCard.takeRunOnOpen(for: project.id) { let l = RerunCard.takeRunOnOpenLattice(); if canOptimize(lattice: l) { startRun(lattice: l) } else { model.toast = RerunCard.copyNotReadyToast } }
                     // B4: a copy made to choose a lattice type (or the lattice card's Save as new) opens on Lattice
@@ -2499,7 +2500,7 @@ public struct WorkspacePlaceholder: View {
     /// Runs on says (the Mac's worker; this iPad once the bridge carries the carve) and followed on the running screen. On
     /// this iPad the run must fit its memory first. The setup it runs with is recorded on the version (his 12-08 versioning:
     /// a fingerprinted edit then makes a new version, and this one keeps running on its own setup).
-    private func startCarveRun(_ request: RunRequest) {
+    private func startCarveRun(_ request: RunRequest, thenLattice: Bool = false) {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
         let runID = store.newRunID()
         let settings = project.carve
@@ -2524,8 +2525,9 @@ public struct WorkspacePlaceholder: View {
         project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
         model.persistCurrentProject()
         closedCarveRun = nil
-        CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
-                                    runner: CarveRunFlow.runner(remote: remote), store: store)
+        let cr = CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
+                                             runner: CarveRunFlow.runner(remote: remote), store: store)
+        cr.thenLattice = thenLattice   // ★ step 21: kept with the run, so it carries on after iOS's stop too
     }
 
     /// ★ STAGE 7 STEP 18 (plan section C): the true-loads report's "Raise the margin and run" — the Setup page opens with the
@@ -2571,9 +2573,11 @@ public struct WorkspacePlaceholder: View {
         if stoppedForTinyPiece(request) { return }   // ★ his 11-16 (Install 3): the fix line says it, with its one tap
         // ★ stage 7 step 18: Topology's Optimize runs the carve_path job (on a Mac through the worker; on this iPad once the
         // bridge carries it)
-        if !lattice, stage == .topology, CarveRunFlow.runsTheCarve(remote: compute.activeRemote != nil) {
+        // ★ step 21: "Optimize, then Lattice" too: the carve, then the lightest passing shape finished and sent to Lattice
+        // (the carve job takes no lattice block: core refuses "lattice" on the carve modes)
+        if stage == .topology, CarveRunFlow.runsTheCarve(remote: compute.activeRemote != nil) {
             lastRunRequest = request
-            startCarveRun(request)
+            startCarveRun(lattice ? (model.makeRunRequest(lattice: false) ?? request) : request, thenLattice: lattice)
             return
         }
         lastRunRequest = request   // Optimize greys out until the inputs change
@@ -4385,6 +4389,22 @@ public struct WorkspacePlaceholder: View {
         showLatticePage = true
         // ★ #362 (12-11): the page is up — after this turn a send works as today (a repeat in the same turn was ignored)
         DispatchQueue.main.async { sendToLatticeOpening = nil }
+    }
+
+    /// ★ STEP 21: a finished carve pick through Send to Lattice — the finish's own design.bin (step 14), its job (the load
+    /// case, the carve's own sections off), its shape, its field and grams (`CarveLatticeHandOff`). This version's runs only.
+    private func sendCarvePickToLattice(_ run: CarveRun, _ r: CarveFinishedResult) {
+        guard run.job.projectID == project.id else { return }
+        do {
+            let h = try CarveLatticeHandOff.read(r, store: run.store, runName: project.name)
+            sendToLattice(design: h.design, job: h.job, meshVertices: h.vertices, meshIndices: h.indices,
+                          massGrams: h.grams, field: h.field,
+                          machine: .dispatched(remote: !(run.runner is BridgeCarveRunner),
+                                               workerName: compute.selectedWorkerName))
+        } catch {
+            AppPopups.shared.show(CarvePickWords.latticeReadTitle, CarvePickWords.latticeReadText,
+                                  log: (error as? TopOptError)?.message ?? error.localizedDescription)
+        }
     }
 
     /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's picked version through Send
@@ -15253,7 +15273,9 @@ extension WorkspacePlaceholder {
             model.cornerDrawers.close()
             topologySetupLastRow = nil   // the sample opens on the default run
             showTopologySetupPage = true
-        case .results: showTopologySetupPage = false; viewOriginal = false
+        case .results:
+            showTopologySetupPage = false; viewOriginal = false
+            closedCarveRun = nil   // ★ step 21: this version's carve run (its bar, its pick) comes back with Results
         }
     }
 

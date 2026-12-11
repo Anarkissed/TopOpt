@@ -92,9 +92,17 @@ public final class CarveRun: ObservableObject, Identifiable {
     @Published public private(set) var starts: [CarveRunStart] = []
     /// ★ Step 21: the runner the run went to; a pick's redo and finish go to the same one.
     public internal(set) var runner: CarveRunning?
-    /// ★ Step 21: "Optimize, then Lattice": set by the run's caller; when the run ends, the lightest passing shape is
-    /// finished and handed here (nothing failing is ever handed on).
-    public var autoLattice: ((CarveFinishedResult) -> Void)?
+    /// ★ Step 21: "Optimize, then Lattice": when the run ends, the lightest passing shape is finished and sent to Lattice
+    /// (CarveRunCenter's `onSendToLattice`; nothing failing is ever sent on). Kept with the run (its app record), so a
+    /// run iOS stopped and the app picked up still carries on to Lattice.
+    public var thenLattice = false {
+        didSet {
+            guard thenLattice != oldValue else { return }
+            do { try store.saveThenLattice(run: job.run, thenLattice) } catch { NSLog("TopOpt carve: %@", "\(error)") }
+        }
+    }
+    /// ★ Step 21: the shape being sent to Lattice this turn (a second send of it in the same turn is ignored).
+    var sendingToLattice: CarveRunStart?
     /// ★ Step 21: the pick in progress or done (its panel shows over the run's); kept by the run, so the automatic
     /// flow goes on with the screen closed or the run in the background.
     @Published public internal(set) var pick: CarvePickFlow?
@@ -123,6 +131,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         self.projectExact = projectExact
         self.store = store
         self.shownSeed = job.seeds.first ?? 0
+        self.thenLattice = store.thenLattice(run: job.run)   // ★ step 21: a picked-up run keeps it (no didSet in init)
     }
 
     public var isRunning: Bool { phase == .running }
@@ -207,7 +216,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         case .none: phase = .failed(end.message ?? "The run stopped early.")
         }
         reload(runsChanged: true)
-        if end.state == .done, autoLattice != nil { startAutoPick() }   // ★ step 21: Optimize, then Lattice
+        if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
 
     func fail(_ error: Error) {
@@ -226,6 +235,9 @@ public final class CarveRunCenter: ObservableObject {
     public static let shared = CarveRunCenter()
     /// By version (project folder): a moved workspace leaves its old version's run going.
     @Published public private(set) var runs: [UUID: CarveRun] = [:]
+    /// ★ Step 21: Send to Lattice for a finished pick (the workspace's, on step 22's `sendToLattice`); nil until the
+    /// workspace sets it (the panel's button is grey, and the automatic flow sends nothing).
+    public var onSendToLattice: ((CarveRun, CarveFinishedResult) -> Void)?
 
     public func run(for project: UUID) -> CarveRun? { runs[project] }
     public func isRunning(_ project: UUID) -> Bool { runs[project]?.isRunning ?? false }

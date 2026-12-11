@@ -156,6 +156,9 @@ public enum CarvePickWords {
     /// Try another start could not build its job (the technical text goes in the log).
     public static let anotherStartTitle = "Run it from Setup"
     public static let anotherStartText = "This run's setup did not read back here. Run it again from Setup for a new start."
+    /// Send to Lattice could not read the finish's files (the technical text goes in the log).
+    public static let latticeReadTitle = "Finish it once more"
+    public static let latticeReadText = "Its files did not read back here. Pick the shape again, then Send to Lattice."
     /// Export could not write its file.
     public static let exportAgainTitle = "Export once more"
     public static let exportAgainText = "The file did not save this time. Tap Export again."
@@ -473,6 +476,19 @@ extension CarveRun {
         }
     }
 
+    /// Send to Lattice for a finished shape that holds: the panel's button and the automatic flow both come here. A second
+    /// send of the same shape in the same turn is ignored (the automatic hand-off and a tap landing together send once;
+    /// step 22's `sendToLattice` also ignores a repeat while its page opens).
+    public func sendToLattice(_ r: CarveFinishedResult) {
+        guard r.holds, let send = CarveRunCenter.shared.onSendToLattice, sendingToLattice != r.start else { return }
+        sendingToLattice = r.start
+        DispatchQueue.main.async { [weak self] in self?.sendingToLattice = nil }
+        send(self, r)
+    }
+
+    /// Whether Send to Lattice is wired (else the panel's button stays grey).
+    public var canSendToLattice: Bool { CarveRunCenter.shared.onSendToLattice != nil }
+
     /// Close on the pick's panel: its run stops (nothing is said), and the run's panel shows again. Also when this run
     /// is replaced by a new Run, or iOS stops the app's background work.
     public func closePick() {
@@ -485,7 +501,7 @@ extension CarveRun {
     /// "Optimize, then Lattice", from finish(_:) when the run is done: the lightest passing shape on checked numbers,
     /// finished and handed to Lattice; "No shape passes" when there is none.
     func startAutoPick() {
-        guard let hand = autoLattice, let runner else { return }
+        guard CarveRunCenter.shared.onSendToLattice != nil, let runner else { return }
         guard let bar else {
             AppPopups.shared.show(CarvePickWords.nonePassTitle, CarvePickWords.nonePassText)
             return
@@ -501,7 +517,7 @@ extension CarveRun {
         pickTask = Task { @MainActor in
             await before?.value
             guard !flow.cancelFlag.isCancelled else { return }
-            if let r = await flow.autoPick(bar, tracks: tracks) { hand(r) }
+            if let r = await flow.autoPick(bar, tracks: tracks) { self.sendToLattice(r) }
         }
     }
 
