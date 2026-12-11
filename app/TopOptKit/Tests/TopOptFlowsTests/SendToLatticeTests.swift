@@ -173,6 +173,27 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: s.outDir.path))
     }
 
+    /// The on-device result says only what core stated: its margin and that margin's verdict, its fraction; no mass made up
+    /// (0 → "n/a" on Results). The worker's numbers are never borrowed.
+    @MainActor func testTheOnDeviceResultCarriesCoresOwnNumbersAndNoMadeUpMass() {
+        func core(_ margin: Double) -> TopOptKit.LatticeJobOutcome {
+            TopOptKit.LatticeJobOutcome(meshPaths: [], reportPath: "", latticeReceiptPath: "", latticedVoxels: 10,
+                                        achievedVolumeFraction: 0.47, marginWorstCase: margin, graded: true, cellMM: 7,
+                                        rhoMinUsed: 0.1, rhoMaxUsed: 0.9, analysisSolves: 2, wallSeconds: 1)
+        }
+        let mesh: (vertices: [Float], indices: [Int32]) = ([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2])
+        let ok = RelatticeOnDevice.outcome(core: core(1.8), requestedVolumeFraction: 0.5, mesh: mesh)
+        XCTAssertEqual(ok.variants[0].worstCaseMargin, 1.8, "★ core's margin")
+        XCTAssertTrue(ok.variants[0].accepted)
+        XCTAssertEqual(ok.acceptedCount, 1)
+        XCTAssertEqual(ok.variants[0].achievedVolumeFraction, 0.47, "★ core's fraction")
+        XCTAssertEqual(ok.variants[0].massGrams, 0)
+        XCTAssertEqual(ResultsModel.massLabel(ok.variants[0].massGrams), ResultsModel.massNA, "★ no mass made up: n/a")
+        let none = RelatticeOnDevice.outcome(core: core(0), requestedVolumeFraction: 0.5, mesh: mesh)
+        XCTAssertFalse(none.variants[0].accepted, "★ no margin from core: never a pass")
+        XCTAssertEqual(none.acceptedCount, 0)
+    }
+
     /// ★ his 12-11: the splash asks only while no lattice type is chosen.
     func testTheSplashAsksOnlyWithNoTypeChosen() {
         XCTAssertTrue(SendToLatticeRule.splashAsks(typeChosen: false))

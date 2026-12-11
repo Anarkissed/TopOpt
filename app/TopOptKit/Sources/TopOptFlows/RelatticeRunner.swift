@@ -755,6 +755,23 @@ public enum RelatticeOnDevice {
         return Staged(jobDir: dir, jobPath: job, outDir: out)
     }
 
+    /// ★ The result as CORE stated it, never a number made up here — the on-device lattice runner's own rule
+    /// (`TopOptKit.latticeOutcome`): the margin is core's reproduced worst case, accepted is that margin's own verdict, the
+    /// fraction is core's. The mass is left at 0, which Results shows as "n/a" (`ResultsModel.massLabel`, handoff 111) until
+    /// step 14's reader states it (the worker's fields.bin has it; it is not made here).
+    static func outcome(core r: TopOptKit.LatticeJobOutcome, requestedVolumeFraction: Double,
+                        mesh: (vertices: [Float], indices: [Int32])) -> OptimizeOutcome {
+        let v = OptimizeVariant(
+            requestedVolumeFraction: requestedVolumeFraction,
+            achievedVolumeFraction: r.achievedVolumeFraction,
+            massGrams: 0, supportVolumeVoxels: 0,   // ★ seam: step 14's reader
+            meshTriangleCount: mesh.indices.count / 3,
+            worstCaseMargin: r.marginWorstCase,
+            accepted: r.marginWorstCase > 0, v3Passes: r.marginWorstCase > 0,
+            meshVertices: mesh.vertices, meshIndices: mesh.indices)
+        return OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: v.accepted ? 1 : 0)
+    }
+
     /// Runs the staged job here and reads its files by the names the worker serves them under.
     public static func run(jobJSON: Data, designBin: Data, modelPath: String, requestedVolumeFraction: Double,
                            materialsPath: String, rulesPath: String) throws -> RelatticeResult {
@@ -776,17 +793,8 @@ public enum RelatticeOnDevice {
             throw RelatticeError("the latticed mesh is unreadable (\(meshData.count) bytes) — not showing an empty part.")
         }
         let provenance = file("lattice_variant.json")
-        let provSource = provenance.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["source"]
-            as? [String: Any]
-        // the worker path's own reading of the achieved fraction (its provenance; absent ⇒ 0, "not stated")
-        let variant = OptimizeVariant(
-            requestedVolumeFraction: requestedVolumeFraction,
-            achievedVolumeFraction: (provSource?["achieved_volume_fraction"] as? Double) ?? 0,
-            massGrams: 0, supportVolumeVoxels: 0,   // ★ seam: step 14's reader (the worker's fields.bin has these)
-            meshTriangleCount: mesh.indices.count / 3, worstCaseMargin: 0, accepted: true, v3Passes: true,
-            meshVertices: mesh.vertices, meshIndices: mesh.indices)
-        let outcome = OptimizeOutcome(variants: [variant], stoppedOnMargin: false, cancelled: false, acceptedCount: 1)
-        var result = RelatticeResult(outcome: outcome, receiptJSON: file("variant_\(vfTag)_lattice.report.json"),
+        let made = outcome(core: r, requestedVolumeFraction: requestedVolumeFraction, mesh: mesh)
+        var result = RelatticeResult(outcome: made, receiptJSON: file("variant_\(vfTag)_lattice.report.json"),
                                      provenanceJSON: provenance,
                                      spanText: file("variant_\(vfTag)_lattice_SPANS.txt").flatMap { String(data: $0, encoding: .utf8) })
         if LatticeReport.PlanLaid.jobCarriesPlan(jobJSON) {
