@@ -251,14 +251,16 @@ Vec3 closest_on_triangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3
 
 }  // namespace
 
+// THE FINISH'S MEMORY DIET (12-11): every per-cell scratch freed once its last reader is done, and ONE MeshDistance
+// for every thread (unsigned only; each thread its own visit stamps): the same numbers, cell by cell.
 Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
   const std::size_t N = G.size();
-  // Inside: the engine's own +Z winding rule at every cell centre.
+  // Inside: the engine's own +Z winding rule at every cell centre (voxelize_onto_grid reads the grid's size, corner
+  // and spacing only: no tags of its own).
   VoxelGrid vg;
   vg.nx = G.nx, vg.ny = G.ny, vg.nz = G.nz;
   vg.spacing = G.s;
   vg.origin = Vec3{G.o.x - 0.5 * G.s, G.o.y - 0.5 * G.s, G.o.z - 0.5 * G.s};
-  vg.tags.assign(N, VoxelTag::Empty);
   Mask inside(N, 0);
   if (!m.triangles.empty()) {
     const VoxelGrid occ = voxelize_onto_grid(m, vg);
@@ -312,12 +314,14 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
         }
     }
   });
+  drop(best), drop(boxes), drop(by_layer);
   Mask site(N, 0);
   const float band2 = static_cast<float>(band * band);
   for (std::size_t c = 0; c < N; ++c) site[c] = d2[c] <= band2 ? 1 : 0;
   std::vector<float> D;
   std::vector<int> near;
   edt_sq(site, G, D, &near);
+  drop(D);  // only the nearest site is read
   Field f(N);
   par(G.nz, [&](int k) {
     for (int j = 0; j < G.ny; ++j)
@@ -336,6 +340,7 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
         f[c] = static_cast<float>(inside[c] ? -d : d);
       }
   });
+  drop(d2), drop(cpx), drop(cpy), drop(cpz), drop(near);
   // Inside, beyond the band: the EXACT distance (MeshDistance), as the Python's open3d query gives it. The closest
   // point carried from the band is off by up to half a millimetre where two skins are about equally near, and that
   // is the ridge of the inside distance the tube re-skin's member finder reads.
@@ -348,19 +353,22 @@ Field mesh_sdf(const TriangleMesh& m, const Grid& G) {
     std::vector<std::size_t> far;
     for (std::size_t c = 0; c < N; ++c)
       if (!site[c] && (inside[c] || f[c] <= reach)) far.push_back(c);
+    drop(site);
     const int nt = std::max(1, std::min(nthreads(), static_cast<int>(far.size() / 4096) + 1));
-    if (!far.empty())
+    if (!far.empty()) {
+      const MeshDistance md(m, 0.0, true);  // one for every thread, only read; each thread its own visit stamps
       par(nt, [&](int t) {
-        const MeshDistance md(m);  // one per thread: its queries are not thread-safe
+        MeshDistance::Stamps st = md.stamps();
         for (std::size_t q = static_cast<std::size_t>(t); q < far.size(); q += static_cast<std::size_t>(nt)) {
           const std::size_t c = far[q];
           const int i = static_cast<int>(c % static_cast<std::size_t>(G.nx));
           const int j = static_cast<int>((c / static_cast<std::size_t>(G.nx)) % static_cast<std::size_t>(G.ny));
           const int k = static_cast<int>(c / (static_cast<std::size_t>(G.nx) * static_cast<std::size_t>(G.ny)));
-          const float d = static_cast<float>(md.unsigned_distance(Vec3{G.x(i), G.y(j), G.z(k)}));
+          const float d = static_cast<float>(md.unsigned_distance(Vec3{G.x(i), G.y(j), G.z(k)}, st));
           f[c] = inside[c] ? -d : d;
         }
       });
+    }
   }
   return f;
 }
