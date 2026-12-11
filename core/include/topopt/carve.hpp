@@ -257,6 +257,7 @@ struct CarveFinishAsk {
   std::string round_box = "floor";  // finish.round_box: "floor", "walls", "off"
   int threads = 0;                  // the finish's threads (0: the machine's cores, at most 8); the bytes never change
   bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
+  bool no_thin = false;             // TEST ONLY (--finish-no-thin): the weld's input not thinned first (mesh_thin.hpp)
 };
 CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                                 const SettingsRules& rules, const CarveFinishAsk& ask);

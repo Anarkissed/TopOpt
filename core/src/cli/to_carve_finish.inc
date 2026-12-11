@@ -714,6 +714,17 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   const RunFinish fin = make_run_finish(job, o, &model, G, &cut_once);
   auto weld = [&](TriangleMesh m, std::string* note) {  // m: the pass's map meshed (fine::mesh_tets)
     const double vox = h * h * h;
+    // THE THIN MESH (his 12-11 decisions "Let's do both. Weld locally and a thin mesh", "Gentle"; plan-weld.md): the
+    // file thinned first, within 0.007 mm (RMS to its planes) and 0.035 mm both ways, so the weld holds a quarter of
+    // it or less. TEST ONLY --finish-no-thin keeps the file as meshed.
+    if (!ask.no_thin) {
+      ThinStats ts;
+      m = thin_mesh(std::move(m), ThinOptions{}, &ts);
+      std::fprintf(stderr, "[finish] thin mesh: %lld -> %lld triangles (%.1f %%) in %d tile(s), %lld locked; the furthest "
+                   "moved vertex %.4f mm from the old surface, the furthest old vertex %.4f mm from the new; %.1f s\n",
+                   ts.triangles_in, ts.triangles_out, ts.triangles_in > 0 ? 100.0 * ts.triangles_out / ts.triangles_in : 0.0,
+                   ts.tiles, ts.locked, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
+    }
     // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
     if (fin.part != nullptr && !job.keep_regions.empty())
       m = keep_regions_exact(m, *fin.part, job.keep_regions, vox, h / fine::kUp);
