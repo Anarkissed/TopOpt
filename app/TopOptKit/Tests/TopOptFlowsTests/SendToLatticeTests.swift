@@ -173,25 +173,96 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertTrue(fm.fileExists(atPath: s.outDir.path))
     }
 
-    /// The on-device result says only what core stated: its margin and that margin's verdict, its fraction; no mass made up
-    /// (0 → "n/a" on Results). The worker's numbers are never borrowed.
-    @MainActor func testTheOnDeviceResultCarriesCoresOwnNumbersAndNoMadeUpMass() {
-        func core(_ margin: Double) -> TopOptKit.LatticeJobOutcome {
-            TopOptKit.LatticeJobOutcome(meshPaths: [], reportPath: "", latticeReceiptPath: "", latticedVoxels: 10,
-                                        achievedVolumeFraction: 0.47, marginWorstCase: margin, graded: true, cellMM: 7,
-                                        rhoMinUsed: 0.1, rhoMaxUsed: 0.9, analysisSolves: 2, wallSeconds: 1)
+    /// ★ #362 (12-11): what core STATED about the latticed object, one reading for both re-lattice paths — a stated pass, a
+    /// stated fail, and none stated (unknown: margin 0, shown, never a fail). The provenance's verdict first, the receipt fills.
+    func testCoresStatementIsReadForPassFailAndNotStated() {
+        func prov(_ margin: Double, _ ok: Bool) -> Data {
+            Data(#"{"lattice": {"lattice_margin_worst_case": \#(margin), "lattice_accepted": \#(ok)}}"#.utf8)
         }
+        let pass = RelatticeStated.facts(receipt: nil, provenance: prov(1.8, true))
+        XCTAssertEqual(RelatticeStated.verdict(pass).margin, 1.8)
+        XCTAssertTrue(RelatticeStated.verdict(pass).accepted)
+        let fail = RelatticeStated.facts(receipt: nil, provenance: prov(0.9, false))
+        XCTAssertEqual(RelatticeStated.verdict(fail).margin, 0.9)
+        XCTAssertFalse(RelatticeStated.verdict(fail).accepted, "★ a stated fail stays a fail")
+        let none = RelatticeStated.facts(receipt: nil, provenance: nil)
+        XCTAssertNil(none.margin)
+        XCTAssertNil(none.accepted)
+        XCTAssertEqual(RelatticeStated.verdict(none).margin, 0, "★ unknown: no number")
+        XCTAssertTrue(RelatticeStated.verdict(none).accepted, "★ unknown is never turned into a fail")
+        // the receipt alone (an older provenance): its margin, verdict and mass
+        let receipt = Data(#"{"lattice_margin_worst_case": 2.2, "lattice_accepted": true, "lattice_mass_grams": 7.5}"#.utf8)
+        let r = RelatticeStated.facts(receipt: receipt, provenance: Data("{}".utf8))
+        XCTAssertEqual(r.margin, 2.2)
+        XCTAssertEqual(r.accepted, true)
+        XCTAssertEqual(r.massGrams, 7.5)
+        // a null margin in the receipt is not a number
+        XCTAssertNil(RelatticeStated.facts(receipt: Data(#"{"lattice_margin_worst_case": null}"#.utf8), provenance: nil).margin)
+    }
+
+    /// Both paths read it: this iPad's result through `RelatticeOnDevice.outcome(stated:)`, the Mac's through `drive` — no
+    /// hand-typed margin or verdict left in the re-lattice runner.
+    @MainActor func testBothPathsCarryCoresStatementAndNoMadeUpMass() throws {
         let mesh: (vertices: [Float], indices: [Int32]) = ([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2])
-        let ok = RelatticeOnDevice.outcome(core: core(1.8), requestedVolumeFraction: 0.5, mesh: mesh)
-        XCTAssertEqual(ok.variants[0].worstCaseMargin, 1.8, "★ core's margin")
+        let ok = RelatticeOnDevice.outcome(stated: .init(margin: 1.8, accepted: true, massGrams: 0),
+                                           achievedVolumeFraction: 0.47, requestedVolumeFraction: 0.5, mesh: mesh)
+        XCTAssertEqual(ok.variants[0].worstCaseMargin, 1.8)
+        XCTAssertEqual(ok.variants[0].marginEffective, 1.8, "★ core's number is the shown one")
         XCTAssertTrue(ok.variants[0].accepted)
         XCTAssertEqual(ok.acceptedCount, 1)
         XCTAssertEqual(ok.variants[0].achievedVolumeFraction, 0.47, "★ core's fraction")
-        XCTAssertEqual(ok.variants[0].massGrams, 0)
         XCTAssertEqual(ResultsModel.massLabel(ok.variants[0].massGrams), ResultsModel.massNA, "★ no mass made up: n/a")
-        let none = RelatticeOnDevice.outcome(core: core(0), requestedVolumeFraction: 0.5, mesh: mesh)
-        XCTAssertFalse(none.variants[0].accepted, "★ no margin from core: never a pass")
-        XCTAssertEqual(none.acceptedCount, 0)
+        let bad = RelatticeOnDevice.outcome(stated: .init(margin: 0.9, accepted: false, massGrams: 4),
+                                            achievedVolumeFraction: 0.47, requestedVolumeFraction: 0.5, mesh: mesh)
+        XCTAssertFalse(bad.variants[0].accepted)
+        XCTAssertEqual(bad.acceptedCount, 0)
+        XCTAssertEqual(bad.variants[0].massGrams, 4, "★ the receipt's mass")
+        let unknown = RelatticeOnDevice.outcome(stated: .init(margin: nil, accepted: nil, massGrams: 0),
+                                                achievedVolumeFraction: 0.47, requestedVolumeFraction: 0.5, mesh: mesh)
+        XCTAssertEqual(unknown.variants[0].worstCaseMargin, 0)
+        XCTAssertNil(unknown.variants[0].marginEffective, "★ unknown: no shown number")
+        XCTAssertTrue(unknown.variants[0].accepted)
+        // the Mac's path: the same reading, nothing typed in by hand
+        let src = try FlexibleSource.code("RelatticeRunner.swift")
+        XCTAssertTrue(src.contains("let stated = RelatticeStated.facts(receipt: receipt, provenance: provenance)"))
+        XCTAssertTrue(src.contains("worstCaseMargin: verdict.margin, accepted: verdict.accepted, v3Passes: verdict.accepted,"))
+        XCTAssertTrue(src.contains("variant.marginEffective = RelatticeStated.shownMargin(stated)"), "★ never knocked down as infill")
+        XCTAssertFalse(src.contains("worstCaseMargin: 0, accepted: true, v3Passes: true"), "★ no hand-typed verdict")
+        XCTAssertFalse(src.contains("outcome(core:"), "★ never the bridge's solid reproduction margin")
+    }
+
+    /// The shown number is core's: `lattice_margin_effective` when stated, else the worst case; nothing when no verdict is stated.
+    /// On a sparse-infill version it is never knocked down again (the struts are not infill).
+    @MainActor func testTheShownMarginIsCoresAndNeverKnockedDownAsInfill() {
+        let p = Data(#"{"lattice": {"lattice_margin_worst_case": 1.8, "lattice_margin_effective": 1.6, "lattice_accepted": true}}"#.utf8)
+        XCTAssertEqual(RelatticeStated.shownMargin(RelatticeStated.facts(receipt: nil, provenance: p)), 1.6)
+        XCTAssertEqual(RelatticeStated.shownMargin(.init(margin: 1.8, accepted: true, massGrams: 0)), 1.8)
+        XCTAssertNil(RelatticeStated.shownMargin(.init(margin: nil, accepted: nil, massGrams: 0)))
+        var v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 7.5, supportVolumeVoxels: 0,
+                                meshTriangleCount: 1, worstCaseMargin: 1.8, accepted: true, v3Passes: true,
+                                meshVertices: tri, meshIndices: [0, 1, 2])
+        v.marginEffective = 1.8
+        let tab = ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 0.2 * 0.2)[0]
+        XCTAssertEqual(tab.worstCaseMargin, 1.8, accuracy: 1e-9, "★ not 1.8 × the infill knockdown")
+    }
+
+    /// The results row: a stated margin with its tick; none stated reads "n/a" with no tick (never "0.0× ✓").
+    @MainActor func testTheRowSaysNAWithNoTickWhenNoMarginIsStated() {
+        func row(_ margin: Double) -> ResultsVersionRow {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: margin, accepted: true, v3Passes: true,
+                                    meshVertices: tri, meshIndices: [0, 1, 2])
+            let tab = ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0]
+            return ResultsVersions.row(tab, title: "a", margin: tab.worstCaseMargin)
+        }
+        XCTAssertTrue(row(1.8).subtitle.hasSuffix("1.8× ✓"), row(1.8).subtitle)
+        XCTAssertEqual(row(1.8).margin, 1.8)
+        let none = row(0)
+        XCTAssertFalse(none.subtitle.contains("✓"), none.subtitle)
+        XCTAssertFalse(none.subtitle.contains("0.0×"), none.subtitle)
+        XCTAssertTrue(none.subtitle.hasSuffix(ResultsModel.massNA), none.subtitle)
+        XCTAssertFalse(none.value.contains("0.0×"), none.value)
+        XCTAssertNil(none.margin)
     }
 
     /// ★ his 12-11: the splash asks only while no lattice type is chosen.

@@ -38,7 +38,8 @@ final class SendToLatticeHostedTests: XCTestCase {
     }
 
     /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
-    func results(mac: Bool, field: Bool = false, typeChosen: Bool = true) throws -> (AppBuildHost, ProjectModel) {
+    func results(mac: Bool, field: Bool = false, typeChosen: Bool = true,
+                 outcome given: OptimizeOutcome? = nil) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
         let p = r.project
@@ -49,13 +50,13 @@ final class SendToLatticeHostedTests: XCTestCase {
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
         let o = SendToLatticeTests.remoteOutcome()
         // `field`: each version carries its own stress field (the old entry builds its page only then)
-        p.run.restoreOutcome(!field ? o : OptimizeOutcome(variants: o.variants.map { v in
+        p.run.restoreOutcome(given ?? (!field ? o : OptimizeOutcome(variants: o.variants.map { v in
             OptimizeVariant(requestedVolumeFraction: v.requestedVolumeFraction, achievedVolumeFraction: v.achievedVolumeFraction,
                             massGrams: v.massGrams, supportVolumeVoxels: 0, meshTriangleCount: 1, worstCaseMargin: 2,
                             accepted: true, v3Passes: true, meshVertices: v.meshVertices, meshIndices: v.meshIndices,
                             vonMisesField: [1, 2, 3, 4, 5, 6, 7, 8])
         }, stoppedOnMargin: false, cancelled: false, acceptedCount: 3, voxelVolumeMM3: 1, gridNx: 2, gridNy: 2, gridNz: 2,
-           gridOrigin: .zero, spacing: 1, computedRemotely: true, solvedBy: "Test Mac"))
+           gridOrigin: .zero, spacing: 1, computedRemotely: true, solvedBy: "Test Mac")))
         // the retained job: the one this setup sends (the worker's own document), never his files
         p.relatticeArtifacts = RelatticeArtifacts(jobJSON: try RemoteRun.buildJobJSON(try XCTUnwrap(r.app.makeRunRequest())),
                                                   designBin: SendToLatticeTests.design(fractions: [0.5]))
@@ -175,6 +176,35 @@ final class SendToLatticeHostedTests: XCTestCase {
                 XCTAssertEqual(r.jobMode, "lattice_variant", "★ the lattice_variant job")
             }
         }
+    }
+
+    /// ★ #362 (12-11): a re-lattice result on Results as the Mac's path builds it (made data only) — read through
+    /// `RelatticeStated`: none stated (no receipt, no provenance) shows no made-up margin and no tick; a stated pass shows
+    /// core's own number.
+    func testTheWorkerRelatticeResultShowsOnlyWhatCoreStated() throws {
+        func outcome(_ stated: RelatticeStated.Facts) -> OptimizeOutcome {
+            let verdict = RelatticeStated.verdict(stated)
+            var v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5,
+                                    massGrams: stated.massGrams > 0 ? stated.massGrams : 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: verdict.margin, accepted: verdict.accepted,
+                                    v3Passes: verdict.accepted, meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], meshIndices: [0, 1, 2])
+            v.marginEffective = RelatticeStated.shownMargin(stated)   // as `drive` sets it
+            return OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: v.accepted ? 1 : 0,
+                                   voxelVolumeMM3: 1, gridNx: 2, gridNy: 2, gridNz: 2, gridOrigin: .zero, spacing: 1,
+                                   computedRemotely: true)
+                .withLatticeReport(LatticeReport(topologyID: "octet", cellMM: 7, generateRelativeDensity: 0.3,
+                                                 minRelativeDensity: 0.05, maxRelativeDensity: 0.9, regionScoped: true))
+        }
+        let unknown = RelatticeStated.facts(receipt: nil, provenance: nil)
+        let (h, _) = try results(mac: true, outcome: outcome(unknown))
+        h.pump(2)
+        try h.picture("6_worker_relattice_after.png")
+        let stated = RelatticeStated.facts(
+            receipt: Data(#"{"lattice_margin_worst_case": 1.8, "lattice_accepted": true, "lattice_mass_grams": 7.5}"#.utf8),
+            provenance: nil)
+        let (h2, _) = try results(mac: true, outcome: outcome(stated))
+        h2.pump(2)
+        try h2.picture("6b_worker_relattice_after_stated.png")
     }
 
     /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for
