@@ -681,8 +681,12 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // part as a shell of its own beside the body, and the export keeps each carrying body's largest shell only: the
     // plate went, the file had no material under a load on it, and the check refused it. Welded here, the check
     // reads the shape that will ship. A job with no keep region is untouched.
+    // ONE BODY (12-10): and the design is let into his kept part where it meets it, so the two are one body (the
+    // bracket's web was a body of its own 0.02 mm off the plate); a loose skin under a fine cell (the finish's
+    // quarter cube) across is dropped.
     if (!m.empty() && fin.part != nullptr && !job.keep_regions.empty())
-      m = weld_as_written(keep_regions_exact(m, *fin.part, job.keep_regions, sg.spacing * sg.spacing * sg.spacing));
+      m = weld_as_written(keep_regions_exact(m, *fin.part, job.keep_regions, sg.spacing * sg.spacing * sg.spacing,
+                                             sg.spacing / fine::kUp));
     const std::string rp = join_path(cdir, "rung" + std::to_string(rs) + ".stl");
     double chk_margin = -1.0, chk_grams = 0.0, chk_solid = 0.0, chk_peak = 0.0;
     if (!m.empty()) {

@@ -648,9 +648,24 @@ TriangleMesh manifold_mesh(const manifold::MeshGL& g) {
 // so the CLI export and the device bridge share them (TOReview 11-30 12:46Z).
 #endif
 
+// ONE BODY (the coordinator's ruling 12-10, the step 8 fix (3) defect): `join_thin_mm` > 0 is the carve's step files
+// and the finish (never `run`'s export, which passes 0 and is unchanged). Where a keep region's face is his part's own
+// face and the design meets it there (the bracket's carved web against the inner face of a screw plate), the part side
+// stops at that face and the export side is cut past it (kCut here; the step's surface is cut 0.02 mm past it before,
+// function_surface_mesh_regions): the web was a body of its own 0.02 mm off the plate, and the finish's file check
+// listed it as falling off. So a JOINT is added on each flat face of a region (a box's six, a cylinder's two ends)
+// where the design meets it and his part is solid behind it, ONLY when the file as every export makes it has more bodies
+// than the export had (so a part whose design already joins his, as on the mount and the stand, is untouched, byte for
+// byte): the design's cross-section just outside the face and his part's just inside it, each made a prism through the
+// face (kFuse each way) and eroded by kCut across it, intersected.
+// It overlaps the web and his part across a volume, no side of it lies on theirs, and the rest of his part's faces
+// stay exact. The design is read from the export's shells that are its own bodies or are neither under one voxel nor
+// thinner than `join_thin_mm` on some axis; and a piece left loose and that thin is dropped (the finish's fine surface
+// stands 0.09 mm proud of a plate's side face that is the design box's: a skin no printer makes, which fell off as a
+// body).
 TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh& part,
                                 const std::vector<KeepRegion>& keeps,
-                                double min_piece_mm3 = 0.0) {
+                                double min_piece_mm3 = 0.0, double join_thin_mm = 0.0) {
   if (keeps.empty()) return exported;
 #ifdef TOPOPT_HAVE_MANIFOLD
   const auto to_manifold = mesh_manifold;
@@ -698,8 +713,98 @@ TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh
   }
   const int bodies = audit_as_written(exported).bodies;
   const manifold::Manifold PK = P ^ K_part;
+  // ONE BODY: the regions' flat faces (a box's six, a cylinder's two ends), each with its centre and right-handed
+  // frame (t1, t2, n outward); and the slab the design's root is read in.
+  struct Face { Vec3 o, t1, t2, n; double a, b; };
+  std::vector<Face> faces;
+  const bool join = join_thin_mm > 0.0;
+  manifold::Manifold slab;
+  if (join) {
+    for (const KeepRegion& k : keeps) {
+      slab = slab + keep_region_solid(k, kCut + 2.0 * kFuse);
+      Vec3 c, ax[3];
+      double hf[3];
+      if (k.oriented) {
+        c = k.center;
+        for (int i = 0; i < 3; ++i) ax[i] = k.axes[i];
+        hf[0] = k.half.x, hf[1] = k.half.y, hf[2] = k.half.z;
+      } else {
+        c = Vec3{0.5 * (k.min.x + k.max.x), 0.5 * (k.min.y + k.max.y), 0.5 * (k.min.z + k.max.z)};
+        const Vec3 e[3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+        const double h3[3] = {0.5 * (k.max.x - k.min.x), 0.5 * (k.max.y - k.min.y), 0.5 * (k.max.z - k.min.z)};
+        const int a0 = k.cylinder ? (k.axis + 1) % 3 : 0, a1 = k.cylinder ? (k.axis + 2) % 3 : 1,
+                  a2 = k.cylinder ? k.axis : 2;  // a cylinder's axis last; the frame stays right-handed
+        ax[0] = e[a0], ax[1] = e[a1], ax[2] = e[a2];
+        hf[0] = h3[a0], hf[1] = h3[a1], hf[2] = h3[a2];
+      }
+      auto mul = [](const Vec3& v, double f) { return Vec3{v.x * f, v.y * f, v.z * f}; };
+      for (int i = k.cylinder ? 2 : 0; i < 3; ++i)
+        for (int sg = -1; sg <= 1; sg += 2) {
+          const Vec3 n = mul(ax[i], sg), off = mul(ax[i], sg * hf[i]);
+          faces.push_back({Vec3{c.x + off.x, c.y + off.y, c.z + off.z}, ax[(i + 1) % 3], mul(ax[(i + 2) % 3], sg), n,
+                           hf[(i + 1) % 3], hf[(i + 2) % 3]});
+        }
+    }
+  }
+  // THE JOINT on one face, in the face's frame (the face on z = 0, outward +z): the design's root just outside it
+  // (sliced at 0.7 kFuse, past the cut) and his part just inside it (sliced at -kFuse / 2), each extruded through
+  // z = -kFuse .. kFuse and both eroded by kCut across the face (the four moves of kCut on the face's diagonals,
+  // intersected), so no side of the joint lies on a side of the web or of his part; their intersection is the joint.
+  auto joint = [&](const manifold::Manifold& W, double* root_mm3) {
+    std::vector<manifold::Manifold> sh = W.Decompose();
+    std::vector<std::pair<double, std::size_t>> by;
+    for (std::size_t i = 0; i < sh.size(); ++i) by.push_back({sh[i].Volume(), i});
+    std::sort(by.begin(), by.end(), [](const auto& a, const auto& b) {
+      return a.first != b.first ? a.first > b.first : a.second < b.second;
+    });
+    std::vector<manifold::Manifold> web;
+    for (std::size_t r = 0; r < by.size(); ++r) {
+      const manifold::Box bb = sh[by[r].second].BoundingBox();
+      const double thin = std::min({bb.max.x - bb.min.x, bb.max.y - bb.min.y, bb.max.z - bb.min.z});
+      if (static_cast<int>(r) < bodies || (by[r].first >= min_piece_mm3 && thin >= join_thin_mm))
+        web.push_back(sh[by[r].second]);
+    }
+    if (web.empty()) return manifold::Manifold();
+    const manifold::Manifold root = manifold::Manifold::BatchBoolean(web, manifold::OpType::Add) ^ slab;
+    *root_mm3 = root.Volume();
+    if (root.IsEmpty()) return manifold::Manifold();
+    constexpr double kReach = kCut + 2.0 * kFuse;
+    auto v3 = [](const Vec3& v) { return manifold::vec3{v.x, v.y, v.z}; };
+    auto dot = [](const Vec3& a, const Vec3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; };
+    auto prism = [&](const manifold::Polygons& p) {
+      const manifold::Manifold m = manifold::Manifold::Extrude(p, 2.0 * kFuse).Translate({0.0, 0.0, -kFuse});
+      std::vector<manifold::Manifold> c;
+      for (int a = -1; a <= 1; a += 2)
+        for (int b = -1; b <= 1; b += 2) c.push_back(m.Translate({a * kCut, b * kCut, 0.0}));
+      return manifold::Manifold::BatchBoolean(c, manifold::OpType::Intersect);
+    };
+    std::vector<manifold::Manifold> joints;
+    for (const Face& f : faces) {
+      const manifold::mat3x4 to({f.t1.x, f.t2.x, f.n.x}, {f.t1.y, f.t2.y, f.n.y}, {f.t1.z, f.t2.z, f.n.z},
+                                {-dot(f.t1, f.o), -dot(f.t2, f.o), -dot(f.n, f.o)});
+      const manifold::vec3 lat{2.0 * (f.a + kReach), 2.0 * (f.b + kReach), 0.0};
+      const manifold::Manifold out_box =
+          manifold::Manifold::Cube({lat.x, lat.y, kReach}).Translate({-0.5 * lat.x, -0.5 * lat.y, 0.0});
+      const manifold::Manifold rf = root.Transform(to) ^ out_box;
+      if (rf.IsEmpty()) continue;
+      const manifold::Manifold in_box =
+          manifold::Manifold::Cube({lat.x, lat.y, kFuse}).Translate({-0.5 * lat.x, -0.5 * lat.y, -kFuse});
+      const manifold::Manifold pf = PK.Transform(to) ^ in_box;
+      if (pf.IsEmpty()) continue;
+      const manifold::Polygons ws = rf.Slice(0.7 * kFuse), ps = pf.Slice(-0.5 * kFuse);
+      if (ws.empty() || ps.empty()) continue;
+      const manifold::Manifold j = prism(ws) ^ prism(ps);
+      if (j.IsEmpty()) continue;
+      joints.push_back(j.Transform(manifold::mat3x4(v3(f.t1), v3(f.t2), v3(f.n), v3(f.o))));
+    }
+    if (joints.empty()) return manifold::Manifold();
+    return manifold::Manifold::BatchBoolean(joints, manifold::OpType::Add);
+  };
   TriangleMesh out;
   int dropped = 0;
+  double joint_mm3 = 0.0, root_mm3 = 0.0, joint_s = 0.0;
+  bool joined_needed = false;
+  const auto t_all = std::chrono::steady_clock::now();
   for (int n = 0; n < 3; ++n) {
     const manifold::Manifold En =
         n == 0 ? E
@@ -707,6 +812,21 @@ TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh
                                kNudge * kNudges[n][2]});
     out = manifold_mesh(((En - K) + PK).GetMeshGL());
     out = clean_cut_as_written(out, min_piece_mm3, bodies, &dropped);
+    // ONE BODY: only where the file as every export makes it has more bodies than the export had (the design left
+    // beside his part); a file already whole is kept as it is, byte for byte.
+    if (join) {
+      const WrittenAudit w0 = audit_as_written(out);
+      joined_needed = w0.bodies > bodies;
+      if (joined_needed) {
+        const manifold::Manifold W = En - K;
+        const auto t_j = std::chrono::steady_clock::now();
+        const manifold::Manifold J = joint(W, &root_mm3);
+        joint_mm3 = J.IsEmpty() ? 0.0 : J.Volume();
+        joint_s += std::chrono::duration<double>(std::chrono::steady_clock::now() - t_j).count();
+        out = manifold_mesh(((J.IsEmpty() ? W : W + J) + PK).GetMeshGL());
+        out = clean_cut_as_written(out, min_piece_mm3, bodies, &dropped, join_thin_mm);
+      }
+    }
     const WrittenAudit w = audit_as_written(out);
     if (w.non_manifold_edges == 0 && w.non_manifold_vertices == 0 && w.boundary_edges == 0) break;
     if (n == 2)
@@ -718,9 +838,18 @@ TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh
   if (dropped > 0)
     std::fprintf(stderr, "[keep] %d loose sliver(s) under one solve voxel dropped from the "
                  "exact export\n", dropped);
+  if (join && joined_needed) {
+    const WrittenAudit w = audit_as_written(out);
+    std::fprintf(stderr, "[keep] one body: the design joined to his kept part where it meets it (%.2f mm3 of the "
+                 "design at the regions' faces, %.3f mm3 joint); %d body(ies), %d edge(s) on more than two triangles, "
+                 "%d point contact(s); the joint %.1f s, the regions %.1f s\n",
+                 root_mm3, joint_mm3, w.bodies, w.non_manifold_edges, w.non_manifold_vertices, joint_s,
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count());
+  }
   return out;
 #else
   (void)part;
+  (void)join_thin_mm;
   std::fprintf(stderr,
                "WARNING: KEEP regions: this build has no Manifold, so the kept "
                "regions are exported from the voxels, not exactly (they are still "
@@ -10029,8 +10158,9 @@ void apply_build_direction_options(MinimizePlasticOptions& options,
 }  // namespace
 
 TriangleMesh fuse_keep_regions(const TriangleMesh& exported, const TriangleMesh& part,
-                               const std::vector<KeepRegion>& keeps, double min_piece_mm3) {
-  return keep_regions_exact(exported, part, keeps, min_piece_mm3);
+                               const std::vector<KeepRegion>& keeps, double min_piece_mm3,
+                               double join_thin_mm) {
+  return keep_regions_exact(exported, part, keeps, min_piece_mm3, join_thin_mm);
 }
 
 TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job,

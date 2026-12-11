@@ -701,7 +701,9 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   auto weld = [&](const fine::Field& phi, std::string* note) {
     TriangleMesh m = fine::mesh_tets(phi, Gf);
     const double vox = h * h * h;
-    if (fin.part != nullptr && !job.keep_regions.empty()) m = keep_regions_exact(m, *fin.part, job.keep_regions, vox);
+    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
+    if (fin.part != nullptr && !job.keep_regions.empty())
+      m = keep_regions_exact(m, *fin.part, job.keep_regions, vox, h / fine::kUp);
     double cut = 0.0;
     if (fin.part != nullptr && fin.keep_clear_cut != nullptr)
       m = keep_clear_exact(m, *fin.keep_clear_cut, *fin.part, fin.keep_clears, job.keep_regions, vox, &cut,
