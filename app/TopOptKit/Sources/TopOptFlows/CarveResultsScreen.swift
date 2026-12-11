@@ -96,12 +96,8 @@ public struct CarveResultsScreen: View {
                 CarveFinishingWatch(flow: flow, store: run.store, engineMesh: $engineMesh, finishedMesh: $finishedMesh,
                                     holdSeconds: Self.morphSeconds + 0.3,
                                     onEnd: { run.closePick() },
-                                    onBackground: { finishingInBackground = true },
+                                    background: $finishingInBackground,
                                     onHolds: { r, m in onFinished?(flow, r, m) })
-                    // in the background it keeps watching (the Results page opens when the shape is in), unseen
-                    .opacity(finishingInBackground ? 0 : 1).allowsHitTesting(!finishingInBackground)
-                    .padding(.bottom, DS.Space.l)
-                    .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height) })
             }
             if run.pick == nil || finishingInBackground {
             VStack(alignment: .leading, spacing: 8) {
@@ -256,12 +252,8 @@ public struct CarveResultsScreen: View {
                     }
                 }
                 PillButton(CarveResultsWords.pick, style: .primary,
-                           isEnabled: finishingInBackground
-                               || (s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil)) {
+                           isEnabled: s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil) {
                     playing = false
-                    // ★ his 12-11 words ("a way to bring back the pop-up like Organic"): as Organic's Lattice button brings
-                    // its card back, Pick brings "Finishing carve" back while a finish runs in the background
-                    if finishingInBackground { finishingInBackground = false; return }
                     if let s { run.startPick(s.track, s.frame) }
                 }
                 .background(DSParts.publish("carveResultsPick"))
@@ -357,14 +349,12 @@ struct CarveFinishingWatch: View {
     @Binding var finishedMesh: ViewerMesh?
     let holdSeconds: Double
     let onEnd: () -> Void
-    let onBackground: () -> Void
+    /// ★ his 12-11 words: "Run in the Background" minimises it to the top of the screen, as the optimize run's; a tap on
+    /// the chip brings the card back. It keeps watching either way (the Results page opens when the shape is in).
+    @Binding var background: Bool
     let onHolds: (CarveFinishedResult, ViewerMesh) -> Void
     @State private var started = Date()
-    /// The card's size: his 12-11 outline's height (as first built), its sides brought in.
-    static let width: CGFloat = 700
-    static let height: CGFloat = 332
-
-    var body: some View {
+    private var card: some View {
         // ★ his 12-11 words: a pop-up "large enough to actually have your eyes focus on the animation", where the dock was;
         // the Organic card's look (glass, the animation over its title, the time gone), its own carving scene
         // ★ his 12-11 words: the same height as before; the scene and title smaller to fit Organic's two buttons; the sides in
@@ -380,7 +370,7 @@ struct CarveFinishingWatch: View {
                 }
                 .padding(.top, 4)
                 HStack(spacing: DS.Space.m) {
-                    PillButton(LatticeMacMakeCopy.background, style: .secondary) { onBackground() }
+                    PillButton(LatticeMacMakeCopy.background, style: .secondary) { background = true }
                         .fixedSize()
                         .background(DSParts.publish("carveFinishingBackground"))
                         .accessibilityIdentifier("carve-finishing-background")
@@ -397,6 +387,28 @@ struct CarveFinishingWatch: View {
         .background(DSParts.publish("carveFinishingLine"))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("carve-finishing-line")
+    }
+
+    /// The card's size: his 12-11 outline's height (as first built), its sides brought in.
+    static let width: CGFloat = 700
+    static let height: CGFloat = 332
+
+    var body: some View {
+        Group {
+            if background {
+                BackgroundWorkChip(title: CarveResultsWords.finishingCarve,
+                                   time: { LatticeMacMakeCopy.clock($0.timeIntervalSince(started)) },
+                                   key: "carveFinishingChip",
+                                   icon: CarvingProgressScene().frame(width: 44, height: 20)) { background = false }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .padding(.top, DS.Space.xl3)
+            } else {
+                card
+                    .padding(.bottom, DS.Space.l)
+                    .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height) })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+        }
         .task(id: flow.engineFrames) {
             guard let s = flow.engineShape else { return }
             let mesh = await Task.detached { () -> ViewerMesh? in
@@ -422,6 +434,44 @@ struct CarveFinishingWatch: View {
             default: break
             }
         }
+    }
+}
+
+/// ★ his 12-11 words: work sent to the background "should minimize to the top of the screen and show the progress and time
+/// spent ... And if you tap it, it comes back" — the optimize run's chip (RunScreen's minimised chip: top centre, its run
+/// and time, then "Tap to view"), for the carve finish and Organic's making.
+struct BackgroundWorkChip<Icon: View>: View {
+    let title: String
+    let time: (Date) -> String
+    let key: String
+    let icon: Icon
+    let tap: () -> Void
+
+    var body: some View {
+        Button(action: tap) {
+            VStack(spacing: 1) {
+                HStack(spacing: DS.Space.s) {
+                    icon
+                    Text(title).dsStyle(DS.TypeScale.footnote).fontWeight(.semibold).foregroundStyle(DS.Color.textPrimary.color)
+                    Text("·").foregroundStyle(DS.Color.textTertiary.color)
+                    TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                        Text(time(ctx.date)).dsStyle(DS.TypeScale.footnote).fontWeight(.semibold).monospacedDigit()
+                            .foregroundStyle(DS.Color.textSecondary.color)
+                    }
+                }
+                .lineLimit(1)
+                Text("Tap to view").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textTertiary.color)
+            }
+            .padding(.vertical, DS.Space.s).padding(.horizontal, DS.Space.l)
+            .frame(minHeight: 44)
+            .background(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous).fill(DS.Surface.sheet.color))
+            .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
+                .strokeBorder(DS.Color.strokeSheet.color, lineWidth: 1))
+            .dsShadow(.panel)
+        }
+        .buttonStyle(.plain)
+        .background(DSParts.publish(key))
+        .accessibilityIdentifier(key)
     }
 }
 

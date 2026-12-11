@@ -193,10 +193,13 @@ final class CarvePickHostedTests: XCTestCase {
         _ = try h.probe("carveFinishingBackground", "★ Run in the Background", minHit: 44)
         _ = try h.probe("carveFinishingCancel", "★ Cancel", minHit: 44)
         try shot(h, "3a_finishing_carve.png")
-        // Run in the Background: the card hides, the path is back; Pick brings the card back (as Organic's Lattice button)
+        // ★ his 12-11 words: Run in the Background minimises it to the top (the optimize run's chip); a tap brings it back
         try h.tap("carveFinishingBackground", "★ Run in the Background", settle: 1)
+        let chip = try h.probe("carveFinishingChip", "★ the chip at the top", minHit: 44)
+        XCTAssertLessThan(chip.midY, AppBuildHost.moreSpace.height * 0.15, "★ at the top of the screen")
         _ = try h.onScreen("carveResultsBar", "★ the path again while it finishes")
-        try h.tap("carveResultsPick", "★ Pick brings the card back", settle: 1)
+        try shot(h, "3b_finishing_in_the_background.png")
+        try h.tap("carveFinishingChip", "★ the chip brings the card back", settle: 1)
         XCTAssertNil(h.frames.all["carveResultsBar"], "★ the card is back, the path's dock gone")
         _ = try h.onScreen("carveFinishingLine", "★ Finishing carve again")
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }

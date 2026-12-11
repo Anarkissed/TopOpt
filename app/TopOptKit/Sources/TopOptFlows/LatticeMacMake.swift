@@ -391,6 +391,14 @@ struct LatticeMacMakeModal: View {
             }
             .transition(.opacity)
             .zIndex(90)
+        } else if make.going, make.inBackground, !make.runOver {
+            // ★ his 12-11 words: in the background it minimises to the top of the screen, as the optimize run does, with
+            // its time spent and the estimate; a tap brings the card back
+            BackgroundWorkChip(title: make.title, time: { timeLine($0) }, key: "macMakeChip",
+                               icon: ProgressView().controlSize(.small).tint(DS.Color.accent.color)) { make.reopen() }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .padding(.top, DS.Space.xl3)
+                .zIndex(90)
         }
     }
 
