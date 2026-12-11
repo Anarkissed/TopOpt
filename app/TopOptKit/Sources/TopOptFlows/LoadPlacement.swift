@@ -195,7 +195,7 @@ public enum LoadWizardMath {
 // MARK: - The arrows on screen (his notes: "a lot bigger", "differentiators", "They shouldn't be covering each other")
 
 /// One load's arrow as the 3D view draws it: its 3D arrow (length set for the screen), where it acts and its free end on
-/// screen, its tag, and whether it is the picked one (solid) or a ghost.
+/// screen, its tag's place (drawn on the picked one only, round 3), and whether it is the picked one (solid) or a ghost.
 public struct LoadArrowScreen: Equatable {
     public let load: GroupLoad
     public let letter: String
@@ -209,7 +209,7 @@ public struct LoadArrowScreen: Equatable {
     /// The head's half width on screen (its screen box's).
     public var halfWidth: CGFloat
     public let picked: Bool
-    /// Lifted and solid under the hold list's highlight.
+    /// Lifted and solid under the hold bar's thumb.
     public var presented: Bool
     public var id: String { load.id }
     public var ghost: Bool { !picked && !presented }
@@ -234,6 +234,16 @@ public enum LoadArrowLayout {
         if l.isEmpty || l.count > 2 { l = String(n.prefix(1)) }
         if l.isEmpty { l = "?" }
         return l.uppercased() + (loadIndex > 0 ? "\(loadIndex + 1)" : "")
+    }
+
+    /// ★ His "different coloured shafts" (12-11): each load of a group its own shade of the group's colour — the first the colour
+    /// itself, each further one a step lighter (never darker: a dark shade vanishes on the dark scene), never the same twice. Other
+    /// groups keep their own colours.
+    public static func shade(_ c: RGBA, index i: Int) -> RGBA {
+        guard i > 0 else { return c }
+        let t = 0.9 * (1 - pow(0.62, Double(i)))
+        func m(_ v: Double) -> Double { (v + (1 - v) * t) * 255 }
+        return RGBA(m(c.r), m(c.g), m(c.b), c.a)
     }
 
     /// Points per mm at a model point, whichever way the camera looks (the root-mean of three axes' steps on screen).
@@ -293,6 +303,7 @@ public enum LoadArrowLayout {
             if isPresented { k += liftPoints / screenLen }
             guard let fk = free(k) else { continue }
             a.length = base * Float(k)
+            a.size = base   // ★ round 3 (his "the arrow tips should be about the same size ... their shafts should be what cascade")
             let t = tag(fk)
             tags.append(t)
             placed[i] = LoadArrowScreen(load: item.load, letter: item.letter, groupName: item.name, arrow: a, anchorPt: anchorPt,
@@ -448,44 +459,67 @@ struct LoadArrowTag: View {
     }
 }
 
-/// Tap-and-hold on a pile: a small scroll list of the loads there; the finger slides the highlight, and letting go picks.
-struct LoadHoldList: View {
-    let rows: [(id: String, letter: String, title: String, colour: RGBA)]
+/// ★ Round 3 (his 12-11 words on the hold: "get rid of the modal next to the arrow with the names and the Icons with initials
+/// ... What gets added should literally just be a scroll bar that allows you to scroll up through the different coloured shafts
+/// as they change sizes"): tap-and-hold on a pile shows only a slim bar beside it, one stop a load in its own shade, the
+/// shortest shaft at the bottom. The finger slides the thumb up and down; the shaft under it is presented; letting go picks.
+/// No words.
+struct LoadHoldBar: View {
+    let colours: [RGBA]
     let index: Int
-    static let rowHeight: CGFloat = 44
-    static let shown = 5
-    static let width: CGFloat = 200
+    /// One load's stop on the bar, and the finger's slide from one to the next (pt).
+    static let step: CGFloat = 30
+    static let width: CGFloat = 16
+    /// How far beside the finger it sits (pt).
+    static let beside: CGFloat = 44
+
+    /// The load a slide of `dy` (pt, down positive) reaches from `start`: up the bar is up the cascade (a longer shaft).
+    static func index(start: Int, translation dy: CGFloat, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return Swift.max(0, Swift.min(count - 1, start - Int((dy / step).rounded())))
+    }
+
+    /// The bar's centre: beside the finger (`at`), its `start` stop level with it, inside `bounds`.
+    static func centre(at: CGPoint, count: Int, start: Int, bounds: CGRect) -> CGPoint {
+        let h = CGFloat(count) * step
+        var x = at.x + beside
+        if x + width / 2 + 8 > bounds.maxX { x = at.x - beside }
+        let y = at.y + (CGFloat(start) + 0.5) * step - h / 2
+        let lo = bounds.minY + h / 2 + 8, hi = bounds.maxY - h / 2 - 8
+        return CGPoint(x: x, y: lo <= hi ? Swift.min(Swift.max(y, lo), hi) : bounds.midY)
+    }
 
     var body: some View {
-        let first = max(0, min(index - Self.shown / 2, rows.count - Self.shown))
-        VStack(spacing: 0) {
-            ForEach(Array(rows.enumerated()).filter { $0.offset >= first && $0.offset < first + Self.shown }, id: \.element.id) { i, r in
-                HStack(spacing: DS.Space.s) {
-                    LoadArrowTag(letter: r.letter, colour: r.colour, solid: i == index)
-                    Text(r.title).font(.system(size: 14, weight: i == index ? .semibold : .regular))
-                        .foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
-                    Spacer(minLength: 0)
+        let n = colours.count
+        ZStack(alignment: .bottom) {
+            Capsule().fill(AimPopupLayer.solid.opacity(0.92))
+                .overlay(Capsule().strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
+                .frame(width: Self.width, height: CGFloat(n) * Self.step + 8)
+            VStack(spacing: 0) {
+                ForEach((0..<n).reversed(), id: \.self) { i in   // the top stop is the longest shaft
+                    RoundedRectangle(cornerRadius: 3).fill(colours[i].color.opacity(i == index ? 1 : 0.6))
+                        .frame(width: 6, height: Self.step - 6)
+                        .frame(height: Self.step)
                 }
-                .padding(.horizontal, DS.Space.m)
-                .frame(height: Self.rowHeight)
-                .background(RoundedRectangle(cornerRadius: 10).fill(i == index ? DS.Color.fillSelected.color : Color.clear))
-                .background(CornerPairStyle.publish("loadHoldRow-\(r.id)"))
             }
+            .padding(.bottom, 4)
+            Capsule().strokeBorder(Color.white, lineWidth: 2.5)   // the thumb, on the presented load's stop
+                .frame(width: Self.width + 4, height: Self.step + 2)
+                .shadow(color: .black.opacity(0.5), radius: 3)
+                .offset(y: -(4 + CGFloat(index) * Self.step - 1))
         }
-        .padding(DS.Space.xs)
-        .frame(width: Self.width)
-        .background(RoundedRectangle(cornerRadius: 14).fill(DS.Surface.dialog.color)
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
+        .frame(width: Self.width + 4, height: CGFloat(n) * Self.step + 8)
         .dsShadow(DS.Shadow.panel)
-        .background(CornerPairStyle.publish("loadHoldList"))
-        .accessibilityIdentifier("load-hold-list")
+        .background(CornerPairStyle.publish("loadHoldBar"))
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("load-hold-bar")
     }
 }
 
-// MARK: - Round 2 (his notes of 12-11): the placing view's 2D gizmo and its blueprint lines
+// MARK: - The placing view's 2D gizmo and its blueprint lines (round 2, his notes of 12-11; round 3, his drawings of 12-11)
 
 /// ★ His "the numbers attached to the 2D Gizmo ... If you tap the up button you can input a value to go up. Same with
-/// down/left/right and tapping the protractor between the gizmo arrows": the four move arrows round the load's point.
+/// down/left/right": the gizmo's four arrowheads round the load's point.
 public enum LoadGizmoAxis: String, CaseIterable, Sendable {
     case up, down, left, right
     public var title: String {
@@ -505,7 +539,7 @@ public enum LoadGizmoAxis: String, CaseIterable, Sendable {
     public var isAcross: Bool { way.x != 0 }
 }
 
-/// The gizmo's small number field, open: a move one way, or the angle (the protractor).
+/// The gizmo's number open in place: how far the load sits one way, or the angle (the protractor's).
 public enum LoadGizmoField: Equatable, Sendable {
     case move(LoadGizmoAxis)
     case angle
@@ -515,30 +549,94 @@ public enum LoadGizmoField: Equatable, Sendable {
     }
 }
 
+/// A handle of the gizmo under a finger.
+public enum LoadGizmoHandle: Equatable, Sendable {
+    /// The dot in the middle: a free move.
+    case dot
+    /// The ring: a turn about the point.
+    case ring
+    /// An arrowhead: a move along its line.
+    case arrow(LoadGizmoAxis)
+}
+
+/// ★ Round 3 (his drawing his-gizmo.png, 12-11: "a simplified 2D version of the regular positioning gizmo"): the gizmo's look —
+/// the two lines through the middle and their arrowheads in the colours of the model's axes they lie along (X red, Y green, Z
+/// blue, as the 3D gizmo's), the thick ring in the colour of the axis the view looks along, its inside dark, the dot blue (the 3D
+/// gizmo's hub).
+public enum LoadGizmoLook {
+    public struct Tint: Equatable, Sendable {
+        /// The line's core and the ring's band; the arrowhead's fill and the line's outer band; the arrowhead's edge.
+        public let core: RGBA, band: RGBA, rim: RGBA
+    }
+    public static let x = Tint(core: RGBA(232, 68, 42), band: RGBA(224, 128, 118), rim: RGBA(255, 184, 174))
+    public static let y = Tint(core: RGBA(112, 240, 80), band: RGBA(148, 216, 148), rim: RGBA(199, 247, 189))
+    public static let z = Tint(core: RGBA(40, 92, 220), band: RGBA(106, 142, 224), rim: RGBA(168, 196, 255))
+    public static let dot = RGBA(42, 98, 240)
+    /// The ring's dashed track, and its inside.
+    public static let track = RGBA(30, 30, 34)
+    public static let inside = RGBA(0, 0, 0)
+
+    /// The tint of a direction in the model: its main axis's.
+    public static func tint(_ v: SIMD3<Float>) -> Tint {
+        let a = simd_abs(v)
+        if a.x >= a.y && a.x >= a.z { return x }
+        return a.y >= a.z ? y : z
+    }
+}
+
 public enum LoadGizmoMath {
-    /// The move arrows' distance from the load's point (pt).
-    public static let radius: CGFloat = 64
+    /// ★ Round 3: the gizmo's sizes round the load's point (pt): the arrowheads' tips, their length and half width; the ring's
+    /// band; the dot.
+    public static let tip: CGFloat = 104
+    public static let head: CGFloat = 28
+    public static let headHalf: CGFloat = 16
+    public static let ringOuter: CGFloat = 50
+    public static let ringInner: CGFloat = 36
+    public static let dot: CGFloat = 16
+    /// The handles' targets, a finger each (44 pt at least): the dot's radius; the ring's band (from the dot's edge out to the
+    /// arrowheads'); the arrowheads' centres (each a 44 pt circle).
+    public static let dotHit: CGFloat = 22
+    public static let ringHit: ClosedRange<CGFloat> = 22 ... 66
+    public static let radius: CGFloat = 88
+    public static let headHit: CGFloat = 22
     /// What the gizmo and its numbers need round the point, kept inside the view (pt).
-    public static let reach: CGFloat = 120
+    public static let reach: CGFloat = 132
+
+    /// The handle under `p` (screen) for a gizmo at `c`, nil off its handles.
+    public static func handle(at p: CGPoint, centre c: CGPoint) -> LoadGizmoHandle? {
+        let d = hypot(p.x - c.x, p.y - c.y)
+        if d <= dotHit { return .dot }
+        for a in LoadGizmoAxis.allCases {
+            let h = CGPoint(x: c.x + a.screen.dx * radius, y: c.y + a.screen.dy * radius)
+            if hypot(p.x - h.x, p.y - h.y) <= headHit { return .arrow(a) }
+        }
+        return ringHit.contains(d) ? .ring : nil
+    }
 
     /// The live numbers: the move across the view and up it, in the unit shown.
     public static func readout(offset: SIMD3<Float>, side: AimSide, unit: PartUnit) -> (across: Double, up: Double) {
         (unit.shown(simd_dot(offset, side.right)), unit.shown(simd_dot(offset, side.up)))
     }
 
-    /// A typed move: `value` (in the unit shown) that way — Up 5 is 5 up.
-    public static func typed(_ axis: LoadGizmoAxis, value: Double, start: SIMD3<Float>, side: AimSide, unit: PartUnit) -> SIMD3<Float> {
-        let d = unit.mm(value)
-        return start + (side.right * axis.way.x + side.up * axis.way.y) * d
+    /// How far the load sits one way from the middle of its faces (in the unit shown): the number beside that arrowhead.
+    public static func along(_ axis: LoadGizmoAxis, offset: SIMD3<Float>, side: AimSide, unit: PartUnit) -> Double {
+        unit.shown(simd_dot(offset, side.right * axis.way.x + side.up * axis.way.y))
     }
 
-    /// A drag on one arrow: along its line only (either way), notched.
+    /// ★ Round 3: a number typed beside an arrowhead: the load then sits `value` (in the unit shown) that way from the middle of
+    /// its faces — Up 15 is 15 up — the rest of its move kept.
+    public static func typed(_ axis: LoadGizmoAxis, value: Double, start: SIMD3<Float>, side: AimSide, unit: PartUnit) -> SIMD3<Float> {
+        let w = side.right * axis.way.x + side.up * axis.way.y
+        return start + w * (unit.mm(value) - simd_dot(start, w))
+    }
+
+    /// A drag on one arrowhead: along its line only (either way), notched.
     public static func dragged(_ axis: LoadGizmoAxis, start: SIMD3<Float>, by: SIMD2<Float>, side: AimSide, unit: PartUnit) -> SIMD3<Float> {
         LoadWizardMath.moved(start: start, by: axis.isAcross ? SIMD2(by.x, 0) : SIMD2(0, by.y), side: side, unit: unit)
     }
 
-    /// A drag round the protractor: the turn the finger made about the point (model view, y up), on the angle it started at,
-    /// notched 15°, within −180 … 180.
+    /// A drag round the ring: the turn the finger made about the point (model view, y up), on the angle it started at, notched
+    /// 15°, within −180 … 180.
     public static func turned(startAngle: Float, centre c: SIMD2<Float>, from a: SIMD2<Float>, to b: SIMD2<Float>) -> Float {
         let a0 = atan2(a.y - c.y, a.x - c.x), a1 = atan2(b.y - c.y, b.x - c.x)
         let d: Float = (a1 - a0) * 180 / .pi
@@ -552,53 +650,64 @@ public enum LoadGizmoMath {
         return v
     }
 
-    /// Of `candidates`, the one farthest from the arrow's body (a segment) and from `points` (the first, where all are clear).
-    public static func clearest(_ candidates: [CGPoint], body: (CGPoint, CGPoint), points: [CGPoint], clear: CGFloat = 70) -> CGPoint {
-        func seg(_ p: CGPoint) -> CGFloat {
-            let (a, b) = body
-            let dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
-            let t = l2 > 1e-6 ? Swift.max(0, Swift.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
-            return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+    /// ★ Round 3 (his his-triangle-dashed-arc.png: "a dashed line to indicate a protractor like arc. And please add the 30*
+    /// next to it"): the protractor, centred on the arrow's round end (`base`, screen), out to its other end (`point`), from the
+    /// straight-in way (`reference`, the view's, y up: straight down onto a top face) round to the arrow. Screen radians (y down):
+    /// its start, and its sweep — the angle shown, turned the screen's way (−angle).
+    public static func protractor(base b: CGPoint, point p: CGPoint, reference r: SIMD2<Float>, tipAtPoint: Bool)
+        -> (radius: CGFloat, start: CGFloat, sweep: CGFloat) {
+        let k: CGFloat = tipAtPoint ? 1 : -1   // a Pull's round end is its tip: the arrow runs back along the line
+        let start = atan2(-CGFloat(r.y) * k, CGFloat(r.x) * k)
+        let end = atan2(p.y - b.y, p.x - b.x)
+        var s = (end - start).truncatingRemainder(dividingBy: 2 * .pi)
+        if s > .pi { s -= 2 * .pi }
+        if s < -.pi { s += 2 * .pi }
+        return (hypot(p.x - b.x, p.y - b.y), start, s)
+    }
+
+    /// Of `candidates`, the first clear of every keep-out (a point and its radius) and of every line (a segment and its gap); else
+    /// the one with the most room.
+    public static func spot(_ candidates: [CGPoint], keepOut: [(CGPoint, CGFloat)], lines: [(CGPoint, CGPoint, CGFloat)]) -> CGPoint {
+        func room(_ p: CGPoint) -> CGFloat {
+            var r = CGFloat.infinity
+            for (a, b, gap) in lines {
+                let dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
+                let t = l2 > 1e-6 ? Swift.max(0, Swift.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
+                r = Swift.min(r, hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)) - gap)
+            }
+            for (q, k) in keepOut { r = Swift.min(r, hypot(p.x - q.x, p.y - q.y) - k) }
+            return r
         }
-        func room(_ p: CGPoint) -> CGFloat { ([seg(p)] + points.map { hypot(p.x - $0.x, p.y - $0.y) }).min() ?? .infinity }
-        if let first = candidates.first(where: { room($0) >= clear }) { return first }
+        if let first = candidates.first(where: { room($0) >= 0 }) { return first }
         return candidates.max { room($0) < room($1) } ?? .zero
     }
 
-    /// The protractor's corner of the gizmo (a screen diagonal): the one clear of the arrow's body and of the faces.
-    public static func protractorQuadrant(body: CGVector, faces: CGVector?) -> CGVector {
-        let r = 1 / CGFloat(2).squareRoot()
-        let diagonals = [CGVector(dx: r, dy: -r), CGVector(dx: -r, dy: -r), CGVector(dx: -r, dy: r), CGVector(dx: r, dy: r)]
-        func unit(_ v: CGVector) -> CGVector? {
-            let l = hypot(v.dx, v.dy)
-            return l > 1 ? CGVector(dx: v.dx / l, dy: v.dy / l) : nil
-        }
-        let away: [CGVector] = [unit(body), faces.flatMap(unit)].compactMap { $0 }
-        func score(_ d: CGVector) -> CGFloat {
-            away.map { d.dx * $0.dx + d.dy * $0.dy }.max() ?? -1
-        }
-        var best = diagonals[0]
-        for d in diagonals.dropFirst() where score(d) < score(best) - 1e-6 { best = d }
-        return best
+    /// The gizmo as a label keeps out of it: its ring, and its two arms out to the arrowheads (a label is wider than it is tall).
+    public static func keepOut(gizmoAt p: CGPoint) -> (points: [(CGPoint, CGFloat)], lines: [(CGPoint, CGPoint, CGFloat)]) {
+        let a = tip + 6
+        return ([(p, ringOuter + 30)],
+                [(CGPoint(x: p.x - a, y: p.y), CGPoint(x: p.x + a, y: p.y), 30), (CGPoint(x: p.x, y: p.y - a), CGPoint(x: p.x, y: p.y + a), 42)])
     }
 }
 
-/// ★ His "the dashed line that connects the load arrow to the faces it's affecting ... drawn on a blueprint ... anchored onto
-/// the arrow ... 90° lines (up/down and left/right) with a 90° square at the inside corner and a hypotenuse connecting the
-/// two": in the view (model mm, y up), from the load's point to the middle of its faces.
+/// ★ His triangle (his-triangle-dashed-arc.png, 12-11), anchored at the arrow's round end (`base`), in the view (model mm, y up):
+/// a leg from the base along the straight-in way (straight down onto a top face) to the faces' level, a leg along the faces to
+/// their middle, the right-angle square at that inside corner, and the slant from the base to the faces' middle. The legs
+/// measure from the BASE; X, Y and Z place the tip.
 public struct LoadBlueprint: Equatable, Sendable {
-    public let point: SIMD2<Float>, corner: SIMD2<Float>, faces: SIMD2<Float>
-    public init(point: SIMD2<Float>, faces: SIMD2<Float>) {
-        self.point = point
+    public let base: SIMD2<Float>, corner: SIMD2<Float>, faces: SIMD2<Float>
+    public init(base: SIMD2<Float>, faces: SIMD2<Float>, reference r0: SIMD2<Float> = SIMD2(0, -1)) {
+        let r = simd_length(r0) > 1e-6 ? simd_normalize(r0) : SIMD2<Float>(0, -1)
+        self.base = base
         self.faces = faces
-        corner = SIMD2(point.x, faces.y)   // up / down from the point, then across to the faces
+        corner = base + r * simd_dot(faces - base, r)
     }
-    /// The up / down leg: the move up the view.
-    public var upLeg: Float { abs(point.y - corner.y) }
-    /// The left / right leg: the move across the view.
-    public var acrossLeg: Float { abs(corner.x - faces.x) }
-    /// The direct line, labelled.
-    public var hypotenuse: Float { simd_length(point - faces) }
+    /// The leg along the straight-in way: up / down on a top face.
+    public var upLeg: Float { simd_length(corner - base) }
+    /// The leg along the faces, to their middle.
+    public var acrossLeg: Float { simd_length(faces - corner) }
+    /// The slant, base to the faces' middle.
+    public var slant: Float { simd_length(faces - base) }
 
     /// The lines' gentle drift (pt): a slow sway of each line's middle, small, never a flicker; still with Reduce Motion.
     public static let drift: CGFloat = 1.6

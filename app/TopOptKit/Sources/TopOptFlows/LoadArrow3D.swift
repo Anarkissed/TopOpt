@@ -25,9 +25,13 @@ public struct LoadArrow3D: Equatable, Sendable {
     /// ★ Release 30 (his design, 12-10): an arrow that is not the picked one is a ghost — see-through, with a soft glow in its
     /// group's colour, still pointing at its own spot.
     public var ghost = false
-    /// How see-through a ghost is, and its glow's two shells (radius × , opacity).
-    public static let ghostOpacity: Float = 0.4
-    static let glowShells: [(scale: Float, opacity: Float)] = [(1.8, 0.10), (2.7, 0.05)]
+    /// ★ Round 3 (his 12-11: "The other arrows are barely visible, they need to be much more visible"): how see-through a ghost
+    /// is, and its glow's two shells (radius × , opacity) — both much stronger.
+    public static let ghostOpacity: Float = 0.78
+    static let glowShells: [(scale: Float, opacity: Float)] = [(1.7, 0.24), (2.6, 0.12)]
+    /// ★ Round 3 (his "the arrow tips should be about the same size, but their shafts should be what cascade"): the length its head
+    /// and its shaft's thickness are sized for (the picked arrow's), whatever its own length; nil = its own length.
+    public var size: Float? = nil
 
     public init(anchor: SIMD3<Float>, direction: SIMD3<Float>, tipAtAnchor: Bool, length: Float, colour: RGBA) {
         self.anchor = anchor; self.direction = direction; self.tipAtAnchor = tipAtAnchor; self.length = length; self.colour = colour
@@ -42,8 +46,8 @@ public struct LoadArrow3D: Equatable, Sendable {
     public var freeEnd: SIMD3<Float> { tipAtAnchor ? tail : tip }
 
     /// ★ Release 30 (his "a lot bigger and easier to see"): the length is set for the screen (`LoadArrowLayout`), the shaft thicker.
-    public var shaftRadius: Float { length * 0.06 }
-    public var headLength: Float { length * 0.28 }
+    public var shaftRadius: Float { (size ?? length) * 0.06 }
+    public var headLength: Float { (size ?? length) * 0.28 }
     public var headRadius: Float { shaftRadius * 2.0 }
     static let sides = 20
 

@@ -64,10 +64,13 @@ final class LoadArrow3DTests: XCTestCase {
         let arrows = p.loadArrows3D([group])
         XCTAssertEqual(arrows.count, 2, "★ one arrow per load")
         XCTAssertEqual(arrows[0].load.load, nil); XCTAssertEqual(arrows[1].load.load, e)
-        for a in arrows {
+        for (i, a) in arrows.enumerated() {
             XCTAssertEqual(a.arrow.anchor, try XCTUnwrap(p.loadAnchorModel(group)), "from the middle of the faces")
-            XCTAssertEqual(a.arrow.colour, group.color, "★ the group's colour")
+            // ★ round 3 (his "different coloured shafts"): the first in the group's colour, each further load its own shade of it
+            XCTAssertEqual(a.arrow.colour, LoadArrowLayout.shade(group.color, index: i), "★ the group's colour, its own shade")
         }
+        XCTAssertEqual(arrows[0].arrow.colour, group.color, "★ the first: the group's colour")
+        XCTAssertNotEqual(arrows[1].arrow.colour, group.color, "★ the second: its own shade")
         XCTAssertEqual(arrows[0].arrow.direction, SIMD3(-1, 0, 0), "the push, into the side")
         XCTAssertTrue(arrows[0].arrow.tipAtAnchor, "★ its tip on the faces")
         XCTAssertEqual(arrows[1].arrow.direction, SIMD3(0, 0, -1), "the weight, along gravity")
@@ -97,7 +100,9 @@ final class LoadArrow3DTests: XCTestCase {
         // ★ release 30 (his 12-09: "The rotation icon should not exist"): no round handle on the arrow; every load's arrow takes a
         // touch and wears its tag, the picked Aim load its gizmo and wizard button, the picked load its "+"
         XCTAssertFalse(ws.contains("aimHandle(g, l, arrow: arrow, proj: proj)"), "★ the rotate handle is gone")
-        XCTAssertTrue(ws.contains("LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)"), "★ a tag per load")
+        XCTAssertTrue(ws.contains("LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)"), "★ the picked load's tag")
+        XCTAssertTrue(ws.contains("            if s.picked {\n                Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {\n                    LoadArrowTag("),
+                      "★ round 3: a tag on the picked load only (no tags on ghosts)")
         XCTAssertTrue(ws.contains("addLoadOnArrow(g, at: slots.plus)"), "★ the + by the arrow")
         let mv = try String(contentsOf: u.appendingPathComponent("Sources/TopOptFlows/MetalMeshView.swift"), encoding: .utf8)
         XCTAssertTrue(mv.contains("encodeVolume(enc: enc, mvp: uniforms.mvp, faceBuffer: loadArrowFaceBuffer"), "★ drawn depth-tested")

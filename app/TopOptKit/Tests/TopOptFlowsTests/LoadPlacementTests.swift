@@ -105,12 +105,24 @@ final class LoadPlacementTests: XCTestCase {
         XCTAssertEqual(all.filter(\.ghost).count, 3, "★ the others are ghosts")
         let picked = try XCTUnwrap(all.first { $0.picked })
         for s in all where s.ghost { XCTAssertGreaterThan(s.arrow.length, picked.arrow.length, "★ a ghost is drawn longer") }
+        // ★ round 3 (his 12-11: "the arrow tips should be about the same size, but their shafts should be what cascade"): every
+        // head and shaft the picked one's size, only the shafts' lengths stepping
+        let lengths = all.map(\.arrow.length).sorted()
+        for (a, b) in zip(lengths, lengths.dropFirst()) { XCTAssertGreaterThan(b, a + 1e-4, "★ each shaft a step longer") }
+        for s in all {
+            XCTAssertEqual(s.arrow.headLength, picked.arrow.headLength, accuracy: 1e-5, "★ the same tip")
+            XCTAssertEqual(s.arrow.headRadius, picked.arrow.headRadius, accuracy: 1e-5, "★ the same tip")
+            XCTAssertEqual(s.arrow.shaftRadius, picked.arrow.shaftRadius, accuracy: 1e-5, "the same shaft thickness")
+        }
+        XCTAssertEqual(picked.arrow.headLength, picked.arrow.length * 0.28, accuracy: 1e-4, "the picked arrow keeps its own size")
         // a ghost's faces: its glow first, then its see-through body
         var ghost = all[1].arrow; ghost.ghost = true
         let f = ghost.faces(toCamera: SIMD3(1, 0, 0))
         let alphas = Set(stride(from: 6, to: f.count, by: 7).map { f[$0] })
         XCTAssertTrue(alphas.contains(LoadArrow3D.ghostOpacity), "★ see-through")
+        XCTAssertGreaterThanOrEqual(LoadArrow3D.ghostOpacity, 0.75, "★ round 3: much more visible (it was 0.4)")
         XCTAssertTrue(alphas.contains { $0 < 0.2 }, "★ a soft glow")
+        XCTAssertTrue(alphas.contains { $0 > 0.2 && $0 < 0.3 }, "★ round 3: a stronger glow (its inner shell was 0.10)")
         XCTAssertFalse(alphas.contains(1), "nothing solid")
         let mixed = LoadArrow3D.faces([picked.arrow, ghost], toCamera: SIMD3(1, 0, 0))
         XCTAssertEqual(mixed.last, 1, "★ the picked arrow paints over the ghosts")
@@ -247,14 +259,24 @@ final class LoadPlacementTests: XCTestCase {
         let r1 = LoadGizmoMath.readout(offset: right, side: side, unit: .millimetres)
         XCTAssertEqual(r1.across, -4, accuracy: 1e-4, "★ a side arrow moves either way along its line")
         XCTAssertEqual(r1.up, 12, accuracy: 1e-4)
-        // typed: Up 5 is 5 up, Down 5 back, Left 2 and Right 2 cancel; in inches, Up 0.5 is 12.7 mm
-        var o = LoadGizmoMath.typed(.up, value: 5, start: SIMD3(0, 0, 1), side: side, unit: .millimetres)
-        XCTAssertEqual(simd_dot(o - SIMD3(0, 0, 1), side.up), 5, accuracy: 1e-5, "★ Up 5 → 5 mm up")
+        // ★ round 3, the number beside an arrowhead (inline): how far the load sits that way from the middle of its faces — it
+        // shows that, and a typed one puts it there, the rest of its move kept; in inches, Up 0.5 is 12.7 mm
+        let at = 12 * side.up + 10 * side.right + 3 * side.look
+        XCTAssertEqual(LoadGizmoMath.along(.up, offset: at, side: side, unit: .millimetres), 12, accuracy: 1e-5, "★ Up shows 12.0")
+        XCTAssertEqual(LoadGizmoMath.along(.down, offset: at, side: side, unit: .millimetres), -12, accuracy: 1e-5)
+        XCTAssertEqual(LoadGizmoMath.along(.right, offset: at, side: side, unit: .millimetres), 10, accuracy: 1e-5)
+        XCTAssertEqual(LoadGizmoMath.along(.left, offset: at, side: side, unit: .millimetres), -10, accuracy: 1e-5)
+        var o = LoadGizmoMath.typed(.up, value: 15, start: at, side: side, unit: .millimetres)
+        XCTAssertEqual(simd_dot(o, side.up), 15, accuracy: 1e-5, "★ Up 15 → it sits 15 mm up")
+        XCTAssertEqual(simd_dot(o, side.right), 10, accuracy: 1e-5, "the move across kept")
+        XCTAssertEqual(simd_dot(o, side.look), 3, accuracy: 1e-5, "the move along the look kept")
         o = LoadGizmoMath.typed(.down, value: 5, start: o, side: side, unit: .millimetres)
+        XCTAssertEqual(simd_dot(o, side.up), -5, accuracy: 1e-5, "★ Down 5 → 5 mm down")
         o = LoadGizmoMath.typed(.left, value: 2, start: o, side: side, unit: .millimetres)
         XCTAssertEqual(simd_dot(o, side.right), -2, accuracy: 1e-5, "★ Left 2 → 2 mm left")
-        o = LoadGizmoMath.typed(.right, value: 2, start: o, side: side, unit: .millimetres)
-        XCTAssertEqual(simd_length(o - SIMD3(0, 0, 1)), 0, accuracy: 1e-5, "★ and back")
+        o = LoadGizmoMath.typed(.right, value: 10, start: o, side: side, unit: .millimetres)
+        o = LoadGizmoMath.typed(.up, value: 12, start: o, side: side, unit: .millimetres)
+        XCTAssertEqual(simd_length(o - at), 0, accuracy: 1e-5, "★ and back")
         let inch = LoadGizmoMath.typed(.up, value: 0.5, start: .zero, side: side, unit: .inches)
         XCTAssertEqual(simd_dot(inch, side.up), 12.7, accuracy: 1e-4, "★ in inches")
         XCTAssertEqual(LoadGizmoMath.readout(offset: inch, side: side, unit: .inches).up, 0.5, accuracy: 1e-5, "★ read in inches")
@@ -267,27 +289,87 @@ final class LoadPlacementTests: XCTestCase {
         XCTAssertEqual(LoadGizmoMath.turned(startAngle: 170, centre: c, from: from, to: to), -150, accuracy: 1e-4, "★ within ±180")
         let d30 = LoadWizardMath.direction(angle: 30, current: straight, straightIn: straight, side: side)
         XCTAssertEqual(LoadWizardMath.angle(d30, straightIn: straight, side: side), 30, accuracy: 1e-3, "★ the typed angle")
-        // the protractor sits in the corner clear of the arrow (up-right here) and of the faces (below)
-        let q = LoadGizmoMath.protractorQuadrant(body: CGVector(dx: 80, dy: -80), faces: CGVector(dx: 0, dy: 60))
-        XCTAssertLessThan(q.dx, 0, "★ not where the arrow is")
-        XCTAssertLessThan(q.dy, 0, "★ nor towards the faces")
+        // ★ round 3 (his drawing): one gizmo — the dot (a free move), the ring (a turn), four arrowheads; each a finger (44 pt)
+        let g0 = CGPoint(x: 300, y: 300)
+        XCTAssertEqual(LoadGizmoMath.handle(at: g0, centre: g0), .dot)
+        XCTAssertEqual(LoadGizmoMath.handle(at: CGPoint(x: 300, y: 300 - LoadGizmoMath.dotHit + 0.5), centre: g0), .dot)
+        XCTAssertGreaterThanOrEqual(2 * LoadGizmoMath.dotHit, 44, "★ the dot: a finger")
+        XCTAssertGreaterThanOrEqual(LoadGizmoMath.ringHit.upperBound - LoadGizmoMath.ringHit.lowerBound, 44, "★ the ring: a finger deep")
+        XCTAssertGreaterThanOrEqual(2 * LoadGizmoMath.headHit, 44, "★ an arrowhead: a finger")
+        XCTAssertTrue(LoadGizmoMath.ringHit.contains((LoadGizmoMath.ringOuter + LoadGizmoMath.ringInner) / 2), "the ring drawn in its band")
+        for t in stride(from: CGFloat(0.4), to: 6.2, by: 0.8) {   // round the ring, off the axes
+            let r = (LoadGizmoMath.ringOuter + LoadGizmoMath.ringInner) / 2
+            XCTAssertEqual(LoadGizmoMath.handle(at: CGPoint(x: 300 + cos(t) * r, y: 300 + sin(t) * r), centre: g0), .ring, "★ the ring at \(t)")
+        }
+        for a in LoadGizmoAxis.allCases {
+            let tipAt = CGPoint(x: 300 + a.screen.dx * (LoadGizmoMath.tip - 4), y: 300 + a.screen.dy * (LoadGizmoMath.tip - 4))
+            XCTAssertEqual(LoadGizmoMath.handle(at: tipAt, centre: g0), .arrow(a), "★ \(a.title)'s arrowhead")
+        }
+        XCTAssertNil(LoadGizmoMath.handle(at: CGPoint(x: 300 + 90, y: 300 + 90), centre: g0), "between the arrows: nothing (a ghost behind takes it)")
+        XCTAssertLessThanOrEqual(LoadGizmoMath.ringHit.upperBound, LoadGizmoMath.radius - LoadGizmoMath.headHit + 0.01, "the targets never overlap")
+        // its colours: the model's axes it lies along, as the 3D gizmo's (X red, Y green, Z blue) — on Left: across Y, up Z, the
+        // ring about X
+        XCTAssertEqual(LoadGizmoLook.tint(side.right), LoadGizmoLook.y, "★ Left: left / right green")
+        XCTAssertEqual(LoadGizmoLook.tint(side.up), LoadGizmoLook.z, "★ up / down blue")
+        XCTAssertEqual(LoadGizmoLook.tint(side.look), LoadGizmoLook.x, "★ the ring red")
+        XCTAssertEqual(LoadGizmoLook.x.core, RGBA(232, 68, 42), "his red")
     }
 
-    /// ★ Round 2: the blueprint lines — the up / down leg is the move up the view, the left / right leg the move across it, the
-    /// hypotenuse the direct line; they sway a little and slowly, and not at all with Reduce Motion.
+    /// ★ Round 3 (his his-triangle-dashed-arc.png): the protractor — a dashed arc on the arrow's round end, out to its tip, from
+    /// the straight-in leg round to the arrow — spans the angle shown, Push or Pull, either way round.
+    func testTheProtractorAtTheBase() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let r = LoadWizardMath.reference(straightIn: straight, side: side)
+        let fit = AimPopupLayer.Fit(box: (lo: SIMD2(-50, -50), hi: SIMD2(50, 50)), size: CGSize(width: 800, height: 600))
+        for deg: Float in [30, -45, 75, 0, 150] {
+            for push in [true, false] {
+                let d = LoadWizardMath.direction(angle: deg, current: straight, straightIn: straight, side: side)
+                let shown = LoadWizardMath.angle(d, straightIn: straight, side: side)
+                let p2 = SIMD2<Float>(10, 12), d2 = side.project(d)
+                let free2 = p2 + (push ? -d2 : d2) * 20   // the round end: a Push's tail, a Pull's tip
+                let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r, tipAtPoint: push)
+                XCTAssertEqual(abs(a.sweep) * 180 / .pi, abs(CGFloat(shown)), accuracy: 1e-3, "★ \(deg)° (\(push ? "push" : "pull")): the arc spans it")
+                if abs(deg) > 1, abs(deg) < 179 { XCTAssertEqual(a.sweep * 180 / .pi, -CGFloat(shown), accuracy: 1e-3, "turned the screen's way") }
+                XCTAssertEqual(a.radius, CGFloat(20 * fit.scale), accuracy: 1e-3, "★ out to the arrow's other end")
+                let end = CGPoint(x: fit.pt(free2).x + cos(a.start + a.sweep) * a.radius, y: fit.pt(free2).y + sin(a.start + a.sweep) * a.radius)
+                XCTAssertEqual(hypot(end.x - fit.pt(p2).x, end.y - fit.pt(p2).y), 0, accuracy: 1e-2, "★ it ends on the arrow")
+            }
+        }
+        // the 30° of his drawing: the arc leaves straight down from the round end (the upright leg)
+        let d30 = LoadWizardMath.direction(angle: 30, current: straight, straightIn: straight, side: side)
+        let p2 = SIMD2<Float>(10, 12), free2 = p2 - side.project(d30) * 20
+        let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r, tipAtPoint: true)
+        XCTAssertEqual(a.start, .pi / 2, accuracy: 1e-5, "★ from the upright leg (straight down the screen)")
+    }
+
+    /// ★ Round 3 (his his-triangle-dashed-arc.png): the triangle at the arrow's round end (its base) — the upright leg from the
+    /// base down to the faces' level, the leg along the faces to their middle, the square at that corner straight below the base,
+    /// the slant; the legs are the base's own offsets from the faces' middle (X / Y / Z place the tip). They sway a little and
+    /// slowly, and not at all with Reduce Motion.
     func testTheBlueprintLines() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let r = LoadWizardMath.reference(straightIn: straight, side: side)
         let offset = 12 * side.up + 10 * side.right + 3 * side.look   // the look's part is out of the view
         let centre = SIMD3<Float>(5, -7, 20)
-        let b = LoadBlueprint(point: side.project(centre + offset), faces: side.project(centre))
-        XCTAssertEqual(b.upLeg, 12, accuracy: 1e-4, "★ the up / down leg")
-        XCTAssertEqual(b.acrossLeg, 10, accuracy: 1e-4, "★ the left / right leg")
-        XCTAssertEqual(b.hypotenuse, (144 + 100 as Float).squareRoot(), accuracy: 1e-4, "★ the hypotenuse")
-        XCTAssertEqual(b.corner.x, b.point.x, accuracy: 1e-6, "the corner: straight below the point")
-        XCTAssertEqual(b.corner.y, b.faces.y, accuracy: 1e-6, "… and level with the faces")
-        let r = LoadGizmoMath.readout(offset: offset, side: side, unit: .millimetres)
-        XCTAssertEqual(Float(r.up), b.upLeg, accuracy: 1e-4, "★ the gizmo's numbers are the legs")
-        XCTAssertEqual(Float(r.across), b.acrossLeg, accuracy: 1e-4)
+        let d30 = LoadWizardMath.direction(angle: 30, current: straight, straightIn: straight, side: side)
+        let tip = centre + offset, base = tip - d30 * 15   // a Push, 15 mm long in the view: its base up the arrow
+        let b = LoadBlueprint(base: side.project(base), faces: side.project(centre), reference: r)
+        let baseOff = side.project(base) - side.project(centre)
+        XCTAssertEqual(b.upLeg, abs(baseOff.y), accuracy: 1e-4, "★ the upright leg: the base's height over the faces")
+        XCTAssertEqual(b.upLeg, 12 + 15 * cos(Float.pi / 6), accuracy: 1e-3, "… 12 + 15 cos 30°")
+        XCTAssertEqual(b.acrossLeg, abs(baseOff.x), accuracy: 1e-4, "★ the leg along the faces: the base's move across")
+        XCTAssertEqual(b.acrossLeg, abs(10 - 15 * sin(Float.pi / 6)), accuracy: 1e-3, "… 10 − 15 sin 30°")
+        XCTAssertEqual(b.slant, simd_length(baseOff), accuracy: 1e-4, "★ the slant: base to the faces' middle")
+        XCTAssertEqual(b.corner.x, b.base.x, accuracy: 1e-5, "★ the square: straight below the base")
+        XCTAssertEqual(b.corner.y, b.faces.y, accuracy: 1e-5, "… level with the faces")
+        let rd = LoadGizmoMath.readout(offset: offset, side: side, unit: .millimetres)
+        XCTAssertNotEqual(Float(rd.up), b.upLeg, "the legs measure from the base; X / Y / Z (and the gizmo's numbers) the tip")
+        // a load on a side face: the leg runs along its straight-in way (across the view), the other along the face
+        let sideways = LoadBlueprint(base: SIMD2(30, 8), faces: SIMD2(0, 0), reference: SIMD2(-1, 0))
+        XCTAssertEqual(sideways.corner, SIMD2<Float>(0, 8), "★ any face: the corner where the straight-in leg meets the face")
+        XCTAssertEqual(sideways.upLeg, 30, accuracy: 1e-5); XCTAssertEqual(sideways.acrossLeg, 8, accuracy: 1e-5)
         // the drift: small, slow, smooth; still with Reduce Motion
         let a = LoadBlueprint.sway(t: 1, phase: 0, length: 200, still: false)
         let a2 = LoadBlueprint.sway(t: 1.7, phase: 0, length: 200, still: false)
@@ -295,6 +377,44 @@ final class LoadPlacementTests: XCTestCase {
         XCTAssertNotEqual(a, a2, "★ it moves")
         XCTAssertLessThan(abs(LoadBlueprint.sway(t: 1 + 1 / 30, phase: 0, length: 200, still: false) - a), 0.2, "★ a drift, never a flicker")
         XCTAssertEqual(LoadBlueprint.sway(t: 1.7, phase: 0, length: 200, still: true), 0, "★ Reduce Motion: still")
+    }
+
+    /// ★ Round 3 (his 12-11 words on the hold): "different coloured shafts" — each load of a group its own shade (the first the
+    /// group's colour), and "literally just a scroll bar": up the bar is up the cascade, a stop a load, the finger's slide picks.
+    func testTheShadesAndTheHoldBar() throws {
+        let blue = RGBA(47, 128, 255)
+        XCTAssertEqual(LoadArrowLayout.shade(blue, index: 0), blue, "★ the first load: the group's colour")
+        let shades = (0..<6).map { LoadArrowLayout.shade(blue, index: $0) }
+        for i in shades.indices { for j in shades.indices where j > i {
+            let d = abs(shades[i].r - shades[j].r) + abs(shades[i].g - shades[j].g) + abs(shades[i].b - shades[j].b)
+            XCTAssertGreaterThan(d, 0.05, "★ loads \(i) and \(j): their own shades")
+        } }
+        for i in 1..<shades.count {
+            XCTAssertGreaterThan(shades[i].r + shades[i].g, shades[i - 1].r + shades[i - 1].g, "★ each further load a step lighter (seen on the dark scene)")
+        }
+        // the project's loads wear them
+        let p = project()
+        let g = load(p, [0], .push)
+        _ = try XCTUnwrap(p.force.addExtraLoad(g)); _ = try XCTUnwrap(p.force.addExtraLoad(g))
+        let group = try XCTUnwrap(p.selection.groups.first)
+        let colours = p.loadArrows3D([group]).map(\.arrow.colour)
+        XCTAssertEqual(colours, (0..<3).map { LoadArrowLayout.shade(p.force.tint(for: group), index: $0) }, "★ each its shade")
+        // the bar: a slide of a stop up is the next longer shaft; it holds at the ends
+        XCTAssertEqual(LoadHoldBar.index(start: 1, translation: 0, count: 3), 1)
+        XCTAssertEqual(LoadHoldBar.index(start: 1, translation: -LoadHoldBar.step, count: 3), 2, "★ up the bar: the longer shaft")
+        XCTAssertEqual(LoadHoldBar.index(start: 1, translation: LoadHoldBar.step * 0.6, count: 3), 0, "★ down: the shorter")
+        XCTAssertEqual(LoadHoldBar.index(start: 1, translation: -10 * LoadHoldBar.step, count: 3), 2, "held at the top")
+        XCTAssertEqual(LoadHoldBar.index(start: 1, translation: 10 * LoadHoldBar.step, count: 3), 0, "held at the bottom")
+        // beside the finger, its start stop level with it; in the view
+        let view = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let c = LoadHoldBar.centre(at: CGPoint(x: 400, y: 300), count: 3, start: 1, bounds: view)
+        XCTAssertEqual(c.x, 400 + LoadHoldBar.beside, accuracy: 1e-6, "★ beside the pile")
+        XCTAssertEqual(c.y, 300, accuracy: 1e-6, "★ its middle stop under the finger")
+        let edge = LoadHoldBar.centre(at: CGPoint(x: 990, y: 790), count: 3, start: 0, bounds: view)
+        XCTAssertLessThan(edge.x, 990, "at the right edge: on the other side")
+        XCTAssertLessThanOrEqual(edge.y + 1.5 * LoadHoldBar.step, view.maxY, "inside the view")
+        // the layout lifts the presented shaft and shows it solid
+        _ = c
     }
 
     func testTheFieldsAndTheDragAgree() throws {

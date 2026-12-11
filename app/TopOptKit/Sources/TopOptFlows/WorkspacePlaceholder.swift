@@ -16327,10 +16327,11 @@ extension WorkspacePlaceholder {
 
     // MARK: ★ Release 30: the arrows' controls (his 12-09 notes; his design 12-10; plan load-placement-plan.md §2–§3)
 
-    /// Every shown load's arrow takes a touch — a tap picks it, a hold on a pile lists the loads there — and wears its lettered
-    /// tag; the picked Aim load has its gizmo and its wizard button (beside the arrow, never on it, a gap all round); the picked
-    /// load has the "+" that adds a load; the hold list sits by the finger. The gizmo takes touches only on its handles, so a
-    /// ghost behind it is still tappable.
+    /// Every shown load's arrow takes a touch — a tap picks it, a hold on a pile shows its bar; the picked load wears its
+    /// lettered tag (★ round 3, his 12-11: "get rid of ... the Icons with initials (T2/T3). Only icons that associate to the object
+    /// that is selected are visible": a ghost has no tag, its free end only a 44 pt target with no mark); the picked Aim load has
+    /// its gizmo and its wizard button (beside the arrow, never on it, a gap all round); the picked load has the "+" that adds a
+    /// load. The gizmo takes touches only on its handles, so a ghost behind it is still tappable.
     @ViewBuilder private func loadArrowControls(_ proj: CameraProjection, size: CGSize) -> some View {
         let screens = loadArrowScreens(proj)
         let picked = screens.first(where: \.picked)
@@ -16346,44 +16347,58 @@ extension WorkspacePlaceholder {
                 .accessibilityHidden(true)   // its tag is the button
                 .position(x: size.width / 2, y: size.height / 2)
         }
-        ForEach(screens, id: \.id) { s in   // ★ the tag: a 44 pt button that picks its load (a ghost's too), a hold lists the pile
-            Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
-                LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)
-                    .background(CornerPairStyle.publish(Self.loadTagKey(s.id)))
-                    .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
-                    .contentShape(Circle())
+        ForEach(screens, id: \.id) { s in   // ★ the tag: a 44 pt button on the picked load; a hold shows the pile's bar
+            if s.picked {
+                Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
+                    LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)
+                        .background(CornerPairStyle.publish(Self.loadTagKey(s.id)))
+                        .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(loadHoldGesture(s, screens))
+                .accessibilityLabel("Pick \(s.groupName)")
+                .accessibilityIdentifier("load-tag-\(s.id)")
+                .position(s.tag)
+            } else {   // ★ round 3: a ghost's free end, a 44 pt target with no mark: a tap picks it, a hold shows the pile's bar
+                Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
+                    Color.clear.frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(loadHoldGesture(s, screens))
+                .background(CornerPairStyle.publish(Self.loadGhostEndKey(s.id)))
+                .accessibilityLabel("Pick \(s.groupName)")
+                .accessibilityIdentifier("load-ghost-\(s.id)")
+                .animation(DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back
+                .position(s.tag)
             }
-            .buttonStyle(.plain)
-            .simultaneousGesture(loadHoldGesture(s, screens))
-            .accessibilityLabel("Pick \(s.groupName)")
-            .accessibilityIdentifier("load-tag-\(s.id)")
-            .animation(DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back
-            .position(s.tag)
         }
         loadAimGizmo(proj, picked)
-        if let s = picked, canEdit, let g = selection.groups.first(where: { $0.id == s.load.group }) {
+        // ★ round 3 (his "What gets added should literally just be a scroll bar"): while a hold is on, only its bar is added
+        if let s = picked, canEdit, aimPopups.hold == nil, let g = selection.groups.first(where: { $0.id == s.load.group }) {
             let slots = loadButtonSlots(s, screens, size: size)
             if let w = slots.wizard { loadWizardButton(s).position(w) }
             addLoadOnArrow(g, at: slots.plus)
         }
     }
 
-    /// ★ The hold list by the finger — drawn over the pills (the last of the load overlays).
+    /// ★ The hold's bar beside the pile — drawn over the pills (the last of the load overlays). ★ Round 3 (his 12-11): only a slim
+    /// scroll bar, one stop a load in its shade, no names.
     @ViewBuilder private func loadHoldListOverlay(_ proj: CameraProjection, size: CGSize) -> some View {
         if let h = aimPopups.hold {
             let screens = loadArrowScreens(proj)
-            let rows = h.ids.compactMap { id in screens.first { $0.id == id } }
-                .map { (id: $0.id, letter: $0.letter, title: $0.groupName, colour: $0.arrow.colour) }
-            let n = CGFloat(Swift.min(rows.count, LoadHoldList.shown))
-            LoadHoldList(rows: rows, index: h.index)
-                .position(x: Swift.min(h.at.x + 36 + LoadHoldList.width / 2, size.width - LoadHoldList.width / 2 - 8),
-                          y: Swift.min(Swift.max(h.at.y, n * LoadHoldList.rowHeight / 2 + 70), size.height - n * LoadHoldList.rowHeight / 2 - 70))
-                .allowsHitTesting(false)
-                .transition(.opacity)
+            let colours = h.ids.compactMap { id in screens.first { $0.id == id }?.arrow.colour }
+            if colours.count == h.ids.count {
+                LoadHoldBar(colours: colours, index: h.index)
+                    .position(LoadHoldBar.centre(at: h.at, count: colours.count, start: h.start, bounds: CGRect(origin: .zero, size: size)))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
         }
     }
 
     static func loadTagKey(_ id: String) -> String { "loadTag-" + id }
+    static func loadGhostEndKey(_ id: String) -> String { "loadGhostEnd-" + id }
 
     /// The picked arrow's wizard button (an Aim load's) and its "+", each in the first free slot round its free end.
     private func loadButtonSlots(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], size: CGSize) -> (wizard: CGPoint?, plus: CGPoint) {
@@ -16425,8 +16440,9 @@ extension WorkspacePlaceholder {
         aimPopups.picked = l.id
     }
 
-    /// ★ His design (12-10): "Tap-and-hold on a pile shows a small scroll list of the loads there; slide, and release picks". The
-    /// load under the highlight is presented — lifted along its own line, solid — and settles back as the highlight moves on.
+    /// ★ His design (12-10): "Tap-and-hold on a pile ... slide, and release picks"; ★ round 3 (his 12-11): a slim bar beside the
+    /// pile, up the bar up the cascade. The load under the thumb is presented — lifted along its own line, solid — and settles
+    /// back as the thumb moves on.
     private func loadHoldGesture(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen]) -> some Gesture {
         LongPressGesture(minimumDuration: 0.4)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace)))
@@ -16442,7 +16458,7 @@ extension WorkspacePlaceholder {
                     ClearanceHaptics.grab()
                 }
                 guard var h = aimPopups.hold, let d else { return }
-                let i = Swift.max(0, Swift.min(h.ids.count - 1, h.start + Int((d.translation.height / LoadHoldList.rowHeight).rounded())))
+                let i = LoadHoldBar.index(start: h.start, translation: d.translation.height, count: h.ids.count)
                 if i != h.index {
                     h.index = i
                     withAnimation(DS.Motion.emphasized) { aimPopups.hold = h }

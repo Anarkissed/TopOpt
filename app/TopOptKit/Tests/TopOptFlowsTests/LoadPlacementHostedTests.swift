@@ -61,22 +61,46 @@ final class LoadPlacementHostedTests: XCTestCase {
             XCTAssertEqual(p.force.placeUnitShown, .millimetres)
             try h.tap("loadWizardUnit-in", "\(what): ★ in", settle: 0.6)
             XCTAssertEqual(p.force.placeUnit, .inches, "\(what): ★ remembered in the project")
-            // a typed move reaches the load, and the blueprint lines' hypotenuse carries its length
-            let l = try XCTUnwrap(p.loads(of: try XCTUnwrap(p.selection.groups.first { $0.id == top })).first)
-            p.setLoadPoint(l, offset: SIMD3(6.35, 0, 12.7))
+            // his 30° load, 12 mm up and 10 mm across, on Left
+            let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
+            let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))
+            let side = LoadWizardView.left.side(up: -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1)))
+            p.force.setAim(top, .vector(LoadWizardMath.direction(angle: 30, current: -n, straightIn: -n, side: side)))
+            try h.tap("loadWizardView-left", "\(what): Left", settle: 1)
+            while h.frames.all["aimHandle"] == nil, Date() < drawnBy { h.pump(0.5) }
+            let l = try XCTUnwrap(p.loads(of: tg).first)
+            p.setLoadPoint(l, offset: 12 * side.up + 10 * side.right)
             h.pump(1.5)
-            _ = try h.onScreen("loadWizardGapLabel", "\(what): ★ the hypotenuse's label")
-            // ★ round 2: the 2D gizmo on the arrow — four arrows and the protractor, 44 pt each, the numbers on it; a tap opens
-            // its field (Up: a move that far up; the protractor: the angle)
-            for a in LoadGizmoAxis.allCases { _ = try h.probe("loadGizmo-\(a.rawValue)", "\(what): ★ \(a.title)", minHit: 44) }
-            _ = try h.probe("loadGizmoProtractor", "\(what): ★ the protractor", minHit: 44)
-            _ = try h.onScreen("loadGizmoNumber-up", "\(what): ★ the move up, on the gizmo")
-            _ = try h.onScreen("loadGizmoNumber-across", "\(what): ★ the move across, on the gizmo")
+            // ★ round 3 (his drawings): the triangle at the arrow's round end, each leg with its length; no line from the tip
+            _ = try h.onScreen("loadWizardLeg-up", "\(what): ★ the upright leg's length")
+            _ = try h.onScreen("loadWizardLeg-across", "\(what): ★ the length of the leg along the faces")
+            XCTAssertNil(h.frames.all["loadWizardGapLabel"], "\(what): ★ the tip's lines are gone")
+            // ★ one gizmo (his drawing): four arrowheads, the ring and the dot round the point, each a finger; no numbers at rest
+            var heads: [LoadGizmoAxis: CGRect] = [:]
+            for a in LoadGizmoAxis.allCases { heads[a] = try h.probe("loadGizmo-\(a.rawValue)", "\(what): ★ \(a.title)", minHit: 44) }
+            let ring = try h.onScreen("loadGizmoRing", "\(what): ★ the ring")
+            let dot = try h.probe("aimMoveHandle", "\(what): ★ the dot", minHit: 44)
+            XCTAssertGreaterThanOrEqual(ring.width, 2 * LoadGizmoMath.ringHit.upperBound - 1, "\(what): ★ the ring's band, a finger deep")
+            XCTAssertEqual(dot.midX, ring.midX, accuracy: 1, "\(what): the dot in the ring's middle")
+            XCTAssertEqual(dot.midY, ring.midY, accuracy: 1)
+            for (a, f) in heads {
+                XCTAssertEqual(hypot(f.midX - dot.midX, f.midY - dot.midY), LoadGizmoMath.radius, accuracy: 1, "\(what): \(a.title) on its line")
+            }
+            _ = try h.probe("loadGizmoProtractor", "\(what): ★ the angle by the arc", minHit: 44)
+            XCTAssertNil(h.frames.all["loadGizmoNumber-up"], "\(what): ★ no numbers on the gizmo at rest")
+            // ★ a tap on an arrowhead: its number in place beside it (no card); on the angle: its number in place
             try h.tap("loadGizmo-up", "\(what): Up", settle: 0.8)
-            XCTAssertEqual(AimPopups.shared.gizmoField, .move(.up), "\(what): ★ the Up field opens")
-            _ = try h.onScreen("loadGizmoField", "\(what): ★ its small field")
-            try h.tap("loadGizmoProtractor", "\(what): the protractor", settle: 0.8)
-            XCTAssertEqual(AimPopups.shared.gizmoField, .angle, "\(what): ★ the angle field opens")
+            XCTAssertEqual(AimPopups.shared.gizmoField, .move(.up), "\(what): ★ the Up number opens")
+            let field = try h.onScreen("loadGizmoInline-up", "\(what): ★ its number, in place")
+            let up = try XCTUnwrap(heads[.up])
+            XCTAssertLessThan(hypot(field.midX - up.midX, field.midY - up.midY), 130, "\(what): ★ beside the Up arrowhead")
+            XCTAssertFalse(field.intersects(up.insetBy(dx: 4, dy: 4)), "\(what): not over it")
+            XCTAssertNil(h.frames.all["loadGizmoField"], "\(what): ★ no card")
+            let angleMark = try h.onScreen("loadGizmoProtractor", "\(what): the angle")
+            try h.tap("loadGizmoProtractor", "\(what): the angle", settle: 0.8)
+            XCTAssertEqual(AimPopups.shared.gizmoField, .angle, "\(what): ★ the angle's number opens")
+            let angleField = try h.onScreen("loadGizmoInline-angle", "\(what): ★ the angle's number, in place")
+            XCTAssertLessThan(hypot(angleField.midX - angleMark.midX, angleField.midY - angleMark.midY), 2, "\(what): ★ where the angle was")
             AimPopups.shared.gizmoField = nil
             h.pump(0.5)
             try h.tap("aimDone", "\(what): ★ Done", settle: 1)
@@ -86,7 +110,8 @@ final class LoadPlacementHostedTests: XCTestCase {
         }
     }
 
-    /// ★ A ghost is tappable: its tag picks it (and its group).
+    /// ★ A ghost is tappable: its free end picks it (and its group). ★ Round 3 (his 12-11): no tag on a ghost — only the picked
+    /// load's; a hold shows only a slim bar beside the pile, and the shaft under its thumb lifts.
     func testAGhostsTagPicksIt() throws {
         let (h, p, top) = try page()
         p.force.setDirection(top, .push)
@@ -96,7 +121,8 @@ final class LoadPlacementHostedTests: XCTestCase {
         AimPopups.shared.picked = top.uuidString
         h.pump(1)
         let ghostID = top.uuidString + "-" + e.uuidString
-        let ghost = try h.onScreen("loadTag-\(ghostID)", "★ the second load's tag (a ghost)")
+        XCTAssertNil(h.frames.all["loadTag-\(ghostID)"], "★ round 3: no tag on a ghost")
+        let ghost = try h.probe("loadGhostEnd-\(ghostID)", "★ the ghost's free end: a finger's target", minHit: 44)
         let first = try h.onScreen("loadTag-\(top.uuidString)", "the picked load's tag")
         XCTAssertGreaterThanOrEqual(hypot(ghost.midX - first.midX, ghost.midY - first.midY), LoadArrowLayout.touch - 0.5,
                                     "★ the pile cascades: a finger apart")
@@ -105,6 +131,22 @@ final class LoadPlacementHostedTests: XCTestCase {
         h.click(CGPoint(x: ghost.midX, y: ghost.midY), settle: 1)
         XCTAssertEqual(AimPopups.shared.picked, ghostID, "★ the tap on the ghost picks it (ghost \(ghost), first \(first))")
         XCTAssertEqual(p.selection.activeGroupID, top)
+        h.pump(0.6)
+        _ = try h.onScreen("loadTag-\(ghostID)", "★ picked: its tag")
+        XCTAssertNil(h.frames.all["loadTag-\(top.uuidString)"], "★ the other is a ghost now: no tag")
+        // ★ the hold: only a slim bar beside the pile (no names list); the shaft under its thumb lifts
+        let end = try h.onScreen("loadGhostEnd-\(top.uuidString)", "the first load's free end")
+        let at = CGPoint(x: ghost.midX, y: ghost.midY)
+        AimPopups.shared.hold = .init(ids: [ghostID, top.uuidString], index: 1, start: 0, at: at)
+        h.pump(1.2)
+        let bar = try h.onScreen("loadHoldBar", "★ the hold's bar")
+        XCTAssertNil(h.frames.all["loadHoldList"], "★ no names list")
+        XCTAssertNil(h.frames.all["loadAddOnArrow-\(top.uuidString)"], "★ only the bar is added: the + waits till the hold ends")
+        XCTAssertLessThanOrEqual(bar.width, 24, "★ slim")
+        XCTAssertEqual(abs(bar.midX - at.x), LoadHoldBar.beside, accuracy: 1, "★ beside the pile")
+        let lifted = try h.onScreen("loadGhostEnd-\(top.uuidString)", "the presented load's free end")
+        XCTAssertGreaterThan(hypot(lifted.midX - end.midX, lifted.midY - end.midY), LoadArrowLayout.liftPoints - 3, "★ under the thumb: lifted")
+        AimPopups.shared.hold = nil
     }
 
     /// ★ His 12-09 note on img 1: "When tapping on the "+" it should always centre the new load in the Selections modal."
@@ -145,37 +187,45 @@ final class LoadPlacementHostedTests: XCTestCase {
         let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))   // the top face's outward normal
         let up = -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1))
         let side = LoadWizardView.left.side(up: up)
-        // his (a): the load 12 mm above its face (and 10 mm along it), pointing 30° off straight in
+        // (1) the load 12 mm up and 10 mm across its face, pointing 30° off straight in: his gizmo, the triangle at the arrow's
+        // round end, the dashed protractor with its angle
         p.force.setAim(top, .vector(LoadWizardMath.direction(angle: 30, current: -n, straightIn: -n, side: side)))
         p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: 12 * side.up + 10 * side.right)
         p.selection.setActive(top)
         AimPopups.shared.picked = top.uuidString
         AimPopups.shared.view = .left
         AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
-        var by = Date().addingTimeInterval(30)
+        let by = Date().addingTimeInterval(30)
         while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
         h.pump(1.5)
-        try shot(h, dir, "a-left-gizmo-blueprint.png")
-        try shot(h, dir, "f1-jiggle-now.png")
-        h.pump(0.9)
-        try shot(h, dir, "f2-jiggle-a-moment-later.png")
+        try shot(h, dir, "1-left-gizmo-triangle.png")
+        // (2) an arrowhead's number open, in place
         AimPopups.shared.gizmoField = .move(.up)
         h.pump(1)
-        try shot(h, dir, "b-up-field-open.png")
-        AimPopups.shared.gizmoField = .angle
-        h.pump(1)
-        try shot(h, dir, "c-protractor-field-open.png")
+        try shot(h, dir, "2-up-number-inline.png")
         AimPopups.shared.gizmoField = nil
-        AimPopups.shared.view = .top
-        h.pump(1)
-        by = Date().addingTimeInterval(30)
-        while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
-        h.pump(1.5)
-        try shot(h, dir, "d-top-view.png")
+        // (5) the 3D view after Done
         AimPopups.shared.done()
-        AimPopups.shared.view = .left
         h.pump(2)
-        try shot(h, dir, "e-3d-after-done.png")
+        try shot(h, dir, "5-3d-after-done.png")
+        // (3) three loads on one spot, not held: one size of tip, the shafts cascading, each its own shade
+        p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: nil)
+        p.force.setAim(top, nil)
+        for _ in 0..<2 {
+            let e = try XCTUnwrap(p.force.addExtraLoad(top))
+            p.force.setExtraDirection(top, e, .push)
+        }
+        let ids = p.loads(of: try XCTUnwrap(p.selection.groups.first { $0.id == top })).map(\.id)
+        p.selection.setActive(top)
+        AimPopups.shared.picked = ids[0]
+        h.pump(2)
+        try shot(h, dir, "3-cascade-three-loads.png")
+        // (4) held: the slim bar beside the pile, its thumb one stop up, that shaft lifted and solid
+        let tag = try h.onScreen("loadTag-\(ids[0])", "the picked tag")
+        AimPopups.shared.hold = .init(ids: ids, index: 1, start: 0, at: CGPoint(x: tag.midX, y: tag.midY))
+        h.pump(1.5)
+        try shot(h, dir, "4-cascade-held.png")
+        AimPopups.shared.hold = nil
     }
 
     /// The page as he sees it: the part by the page's own renderer at the page's size, the page's chrome over it.

@@ -61,12 +61,13 @@ public enum AimPopupCopy {
     public static let caption = "Drag the arrow, or type"
     public static let done = "Done"
     public static let moveCaption = "Move from the faces"
-    public static let info = "Drag the arrow\u{2019}s round end, or the arc by its point, to turn it: it clicks every 15\u{00B0}. "
-        + "Drag the ring at its point, or one of the four arrows round it, to move it: it clicks every 1 mm (0.05 in). Tap an "
-        + "arrow to type a move that way, or the arc to type the angle. The numbers by the arrows follow every move. The dashed "
-        + "lines run from the load to the middle of its faces, and the view zooms to keep both in sight. On the right: the "
-        + "angle in this view, and X, Y and Z, the move from the middle of the faces. Left, Right and Top show one flat view at "
-        + "a time. Done takes you back to your view, where the gizmo moves and turns it too."
+    public static let info = "Drag the arrow\u{2019}s round end, or the ring round its point, to turn it: it clicks every 15\u{00B0}. "
+        + "Drag the dot in the middle to move it, or one of the four arrows to move it along that line: it clicks every 1 mm "
+        + "(0.05 in). Tap an arrow to type how far the load sits that way, or the angle by the arc to type it. The dashed "
+        + "triangle runs from the arrow\u{2019}s round end to the middle of its faces, each leg with its length, and the dashed "
+        + "arc shows the angle. The view zooms to keep them in sight. On the right: the angle in this view, and X, Y and Z, the "
+        + "move of the arrow\u{2019}s point from the middle of the faces. Left, Right and Top show one flat view at a time. Done "
+        + "takes you back to your view, where the gizmo moves and turns it too."
 }
 
 struct AimPopupLayer: View {
@@ -85,15 +86,15 @@ struct AimPopupLayer: View {
     enum WizardDrag: Equatable {
         case turn(fit: Fit)
         case move(fit: Fit, startOffset: SIMD3<Float>, grab: SIMD2<Float>, startPoint: SIMD2<Float>)
-        /// ★ Round 2: one of the gizmo's four arrows (along its line), and its protractor (round the point).
+        /// ★ Round 2: one of the gizmo's four arrowheads (along its line); ★ round 3: its ring (round the point).
         case axis(fit: Fit, axis: LoadGizmoAxis, startOffset: SIMD3<Float>, grab: SIMD2<Float>, startPoint: SIMD2<Float>)
-        case protractor(fit: Fit, startAngle: Float, grab: SIMD2<Float>, centre: SIMD2<Float>)
+        case ring(fit: Fit, startAngle: Float, grab: SIMD2<Float>, centre: SIMD2<Float>)
         var fit: Fit {
             switch self {
             case .turn(let f): return f
             case .move(let f, _, _, _): return f
             case .axis(let f, _, _, _, _): return f
-            case .protractor(let f, _, _, _): return f
+            case .ring(let f, _, _, _): return f
             }
         }
     }
@@ -348,6 +349,10 @@ struct AimPopupLayer: View {
     /// The arrow's length in the wizard (model mm): the 3D view's old part-sized length.
     private var arrowLength: Float { LoadArrow3D.length(forRadius: project.viewerMesh?.bounds.radius ?? 50) }
 
+    /// ★ Round 3: the arrow's length on the screen — well beyond the gizmo (his drawings), so its triangle and the protractor at
+    /// its round end read clear of it.
+    static func arrowPoints(_ size: CGSize) -> CGFloat { min(280, min(size.width, size.height) * 0.36) }
+
     @ViewBuilder private func canvas(_ g: SelectionGroup, _ l: GroupLoad, size: CGSize) -> some View {
         if let d = drawn, d.key == sideKey(l), let geo = geometry(g, l) {
             let p2 = d.side.project(geo.point)
@@ -357,16 +362,21 @@ struct AimPopupLayer: View {
             let a2 = d.side.project(geo.centre)
             // ★ round 2: framed on the load, its faces and the part's nearest point — the zoom follows the move; the arrow keeps
             // one screen length round them (its room kept round the frame)
-            let arrowPoints = min(200, min(size.width, size.height) * 0.3)
+            let arrowPoints = Self.arrowPoints(size)
             let arrow2 = geo.tipAtPoint ? -u2 : u2
             let focus = LoadWizardMath.frame(part: (lo: p2, hi: p2), points: [a2] + (n2.map { [$0] } ?? []),
                                              margin: arrowLength * 0.15)
             let fit = drag?.fit ?? Self.viewFit(focus, point: p2, arrow: arrow2, points: arrowPoints, size: size)
             let free2 = p2 + arrow2 * (Float(arrowPoints) / fit.scale)
             let at = fit.pt(p2), freeAt = fit.pt(free2), facesAt = fit.pt(a2)
-            let blue = LoadBlueprint(point: p2, faces: a2)
-            let quadrant = LoadGizmoMath.protractorQuadrant(body: CGVector(dx: freeAt.x - at.x, dy: freeAt.y - at.y),
-                                                            faces: CGVector(dx: facesAt.x - at.x, dy: facesAt.y - at.y))
+            // ★ round 3 (his drawings): the triangle and the protractor at the arrow's round end
+            let ref = LoadWizardMath.reference(straightIn: geo.straightIn, side: d.side)
+            let tri = LoadBlueprint(base: free2, faces: a2, reference: ref)
+            let cornerAt = fit.pt(tri.corner)
+            let arc = LoadGizmoMath.protractor(base: freeAt, point: at, reference: ref, tipAtPoint: geo.tipAtPoint)
+            let marks = Self.marks(point: at, base: freeAt, corner: cornerAt, faces: facesAt, arc: arc, size: size)
+            let tints = (across: LoadGizmoLook.tint(d.side.right), up: LoadGizmoLook.tint(d.side.up), ring: LoadGizmoLook.tint(d.side.look))
+            let moveAxis: LoadGizmoAxis? = { if case .move(let a)? = popups.gizmoField { return a }; return nil }()
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
                     var ghost = Path()   // ★ round 2: the part in its neutral colour, the load's faces as their outline — no fill
@@ -382,26 +392,41 @@ struct AimPopupLayer: View {
                     ctx.stroke(middle, with: .color(g.color.color), lineWidth: 2)
                     Self.notches(ctx, drag: drag, at: at, radius: hypot(freeAt.x - at.x, freeAt.y - at.y),
                                  notchPoints: CGFloat(unit.notchMM * fit.scale), side: d.side, fit: fit)
-                    Self.protractor(ctx, at: at, quadrant: quadrant, lit: { if case .protractor = drag { return true }; return false }())
+                    Self.protractorArc(ctx, base: freeAt, arc: arc, lit: popups.gizmoField == .angle)
+                }
+                .allowsHitTesting(false)
+                // ★ his triangle: from the arrow's round end to the middle of its faces (it moves with the load)
+                LoadBlueprintLines(point: freeAt, corner: cornerAt, faces: facesAt, colour: Self.blueprint)
+                    .allowsHitTesting(false)
+                Canvas { ctx, _ in   // ★ the gizmo (his drawing), the load's arrow over it — its tip under the dot
+                    Self.drawGizmo(ctx, at: at, across: tints.across, up: tints.up, ring: tints.ring,
+                                   ringLit: { if case .ring? = drag { return true }; return false }())
                     Self.drawArrow(ctx, from: geo.tipAtPoint ? freeAt : at, to: geo.tipAtPoint ? at : freeAt, color: g.color.color)
                 }
                 .allowsHitTesting(false)
-                // ★ his blueprint lines: from the load's point (they move with it) to the middle of its faces
-                LoadBlueprintLines(point: at, corner: fit.pt(blue.corner), faces: facesAt, colour: Self.blueprint)
-                    .allowsHitTesting(false)
-                if blue.hypotenuse > 0.05 {
-                    let labelAt = Self.gapLabelAt(point: at, part: facesAt, free: freeAt)
-                    Text(unit.text(blue.hypotenuse)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
-                        .foregroundStyle(DS.Color.textPrimary.color)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Capsule().fill(Self.solid).overlay(Capsule().strokeBorder(Self.blueprint.opacity(0.6), lineWidth: 1)))
-                        .background(CornerPairStyle.publish("loadWizardGapLabel"))
-                        .position(labelAt)
-                        .allowsHitTesting(false)
+                if hypot(cornerAt.x - freeAt.x, cornerAt.y - freeAt.y) > 24, tri.upLeg > 0.05 {
+                    legLabel(tri.upLeg, key: "up").position(marks.up)
                 }
-                gizmo(g, l, geo: geo, side: d.side, fit: fit, point: p2, at: at, free: freeAt, quadrant: quadrant)
-                turnHandle(at: fit.pt(free2)) { finger, first in
-                    if first { drag = .turn(fit: fit); ClearanceHaptics.grab() }
+                if hypot(facesAt.x - cornerAt.x, facesAt.y - cornerAt.y) > 24, tri.acrossLeg > 0.05 {
+                    legLabel(tri.acrossLeg, key: "across").position(marks.across)
+                }
+                ringHandle(g, l, geo: geo, side: d.side, fit: fit, point: p2).position(at)
+                ForEach(LoadGizmoAxis.allCases, id: \.self) { a in
+                    gizmoArrow(g, l, a, tint: a.isAcross ? tints.across : tints.up, geo: geo, side: d.side, fit: fit, point: p2)
+                        .position(x: at.x + a.screen.dx * LoadGizmoMath.radius, y: at.y + a.screen.dy * LoadGizmoMath.radius)
+                }
+                moveHandle(at: at) { finger, start, first in
+                    let began = WizardDrag.move(fit: fit, startOffset: geo.offset, grab: fit.model(start), startPoint: p2)
+                    if first { drag = began; popups.gizmoField = nil; ClearanceHaptics.grab() }
+                    guard case let .move(f, startOffset, grab, _) = first ? began : (drag ?? began),
+                          let now = project.currentLoad(l) else { return }
+                    let o = LoadWizardMath.moved(start: startOffset, by: f.model(finger) - grab, side: d.side, unit: unit)
+                    let key = "\(o)"
+                    if key != lastNotch { lastNotch = key; ClearanceHaptics.detent() }
+                    place(g, now, offset: o)
+                }
+                turnHandle(at: freeAt) { finger, first in
+                    if first { drag = .turn(fit: fit); popups.gizmoField = nil; ClearanceHaptics.grab() }
                     let f = first ? fit : (drag?.fit ?? fit)
                     guard let now = project.currentLoad(l), let cur = project.loadArrowDirection(g, now),
                           let dir = LoadWizardMath.dragged(handle: f.model(finger), point: p2, tipAtPoint: cur.tipAtAnchor,
@@ -410,18 +435,14 @@ struct AimPopupLayer: View {
                     if key != lastNotch { lastNotch = key; ClearanceHaptics.detent() }
                     project.setLoadAim(now, force: dir)
                 }
-                moveHandle(at: fit.pt(p2)) { finger, start, first in
-                    let began = WizardDrag.move(fit: fit, startOffset: geo.offset, grab: fit.model(start), startPoint: p2)
-                    if first { drag = began; ClearanceHaptics.grab() }
-                    guard case let .move(f, startOffset, grab, _) = first ? began : (drag ?? began),
-                          let now = project.currentLoad(l) else { return }
-                    let o = LoadWizardMath.moved(start: startOffset, by: f.model(finger) - grab, side: d.side, unit: unit)
-                    let key = "\(o)"
-                    if key != lastNotch { lastNotch = key; ClearanceHaptics.detent() }
-                    place(g, now, offset: o)
+                angleMark(g, l, geo: geo, side: d.side).position(marks.angle)
+                if let a = moveAxis {
+                    moveField(g, l, a, geo: geo, side: d.side).position(Self.fieldSpot(a, point: at, base: freeAt, angle: marks.angle, size: size))
                 }
-                if let f = popups.gizmoField {
-                    gizmoFieldCard(g, l, f, geo: geo, side: d.side, at: at, free: freeAt, quadrant: quadrant, size: size)
+                if moving {   // the live numbers while a move is under way, beside the up and the right arrowheads
+                    let read = LoadGizmoMath.readout(offset: geo.offset, side: d.side, unit: unit)
+                    gizmoNumber(number(read.up), key: "up").position(Self.numberSpot(.up, point: at, base: freeAt, size: size))
+                    gizmoNumber(number(read.across), key: "across").position(Self.numberSpot(.right, point: at, base: freeAt, size: size))
                 }
             }
             .coordinateSpace(name: Self.space)
@@ -441,14 +462,25 @@ struct AimPopupLayer: View {
         }
     }
 
+    /// A move under way (the dot or an arrowhead): its numbers show.
+    private var moving: Bool {
+        switch drag {
+        case .move?, .axis?: return true
+        default: return false
+        }
+    }
+
     /// The view's fit: the load, its faces and the part's nearest point framed, with the arrow (`points` long on the screen,
-    /// along `arrow`) inside too — a few rounds, as the arrow's length in the model follows the zoom.
+    /// along `arrow`) inside too — a few rounds, as the arrow's length in the model follows the zoom. ★ Round 3: the gizmo's room
+    /// kept round the load's point only (not round the whole frame), so the view zooms in and his triangle reads.
+    static let fitPad: CGFloat = 48
     static func viewFit(_ focus: (lo: SIMD2<Float>, hi: SIMD2<Float>), point p2: SIMD2<Float>, arrow: SIMD2<Float>, points: CGFloat,
                         size: CGSize) -> Fit {
         var fit = Fit(box: focus, size: size, pad: LoadGizmoMath.reach)
-        for _ in 0..<6 {
-            let end = p2 + arrow * (Float(points) / fit.scale)
-            fit = Fit(box: LoadWizardMath.frame(part: focus, points: [end], margin: 0), size: size, pad: LoadGizmoMath.reach)
+        for _ in 0..<8 {
+            let end = p2 + arrow * (Float(points) / fit.scale), g = Float(LoadGizmoMath.reach) / fit.scale
+            let room = [end, p2 + SIMD2(g, 0), p2 - SIMD2(g, 0), p2 + SIMD2(0, g), p2 - SIMD2(0, g)]
+            fit = Fit(box: LoadWizardMath.frame(part: focus, points: room, margin: 0), size: size, pad: fitPad)
         }
         return fit
     }
@@ -469,12 +501,14 @@ struct AimPopupLayer: View {
             .position(p)
     }
 
-    /// The ring at the load's point: drag it to move the load.
+    /// ★ Round 3 (his drawing): the gizmo's dot, solid blue in its middle: drag it to move the load anywhere in the view.
     private func moveHandle(at p: CGPoint, drag move: @escaping (CGPoint, CGPoint, Bool) -> Void) -> some View {
-        Circle().strokeBorder(DS.Color.accent.color, lineWidth: 3)
-            .background(Circle().fill(Color.white.opacity(0.08)))
-            .frame(width: 30, height: 30)
-            .frame(width: DragHandle.size, height: DragHandle.size)
+        let lit: Bool = { if case .move? = drag { return true }; return false }()
+        return Circle().fill(LoadGizmoLook.dot.color)
+            .overlay(Circle().strokeBorder(Color.white.opacity(lit ? 0.9 : 0.25), lineWidth: lit ? 2.5 : 1))
+            .frame(width: 2 * LoadGizmoMath.dot, height: 2 * LoadGizmoMath.dot)
+            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+            .frame(width: 2 * LoadGizmoMath.dotHit, height: 2 * LoadGizmoMath.dotHit)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
                 .onChanged { v in move(v.location, v.startLocation, drag == nil) }
@@ -485,6 +519,32 @@ struct AimPopupLayer: View {
             .position(p)
     }
 
+    /// ★ Round 3: the gizmo's ring: drag round it to turn the load about its point (15° notches). Its band is a finger deep, from
+    /// the dot's edge out to the arrowheads'.
+    private func ringHandle(_ g: SelectionGroup, _ l: GroupLoad, geo: Geometry, side: AimSide, fit: Fit, point p2: SIMD2<Float>) -> some View {
+        let o = LoadGizmoMath.ringHit.upperBound
+        return Color.clear
+            .frame(width: 2 * o, height: 2 * o)
+            .contentShape(LoadGizmoRingShape(), eoFill: true)
+            .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.space))
+                .onChanged { v in
+                    let began = WizardDrag.ring(fit: fit, startAngle: geo.angle, grab: fit.model(v.startLocation), centre: p2)
+                    let first = drag == nil
+                    if first { drag = began; popups.gizmoField = nil; ClearanceHaptics.grab() }
+                    guard case let .ring(f, startAngle, grab, centre) = first ? began : (drag ?? began),
+                          let now = project.currentLoad(l), let cur = project.loadArrowDirection(g, now) else { return }
+                    let deg = LoadGizmoMath.turned(startAngle: startAngle, centre: centre, from: grab, to: f.model(v.location))
+                    let key = "\(deg)"
+                    if key != lastNotch { lastNotch = key; ClearanceHaptics.detent() }
+                    project.setLoadAim(now, force: LoadWizardMath.direction(angle: deg, current: cur.dir, straightIn: geo.straightIn,
+                                                                            side: side))
+                }
+                .onEnded { _ in endDrag() })
+            .background(CornerPairStyle.publish("loadGizmoRing"))
+            .accessibilityLabel("Turn handle")
+            .accessibilityIdentifier("load-gizmo-ring")
+    }
+
     private func endDrag() {
         withAnimation(DS.Motion.emphasized) { drag = nil }   // the zoom catches up with the gap
         lastNotch = nil
@@ -492,22 +552,8 @@ struct AimPopupLayer: View {
         ClearanceHaptics.release()
     }
 
-    /// ★ "the notches showing when you decide to rotate/move": while turning, a tick every 15° round the point; while moving,
-    /// a tick every notch along the view's two axes through where the move began.
-    /// The gap label: beside its dotted line's middle, on the side away from the arrow — never on the tip's ring (a line seen
-    /// end-on puts it beside the tip, across the arrow).
-    static func gapLabelAt(point a: CGPoint, part b: CGPoint, free f: CGPoint) -> CGPoint {
-        var v = CGVector(dx: b.x - a.x, dy: b.y - a.y)
-        let along = hypot(v.dx, v.dy) >= 1
-        if !along { v = CGVector(dx: f.x - a.x, dy: f.y - a.y) }
-        let l = max(hypot(v.dx, v.dy), 1e-3)
-        var n = CGVector(dx: -v.dy / l, dy: v.dx / l)
-        let away = (f.x - a.x) * n.dx + (f.y - a.y) * n.dy
-        if along ? away > 0 : n.dy < 0 { n = CGVector(dx: -n.dx, dy: -n.dy) }
-        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
-        return CGPoint(x: mid.x + n.dx * 36, y: mid.y + n.dy * 36)
-    }
-
+    /// ★ "the notches showing when you decide to rotate/move": while turning, a tick every 15° round the point (round the ring
+    /// for the ring's turn); while moving, a tick every notch along the view's two axes through where the move began.
     static func notches(_ ctx: GraphicsContext, drag: WizardDrag?, at c: CGPoint, radius: CGFloat, notchPoints: CGFloat,
                         side: AimSide, fit: Fit) {
         guard let drag else { return }
@@ -520,12 +566,12 @@ struct AimPopupLayer: View {
                 ticks.move(to: CGPoint(x: c.x + cos(t) * r0, y: c.y - sin(t) * r0))
                 ticks.addLine(to: CGPoint(x: c.x + cos(t) * r1, y: c.y - sin(t) * r1))
             }
-        case .protractor:
-            let r = LoadGizmoMath.radius
+        case .ring:
+            let r = LoadGizmoMath.ringOuter + 4
             for k in 0..<24 {
                 let t = CGFloat(k) * .pi / 12
-                let r0 = r - (k % 6 == 0 ? 12 : 7), r1 = r + (k % 6 == 0 ? 12 : 7)
-                ticks.move(to: CGPoint(x: c.x + cos(t) * r0, y: c.y - sin(t) * r0))
+                let r1 = r + (k % 6 == 0 ? 12 : 7)
+                ticks.move(to: CGPoint(x: c.x + cos(t) * r, y: c.y - sin(t) * r))
                 ticks.addLine(to: CGPoint(x: c.x + cos(t) * r1, y: c.y - sin(t) * r1))
             }
         case .axis(_, let axis, _, _, let start):
@@ -587,52 +633,119 @@ struct AimPopupLayer: View {
     static let clay = Color(red: 0.78, green: 0.77, blue: 0.75)   // MetalMeshView's clay
     static let blueprint = Color(red: 0.56, green: 0.78, blue: 1.0)
 
-    /// The protractor: a quarter arc between two of the gizmo's arrows, a tick every 15°.
-    static func protractor(_ ctx: GraphicsContext, at c: CGPoint, quadrant q: CGVector, lit: Bool) {
-        let r = LoadGizmoMath.radius
-        let mid = atan2(q.dy, q.dx)
-        var arc = Path()
-        arc.addArc(center: c, radius: r, startAngle: .radians(Double(mid) - .pi / 4), endAngle: .radians(Double(mid) + .pi / 4),
-                   clockwise: false)
-        ctx.stroke(arc, with: .color(DS.Color.textPrimary.color.opacity(lit ? 0.9 : 0.5)), style: StrokeStyle(lineWidth: 6, lineCap: .round))
-        var ticks = Path()
-        for k in 0...6 {
-            let t = mid - .pi / 4 + CGFloat(k) * .pi / 12
-            let r0 = r - (k % 3 == 0 ? 10 : 6), r1 = r + (k % 3 == 0 ? 10 : 6)
-            ticks.move(to: CGPoint(x: c.x + cos(t) * r0, y: c.y + sin(t) * r0))
-            ticks.addLine(to: CGPoint(x: c.x + cos(t) * r1, y: c.y + sin(t) * r1))
+    /// ★ Round 3 (his drawing his-gizmo.png): the gizmo under its handles — the two lines right through the middle, their outer
+    /// bands from the ring out to the arrowheads, the thick ring with its dashed track, its inside dark. The arrowheads and the
+    /// dot are their own handles, drawn over this.
+    static func drawGizmo(_ ctx: GraphicsContext, at c: CGPoint, across: LoadGizmoLook.Tint, up: LoadGizmoLook.Tint,
+                          ring: LoadGizmoLook.Tint, ringLit: Bool) {
+        let m = LoadGizmoMath.self
+        let reach = m.tip - m.head + 2   // where each line meets its arrowhead
+        func seg(_ a: CGPoint, _ b: CGPoint) -> Path { var p = Path(); p.move(to: a); p.addLine(to: b); return p }
+        func pt(_ v: CGVector, _ r: CGFloat) -> CGPoint { CGPoint(x: c.x + v.dx * r, y: c.y + v.dy * r) }
+        for a in LoadGizmoAxis.allCases {
+            let t = a.isAcross ? across : up
+            let band = seg(pt(a.screen, m.ringOuter - 2), pt(a.screen, reach))
+            ctx.stroke(band, with: .color(.black.opacity(0.35)), lineWidth: 14)
+            ctx.stroke(band, with: .color(t.band.color), lineWidth: 11)
         }
-        ctx.stroke(ticks, with: .color(DS.Color.textPrimary.color.opacity(0.85)), lineWidth: 1)
+        let mid = (m.ringOuter + m.ringInner) / 2
+        var ringPath = Path()
+        ringPath.addEllipse(in: CGRect(x: c.x - mid, y: c.y - mid, width: 2 * mid, height: 2 * mid))
+        ctx.stroke(ringPath, with: .color(.black.opacity(0.35)), lineWidth: m.ringOuter - m.ringInner + 3)
+        if ringLit { ctx.stroke(ringPath, with: .color(.white.opacity(0.4)), lineWidth: m.ringOuter - m.ringInner + 7) }
+        ctx.stroke(ringPath, with: .color(ring.core.color), lineWidth: m.ringOuter - m.ringInner)
+        ctx.stroke(ringPath, with: .color(LoadGizmoLook.track.color), style: StrokeStyle(lineWidth: 3, dash: [9, 7]))
+        var inside = Path()
+        inside.addEllipse(in: CGRect(x: c.x - m.ringInner, y: c.y - m.ringInner, width: 2 * m.ringInner, height: 2 * m.ringInner))
+        ctx.fill(inside, with: .color(LoadGizmoLook.inside.color))
+        ctx.stroke(seg(pt(CGVector(dx: 1, dy: 0), -reach), pt(CGVector(dx: 1, dy: 0), reach)), with: .color(across.core.color), lineWidth: 5)
+        ctx.stroke(seg(pt(CGVector(dx: 0, dy: 1), -reach), pt(CGVector(dx: 0, dy: 1), reach)), with: .color(up.core.color), lineWidth: 5)
     }
 
-    /// A number on the gizmo, in the unit shown (never "−0").
+    /// ★ His protractor (his-triangle-dashed-arc.png): a dashed arc centred on the arrow's round end, out to its tip, from the
+    /// straight-in leg round to the arrow.
+    static func protractorArc(_ ctx: GraphicsContext, base b: CGPoint, arc: (radius: CGFloat, start: CGFloat, sweep: CGFloat), lit: Bool) {
+        guard arc.radius > 1, abs(arc.sweep) > 0.005 else { return }
+        var p = Path()
+        p.addArc(center: b, radius: arc.radius, startAngle: .radians(Double(arc.start)), endAngle: .radians(Double(arc.start + arc.sweep)),
+                 clockwise: arc.sweep < 0)
+        ctx.stroke(p, with: .color(Self.blueprint.opacity(lit ? 1 : 0.9)), style: StrokeStyle(lineWidth: lit ? 2.6 : 2, lineCap: .round, dash: [8, 6]))
+    }
+
+    /// Where the angle and the legs' lengths sit: the angle next to the arc (outside its middle, inside it, or just past where
+    /// it leaves the leg), each length beside its leg — clear of the gizmo, the round end and the arrow, inside the view.
+    struct Marks { let angle: CGPoint, up: CGPoint, across: CGPoint }
+    static func marks(point p: CGPoint, base b: CGPoint, corner c: CGPoint, faces f: CGPoint,
+                      arc: (radius: CGFloat, start: CGFloat, sweep: CGFloat), size: CGSize) -> Marks {
+        let g = LoadGizmoMath.keepOut(gizmoAt: p), handle = (b, CGFloat(44))
+        // the arrow, the triangle's slant and legs: a label never sits on a line
+        let lines = g.lines + [(b, p, CGFloat(26)), (b, f, 20), (b, c, 20), (c, f, 16)]
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 40, dy: 24)
+        func held(_ q: CGPoint) -> CGPoint { CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY)) }
+        func on(_ t: CGFloat, _ r: CGFloat) -> CGPoint { held(CGPoint(x: b.x + cos(t) * r, y: b.y + sin(t) * r)) }
+        let sg: CGFloat = arc.sweep < 0 ? -1 : 1
+        let r = arc.radius
+        // the angle next to the arc: just outside it (or inside) near where it leaves the leg, then further along; else past its
+        // start, else inside the angle
+        var spots: [CGPoint] = []
+        for k: CGFloat in [0.2, 0.3, 0.12, 0.4, 0.5, 0.65] { spots += [on(arc.start + arc.sweep * k, r + 30), on(arc.start + arc.sweep * k, r - 30)] }
+        spots += [on(arc.start - sg * 0.26, r), on(arc.start, r + 32), on(arc.start + arc.sweep / 2, r * 0.55)]
+        let angle = LoadGizmoMath.spot(spots, keepOut: g.points + [handle], lines: lines)
+        func beside(_ a: CGPoint, _ z: CGPoint, away: CGPoint, gap: CGFloat) -> [CGPoint] {
+            let l = max(hypot(z.x - a.x, z.y - a.y), 1e-3)
+            var n = CGVector(dx: -(z.y - a.y) / l, dy: (z.x - a.x) / l)
+            if (away.x - a.x) * n.dx + (away.y - a.y) * n.dy > 0 { n = CGVector(dx: -n.dx, dy: -n.dy) }   // the side away from `away`
+            return [CGFloat(0.5), 0.3, 0.7, 0.2, 0.8].flatMap { t -> [CGPoint] in
+                let m = CGPoint(x: a.x + (z.x - a.x) * t, y: a.y + (z.y - a.y) * t)
+                return [held(CGPoint(x: m.x + n.dx * gap, y: m.y + n.dy * gap)), held(CGPoint(x: m.x - n.dx * gap, y: m.y - n.dy * gap))]
+            }
+        }
+        let keep = g.points + [handle, (angle, CGFloat(56))]
+        let up = LoadGizmoMath.spot(beside(b, c, away: f, gap: 40), keepOut: keep, lines: lines.filter { !($0.0 == b && $0.1 == c) })
+        let across = LoadGizmoMath.spot(beside(c, f, away: CGPoint(x: 2 * c.x - b.x, y: 2 * c.y - b.y), gap: 18),
+                                        keepOut: keep + [(up, CGFloat(56))], lines: lines.filter { !($0.0 == c && $0.1 == f) })
+        return Marks(angle: angle, up: up, across: across)
+    }
+
+    /// An arrowhead's number field: beside it, on the side clear of the arrow, its round end and the angle; inside the view.
+    static func fieldSpot(_ a: LoadGizmoAxis, point p: CGPoint, base b: CGPoint, angle: CGPoint, size: CGSize) -> CGPoint {
+        let w: CGFloat = 132, h: CGFloat = 52
+        let hd = CGPoint(x: p.x + a.screen.dx * LoadGizmoMath.radius, y: p.y + a.screen.dy * LoadGizmoMath.radius)
+        let side = a.isAcross ? h / 2 + 30 : w / 2 + 30, ahead = a.isAcross ? w / 2 + 30 : h / 2 + 30
+        let n = CGVector(dx: -a.screen.dy, dy: a.screen.dx)
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: w / 2 + 6, dy: h / 2 + 6)
+        func held(_ q: CGPoint) -> CGPoint { CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY)) }
+        let spots = [CGPoint(x: hd.x + n.dx * side, y: hd.y + n.dy * side), CGPoint(x: hd.x - n.dx * side, y: hd.y - n.dy * side),
+                     CGPoint(x: hd.x + a.screen.dx * ahead, y: hd.y + a.screen.dy * ahead)].map(held)
+        return LoadGizmoMath.spot(spots, keepOut: [(b, 44 + w / 2), (angle, 30 + w / 2)], lines: [(b, p, h / 2 + 8)])
+    }
+
+    /// A live number's place: beside its arrowhead, clear of the arrow and its round end.
+    static func numberSpot(_ a: LoadGizmoAxis, point p: CGPoint, base b: CGPoint, size: CGSize) -> CGPoint {
+        let hd = CGPoint(x: p.x + a.screen.dx * LoadGizmoMath.radius, y: p.y + a.screen.dy * LoadGizmoMath.radius)
+        let n = CGVector(dx: -a.screen.dy, dy: a.screen.dx), d: CGFloat = a.isAcross ? 34 : 68
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 50, dy: 16)
+        func held(_ q: CGPoint) -> CGPoint { CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY)) }
+        return LoadGizmoMath.spot([CGPoint(x: hd.x + n.dx * d, y: hd.y + n.dy * d), CGPoint(x: hd.x - n.dx * d, y: hd.y - n.dy * d)].map(held),
+                                  keepOut: [(b, 70)], lines: [(b, p, 30)])
+    }
+
+    /// A number in the unit shown (never "−0").
     private func number(_ v: Double) -> String {
         let k = pow(10, Double(unit.decimals))
         let r = (v * k).rounded() / k
         return String(format: "%.\(unit.decimals)f %@", r == 0 ? 0 : r, unit.short)
     }
 
-    /// ★ His "the numbers attached to the 2D Gizmo ... if you drag the load the numbers change live": four arrows round the
-    /// load's point (drag one to move along its line, tap it to type a move that way), the protractor between two of them
-    /// (drag round it to turn, tap it to type the angle), and the numbers on them.
-    @ViewBuilder private func gizmo(_ g: SelectionGroup, _ l: GroupLoad, geo: Geometry, side: AimSide, fit: Fit,
-                                    point p2: SIMD2<Float>, at c: CGPoint, free: CGPoint, quadrant q: CGVector) -> some View {
-        let r = LoadGizmoMath.radius
-        let read = LoadGizmoMath.readout(offset: geo.offset, side: side, unit: unit)
-        let prot = CGPoint(x: c.x + q.dx * r, y: c.y + q.dy * r)
-        let upAt = LoadGizmoMath.clearest([CGPoint(x: c.x - 72, y: c.y - r), CGPoint(x: c.x + 72, y: c.y - r),
-                                           CGPoint(x: c.x, y: c.y - r - 38)], body: (c, free), points: [prot], clear: 60)
-        let acrossAt = LoadGizmoMath.clearest([CGPoint(x: c.x + r, y: c.y + 40), CGPoint(x: c.x + r, y: c.y - 40),
-                                               CGPoint(x: c.x + r + 74, y: c.y)], body: (c, free), points: [prot, upAt], clear: 60)
-        ForEach(LoadGizmoAxis.allCases, id: \.self) { a in
-            gizmoArrow(g, l, a, geo: geo, side: side, fit: fit, point: p2)
-                .position(x: c.x + a.screen.dx * r, y: c.y + a.screen.dy * r)
-        }
-        // the move up the view by the up arrow, across it by the right arrow — each where the arrow and the protractor are not
-        gizmoNumber(number(read.up), key: "up").position(upAt)
-        gizmoNumber(number(read.across), key: "across").position(acrossAt)
-        protractorButton(g, l, geo: geo, side: side, fit: fit, point: p2)
-            .position(x: c.x + q.dx * r, y: c.y + q.dy * r)
+    /// A leg's length, beside it.
+    private func legLabel(_ mm: Float, key: String) -> some View {
+        Text(unit.text(mm)).font(.system(size: 13, weight: .semibold)).monospacedDigit()
+            .foregroundStyle(DS.Color.textPrimary.color)
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Capsule().fill(Self.solid).overlay(Capsule().strokeBorder(Self.blueprint.opacity(0.6), lineWidth: 1)))
+            .fixedSize()
+            .background(CornerPairStyle.publish("loadWizardLeg-\(key)"))
+            .allowsHitTesting(false)
     }
 
     private func gizmoNumber(_ text: String, key: String) -> some View {
@@ -650,16 +763,17 @@ struct AimPopupLayer: View {
         popups.gizmoField = popups.gizmoField == f ? nil : f
     }
 
-    private func gizmoArrow(_ g: SelectionGroup, _ l: GroupLoad, _ a: LoadGizmoAxis, geo: Geometry, side: AimSide, fit: Fit,
-                            point p2: SIMD2<Float>) -> some View {
-        Button { openField(.move(a)) } label: {
-            Image(systemName: "arrowtriangle.\(a.rawValue).fill").font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Self.solid)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(DS.Color.textPrimary.color))
-                .overlay(Circle().strokeBorder(DS.Color.accent.color, lineWidth: popups.gizmoField == .move(a) ? 3 : 0))
-                .dsShadow(DS.Shadow.panel)
-                .frame(width: 44, height: 44).contentShape(Circle())
+    /// ★ Round 3 (his drawing): an arrowhead of the gizmo — tap it for its number beside it, drag it to move along its line.
+    private func gizmoArrow(_ g: SelectionGroup, _ l: GroupLoad, _ a: LoadGizmoAxis, tint: LoadGizmoLook.Tint, geo: Geometry,
+                            side: AimSide, fit: Fit, point p2: SIMD2<Float>) -> some View {
+        let on: Bool = popups.gizmoField == .move(a) || { if case .axis(_, let x, _, _, _)? = drag { return x == a }; return false }()
+        return Button { openField(.move(a)) } label: {
+            LoadGizmoHeadShape(way: a.screen).fill(tint.band.color)
+                .overlay(LoadGizmoHeadShape(way: a.screen).stroke(on ? Color.white : tint.rim.color,
+                                                                  style: StrokeStyle(lineWidth: on ? 3 : 2, lineJoin: .round)))
+                .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
+                .background(Circle().fill(Color.white.opacity(on ? 0.16 : 0)))
+                .frame(width: 2 * LoadGizmoMath.headHit, height: 2 * LoadGizmoMath.headHit).contentShape(Circle())
         }
         .buttonStyle(.plain)
         .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.space))
@@ -680,75 +794,50 @@ struct AimPopupLayer: View {
         .accessibilityIdentifier("load-gizmo-\(a.rawValue)")
     }
 
-    private func protractorButton(_ g: SelectionGroup, _ l: GroupLoad, geo: Geometry, side: AimSide, fit: Fit,
-                                  point p2: SIMD2<Float>) -> some View {
-        Button { openField(.angle) } label: {
-            Text("\(Int(geo.angle.rounded()))\u{00B0}").font(.system(size: 13, weight: .bold)).monospacedDigit()
-                .foregroundStyle(DS.Color.textPrimary.color)
-                .padding(.horizontal, 8).frame(minWidth: 40, minHeight: 28)
-                .background(Capsule().fill(Self.solid))
-                .overlay(Capsule().strokeBorder(popups.gizmoField == .angle ? DS.Color.accent.color : DS.Color.textPrimary.color.opacity(0.7),
-                                                lineWidth: popups.gizmoField == .angle ? 2.5 : 1.5))
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .simultaneousGesture(DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.space))
-            .onChanged { v in
-                let began = WizardDrag.protractor(fit: fit, startAngle: geo.angle, grab: fit.model(v.startLocation), centre: p2)
-                let first = drag == nil
-                if first { drag = began; popups.gizmoField = nil; ClearanceHaptics.grab() }
-                guard case let .protractor(f, startAngle, grab, centre) = first ? began : (drag ?? began),
-                      let now = project.currentLoad(l), let cur = project.loadArrowDirection(g, now) else { return }
-                let deg = LoadGizmoMath.turned(startAngle: startAngle, centre: centre, from: grab, to: f.model(v.location))
-                let key = "\(deg)"
-                if key != lastNotch { lastNotch = key; ClearanceHaptics.detent() }
-                project.setLoadAim(now, force: LoadWizardMath.direction(angle: deg, current: cur.dir, straightIn: geo.straightIn,
-                                                                        side: side))
+    /// ★ His "please add the 30* next to it": the angle by the protractor; a tap turns it into its number, in place.
+    @ViewBuilder private func angleMark(_ g: SelectionGroup, _ l: GroupLoad, geo: Geometry, side: AimSide) -> some View {
+        if popups.gizmoField == .angle {
+            inlineField(g, l, .angle, title: "Angle",
+                        spec: FlexNumberSpec(value: Double(geo.angle.rounded()), unit: "\u{00B0}", step: 15, range: -180 ... 180, decimals: 0),
+                        side: side)
+        } else {
+            Button { openField(.angle) } label: {
+                Text("\(Int(geo.angle.rounded()))\u{00B0}").font(.system(size: 14, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(DS.Color.textPrimary.color)
+                    .padding(.horizontal, 9).frame(minWidth: 40, minHeight: 28)
+                    .background(Capsule().fill(Self.solid))
+                    .overlay(Capsule().strokeBorder(Self.blueprint.opacity(0.85), lineWidth: 1.5))
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
-            .onEnded { _ in endDrag() })
-        .background(CornerPairStyle.publish("loadGizmoProtractor"))
-        .accessibilityLabel("Angle")
-        .accessibilityIdentifier("load-gizmo-angle")
+            .buttonStyle(.plain)
+            .background(CornerPairStyle.publish("loadGizmoProtractor"))
+            .accessibilityLabel("Angle")
+            .accessibilityIdentifier("load-gizmo-angle")
+        }
     }
 
-    /// The small field a tap opens beside its control: a move that far that way, or the angle in this view.
-    private func gizmoFieldCard(_ g: SelectionGroup, _ l: GroupLoad, _ f: LoadGizmoField, geo: Geometry, side: AimSide,
-                                             at c: CGPoint, free: CGPoint, quadrant q: CGVector, size: CGSize) -> some View {
+    /// ★ Round 3 (his "you don't need a new modal for the "up" number. Just add a number next to the arrow when it is tapped"): an
+    /// arrowhead's number, in place beside it — how far the load sits that way from the middle of its faces.
+    private func moveField(_ g: SelectionGroup, _ l: GroupLoad, _ a: LoadGizmoAxis, geo: Geometry, side: AimSide) -> some View {
         let span = Double(max(10, (project.viewerMesh?.bounds.radius ?? 100) * 4)) / unit.scaleToMM
-        let w: CGFloat = 168, h: CGFloat = 92
-        let (title, spec, way): (String, FlexNumberSpec, CGVector) = {
-            switch f {
-            case .move(let a):
-                return (a.title, FlexNumberSpec(value: 0, unit: unit.short, step: Double(unit.notchMM) / unit.scaleToMM,
-                                                range: 0 ... span, decimals: unit.decimals), a.screen)
-            case .angle:
-                return ("Angle", FlexNumberSpec(value: Double(geo.angle.rounded()), unit: "\u{00B0}", step: 15, range: -180 ... 180,
-                                                decimals: 0), q)
-            }
-        }()
-        func inside(_ v: CGVector, _ d: CGFloat) -> CGPoint {
-            CGPoint(x: min(max(c.x + v.dx * d, w / 2 + 8), size.width - w / 2 - 8),
-                    y: min(max(c.y + v.dy * d, h / 2 + 8), size.height - h / 2 - 8))
-        }
-        let d = LoadGizmoMath.radius + 22 + 12 + max(abs(way.dx) * w, abs(way.dy) * h) / 2
-        let spots = [inside(way, d), inside(CGVector(dx: -way.dy, dy: way.dx), d + 40), inside(CGVector(dx: way.dy, dy: -way.dx), d + 40),
-                     inside(CGVector(dx: -way.dx, dy: -way.dy), d + 40)]
-        let prot = CGPoint(x: c.x + q.dx * LoadGizmoMath.radius, y: c.y + q.dy * LoadGizmoMath.radius)
-        let spot = LoadGizmoMath.clearest(spots, body: (c, free), points: f == .angle ? [] : [prot], clear: 100)
-        return VStack(alignment: .leading, spacing: DS.Space.xs) {
-            Text(title).dsStyle(DS.TypeScale.caption).fontWeight(.bold).foregroundStyle(DS.Color.textPrimary.color)
-            NumberField(key: "loadGizmo-\(f.key)", title: title, spec: spec, allowsNegative: f == .angle,
-                        open: Binding(get: { popups.gizmoField == f },
-                                      set: { if !$0, popups.gizmoField == f { popups.gizmoField = nil } }),
-                        onCommit: { v in commitField(g, l, f, v, side: side) })
-        }
-        .padding(DS.Space.m)
-        .frame(width: w, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Self.solid)
-            .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
-        .dsShadow(DS.Shadow.panel)
-        .background(CornerPairStyle.publish("loadGizmoField"))
-        .position(spot)
+        let v = LoadGizmoMath.along(a, offset: geo.offset, side: side, unit: unit)
+        return inlineField(g, l, .move(a), title: a.title,
+                           spec: FlexNumberSpec(value: min(max(v, -span), span), unit: unit.short,
+                                                step: Double(unit.notchMM) / unit.scaleToMM, range: -span ... span, decimals: unit.decimals),
+                           side: side)
+    }
+
+    /// The app's number box, open at once, on a solid backing (no card, no title over it).
+    private func inlineField(_ g: SelectionGroup, _ l: GroupLoad, _ f: LoadGizmoField, title: String, spec: FlexNumberSpec,
+                             side: AimSide) -> some View {
+        NumberField(key: "loadGizmo-\(f.key)", title: title, spec: spec, allowsNegative: true,
+                    open: Binding(get: { popups.gizmoField == f },
+                                  set: { if !$0, popups.gizmoField == f { popups.gizmoField = nil } }),
+                    onCommit: { v in commitField(g, l, f, v, side: side) })
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Self.solid))
+            .dsShadow(DS.Shadow.panel)
+            .background(CornerPairStyle.publish("loadGizmoInline-\(f.key)"))
     }
 
     private func commitField(_ g: SelectionGroup, _ l: GroupLoad, _ f: LoadGizmoField, _ v: Double, side: AimSide) {
@@ -756,8 +845,9 @@ struct AimPopupLayer: View {
         guard let now = project.currentLoad(l) else { return }
         switch f {
         case .move(let a):
-            guard v != 0 else { return }
-            place(g, now, offset: LoadGizmoMath.typed(a, value: v, start: now.activeOffset, side: side, unit: unit))
+            let o = LoadGizmoMath.typed(a, value: v, start: now.activeOffset, side: side, unit: unit)
+            guard o != now.activeOffset else { return }
+            place(g, now, offset: o)
         case .angle:
             guard let cur = project.loadArrowDirection(g, now) else { return }
             let straight = project.loadArrowNormal(g, aim: nil).map { -$0 } ?? cur.dir
@@ -785,9 +875,9 @@ struct AimPopupLayer: View {
     }
 }
 
-/// ★ His blueprint lines: the up / down leg, the left / right leg, the right-angle square at their inside corner and the
-/// hypotenuse, dashed and dotted, drifting gently (a slow sway of each line and a slow march of its dashes); still with Reduce
-/// Motion.
+/// ★ His blueprint lines (round 3: from the arrow's round end, `point` here): the up / down leg, the leg along the faces, the
+/// right-angle square at their inside corner and the slant, dashed and dotted, drifting gently (a slow sway of each line and a
+/// slow march of its dashes); still with Reduce Motion.
 struct LoadBlueprintLines: View {
     let point: CGPoint, corner: CGPoint, faces: CGPoint
     let colour: Color
@@ -830,5 +920,33 @@ struct LoadBlueprintLines: View {
             sq.addLine(to: CGPoint(x: corner.x + u2.dx, y: corner.y + u2.dy))
             ctx.stroke(sq, with: .color(colour), lineWidth: 1.2)
         }
+    }
+}
+
+/// ★ Round 3: the gizmo ring's touch shape — its band, a finger deep, from the dot's edge out to the arrowheads'.
+struct LoadGizmoRingShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        for r in [LoadGizmoMath.ringHit.upperBound, LoadGizmoMath.ringHit.lowerBound] {
+            p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+        }
+        return p
+    }
+}
+
+/// ★ Round 3: an arrowhead of the gizmo, in its 44 pt target: its tip `LoadGizmoMath.tip` from the load's point.
+struct LoadGizmoHeadShape: Shape {
+    var way: CGVector
+    func path(in rect: CGRect) -> Path {
+        let c = CGPoint(x: rect.midX, y: rect.midY)
+        let t = LoadGizmoMath.tip - LoadGizmoMath.radius, b = t - LoadGizmoMath.head, h = LoadGizmoMath.headHalf
+        let px = -way.dy, py = way.dx
+        var p = Path()
+        p.move(to: CGPoint(x: c.x + way.dx * t, y: c.y + way.dy * t))
+        p.addLine(to: CGPoint(x: c.x + way.dx * b + px * h, y: c.y + way.dy * b + py * h))
+        p.addLine(to: CGPoint(x: c.x + way.dx * b - px * h, y: c.y + way.dy * b - py * h))
+        p.closeSubpath()
+        return p
     }
 }

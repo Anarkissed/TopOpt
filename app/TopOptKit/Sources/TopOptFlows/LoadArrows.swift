@@ -81,11 +81,12 @@ extension ProjectModel {
         var out: [(GroupLoad, LoadArrow3D)] = []
         for g in groups {
             guard let anchor = loadAnchorModel(g) else { continue }
-            for l in loads(of: g) {
+            for (i, l) in loads(of: g).enumerated() {
                 guard let a = loadArrowDirection(g, l) else { continue }
-                // ★ release 30: an Aim load's arrow stands where it acts (the middle of the faces plus his move)
+                // ★ release 30: an Aim load's arrow stands where it acts (the middle of the faces plus his move); ★ round 3 (his
+                // "different coloured shafts"): each load its own shade of the group's colour
                 out.append((l, LoadArrow3D(anchor: anchor + l.activeOffset, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
-                                           length: length, colour: force.tint(for: g))))
+                                           length: length, colour: LoadArrowLayout.shade(force.tint(for: g), index: i))))
             }
         }
         return out
