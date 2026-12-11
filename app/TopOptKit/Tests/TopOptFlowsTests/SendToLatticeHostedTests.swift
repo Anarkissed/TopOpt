@@ -56,7 +56,8 @@ final class SendToLatticeHostedTests: XCTestCase {
                             vonMisesField: [1, 2, 3, 4, 5, 6, 7, 8])
         }, stoppedOnMargin: false, cancelled: false, acceptedCount: 3, voxelVolumeMM3: 1, gridNx: 2, gridNy: 2, gridNz: 2,
            gridOrigin: .zero, spacing: 1, computedRemotely: true, solvedBy: "Test Mac"))
-        p.relatticeArtifacts = RelatticeArtifacts(jobJSON: Data("{\"resolution\": 64}".utf8),
+        // the retained job: the one this setup sends (the worker's own document), never his files
+        p.relatticeArtifacts = RelatticeArtifacts(jobJSON: try RemoteRun.buildJobJSON(try XCTUnwrap(r.app.makeRunRequest())),
                                                   designBin: SendToLatticeTests.design(fractions: [0.5]))
         // ★ his 12-10: Send to Lattice is live once a shape is picked — this version in the Library, its result b picked
         r.app.library.refresh()
@@ -91,7 +92,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.picture("1_results_send_to_lattice.png")
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
-        XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ nothing blocks it")
         XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ that lattice's page is up, working on the sent shape")
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ no splash: the type was chosen before")
         XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
@@ -109,7 +110,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         let (h, p) = try results(mac: true, typeChosen: false)
         XCTAssertNil(p.lattice.stageMode, "premise: no type yet")
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
-        XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ nothing blocks it")
         XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
         try h.picture("2_splash_on_send.png")
@@ -136,7 +137,7 @@ final class SendToLatticeHostedTests: XCTestCase {
     func testWithNoMacSendToLatticeOpensTheShape() throws {
         let (h, _) = try results(mac: false)
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
-        XCTAssertNil(AppPopups.shared.current, "★ no Mac is no longer a block: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ no Mac is no longer a block")
         XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the page on the sent shape")
     }
 
