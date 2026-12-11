@@ -998,9 +998,9 @@ TriangleMesh keep_clear_exact(const TriangleMesh& file, const KeepClearCut& cut,
 //   - CLUSTERS: the keep regions' and Keep clears' boxes, joined where they come within 5 mm; each cluster's box is
 //     theirs grown 2 mm, each face then moved out (at most 0.5 mm) into the widest gap between the file's vertex
 //     coordinates there, so no vertex lies on or near a cut plane. The boxes never overlap.
-//   - CUT: the file is split along every box plane (each crossed edge gets one cut point, shared by its two triangles,
-//     on the plane exactly), so every triangle lies inside one box or outside all of them, and a box's piece and the
-//     rest meet along the same vertices.
+//   - CUT: the file is split along every box plane near the box's faces (each crossed edge gets one cut point, shared
+//     by its two triangles, on the plane exactly; a triangle beyond holding a cut point is halved through it), so every
+//     triangle lies inside one box or outside all of them, and a box's piece and the rest meet at the same vertices.
 //   - CAP: each piece is closed with the box faces where they lie inside the file: on a face, the piece's open edges,
 //     reversed, run in chains from one box edge to another, joined counter-clockwise along the face's rim (its corners
 //     added), or in closed loops; manifold::TriangulateIdx makes the cap. A face the file does not cross is capped
@@ -1068,17 +1068,24 @@ double plane_in_gap(const TriangleMesh& M, int axis, double target, int dir, dou
   return at;
 }
 
-// Every triangle the plane (axis) = c crosses split along it: one cut point per crossed edge (on the plane exactly,
-// shared by the edge's two triangles), so the mesh stays conforming. The triangles added.
-long long split_by_plane(TriangleMesh& M, int axis, double c) {
+// The plane (axis) = c cut into the mesh NEAR ONE BOX FACE: every triangle crossing it whose extent meets `near` (the
+// face's rectangle, grown, in the other two axes) split along it, one cut point per crossed edge (on the plane
+// exactly, shared by the edge's two triangles); then a crossing triangle beyond it that holds a cut point on one edge
+// is halved through that point, and one holding two is split as the rest, so the mesh stays conforming (no
+// T-junction) and the cuts stay near the box. The triangles added.
+long long split_by_plane(TriangleMesh& M, int axis, double c, const double near_lo[3], const double near_hi[3]) {
   auto side = [&](int v) {
     const double x = coord(M.vertices[static_cast<std::size_t>(v)], axis);
     return x < c ? -1 : x > c ? 1 : 0;
   };
   std::unordered_map<std::uint64_t, int> cuts;
+  auto key_of = [](int u, int w) {
+    const int a = std::min(u, w), b = std::max(u, w);
+    return (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
+  };
   auto cut = [&](int u, int w) {
     const int a = std::min(u, w), b = std::max(u, w);
-    const std::uint64_t key = (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
+    const std::uint64_t key = key_of(u, w);
     const auto it = cuts.find(key);
     if (it != cuts.end()) return it->second;
     const Vec3 pa = M.vertices[static_cast<std::size_t>(a)], pb = M.vertices[static_cast<std::size_t>(b)];
@@ -1094,12 +1101,9 @@ long long split_by_plane(TriangleMesh& M, int axis, double c) {
     const Vec3 &a = M.vertices[static_cast<std::size_t>(p)], &b = M.vertices[static_cast<std::size_t>(q)];
     return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z);
   };
-  const std::size_t nt = M.triangles.size();
   long long added = 0;
-  for (std::size_t t = 0; t < nt; ++t) {
+  auto split = [&](std::size_t t, const int s[3]) {
     const std::array<int, 3> tr = M.triangles[t];
-    const int s[3] = {side(tr[0]), side(tr[1]), side(tr[2])};
-    if (!((s[0] < 0 || s[1] < 0 || s[2] < 0) && (s[0] > 0 || s[1] > 0 || s[2] > 0))) continue;
     int k0 = -1;
     for (int k = 0; k < 3; ++k)
       if (s[k] == 0) k0 = k;
@@ -1110,7 +1114,7 @@ long long split_by_plane(TriangleMesh& M, int axis, double c) {
       M.triangles[t] = {a, b, m};
       M.triangles.push_back({a, m, cc});
       ++added;
-      continue;
+      return;
     }
     const int k = s[0] != s[1] && s[0] != s[2] ? 0 : s[1] != s[0] && s[1] != s[2] ? 1 : 2;  // the lone corner
     const int a = tr[static_cast<std::size_t>(k)], b = tr[static_cast<std::size_t>((k + 1) % 3)],
@@ -1125,6 +1129,48 @@ long long split_by_plane(TriangleMesh& M, int axis, double c) {
       M.triangles.push_back({mab, cc, mca});
     }
     added += 2;
+  };
+  const int u = (axis + 1) % 3, v = (axis + 2) % 3;
+  const std::size_t nt = M.triangles.size();
+  std::vector<std::size_t> beyond;  // the crossing triangles not near the face
+  for (std::size_t t = 0; t < nt; ++t) {
+    const std::array<int, 3> tr = M.triangles[t];
+    const int s[3] = {side(tr[0]), side(tr[1]), side(tr[2])};
+    if (!((s[0] < 0 || s[1] < 0 || s[2] < 0) && (s[0] > 0 || s[1] > 0 || s[2] > 0))) continue;
+    bool meets = true;
+    for (int ax : {u, v}) {
+      double lo = coord(M.vertices[static_cast<std::size_t>(tr[0])], ax), hi = lo;
+      for (int k = 1; k < 3; ++k) {
+        const double x = coord(M.vertices[static_cast<std::size_t>(tr[static_cast<std::size_t>(k)])], ax);
+        lo = std::min(lo, x), hi = std::max(hi, x);
+      }
+      meets = meets && hi >= near_lo[ax] && lo <= near_hi[ax];
+    }
+    if (meets) split(t, s);
+    else beyond.push_back(t);
+  }
+  for (std::size_t t : beyond) {  // a crossing triangle beyond: its edges' cut points, if any, taken in
+    const std::array<int, 3> tr = M.triangles[t];
+    const int s[3] = {side(tr[0]), side(tr[1]), side(tr[2])};
+    int crossing = 0, have = 0, at = -1;
+    for (int k = 0; k < 3; ++k) {
+      const int p = tr[static_cast<std::size_t>(k)], q = tr[static_cast<std::size_t>((k + 1) % 3)];
+      if (s[k] * s[(k + 1) % 3] >= 0) continue;
+      ++crossing;
+      if (cuts.count(key_of(p, q))) ++have, at = k;
+    }
+    if (have == 0) continue;
+    if (have == crossing) {
+      split(t, s);
+      continue;
+    }
+    // one of its two crossing edges cut: halved through that point (no new cut point)
+    const int p = tr[static_cast<std::size_t>(at)], q = tr[static_cast<std::size_t>((at + 1) % 3)],
+              r = tr[static_cast<std::size_t>((at + 2) % 3)];
+    const int m = cuts.at(key_of(p, q));
+    M.triangles[t] = {p, m, r};
+    M.triangles.push_back({m, q, r});
+    ++added;
   }
   return added;
 }
@@ -1274,6 +1320,19 @@ bool cap_face(TriangleMesh& pm, const Box& B, int a, bool hi, const std::vector<
     *why = "a box face's cap did not triangulate";
     return false;
   }
+  // every open edge on this face must come back as a cap edge (the triangulation used every point)
+  std::unordered_set<std::uint64_t> made;
+  auto k2 = [](int p, int q) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(p)) << 32) | static_cast<std::uint32_t>(q); };
+  for (const auto& t : tris) made.insert(k2(t.x, t.y)), made.insert(k2(t.y, t.z)), made.insert(k2(t.z, t.x));
+  long long missed = 0;
+  for (const auto& e : edges) missed += made.count(k2(e.first, e.second)) ? 0 : 1;
+  if (missed > 0) {
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "a box face's cap (axis %d, %s) misses %lld of its %zu cut edges (%zu contours)", a,
+                  hi ? "high" : "low", missed, edges.size(), polys.size());
+    *why = buf;
+    return false;
+  }
   for (const auto& t : tris) pm.triangles.push_back({t.x, t.y, t.z});
   return true;
 }
@@ -1352,15 +1411,17 @@ bool weld_near_keeps(const TriangleMesh& file, const TriangleMesh& part, const s
   auto moved_plane = [&](double c, int a) {
     return static_cast<float>(static_cast<double>(static_cast<float>(c)) + nv[a]);
   };
-  // the cut: each box's six planes, each moved into a gap, the whole file split along them
+  // the cut: each box's six planes, each moved into a gap, the file split along them near the box's faces
   TriangleMesh M = file;
-  for (Box& b : boxes)
+  for (Box& b : boxes) {
+    const Box near = grown(b, kMargin + kReach + 1.0);
     for (int a = 0; a < 3; ++a) {
       b.lo[a] = plane_in_gap(M, a, b.lo[a] - kMargin, -1, kReach);
-      st->split_added += split_by_plane(M, a, b.lo[a]);
+      st->split_added += split_by_plane(M, a, b.lo[a], near.lo, near.hi);
       b.hi[a] = plane_in_gap(M, a, b.hi[a] + kMargin, 1, kReach);
-      st->split_added += split_by_plane(M, a, b.hi[a]);
+      st->split_added += split_by_plane(M, a, b.hi[a], near.lo, near.hi);
     }
+  }
   auto inside = [&](const Vec3& p, const Box& b) {
     return p.x >= b.lo[0] && p.x <= b.hi[0] && p.y >= b.lo[1] && p.y <= b.hi[1] && p.z >= b.lo[2] && p.z <= b.hi[2];
   };
@@ -1439,9 +1500,29 @@ bool weld_near_keeps(const TriangleMesh& file, const TriangleMesh& part, const s
     }
     if (pm.triangles.empty()) continue;  // nothing of the file in this box, and the box in air
     {
+      std::unordered_map<std::uint64_t, int> dir;
+      for (const auto& t : pm.triangles)
+        for (int k = 0; k < 3; ++k) ++dir[key(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)])];
+      long long bad = 0;
+      Vec3 at{};
+      for (const auto& t : pm.triangles)
+        for (int k = 0; k < 3; ++k) {
+          const int p = t[static_cast<std::size_t>(k)], q = t[static_cast<std::size_t>((k + 1) % 3)];
+          if (dir[key(p, q)] != 1 || !dir.count(key(q, p)) || dir[key(q, p)] != 1) {
+            if (bad++ == 0) {
+              const Vec3 &a = pm.vertices[static_cast<std::size_t>(p)], &b = pm.vertices[static_cast<std::size_t>(q)];
+              at = Vec3{0.5 * (a.x + b.x), 0.5 * (a.y + b.y), 0.5 * (a.z + b.z)};
+            }
+          }
+        }
       const WrittenAudit pa = audit_as_written(pm);
-      if (pa.non_manifold_edges || pa.boundary_edges || pa.non_manifold_vertices) {
-        *why = "a capped piece is not closed";
+      if (bad || pa.non_manifold_edges || pa.boundary_edges || pa.non_manifold_vertices) {
+        char buf[320];
+        std::snprintf(buf, sizeof buf, "the capped piece of cluster %zu (box %.3f..%.3f, %.3f..%.3f, %.3f..%.3f) is not "
+                      "closed: %lld bad edge(s) by index (the first at %.4f, %.4f, %.4f); as float %d open, %d on more "
+                      "than two triangles, %d point contact(s)", c, B.lo[0], B.hi[0], B.lo[1], B.hi[1], B.lo[2], B.hi[2],
+                      bad, at.x, at.y, at.z, pa.boundary_edges, pa.non_manifold_edges, pa.non_manifold_vertices);
+        *why = buf;
         return false;
       }
       if (mesh_manifold(pm).Status() != manifold::Manifold::Error::NoError) {
