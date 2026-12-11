@@ -354,6 +354,9 @@ public final class WorkerCarveRunner: CarveRunning, @unchecked Sendable {
                     try drawn.write(to: dir.appendingPathComponent("drawn_parts.stl"))
                 }
                 if let j = jobJSON { try j.write(to: dir.appendingPathComponent("job.json")) }
+                if let a = try? Data(contentsOf: store.appRecordURL(run: run)) {   // ★ step 21: the app's own record stays
+                    try a.write(to: dir.appendingPathComponent("app.json"))
+                }
                 for seed in seeds {
                     let sub = "start\(seed)"
                     let sd = dir.appendingPathComponent(sub, isDirectory: true)

@@ -199,6 +199,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     public var onRunsChanged: (() -> Void)?
     /// Called when the automatic flow starts finishing a frame (its panel opens then, never empty).
     public var onTrying: (() -> Void)?
+    /// The automatic flow is still working (a return to the version waits for it rather than starting another).
+    @Published public private(set) var working = false
     /// The careful frame that was finished (Mirror finishes the same one).
     public private(set) var finished: CarveFrameRef?
     let cancelFlag = CarveCancel()
@@ -366,6 +368,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     /// pop-up (nothing failing is ever sent on). A Close or a technical stop ends it there: no verdict is said for
     /// shapes it never checked (a technical stop says so in its own pop-up).
     public func autoPick(_ bar: CarveTimelineBarModel, tracks: [CarveTimelineTrack]) async -> CarveFinishedResult? {
+        working = true
+        defer { working = false }
         for c in CarveAutoPick.passing(tracks).prefix(CarveAutoPick.tries) {
             let plan: CarvePickPlan
             switch (bar.process, bar.exact) {
@@ -479,11 +483,22 @@ extension CarveRun {
     /// Send to Lattice for a finished shape that holds: the panel's button and the automatic flow both come here. A second
     /// send of the same shape in the same turn is ignored (the automatic hand-off and a tap landing together send once;
     /// step 22's `sendToLattice` also ignores a repeat while its page opens).
+    /// With no workspace up for this version (Home, another version), nothing is sent: the shape stays in the pick panel,
+    /// and an automatic flow's hand-off waits (`handOffPending`) for the version's next open (`resumeHandOff`).
     public func sendToLattice(_ r: CarveFinishedResult) {
-        guard r.holds, let send = CarveRunCenter.shared.onSendToLattice, sendingToLattice != r.start else { return }
+        guard r.holds, sendingToLattice != r.start, let send = CarveRunCenter.shared.onSendToLattice else { return }
         sendingToLattice = r.start
         DispatchQueue.main.async { [weak self] in self?.sendingToLattice = nil }
-        send(self, r)
+        if send(self, r) { handOffPending = false }
+    }
+
+    /// The version is open again (its workspace, or its Results): an automatic flow's shape that waits is sent now; a
+    /// flow that stopped before its shape (iOS's stop, a technical stop) runs again. A flow still working sends itself.
+    public func resumeHandOff() {
+        guard handOffPending, thenLattice, phase == .done else { return }
+        if let r = pick?.result, r.holds { sendToLattice(r); return }
+        if autoFlow?.working == true { return }
+        startAutoPick()
     }
 
     /// Whether Send to Lattice is wired (else the panel's button stays grey).
@@ -491,18 +506,25 @@ extension CarveRun {
 
     /// Close on the pick's panel: its run stops (nothing is said), and the run's panel shows again. Also when this run
     /// is replaced by a new Run, or iOS stops the app's background work.
-    public func closePick() {
+    /// `keepHandOff`: iOS's stop keeps an automatic flow's hand-off waiting for the next open; his Close and a new Run
+    /// end it.
+    public func closePick(keepHandOff: Bool = false) {
         pick?.cancel()
         pick = nil
         autoFlow?.cancel()
         autoFlow = nil
+        if !keepHandOff { handOffPending = false }
     }
 
     /// "Optimize, then Lattice", from finish(_:) when the run is done: the lightest passing shape on checked numbers,
     /// finished and handed to Lattice; "No shape passes" when there is none.
+    /// Runs with no workspace up too (a Mac run he left for Home): its shape then waits in the pick panel, sent on the
+    /// version's next open (`handOffPending`, kept with the run).
     func startAutoPick() {
-        guard CarveRunCenter.shared.onSendToLattice != nil, let runner else { return }
+        guard let runner else { return }
+        handOffPending = true
         guard let bar else {
+            handOffPending = false   // nothing to send
             AppPopups.shared.show(CarvePickWords.nonePassTitle, CarvePickWords.nonePassText)
             return
         }
@@ -517,7 +539,13 @@ extension CarveRun {
         pickTask = Task { @MainActor in
             await before?.value
             guard !flow.cancelFlag.isCancelled else { return }
-            if let r = await flow.autoPick(bar, tracks: tracks) { self.sendToLattice(r) }
+            if let r = await flow.autoPick(bar, tracks: tracks) {
+                self.sendToLattice(r)
+            } else if case .error = flow.phase {
+                // a technical stop: the hand-off waits, and the version's next open tries again
+            } else if !flow.cancelFlag.isCancelled {
+                self.handOffPending = false   // no shape passes: nothing to send, said in its pop-up
+            }
         }
     }
 
@@ -551,5 +579,29 @@ extension CarveRun {
         let flow = CarvePickFlow(template: job, store: store, runner: runner, choice: .forVersion(store))
         flow.onRunsChanged = { [weak self] in self?.reload(runsChanged: true) }
         return flow
+    }
+}
+
+extension CarveRunJob {
+    /// ★ Step 21: a path run made again from the job kept with it (job.json), for a hand-off that waits after the app was
+    /// closed. The files it needs on this machine (the model, the materials, the rules) are today's request's.
+    public static func kept(run: String, store: CarveFrameStore, request: RunRequest, exact: ExactShape) -> CarveRunJob? {
+        kept(run: run, store: store, modelPath: request.modelPath, projectName: request.projectName,
+             resolution: request.resolution, materialsPath: request.materialsPath, rulesPath: request.rulesPath, exact: exact)
+    }
+
+    static func kept(run: String, store: CarveFrameStore, modelPath: String, projectName: String, resolution: Int,
+                     materialsPath: String, rulesPath: String, exact: ExactShape) -> CarveRunJob? {
+        guard let data = try? Data(contentsOf: store.jobURL(run: run)),
+              let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (j["mode"] as? String) == "carve_path" else { return nil }
+        let carve = j["carve"] as? [String: Any] ?? [:]
+        let process: DesignProcess = (carve["process"] as? String) == "generative_design" ? .generativeDesign
+            : .topologyOptimization
+        let seeds = (carve["start_seeds"] as? [NSNumber])?.map(\.intValue) ?? [0]
+        return CarveRunJob(projectID: store.projectID, run: run, jobJSON: data, modelPath: modelPath,
+                           projectName: projectName, process: process, exact: exact, seeds: seeds,
+                           resolution: (j["resolution"] as? NSNumber)?.intValue ?? resolution,
+                           materialsPath: materialsPath, rulesPath: rulesPath)
     }
 }

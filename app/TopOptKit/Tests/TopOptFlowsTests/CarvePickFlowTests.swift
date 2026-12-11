@@ -60,6 +60,12 @@ final class CarvePickFlowTests: XCTestCase {
     private var root: URL!
     private var projects: ProjectStore!
     private let id = UUID()
+    private var sendToken: UUID?
+
+    /// Send to Lattice's hook, as a workspace sets it (cleared after the test by its token).
+    private func hook(_ send: @escaping (CarveRun, CarveFinishedResult) -> Bool) {
+        sendToken = CarveRunCenter.shared.setSendToLattice(send)
+    }
 
     override func setUpWithError() throws {
         AppPopups.shared.current = nil
@@ -72,7 +78,7 @@ final class CarvePickFlowTests: XCTestCase {
 
     override func tearDownWithError() throws {
         AppPopups.shared.current = nil   // a pop-up left up would cover the next test's screen (and catch its clicks)
-        CarveRunCenter.shared.onSendToLattice = nil
+        if let t = sendToken { CarveRunCenter.shared.clearSendToLattice(t) }
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -440,12 +446,13 @@ final class CarvePickFlowTests: XCTestCase {
                            projectExact: .pickedStepOnly, store: store)
         run.runner = StubPickRunner()
         var handed = 0
-        CarveRunCenter.shared.onSendToLattice = { _, _ in handed += 1 }
+        hook { _, _ in handed += 1; return true }
         run.thenLattice = true
         run.finish(CarveRunEnd(state: .done))
         XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle,
                        "started by the run's end itself (no screen): a run with no frame has no shape to send")
         XCTAssertEqual(handed, 0)
+        XCTAssertFalse(run.handOffPending, "no shape passes: nothing waits")
     }
 
     func testClosingAPickStopsItsWorkAndTheAutomaticFlow() throws {
@@ -502,7 +509,7 @@ final class CarvePickFlowTests: XCTestCase {
         let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
         XCTAssertFalse(run.canSendToLattice, "no hook: the panel's button is grey")
         var sent = 0
-        CarveRunCenter.shared.onSendToLattice = { _, _ in sent += 1 }
+        hook { _, _ in sent += 1; return true }
         XCTAssertTrue(run.canSendToLattice)
         run.sendToLattice(r)   // the automatic flow's hand-off
         run.sendToLattice(r)   // his tap on Send to Lattice, in the same turn
@@ -526,14 +533,14 @@ final class CarvePickFlowTests: XCTestCase {
         let vid = try Step18Fixtures.version(projects)
         let fs = CarveFrameStore(projectID: vid, store: projects)
         defer { CarveResumeRecords.remove(vid, run: Step18Fixtures.job(vid).run); CarveRunCenter.shared.reset() }
-        CarveRunCenter.shared.onSendToLattice = { _, _ in }
+        hook { _, _ in true }
         let bridge = StandInCarveBridge(total: 6, stopAfter: 3)
         let first = CarveRunCenter.shared.start(Step18Fixtures.job(vid), versionLabel: "v3", exact: .pickedStepOnly,
                                                 runner: BridgeCarveRunner(bridge: bridge), store: fs)
         first.thenLattice = true
         Step18Fixtures.waitUntil(10) { first.phase != .running }
         XCTAssertEqual(first.phase, .stopped, "iOS stopped it")
-        XCTAssertTrue(fs.thenLattice(run: first.job.run), "kept in the app's own record beside the run (never a core key)")
+        XCTAssertTrue(fs.appRecord(run: first.job.run).thenLattice, "kept in the app's own record beside the run (never a core key)")
         XCTAssertNil(first.autoFlow, "a stopped run starts no automatic flow")
         CarveRunCenter.shared.reset()
         let picked = CarveRunCenter.shared.pickUpStopped(bridge: bridge, announce: false, projects: projects)
@@ -548,6 +555,92 @@ final class CarvePickFlowTests: XCTestCase {
         let plain = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v3", projectExact: .pickedStepOnly,
                              store: CarveFrameStore(projectID: id, store: projects))
         XCTAssertFalse(plain.thenLattice)
+    }
+
+    /// A done run, its automatic flow's shape finished and held in its pick panel (as when it ended with no workspace up).
+    private func heldRun(_ store: CarveFrameStore) async throws -> (CarveRun, CarveFinishedResult) {
+        let run = CarveRun(job: try template(gdPath(), process: .generativeDesign), versionLabel: "v1",
+                           projectExact: .pickedStepOnly, store: store)
+        run.finish(CarveRunEnd(state: .done))
+        let flow = CarvePickFlow(template: run.job, store: store, runner: StubPickRunner(), choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1"]
+        _ = await flow.run(.finish(CarveFrameRef(run: "run-gd", start: 0, step: 1, round: nil)))
+        let r = try XCTUnwrap(flow.result)
+        run.thenLattice = true
+        run.handOffPending = true
+        run.pick = flow
+        return (run, r)
+    }
+
+    /// #362 (12-11): with no workspace up (he went Home), the automatic flow's shape is never sent through a workspace
+    /// that is gone: it waits in the pick panel, kept with the run, and is sent when the version is open again.
+    func testAHandOffWaitsWithNoWorkspaceAndIsSentOnReturn() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let (run, r) = try await heldRun(store)
+        run.sendToLattice(r)   // the automatic hand-off, no workspace up
+        XCTAssertTrue(run.handOffPending, "it waits")
+        XCTAssertTrue(store.appRecord(run: run.job.run).handOffPending, "kept with the run (app.json)")
+        XCTAssertNotNil(run.pick?.result, "the shape stays in the pick panel")
+        var other = 0
+        hook { _, _ in other += 1; return false }   // another version's workspace: it does not take it
+        run.resumeHandOff()
+        XCTAssertEqual(other, 1)
+        XCTAssertTrue(run.handOffPending, "still waiting for its own version")
+        let next = expectation(description: "the next turn")
+        DispatchQueue.main.async { next.fulfill() }
+        await fulfillment(of: [next], timeout: 2)
+        var sent = 0
+        hook { _, _ in sent += 1; return true }   // its own version is open again
+        run.resumeHandOff()
+        XCTAssertEqual(sent, 1, "sent on return")
+        XCTAssertFalse(run.handOffPending)
+        XCTAssertEqual(store.appRecord(run: run.job.run), CarveRunAppRecord(thenLattice: true, handOffPending: false))
+        run.resumeHandOff()
+        XCTAssertEqual(sent, 1, "once")
+    }
+
+    func testIOSsStopKeepsTheHandOffAndHisCloseEndsIt() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let (run, _) = try await heldRun(store)
+        run.closePick(keepHandOff: true)   // iOS's stop
+        XCTAssertTrue(run.handOffPending)
+        XCTAssertNil(run.pick)
+        run.closePick()   // his Close
+        XCTAssertFalse(run.handOffPending)
+    }
+
+    /// After the app was closed: the version's open makes the done run again from its kept job, and its end starts the
+    /// automatic flow again (here no frame passes: "No shape passes", and nothing waits any more).
+    func testAHandOffThatWaitedIsTakenUpAfterTheAppClosed() throws {
+        CarveRunCenter.shared.reset()
+        defer { CarveRunCenter.shared.reset() }
+        let store = CarveFrameStore(projectID: id, store: projects)
+        try store.saveJob(run: "run-path", data: try CarveJob.data(toPath()))
+        try JSONSerialization.data(withJSONObject: ["mode": "carve_path", "state": "done"])
+            .write(to: store.runJSONURL(run: "run-path"))
+        try store.saveAppRecord(run: "run-path", CarveRunAppRecord(thenLattice: true, handOffPending: true))
+        XCTAssertEqual(store.pendingHandOffRuns(), ["run-path"])
+        let job = try XCTUnwrap(CarveRunJob.kept(run: "run-path", store: store, modelPath: "/tmp/m.step", projectName: "Bracket",
+                                                 resolution: 48, materialsPath: "", rulesPath: "", exact: .pickedStepOnly))
+        XCTAssertEqual(job.resolution, 64, "the kept job's own grid")
+        XCTAssertEqual(job.process, .topologyOptimization)
+        hook { _, _ in true }
+        CarveRunCenter.shared.resumeHandOffs(store: store, versionLabel: "v1", exact: .pickedStepOnly,
+                                             runner: StubPickRunner()) { _ in job }
+        let run = try XCTUnwrap(CarveRunCenter.shared.run(for: id), "made again from its kept job")
+        XCTAssertEqual(run.phase, .done)
+        XCTAssertTrue(run.thenLattice)
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle, "its end ran the automatic flow")
+        XCTAssertFalse(store.appRecord(run: "run-path").handOffPending)
+    }
+
+    func testAnOldWorkspaceNeverClearsANewOnesHook() {
+        let old = CarveRunCenter.shared.setSendToLattice { _, _ in true }
+        hook { _, _ in true }
+        CarveRunCenter.shared.clearSendToLattice(old)   // the old workspace's onDisappear, after the new one's onAppear
+        XCTAssertNotNil(CarveRunCenter.shared.onSendToLattice)
+        CarveRunCenter.shared.clearSendToLattice(sendToken!)
+        XCTAssertNil(CarveRunCenter.shared.onSendToLattice)
     }
 
     func testMirrorFinishesTheSameFrameTwiceOnTheSuggestedPlane() async throws {

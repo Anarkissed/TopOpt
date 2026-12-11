@@ -841,6 +841,8 @@ public struct WorkspacePlaceholder: View {
     @State private var deleteLatticeStageAsk = false
     /// ★ Stage 7 step 18: the carve run whose finished screen he closed.
     @State private var closedCarveRun: UUID?
+    /// ★ step 21: this workspace's Send to Lattice hook (CarveRunCenter), cleared by its token when the workspace goes
+    @State private var carveSendToken: UUID?
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
     @State private var runWithLattice = false
     /// ★ B3 (#362's condition 20:42Z): the flavour of the run that last STARTED — its Try again re-runs it as it was, whatever
@@ -913,6 +915,8 @@ public struct WorkspacePlaceholder: View {
                     if open, project.lattice.flexible != nil { showLatticeWizard = false; showFlexiblePage = true }
                 }
                 .onAppear { if FlexibleNewProject.takeLatticeStage(for: project.id) { goToStage(.lattice) } }   // Flexible (PR #362) H45: New TopOpt's Flexible tab lands on the Flexible Lattice stage
+                // ★ step 21: a shape is sent to Lattice only while a workspace is up (Home leaves it waiting)
+                .onDisappear { if let t = carveSendToken { CarveRunCenter.shared.clearSendToLattice(t) } }
                 // B3: Save as new project runs in the copy as it opens (RerunCard; as #362's H50c)
                 .onAppear {
                     model.cornerDrawers.close()   // ★ his 11-22: a page opens with no corner drawer up (as its @State did)
@@ -920,8 +924,9 @@ public struct WorkspacePlaceholder: View {
                     topoNotice.version = versionLabel   // ★ B3: "v8 is ready"
                     learnWhatThisVersionRanWith()   // ★ B5 (note 3): "Same settings as v6" after a reopen
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
-                    CarveRunCenter.shared.onSendToLattice = { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
+                    carveSendToken = CarveRunCenter.shared.setSendToLattice { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
                     CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
+                    resumeCarveHandOff()   // ★ step 21: an "Optimize, then Lattice" shape that waited is sent now
                     if RerunCard.takeRunOnOpen(for: project.id) { let l = RerunCard.takeRunOnOpenLattice(); if canOptimize(lattice: l) { startRun(lattice: l) } else { model.toast = RerunCard.copyNotReadyToast } }
                     // B4: a copy made to choose a lattice type (or the lattice card's Save as new) opens on Lattice
                     if let toast = LatticeStageOpen.take(for: project.id) { goToStage(.lattice); if !toast.isEmpty { model.toast = toast } }
@@ -4393,8 +4398,9 @@ public struct WorkspacePlaceholder: View {
 
     /// ★ STEP 21: a finished carve pick through Send to Lattice — the finish's own design.bin (step 14), its job (the load
     /// case, the carve's own sections off), its shape, its field and grams (`CarveLatticeHandOff`). This version's runs only.
-    private func sendCarvePickToLattice(_ run: CarveRun, _ r: CarveFinishedResult) {
-        guard run.job.projectID == project.id else { return }
+    /// Whether it took the shape (another version's run is left waiting for that version's open).
+    private func sendCarvePickToLattice(_ run: CarveRun, _ r: CarveFinishedResult) -> Bool {
+        guard run.job.projectID == project.id else { return false }
         do {
             let h = try CarveLatticeHandOff.read(r, store: run.store, runName: project.name)
             sendToLattice(design: h.design, job: h.job, meshVertices: h.vertices, meshIndices: h.indices,
@@ -4404,6 +4410,19 @@ public struct WorkspacePlaceholder: View {
         } catch {
             AppPopups.shared.show(CarvePickWords.latticeReadTitle, CarvePickWords.latticeReadText,
                                   log: (error as? TopOptError)?.message ?? error.localizedDescription)
+        }
+        return true
+    }
+
+    /// ★ STEP 21: this version is open again: an "Optimize, then Lattice" shape that waited (Home, the app closed, iOS's
+    /// stop) is sent now, its run made again from its kept job when the app was closed.
+    private func resumeCarveHandOff() {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let request = model.makeRunRequest(lattice: false)
+        let exact = project.carve.exactShape
+        CarveRunCenter.shared.resumeHandOffs(store: store, versionLabel: versionLabel ?? "", exact: exact,
+                                             runner: CarveRunFlow.runner(remote: compute.activeRemote)) { run in
+            request.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
         }
     }
 
@@ -15276,6 +15295,7 @@ extension WorkspacePlaceholder {
         case .results:
             showTopologySetupPage = false; viewOriginal = false
             closedCarveRun = nil   // ★ step 21: this version's carve run (its bar, its pick) comes back with Results
+            resumeCarveHandOff()   // … and a shape that waited for Lattice is sent
         }
     }
 

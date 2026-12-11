@@ -108,28 +108,33 @@ public struct CarveFrameStore {
     }
 
     /// ★ Step 21: the app's own record of a run, beside the engine's (never a core key): what the app must remember
-    /// across iOS's stop — today whether the run is "Optimize, then Lattice" (its automatic flow carries on when the
-    /// run is picked up).
+    /// across iOS's stop and a return Home — whether the run is "Optimize, then Lattice", and whether its finished shape
+    /// still waits to be sent to Lattice (the automatic flow carries on when the version is open again).
     public func appRecordURL(run: String) -> URL { runDir(run).appendingPathComponent("app.json") }
 
-    /// Keeps "Optimize, then Lattice" with the run (only when on; off is the default and writes nothing).
-    public func saveThenLattice(run: String, _ on: Bool) throws {
+    /// Keeps the run's app record (none at all when both are off, the default).
+    public func saveAppRecord(run: String, _ r: CarveRunAppRecord) throws {
         guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
         let url = appRecordURL(run: run)
-        guard on else { try? fm.removeItem(at: url); return }
+        guard r != CarveRunAppRecord() else { try? fm.removeItem(at: url); return }
         guard projectStore.holdsProject(id: projectID) else {
             throw TopOptError(message: "this version is gone; the run's record is not kept")
         }
         try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["then_lattice": true]).write(to: url, options: .atomic)
+        try JSONSerialization.data(withJSONObject: ["then_lattice": r.thenLattice, "hand_off_pending": r.handOffPending])
+            .write(to: url, options: .atomic)
     }
 
-    /// Whether the run is "Optimize, then Lattice" (its app record says so).
-    public func thenLattice(run: String) -> Bool {
+    /// The run's app record (both off when it has none).
+    public func appRecord(run: String) -> CarveRunAppRecord {
         guard let data = try? Data(contentsOf: appRecordURL(run: run)),
-              let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return false }
-        return (r["then_lattice"] as? Bool) ?? false
+              let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return CarveRunAppRecord() }
+        return CarveRunAppRecord(thenLattice: (r["then_lattice"] as? Bool) ?? false,
+                                 handOffPending: (r["hand_off_pending"] as? Bool) ?? false)
     }
+
+    /// The version's runs whose finished shape still waits to be sent to Lattice.
+    public func pendingHandOffRuns() -> [String] { runs().filter { appRecord(run: $0).handOffPending } }
 
     /// ★ Step 21: the run's job, as sent; nil when the run has none (a run from before step 21).
     public func job(run: String) -> [String: Any]? {
@@ -203,5 +208,17 @@ public struct CarveFrameStore {
     private func isDirectory(_ url: URL) -> Bool {
         var dir: ObjCBool = false
         return fm.fileExists(atPath: url.path, isDirectory: &dir) && dir.boolValue
+    }
+}
+
+/// ★ Step 21: what the app keeps about a run beside the engine's record (app.json).
+public struct CarveRunAppRecord: Equatable, Sendable {
+    /// "Optimize, then Lattice": the run's end finishes the lightest passing shape and sends it to Lattice.
+    public var thenLattice = false
+    /// The automatic flow has not sent its shape yet (set when the run ends; cleared on a send, when no shape passes, or
+    /// on his Close).
+    public var handOffPending = false
+    public init(thenLattice: Bool = false, handOffPending: Bool = false) {
+        self.thenLattice = thenLattice; self.handOffPending = handOffPending
     }
 }
