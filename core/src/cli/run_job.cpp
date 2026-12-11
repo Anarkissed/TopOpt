@@ -1342,14 +1342,16 @@ bool cap_face(TriangleMesh& pm, const Box& B, int a, bool hi, const std::vector<
 
 // THE WELD'S ZONE (the finish keeps the file as meshed there, mesh_thin.hpp ThinOptions::fixed): the surfaces its
 // booleans cut along, each keep region and, when the run has a cutter, each Keep clear, as exact primitives (a box or
-// a capped cylinder in its own frame; a Keep clear that is not a bolt by its whole box, inside included). near(p):
-// within `band` of one of those surfaces. Deep inside a keep region the file is thinned: the weld cuts it all away.
+// a capped cylinder in its own frame, trimmed by a cut piece's clip planes as clearance_solid trims it; a Keep clear
+// that is not a bolt by its whole box, inside included). near(p): within `band` of one of those surfaces. Deep inside
+// a keep region the file is thinned: the weld cuts it all away.
 struct WeldZone {
   struct Prim {
     bool cyl = false, whole = false;
     Vec3 c{}, ax[3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
     double h[3] = {0.0, 0.0, 0.0};  // half extents (a cylinder: radius, radius, half its length along ax[2])
     double lo[3] = {0.0, 0.0, 0.0}, hi[3] = {0.0, 0.0, 0.0};  // its world box, grown by the band
+    std::vector<std::pair<Vec3, double>> keep_side;  // clips: the solid keeps dot(p, n) >= d (n unit)
   };
   std::vector<Prim> prims;
   double band = 0.0;
@@ -1378,6 +1380,7 @@ struct WeldZone {
         const double oa = std::max(a, 0.0), ob = std::max(b, 0.0), oc = std::max(c, 0.0);
         sd = std::sqrt(oa * oa + ob * ob + oc * oc) + std::min(std::max({a, b, c}), 0.0);
       }
+      for (const auto& [n, d] : q.keep_side) sd = std::max(sd, d - (p.x * n.x + p.y * n.y + p.z * n.z));
       if (std::fabs(sd) <= band) return true;
     }
     return false;
@@ -1424,6 +1427,12 @@ WeldZone weld_zone(const std::vector<KeepRegion>& keeps, const std::vector<Clear
         q.c = Vec3{g.axis_point.x + tm * w.x, g.axis_point.y + tm * w.y, g.axis_point.z + tm * w.z};
         q.ax[0] = u, q.ax[1] = v, q.ax[2] = w;
         q.h[0] = q.h[1] = g.radius, q.h[2] = 0.5 * (g.t_hi - g.t_lo);
+        for (const ClearanceClip& cl : g.clips) {
+          const double nl = std::sqrt(cl.normal.x * cl.normal.x + cl.normal.y * cl.normal.y + cl.normal.z * cl.normal.z);
+          if (!(nl > 0.0)) continue;
+          const Vec3 n{cl.normal.x / nl, cl.normal.y / nl, cl.normal.z / nl};
+          q.keep_side.push_back({n, cl.point.x * n.x + cl.point.y * n.y + cl.point.z * n.z});
+        }
       } else {
 #ifdef TOPOPT_HAVE_MANIFOLD
         const manifold::Box b = clearance_solid(g, 0.01).BoundingBox();
@@ -1615,13 +1624,17 @@ bool weld_near_keeps(const TriangleMesh& file, const TriangleMesh& part, const s
             }
           }
         }
+      // As float: a cap's ear along a box edge (the two planes' splits leave vertices on it) can be three points on
+      // one line, which a reader drops (its edges then open); Manifold takes it and the caps come off after the weld,
+      // so only a fault with no such triangle stops the local weld (the stitched file is audited as written below).
       const WrittenAudit pa = audit_as_written(pm);
-      if (bad || pa.non_manifold_edges || pa.boundary_edges || pa.non_manifold_vertices) {
-        char buf[320];
+      if (bad || ((pa.non_manifold_edges || pa.boundary_edges || pa.non_manifold_vertices) && pa.zero_area_triangles == 0)) {
+        char buf[360];
         std::snprintf(buf, sizeof buf, "the capped piece of cluster %zu (box %.3f..%.3f, %.3f..%.3f, %.3f..%.3f) is not "
                       "closed: %lld bad edge(s) by index (the first at %.4f, %.4f, %.4f); as float %d open, %d on more "
-                      "than two triangles, %d point contact(s)", c, B.lo[0], B.hi[0], B.lo[1], B.hi[1], B.lo[2], B.hi[2],
-                      bad, at.x, at.y, at.z, pa.boundary_edges, pa.non_manifold_edges, pa.non_manifold_vertices);
+                      "than two triangles, %d point contact(s), %d on one line", c, B.lo[0], B.hi[0], B.lo[1], B.hi[1],
+                      B.lo[2], B.hi[2], bad, at.x, at.y, at.z, pa.boundary_edges, pa.non_manifold_edges,
+                      pa.non_manifold_vertices, pa.zero_area_triangles);
         *why = buf;
         return false;
       }
