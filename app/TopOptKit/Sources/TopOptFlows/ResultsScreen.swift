@@ -188,7 +188,8 @@ public struct ResultsScreen: View {
                 topLeftBlock: AnyView? = nil,
                 resultsModel: ResultsModel? = nil,
                 takeOpenOn: (() -> Int?)? = nil,
-                version: String? = nil, pickedVariant: Int? = nil, onPick: ((Int) -> Void)? = nil,
+                version: String? = nil, pickedVariant: Int? = nil, onBackToPath: (() -> Void)? = nil,
+                onPick: ((Int) -> Void)? = nil,
                 printOrientation: ResultsPrintOrientation? = nil,
                 printUp: SIMD3<Float>? = nil, chosenFace: Bool = false,
                 orientation: PrintOrientationHost? = nil,
@@ -229,6 +230,7 @@ public struct ResultsScreen: View {
         self.scenarioLoads = scenarioLoads
         self.loadSurfacePoints = loadSurfacePoints
         self.version = version; self.pickedVariant = pickedVariant; self.onPick = onPick
+        self.onBackToPath = onBackToPath
         self.takeOpenOn = takeOpenOn
         self.printOrientation = printOrientation
         self.certify = certify
@@ -313,6 +315,8 @@ public struct ResultsScreen: View {
     /// ★ B4 (app-map §3.5): the version's name ("v7"), the accepted variant he picked, and Pick this (accepted-variant index).
     let version: String?
     let pickedVariant: Int?
+    /// ★ step 21 (his 12-11 words, "Place it in the '^' menu"): a picked carve shape's way back to its path.
+    let onBackToPath: (() -> Void)?
     let onPick: ((Int) -> Void)?
 
     /// The merge trigger, and the ONLY safe way to hand the fresh outcome to the
@@ -1583,6 +1587,7 @@ public struct ResultsScreen: View {
             items.append(.action(PrintOrientationWords.drawerItem, id: "results-split-orientation") { startOrientation() })
         }
         items.append(.action("Open in Library", id: "results-split-library") { onClose() })
+        if let back = onBackToPath { items.append(.action(CarveResultsWords.backToPath, id: "results-split-carve-path") { back() }) }
         return items
     }
 

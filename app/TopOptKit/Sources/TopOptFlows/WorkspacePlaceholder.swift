@@ -1949,7 +1949,10 @@ public struct WorkspacePlaceholder: View {
                               // ★ release 30, stage 7 step 22: it is Send to Lattice (`sendToLattice`), on Topology's
                               // Results only (the Lattice stage's Results are a print file's); a TEMPORARY button there
                               // until step 21's results screen calls `sendToLattice` itself
-                              onLattice: stage == .topology ? { (idx: Int) in sendTopologyResultToLattice(idx) } : nil,
+                              onLattice: stage == .topology ? { (idx: Int) in
+                                  // ★ step 21: a picked carve shape goes by the carve's own send (step 22's)
+                                  if let (cr, r) = carvePickShownOnResults { cr.sendToLattice(r) } else { sendTopologyResultToLattice(idx) }
+                              } : nil,
                               // AJ2: the entry is DECIDED HERE, before the page can be
                               // reached, and a blocked one carries its own reason on the
                               // disabled control. (★ B4: Smooth's entry went with its page.)
@@ -1964,7 +1967,8 @@ public struct WorkspacePlaceholder: View {
                               takeOpenOn: { defer { resultsOpenOn = nil }; return resultsOpenOn },
                               // ★ B4 (app-map §3.5, Q1): "v7 results" and Pick this — the Library's chosen result
                               version: versionLabel,
-                              pickedVariant: stageOutcomeIsLast ? ResultsPick.accepted(model.library.chosenResult(folder: project.id), in: outcome) : nil,   // ★ the part's chosen (★ notes25: of the last run's result)
+                              pickedVariant: carvePickShownOnResults != nil ? 0 : stageOutcomeIsLast ? ResultsPick.accepted(model.library.chosenResult(folder: project.id), in: outcome) : nil,   // ★ the part's chosen (★ notes25: of the last run's result)
+                              onBackToPath: carvePickShownOnResults.map { (cr, _) in { carvePickOnResults = nil; cr.closePick() } },
                               onPick: model.library.version(project.id) == nil || !stageOutcomeIsLast ? nil : { v in
                                   if let r = ResultsPick.all(v, in: outcome) { model.library.pick(folder: project.id, result: r) }
                               },
@@ -4434,6 +4438,13 @@ public struct WorkspacePlaceholder: View {
     /// ★ STEP 21: this version's carve run with frames, for its Results page.
     private var carveResult: CarveRun? {
         carveRuns.run(for: project.id).flatMap { $0.bar != nil && ($0.pick == nil || $0.pick?.id != carvePickOnResults) ? $0 : nil }
+    }
+
+    /// ★ STEP 21: the run and finished shape now on the regular Results page (already picked: Send to Lattice is live).
+    private var carvePickShownOnResults: (CarveRun, CarveFinishedResult)? {
+        guard let cr = carveRuns.run(for: project.id), let f = cr.pick, f.id == carvePickOnResults,
+              let r = f.result, r.holds else { return nil }
+        return (cr, r)
     }
 
     /// ★ STEP 21 (his 12-11 note): a picked carve shape, finished and holding, on the regular Results page — its mesh,
