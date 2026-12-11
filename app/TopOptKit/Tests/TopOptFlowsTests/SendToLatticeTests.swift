@@ -355,6 +355,21 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertEqual(layer(RemoteRun.interlayerMargin(missing)), .unknown)
     }
 
+    /// ★ #362 (12-11): the print file's strength block — a PRESENT null `margin_interlayer` is core's infinity (stated, layers
+    /// won't split); a MISSING key is unstated; the strut block's own field is not read here.
+    @MainActor func testThePrintFilesNullInterlayerIsInfiniteAndAMissingOneUnstated() {
+        let present = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0, "margin_interlayer": NSNull(),
+                                                  "strut": ["margin_interlayer": NSNull()]])
+        let missing = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0])
+        let number = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0, "margin_interlayer": 1.5])
+        XCTAssertEqual(present.marginInterlayer, .infinity, "★ present null: core's infinity")
+        XCTAssertEqual(missing.marginInterlayer, 0, "★ missing: unstated")
+        XCTAssertEqual(number.marginInterlayer, 1.5)
+        XCTAssertEqual(LayerShear.classify(interlayerMargin: present.marginInterlayer), .low, "★ Layers won't split")
+        XCTAssertEqual(LayerShear.statedMargin(["interlayer": NSNull()], key: "interlayer"), RemoteRun.interlayerMargin(["interlayer": NSNull()]),
+                       "the Mac's reader and the print file's are one rule")
+    }
+
     /// ★ #362 (12-11): the "Strong enough" chip uses the tile's rule — an "n/a" result is not in it; stated passes, Flexible
     /// results and a load on bare vines filter as before; a stated fail stays out.
     func testTheStrongEnoughChipKeepsOnlyWhatTheTileCallsStated() {
@@ -483,7 +498,7 @@ final class SendToLatticeTests: XCTestCase {
     func testTheOneFunctionGoesThroughTheExistingPath() throws {
         let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
         let start = try XCTUnwrap(ws.range(of: "    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],"))
-        let body = String(ws[start.lowerBound...].prefix(4000))   // sendToLattice and its openSentShape
+        let body = String(ws[start.lowerBound...].prefix(6000))   // sendToLattice, its openSentShape and showOnStage
         XCTAssertTrue(body.contains("let gate = VariantEntry.lattice(facts)"), "★ the existing entry gate")
         XCTAssertTrue(body.contains("AppPopups.shared.show(SendToLatticeCopy.title"), "★ a centred pop-up when it can't go")
         XCTAssertTrue(body.contains("goToStage(.lattice)"), "★ the Lattice stage")
@@ -491,10 +506,61 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertTrue(body.contains("model.saveAndStartNewVersion()"), "★ the version chip's own new version")
         XCTAssertTrue(body.contains("faceIDs: [], faceGeometry: []"), "★ the shape has no faces to tap")
         XCTAssertTrue(body.contains("latticeVariantContext = held.context"), "★ the existing variant page's context")
-        XCTAssertTrue(body.contains("showLatticePage = true"))
+        XCTAssertFalse(body.contains("showLatticePage = true"), "★ his 12-11: the stage itself, never the old page")
+        XCTAssertTrue(body.contains("project.sentShape = SendToLatticeShape("), "★ the shape kept on the version")
         XCTAssertTrue(ws.contains("            if latticeStageModeNeeded {\n"), "★ the splash's own first-visit rule, unchanged")
         XCTAssertTrue(ws.contains("if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }"),
-                      "★ a Structural / Aesthetic pick opens the page on the sent shape")
+                      "★ a Structural / Aesthetic pick opens the stage on the sent shape")
         XCTAssertEqual(ws.components(separatedBy: "func sendToLattice(").count - 1, 1, "★ ONE function")
+    }
+
+    /// ★ his 12-11 (the R30 stopgap): an imported part's preview is untouched — the new engine's trigger is today's with only
+    /// "not on a sent shape" added, and the old bake lays in the part's own mesh unless a shape is sent.
+    func testTheImportedPartsPreviewIsUntouchedByTheStopgap() throws {
+        let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
+        XCTAssertTrue(ws.contains("""
+            appSettings.newEngineTest && stage == .lattice && !showLatticePage && !sentShapeUp && !flexibleMain.owns(project, stage)
+                        && project.importedFile != nil && LatticeLayoutPreview.draws(project.lattice)
+            """), "★ the new engine's trigger: e46f224d's, with `!sentShapeUp` only")
+        XCTAssertTrue(ws.contains("guard let mesh = sentShapeUp ? latticeVariantMesh : viewerMesh else { return }"),
+                      "★ the old bake: the part's own mesh unless a shape is sent")
+        XCTAssertTrue(ws.contains("stage == .lattice && !showLatticePage && project.sentShape != nil && latticeVariantContext != nil"),
+                      "★ a sent shape only: the stage, a shape kept on the version, and it drawn")
+    }
+
+    /// ★ his 12-11: the sent shape is an optional field of the version, left out of its file when there is none, and not a
+    /// setting (a version with one and without one have the same settings: the splash's pick makes no new version).
+    func testTheSentShapeIsLeftOutWhenEmptyAndIsNoSetting() throws {
+        func snap(_ s: SendToLatticeShape?) -> ProjectSnapshot {
+            ProjectSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, name: "P", material: "PLA", process: .fdm,
+                            modelFileName: "model.stl", originalFileName: "p.stl", savedAt: Date(timeIntervalSince1970: 100),
+                            selection: SelectionModel(), force: ForceModel(), quality: .fast, optimized: false, sentShape: s)
+        }
+        let none = try JSONEncoder().encode(snap(nil))
+        XCTAssertFalse(String(decoding: none, as: UTF8.self).contains("sentShape"), "★ left out when empty")
+        let sent = SendToLatticeShape(variantIndex: 1, fingerprint: 0xABC)
+        let with = try JSONEncoder().encode(snap(sent))
+        XCTAssertEqual(try JSONDecoder().decode(ProjectSnapshot.self, from: with).sentShape, sent, "★ kept and read back")
+        XCTAssertNil(try JSONDecoder().decode(ProjectSnapshot.self, from: none).sentShape)
+        XCTAssertTrue(VersionSettings.same(snap(nil), snap(sent)), "★ not a setting")
+    }
+
+    /// ★ his 12-11: a lattice made on a sent shape is the Lattice stage's (it keeps that through the results file); every
+    /// other result opens where it did.
+    func testALatticeOnASentShapeOpensInLatticeAndKeepsItThroughTheFile() throws {
+        let report = LatticeReport(topologyID: "octet", cellMM: 7, generateRelativeDensity: 0.3, minRelativeDensity: 0.05,
+                                   maxRelativeDensity: 0.9, regionScoped: true)
+        let plain = Self.remoteOutcome().withLatticeReport(report)
+        XCTAssertFalse(LatticeSavedResult.opensInLattice(plain), "★ the old page's re-lattice: as before (Topology's)")
+        XCTAssertFalse(LatticeSavedResult.opensInLattice(Self.remoteOutcome()), "★ a Topology result: Topology")
+        let marked = Self.remoteOutcome().withLatticeReport(report.markedOnSentShape())
+        XCTAssertTrue(LatticeSavedResult.opensInLattice(marked), "★ on a sent shape: the Lattice stage")
+        let back = try OutcomeCodec.decode(try OutcomeCodec.encode(OutcomeCodec.dto(from: marked)))
+        XCTAssertEqual(back.latticeReport?.onSentShape, true, "★ through the results file")
+        let plainBack = try OutcomeCodec.decode(try OutcomeCodec.encode(OutcomeCodec.dto(from: plain)))
+        XCTAssertEqual(plainBack.latticeReport?.onSentShape, false)
+        XCTAssertFalse(String(decoding: try OutcomeCodec.encode(OutcomeCodec.dto(from: plain)), as: UTF8.self).contains("onSentShape"),
+                       "★ left out of every other result's file")
+        XCTAssertTrue(RunRequest(modelPath: "m.step", material: "PLA", materialsPath: "", rulesPath: "", resolution: 32, projectName: "P").onSentShapeRun().onSentShape)
     }
 }

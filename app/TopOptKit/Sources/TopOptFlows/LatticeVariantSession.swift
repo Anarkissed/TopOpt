@@ -722,7 +722,7 @@ public enum LatticeVariantProtectionTie {
 // MARK: - Send to Lattice's rule (★ release 30, stage 7 step 22)
 
 /// Which shape a send is for: the run's rung and its design's fingerprint.
-public struct SendToLatticeShape: Hashable, Sendable {
+public struct SendToLatticeShape: Hashable, Sendable, Codable {
     public let variantIndex: Int
     public let fingerprint: UInt64?
     public init(variantIndex: Int, fingerprint: UInt64?) { self.variantIndex = variantIndex; self.fingerprint = fingerprint }

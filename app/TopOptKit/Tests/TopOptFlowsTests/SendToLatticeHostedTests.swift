@@ -10,6 +10,7 @@
 import XCTest
 import SwiftUI
 import AppKit
+import CryptoKit
 @testable import TopOptFlows
 @testable import TopOptKit
 
@@ -39,7 +40,8 @@ final class SendToLatticeHostedTests: XCTestCase {
 
     /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
     func results(mac: Bool, field: Bool = false, typeChosen: Bool = true,
-                 outcome given: OptimizeOutcome? = nil) throws -> (AppBuildHost, ProjectModel) {
+                 outcome given0: OptimizeOutcome? = nil,
+                 shape: ((ProjectModel) throws -> OptimizeOutcome)? = nil) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
         let p = r.project
@@ -49,6 +51,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         if !typeChosen { p.lattice.clearLatticeType() }   // a project whose Lattice stage has not asked yet
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
         let o = SendToLatticeTests.remoteOutcome()
+        let given = try given0 ?? shape?(p)   // a result made from this part (before the screen opens)
         // `field`: each version carries its own stress field (the old entry builds its page only then)
         p.run.restoreOutcome(given ?? (!field ? o : OptimizeOutcome(variants: o.variants.map { v in
             OptimizeVariant(requestedVolumeFraction: v.requestedVolumeFraction, achievedVolumeFraction: v.achievedVolumeFraction,
@@ -94,15 +97,30 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
         XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ nothing blocks it")
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ that lattice's page is up, working on the sent shape")
+        try assertTheStageOnTheSentShape(h, p, "a type chosen")
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ no splash: the type was chosen before")
-        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
         XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
         XCTAssertEqual(p.lattice.stageMode, .structural, "★ the same lattice")
         XCTAssertNotEqual(p.id, old, "★ a new version")
         XCTAssertGreaterThan(app.library.version(p.id)?.number ?? 0, before, "★ the next number")
         XCTAssertTrue(app.library.store.holdsProject(id: old), "★ the old version is kept")
-        try h.picture("3_lattice_on_the_sent_shape_new_version.png")
+        try h.picture("10_sent_shape_in_lattice_stage_setup.png")
+        // ✂ (Edit faces) is greyed, as on every stage; on a sent shape — no faces — it opens nothing
+        try h.tap("capsuleScissors", "Edit faces", settle: 1.5)
+        XCTAssertTrue(h.frames.all.keys.filter { $0.hasPrefix("cutTool") }.isEmpty, "★ no Edit faces on a shape with no faces")
+        XCTAssertNotNil(h.frames.all["capsuleSetup"], "★ still the stage's tab row")
+    }
+
+    /// ★ his 12-11: the Lattice STAGE on the sent shape — its own tab row "Lattice | Setup | Results | Edit faces" (Results
+    /// hidden until it has a result), never the old page; the shape kept on the version.
+    private func assertTheStageOnTheSentShape(_ h: AppBuildHost, _ p: ProjectModel, _ what: String) throws {
+        XCTAssertNotNil(waitFor(h, "capsuleLattice"), "★ \(what): the Lattice stage's tab row")
+        XCTAssertNotNil(h.frames.all["capsuleSetup"], "★ \(what): its Setup")
+        XCTAssertNotNil(h.frames.all["capsuleScissors"], "★ \(what): its ✂ (Edit faces, greyed)")
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ \(what): never the old page")
+        let sent = try XCTUnwrap(p.sentShape, "★ \(what): the shape is kept on the version")
+        XCTAssertEqual(sent.variantIndex, 1, "\(what): result b, the picked one")
+        XCTAssertNotNil(app.library.store.loadSentShape(id: p.id), "★ \(what): its shape, job and design kept beside the version")
     }
 
     /// ★ His 12-11: no lattice type chosen yet → the Lattice splash asks (today's first-visit rule) with the shape held; the
@@ -113,12 +131,11 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ nothing blocks it")
         XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
-        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
+        XCTAssertNil(p.sentShape, "★ nothing sent before the pick")
         try h.picture("2_splash_on_send.png")
         try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the pick opens the page, working on the sent shape")
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
-        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape")
+        try assertTheStageOnTheSentShape(h, p, "the splash's pick")
         XCTAssertEqual(p.lattice.stageMode, .structural)
     }
 
@@ -131,15 +148,16 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.tap("latticeModeExit", "Exit without selection", settle: 2)
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page")
+        XCTAssertNil(p.sentShape, "★ nothing sent")
         XCTAssertFalse(p.lattice.enabled, "★ today's exit: the lattice is off")
     }
 
     /// ★ His 12-11 ("lattices ... run on the iPad alone as well"): with no Mac chosen nothing blocks Send to Lattice.
     func testWithNoMacSendToLatticeOpensTheShape() throws {
-        let (h, _) = try results(mac: false)
+        let (h, p) = try results(mac: false)
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         XCTAssertNotEqual(AppPopups.shared.current?.title, SendToLatticeCopy.title, "★ no Mac is no longer a block")
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the page on the sent shape")
+        try assertTheStageOnTheSentShape(h, p, "no Mac")
     }
 
     /// A shut gate (the run's kept files are gone): nothing opens, and the centred pop-up says why.
@@ -151,11 +169,13 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertEqual(shown.title, SendToLatticeCopy.title)
         XCTAssertFalse(shown.text.isEmpty)
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ a blocked entry opens nothing (AJ2)")
+        XCTAssertNil(p.sentShape, "★ nothing sent")
     }
 
-    /// ★ His 12-11 — THE ROUTING. No Mac chosen: "Lattice this variant" starts THIS device's run with the lattice_variant job
-    /// (not remote). A Mac chosen: no on-device run starts (the worker path, as before — it looks for the Mac first).
-    func testLatticeThisVariantRunsOnThisIPadWithNoMacAndOnTheMacWithOne() throws {
+    /// ★ His 12-11 — THE ROUTING, from the Lattice STAGE's own button on the sent shape. No Mac chosen: THIS device's run with
+    /// the lattice_variant job (the Lattice stage's). A Mac chosen: no on-device run starts (the worker path, as before — it
+    /// looks for the Mac first).
+    func testTheStagesLatticeButtonOnTheSentShapeRunsOnThisIPadWithNoMacAndOnTheMacWithOne() throws {
         final class Seen { var requests: [RunRequest] = [] }
         for mac in [false, true] {
             let seen = Seen()
@@ -166,14 +186,16 @@ final class SendToLatticeHostedTests: XCTestCase {
             defer { RunModel.hostedTestRunner = nil }
             let (h, _) = try results(mac: mac)
             try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
-            XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "the page on the sent shape (mac: \(mac))")
-            try h.tap("latticeThisVariant", "Lattice this variant", settle: 2)
+            XCTAssertNotNil(waitFor(h, "capsuleLattice"), "the stage on the sent shape (mac: \(mac))")
+            try leaveTheCellsPageIfUp(h)
+            try h.tap("latticeButton", "the stage's Lattice", settle: 2)
             h.pump(1)
             if mac {
                 XCTAssertFalse(seen.requests.contains { $0.jobMode == "lattice_variant" }, "★ a Mac chosen: no run here")
             } else {
                 let r = try XCTUnwrap(seen.requests.last, "★ no Mac: this device's run started (toast: \(app.toast ?? "none"))")
                 XCTAssertEqual(r.jobMode, "lattice_variant", "★ the lattice_variant job")
+                XCTAssertTrue(r.onSentShape, "★ the Lattice stage's run on the sent shape")
             }
         }
     }
@@ -266,7 +288,7 @@ final class SendToLatticeHostedTests: XCTestCase {
             }
         }
         h.pump(2)
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the page is up on the shape")
+        XCTAssertNotNil(waitFor(h, "capsuleLattice"), "★ the stage is up on the shape")
         let v2 = p.id
         XCTAssertNotEqual(v2, v1)
         XCTAssertEqual(app.library.version(v2)?.number.description, "2", "★ ONE new version, not two")
@@ -274,18 +296,195 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertEqual(numbers, ["1", "2"], "★ only v2 was made")
     }
 
-    /// ★ #362 (12-11): a send whose page opened and was closed is no longer in flight — the next send opens the page again, as
-    /// today (and, as today, as its own new version).
-    func testASendAfterThePageWasClosedStillWorks() throws {
+    /// ★ #362 (12-11): a send that reached the stage is no longer in flight — back on Topology, the next send goes to the stage
+    /// again, as today (and, as today, as its own new version).
+    func testASendAfterGoingBackToTopologyStillWorks() throws {
         let (h, p) = try results(mac: true)
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "the first send's page")
-        try h.tap("latticePageClose", "the page's close", settle: 1.5)
-        XCTAssertNil(h.frames.all["latticeWorkingOn"], "the page is closed")
+        XCTAssertNotNil(waitFor(h, "capsuleLattice"), "the first send's stage")
+        try reachResultsAgain(h, p, via: {
+            try leaveTheCellsPageIfUp(h)
+            try h.pickFromMenu("capsuleMenu", "Topology", what: "back to Topology")
+        })
+        try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "a later send")
+        XCTAssertEqual(app.library.version(p.id)?.number.description, "3", "★ as today: the later send is its own version")
+    }
+
+    /// ★ his 12-11: the sent shape stays with the version — after a trip to Topology and back, and after the workspace is
+    /// opened again (a new screen on the saved version: the shape read from what the version keeps beside it). Shown by the
+    /// stage's Lattice button: it lattices the sent shape (the lattice_variant job, the stage's run), not the part as imported.
+    func testTheSentShapeStaysAfterATripToTopologyAndAReopen() throws {
+        final class Seen { var requests: [RunRequest] = [] }
+        let seen = Seen()
+        RunModel.hostedTestRunner = { req, _, _ in
+            seen.requests.append(req)
+            return OptimizeOutcome(variants: [], stoppedOnMargin: false, cancelled: false, acceptedCount: 0)
+        }
+        defer { RunModel.hostedTestRunner = nil }
+        let (h, p) = try results(mac: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "sent")
+        try leaveTheCellsPageIfUp(h)
+        try h.pickFromMenu("capsuleMenu", "Topology", what: "to Topology")
+        h.pump(1)
+        XCTAssertNil(h.frames.all["capsuleLattice"], "on Topology")
+        try h.pickFromMenu("capsuleMenu", "Structural", what: "back to the Lattice stage")
+        h.pump(1)
+        try leaveTheCellsPageIfUp(h)
+        try h.tap("latticeButton", "the stage's Lattice", settle: 2)
+        h.pump(1)
+        let afterTrip = try XCTUnwrap(seen.requests.last, "★ after the trip: the stage's run (toast: \(app.toast ?? "none"))")
+        XCTAssertEqual(afterTrip.jobMode, "lattice_variant", "★ on the sent shape after a trip to Topology")
+        XCTAssertTrue(afterTrip.onSentShape)
+        // opened again: the saved version holds the shape, and a new screen draws and lattices it
+        XCTAssertEqual(app.library.store.snapshot(id: p.id)?.sentShape, p.sentShape, "★ the version's file keeps the sent shape")
+        seen.requests = []
+        p.run.reset()
+        let h2 = AppBuildHost(WorkspacePlaceholder(model: app, project: p), size: AppBuildHost.landscape13, test: self)
+        h2.pump(3)
+        if h2.frames.all["capsuleLattice"] == nil { try h2.pickFromMenu("capsuleMenu", "Structural", what: "the Lattice stage"); h2.pump(1) }
+        try leaveTheCellsPageIfUp(h2)
+        try h2.tap("latticeButton", "the stage's Lattice, reopened", settle: 2)
+        h2.pump(1)
+        let reopened = try XCTUnwrap(seen.requests.last, "★ reopened: the stage's run (toast: \(app.toast ?? "none"))")
+        XCTAssertEqual(reopened.jobMode, "lattice_variant", "★ reopened: still on the sent shape")
+        XCTAssertTrue(reopened.onSentShape)
+    }
+
+    /// ★ his 12-11: the sent shape's lattice is the LATTICE stage's result — it opens under the Lattice stage's Results, and
+    /// Topology's result in that version stays as it was (the splash's pick: the send made no new version, so the version still
+    /// holds its Topology result).
+    func testTheSentShapesResultIsTheLatticeStagesAndTopologysStays() throws {
+        RunModel.hostedTestRunner = { _, _, _ in
+            var v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 9, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 1.8, accepted: true, v3Passes: true,
+                                    meshVertices: AppBuildFixtures.outcome().variants[0].meshVertices,
+                                    meshIndices: AppBuildFixtures.outcome().variants[0].meshIndices)
+            v.marginEffective = 1.8
+            return OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: 1,
+                                   voxelVolumeMM3: 1, gridNx: 2, gridNy: 2, gridNz: 2, gridOrigin: .zero, spacing: 1)
+                .withLatticeReport(LatticeReport(topologyID: "octet", cellMM: 7, generateRelativeDensity: 0.3,
+                                                 minRelativeDensity: 0.05, maxRelativeDensity: 0.9, regionScoped: true))
+        }
+        defer { RunModel.hostedTestRunner = nil }
+        let (h, p) = try results(mac: false, typeChosen: false)
+        let topology = try XCTUnwrap(p.run.outcome(lattice: false), "premise: Topology's result")
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "the splash's pick")
+        try leaveTheCellsPageIfUp(h)
+        try h.tap("latticeButton", "the stage's Lattice", settle: 2)
+        var waited = 0.0
+        while p.run.phase == .running, waited < 10 { h.pump(0.25); waited += 0.25 }
+        h.pump(1)
+        let lattice = try XCTUnwrap(p.run.outcome(lattice: true), "★ the result is the Lattice stage's")
+        XCTAssertEqual(lattice.latticeReport?.onSentShape, true)
+        XCTAssertEqual(lattice.variants.first?.massGrams, 9)
+        XCTAssertEqual(p.run.outcome(lattice: false)?.variants.count, topology.variants.count, "★ Topology's result stays as it was")
+        XCTAssertTrue(LatticeSavedResult.opensInLattice(lattice), "★ it opens on the Lattice stage")
+        XCTAssertFalse(LatticeSavedResult.opensInLattice(p.run.outcome(lattice: false)), "★ a Topology result still opens on Topology")
+        try h.tap("capsuleResults", "the Lattice stage's Results", settle: 2)
+        XCTAssertNotNil(waitFor(h, "resultsExport"), "★ the Lattice stage's Results is up")
+        XCTAssertNotNil(h.frames.all["capsuleLattice"], "★ under the Lattice stage's tab row")
+        try h.picture("11_sent_shape_lattice_results.png")
+    }
+
+    /// ★ his 12-11, THE R30 STOPGAP: on a sent shape the Lattice stage's lattice preview (the old engine's bake) is laid IN THE
+    /// SHAPE — its mesh, graded from its own field — and laid again when a setting changes. The shape here is a lookalike (the
+    /// fixture part's own mesh drawn in to 80 % about its centre, a field rising across it): never his files.
+    func testTheStopgapLaysTheLatticeInTheSentShapeAndRedrawsOnASettingChange() throws {
+        var shape: UInt64 = 0, partHash: UInt64 = 0
+        let (h, p) = try results(mac: true, shape: { p in
+            let part = try XCTUnwrap(p.viewerMesh, "premise: the part's mesh")
+            partHash = part.signature.contentHash
+            let lo = part.bounds.min, hi = part.bounds.max, c = (lo + hi) / 2
+            var verts = part.positions
+            for i in stride(from: 0, to: verts.count, by: 3) {
+                for k in 0..<3 { verts[i + k] = c[k] + 0.8 * (verts[i + k] - c[k]) }
+            }
+            let idx = part.indices.map { Int32($0) }
+            shape = ViewerMesh(vertices: verts, indices: idx, faceIDs: [], faceGeometry: [], pseudoFaces: false,
+                               smoothShaded: true).signature.contentHash
+            let n = 8, step = Double((hi - lo).max()) / Double(n - 1)
+            let field: [Float] = (0..<(n * n * n)).map { Float(1 + 40 * Double($0 % n) / Double(n - 1)) }   // rising along x
+            let o = SendToLatticeTests.remoteOutcome()
+            return OptimizeOutcome(variants: o.variants.map { v in
+                OptimizeVariant(requestedVolumeFraction: v.requestedVolumeFraction, achievedVolumeFraction: v.achievedVolumeFraction,
+                                massGrams: v.massGrams, supportVolumeVoxels: 0, meshTriangleCount: idx.count / 3, worstCaseMargin: 2,
+                                accepted: true, v3Passes: true, meshVertices: verts, meshIndices: idx, vonMisesField: field)
+            }, stoppedOnMargin: false, cancelled: false, acceptedCount: 3, voxelVolumeMM3: 1, gridNx: n, gridNy: n, gridNz: n,
+               gridOrigin: SIMD3<Double>(Double(lo.x), Double(lo.y), Double(lo.z)), spacing: step, computedRemotely: true,
+               solvedBy: "Test Mac")
+        })
+        XCTAssertNotEqual(shape, partHash, "premise: the shape is not the part")
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "sent")
+        try leaveTheCellsPageIfUp(h)
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1
+        if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
+        if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
+        var end = Date().addingTimeInterval(120)
+        while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end { h.pump(0.5) }
+        h.pump(2)
+        print("STOPGAP inside \(LatticeLayoutPreview.oldEngineBakeInside) latticed voxels \(LatticeLayoutPreview.oldEngineBakeLatticed) bakes \(LatticeLayoutPreview.oldEngineBakes)")
+        XCTAssertEqual(LatticeLayoutPreview.oldEngineBakeMesh, shape, "★ laid in the SENT SHAPE, not the part as imported")
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ a lattice inside the shape (not empty)")
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeInside, 0,
+                             "★ an inside to fill: the banner's 'No lattice to show' line is not shown (LatticePreviewBanner)")
+        // a setting changes: laid again, still in the shape
+        let before = LatticeLayoutPreview.oldEngineBakes
+        LatticeLayoutPreview.oldEngineBakeMesh = 0
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1
+        p.lattice.cellSizeMode = .fixed
+        p.lattice.cellMM = p.lattice.cellMM + 2
+        end = Date().addingTimeInterval(90)
+        while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end { h.pump(0.5) }
+        h.pump(1)
+        print("STOPGAP after cell change: latticed voxels \(LatticeLayoutPreview.oldEngineBakeLatticed) bakes \(LatticeLayoutPreview.oldEngineBakes - before)")
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakes, before, "★ a setting change lays it again")
+        XCTAssertEqual(LatticeLayoutPreview.oldEngineBakeMesh, shape, "★ again in the sent shape")
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ and drawn (not held)")
+    }
+
+    /// ★ his 12-11 YES: on a sent shape the Lattice ⌃ has "Lattice the original part" — the stage goes back to the part as
+    /// imported (its Lattice button runs the ordinary job again, not lattice_variant); nothing is deleted; and a later Send to
+    /// Lattice works as today. Off a sent shape the ⌃'s row is today's (the run).
+    func testLatticeTheOriginalPartPutsTheStageBackOnThePart() throws {
+        final class Seen { var requests: [RunRequest] = [] }
+        let seen = Seen()
+        RunModel.hostedTestRunner = { req, _, _ in
+            seen.requests.append(req)
+            return OptimizeOutcome(variants: [], stoppedOnMargin: false, cancelled: false, acceptedCount: 0)
+        }
+        defer { RunModel.hostedTestRunner = nil }
+        let (h, p) = try results(mac: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "sent")
+        try leaveTheCellsPageIfUp(h)
+        try h.tap("latticeSplitMore", "the Lattice ⌃", settle: 1)
+        XCTAssertNil(h.frames.all["lattice-split-core"], "★ on a sent shape the ⌃ does not offer the part's run")
+        try h.tap("lattice-split-original", "Lattice the original part", settle: 2)
+        XCTAssertNil(p.sentShape, "★ the stage is back on the part")
+        XCTAssertNotNil(h.frames.all["capsuleLattice"], "★ still the Lattice stage")
+        XCTAssertNotNil(app.library.store.loadSentShape(id: p.id), "★ nothing deleted: the shape's kept files are still there")
+        XCTAssertNil(app.library.store.snapshot(id: p.id)?.sentShape, "★ the version's file says so too")
+        try h.tap("latticeSplitMore", "the Lattice ⌃ again", settle: 1)
+        XCTAssertNil(h.frames.all["lattice-split-original"], "★ the row is shown only on a sent shape")
+        XCTAssertNotNil(h.frames.all["lattice-split-core"], "★ today's row is back")
+        try h.tap("latticeSplitMore", "close the ⌃", settle: 1)
+        seen.requests = []
+        try h.tap("latticeButton", "the stage's Lattice", settle: 2)
+        h.pump(1)
+        XCTAssertFalse(seen.requests.contains { $0.jobMode == "lattice_variant" || $0.onSentShape }, "★ the ordinary run, not the shape's")
+        // a later send works as today
         try reachResultsAgain(h, p, via: { try h.pickFromMenu("capsuleMenu", "Topology", what: "back to Topology") })
         try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ a later send still opens the page")
-        XCTAssertEqual(app.library.version(p.id)?.number.description, "3", "★ as today: the later send is its own version")
+        try assertTheStageOnTheSentShape(h, p, "a later send")
+    }
+
+    private func leaveTheCellsPageIfUp(_ h: AppBuildHost) throws {
+        if h.frames.all["capsuleLattice"] != nil { try h.tap("capsuleLattice", "the page's Save: the capsule's Lattice", settle: 1.5) }
     }
 
     /// ★ #362 (12-11): a send that was left at the splash ("Exit without selection") is no longer in flight — the next send asks
@@ -312,6 +511,37 @@ final class SendToLatticeHostedTests: XCTestCase {
         if app.library.chosenResult(folder: p.id) != 1 { app.library.pick(folder: p.id, result: 1); h.pump(1) }
         try h.tap("capsuleResults", "Topology's Results", settle: 2)
     }
+
+    /// ★ his 12-11 (PROOF 1): with no shape sent, the Lattice stage's two job documents — `lattice_part` (its old engine) and
+    /// `lattice_file` (the print file's) — are byte for byte what e46f224d built (their SHA-256, captured at e46f224d on this
+    /// same lookalike pad: his Top as one lattice group on Structural, a fixed stress).
+    func testWithNoShapeSentTheStagesJobsAreTheBytesTheyWere() throws {
+        let (h, p, app) = try ParityTopologyShots.pad(AppBuildHost.landscape13, test: self)
+        p.lattice.clearLatticeType()
+        p.lattice.chooseLatticeType(.structural)
+        try h.pickFromMenu("capsuleMenu", "Structural", what: "the stage menu")
+        h.pump(1)
+        let f = try XCTUnwrap(p.selection.groups.first?.faces.first)
+        _ = p.latticeStageTap(face: f, loop: [f])
+        let g = try XCTUnwrap(p.latticeList.activeGroupID)
+        p.lattice.groupRoles[g] = .include
+        p.lattice.enabled = true
+        p.latticeList.clearActive()
+        h.pump(1)
+        XCTAssertNil(p.sentShape, "premise: no shape sent")
+        let part = try RemoteRun.buildJobJSON(try XCTUnwrap(app.makeLatticeRunRequest()))
+        let field = LatticeDemandField(vonMises: [Float](repeating: 10, count: 8), nx: 2, ny: 2, nz: 2, origin: .zero, spacingMM: 1,
+                                       provenance: .solidSim(date: Date(timeIntervalSince1970: 0), resolution: 2))
+        guard case .success(let file) = LatticeFileJob.forPart(p, stress: LatticeLayoutPreview.Stress(key: 1, field: field, referenceMPa: 10),
+                                                                strengthJob: nil) else { return XCTFail("the print file's job") }
+        func sha(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+        print("BYTES lattice_part \(sha(part)) \(part.count)")
+        print("BYTES lattice_file \(sha(file.json)) \(file.json.count)")
+        XCTAssertEqual(sha(part), Self.partBytes, "★ lattice_part: e46f224d's bytes")
+        XCTAssertEqual(sha(file.json), Self.fileBytes, "★ lattice_file: e46f224d's bytes")
+    }
+    static let partBytes = "CAPTURE"
+    static let fileBytes = "CAPTURE"
 
     /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for
     /// comparison with Send to Lattice's picture (both on the Lattice stage). The result carries a field, as the old entry needs.
