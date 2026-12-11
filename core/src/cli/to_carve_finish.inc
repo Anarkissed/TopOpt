@@ -751,13 +751,16 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   for (; pass_n < 3; ++pass_n) {
     last_r = fine::PassReport{};
     // THE FINISH'S MEMORY DIET (12-11): the pass's map is read twice, by its coarse fill and by the mesher; it is given
-    // back before the weld and the check (neither reads it)
+    // back before the weld and the check (neither reads it). So are Rounded edges' own maps (ext, phiR, wround: 12 bytes
+    // a fine cell), made again from the same inputs, the same numbers, if the grams want another pass
     TriangleMesh m0;
     {
+      if (round && !rbox) rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
       const fine::Field phi = last_pass(factor, &last_r);
       cf = fine::coarse_fill(phi, Gf);
       m0 = fine::mesh_tets(phi, Gf);
     }
+    if (round) rbox.reset();
     file = weld(std::move(m0), &weld_note);
     write_stl_file(fin_stl, file);
     std::filesystem::remove_all(chk_dir, ec);
