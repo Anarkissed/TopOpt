@@ -61,11 +61,24 @@ final class LoadPlacementHostedTests: XCTestCase {
             XCTAssertEqual(p.force.placeUnitShown, .millimetres)
             try h.tap("loadWizardUnit-in", "\(what): ★ in", settle: 0.6)
             XCTAssertEqual(p.force.placeUnit, .inches, "\(what): ★ remembered in the project")
-            // a typed move reaches the load, and the dotted gap line shows it
+            // a typed move reaches the load, and the blueprint lines' hypotenuse carries its length
             let l = try XCTUnwrap(p.loads(of: try XCTUnwrap(p.selection.groups.first { $0.id == top })).first)
-            p.setLoadPoint(l, offset: SIMD3(0, 0, 12.7))
+            p.setLoadPoint(l, offset: SIMD3(6.35, 0, 12.7))
             h.pump(1.5)
-            _ = try h.onScreen("loadWizardGapLabel", "\(what): ★ the dotted line's gap label")
+            _ = try h.onScreen("loadWizardGapLabel", "\(what): ★ the hypotenuse's label")
+            // ★ round 2: the 2D gizmo on the arrow — four arrows and the protractor, 44 pt each, the numbers on it; a tap opens
+            // its field (Up: a move that far up; the protractor: the angle)
+            for a in LoadGizmoAxis.allCases { _ = try h.probe("loadGizmo-\(a.rawValue)", "\(what): ★ \(a.title)", minHit: 44) }
+            _ = try h.probe("loadGizmoProtractor", "\(what): ★ the protractor", minHit: 44)
+            _ = try h.onScreen("loadGizmoNumber-up", "\(what): ★ the move up, on the gizmo")
+            _ = try h.onScreen("loadGizmoNumber-across", "\(what): ★ the move across, on the gizmo")
+            try h.tap("loadGizmo-up", "\(what): Up", settle: 0.8)
+            XCTAssertEqual(AimPopups.shared.gizmoField, .move(.up), "\(what): ★ the Up field opens")
+            _ = try h.onScreen("loadGizmoField", "\(what): ★ its small field")
+            try h.tap("loadGizmoProtractor", "\(what): the protractor", settle: 0.8)
+            XCTAssertEqual(AimPopups.shared.gizmoField, .angle, "\(what): ★ the angle field opens")
+            AimPopups.shared.gizmoField = nil
+            h.pump(0.5)
             try h.tap("aimDone", "\(what): ★ Done", settle: 1)
             XCTAssertNil(AimPopups.shared.open, "\(what): ★ back to the main view")
             _ = try h.onScreen("loadWizardButton-\(top.uuidString)", "\(what): ★ the button is there to open it again")
@@ -127,46 +140,42 @@ final class LoadPlacementHostedTests: XCTestCase {
     func testPicturesForHim() throws {
         guard let dir = ProcessInfo.processInfo.environment["LOADPLACE_PICS"] else { throw XCTSkip("opt-in: LOADPLACE_PICS") }
         let (h, p, top) = try page(AppBuildHost.landscape13)
-        let c = try XCTUnwrap(p.selection.groups.first { $0.name == "Group C" }).id
         p.force.setDirection(top, .push)
-        p.force.makeLoad(c)
-        p.force.setDirection(c, .push)
-        let cg = try XCTUnwrap(p.selection.groups.first { $0.id == c })
-        let n = try XCTUnwrap(p.loadArrowNormal(cg, aim: nil))
-        let side = simd_normalize(simd_cross(n, abs(n.z) < 0.9 ? SIMD3<Float>(0, 0, 1) : SIMD3<Float>(1, 0, 0)))
-        p.force.setAim(c, .vector(simd_normalize(-n * cos(Float.pi / 6) + side * sin(Float.pi / 6))))
-        p.setLoadPoint(try XCTUnwrap(p.loads(of: cg).first), offset: n * 12)
-        p.selection.setActive(c)
-        AimPopups.shared.picked = c.uuidString
-        h.pump(2)
-        try shot(h, dir, "1-loads-3d-view.png")
-        // the wizard, Left, then Top
-        AimPopups.shared.show(try XCTUnwrap(p.loads(of: cg).first))
-        let by = Date().addingTimeInterval(30)
-        while h.frames.all["aimHandle"] == nil, Date() < by { h.pump(0.5) }
-        h.pump(1.5)
-        try shot(h, dir, "2-wizard-left.png")
-        AimPopups.shared.view = .top
-        h.pump(0.5)
-        while h.frames.all["aimHandle"] == nil, Date() < by.addingTimeInterval(30) { h.pump(0.5) }
-        h.pump(1.5)
-        try shot(h, dir, "4-wizard-top.png")
-        AimPopups.shared.close(); AimPopups.shared.view = .left
-        // three loads on one spot: the middle one picked, the others ghosts cascading; the hold list over them
-        for _ in 0..<2 {
-            let e = try XCTUnwrap(p.force.addExtraLoad(top))
-            p.force.setExtraDirection(top, e, .push)
-        }
-        let ids = p.loads(of: try XCTUnwrap(p.selection.groups.first { $0.id == top })).map(\.id)
+        let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
+        let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))   // the top face's outward normal
+        let up = -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1))
+        let side = LoadWizardView.left.side(up: up)
+        // his (a): the load 12 mm above its face (and 10 mm along it), pointing 30° off straight in
+        p.force.setAim(top, .vector(LoadWizardMath.direction(angle: 30, current: -n, straightIn: -n, side: side)))
+        p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: 12 * side.up + 10 * side.right)
         p.selection.setActive(top)
-        AimPopups.shared.picked = ids[1]
-        h.pump(2)
-        try shot(h, dir, "3-three-loads-one-spot.png")
-        let tag = try h.onScreen("loadTag-\(ids[1])", "the picked tag")
-        AimPopups.shared.hold = .init(ids: ids, index: 2, start: 1, at: CGPoint(x: tag.midX, y: tag.midY))
+        AimPopups.shared.picked = top.uuidString
+        AimPopups.shared.view = .left
+        AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
+        var by = Date().addingTimeInterval(30)
+        while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
         h.pump(1.5)
-        try shot(h, dir, "3b-hold-list-presents.png")
-        AimPopups.shared.hold = nil
+        try shot(h, dir, "a-left-gizmo-blueprint.png")
+        try shot(h, dir, "f1-jiggle-now.png")
+        h.pump(0.9)
+        try shot(h, dir, "f2-jiggle-a-moment-later.png")
+        AimPopups.shared.gizmoField = .move(.up)
+        h.pump(1)
+        try shot(h, dir, "b-up-field-open.png")
+        AimPopups.shared.gizmoField = .angle
+        h.pump(1)
+        try shot(h, dir, "c-protractor-field-open.png")
+        AimPopups.shared.gizmoField = nil
+        AimPopups.shared.view = .top
+        h.pump(1)
+        by = Date().addingTimeInterval(30)
+        while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
+        h.pump(1.5)
+        try shot(h, dir, "d-top-view.png")
+        AimPopups.shared.done()
+        AimPopups.shared.view = .left
+        h.pump(2)
+        try shot(h, dir, "e-3d-after-done.png")
     }
 
     /// The page as he sees it: the part by the page's own renderer at the page's size, the page's chrome over it.

@@ -233,6 +233,70 @@ final class LoadPlacementTests: XCTestCase {
 
     /// ★ "both done by dragging and done by inputting a number into a field": the fields read what the drag writes, and a typed
     /// angle is the angle the drag shows.
+    /// ★ Round 2 (his 12-11): the flat view's gizmo — a drag reads live on its numbers, a typed Up / Down / Left / Right moves that
+    /// far that way, the protractor turns in 15° notches and its typed angle is the angle shown; mm or in, 1 mm or 0.05 in notches.
+    func testTheFlatGizmo() throws {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        // a drag on the up arrow, 11.6 mm up and 3 mm across: along its line only, notched — and the numbers read it live
+        let up = LoadGizmoMath.dragged(.up, start: .zero, by: SIMD2(3, 11.6), side: side, unit: .millimetres)
+        let r0 = LoadGizmoMath.readout(offset: up, side: side, unit: .millimetres)
+        XCTAssertEqual(r0.up, 12, accuracy: 1e-4, "★ 12 mm up, on its notch")
+        XCTAssertEqual(r0.across, 0, accuracy: 1e-4, "★ the up arrow never moves it across")
+        let right = LoadGizmoMath.dragged(.right, start: up, by: SIMD2(-4.4, 9), side: side, unit: .millimetres)
+        let r1 = LoadGizmoMath.readout(offset: right, side: side, unit: .millimetres)
+        XCTAssertEqual(r1.across, -4, accuracy: 1e-4, "★ a side arrow moves either way along its line")
+        XCTAssertEqual(r1.up, 12, accuracy: 1e-4)
+        // typed: Up 5 is 5 up, Down 5 back, Left 2 and Right 2 cancel; in inches, Up 0.5 is 12.7 mm
+        var o = LoadGizmoMath.typed(.up, value: 5, start: SIMD3(0, 0, 1), side: side, unit: .millimetres)
+        XCTAssertEqual(simd_dot(o - SIMD3(0, 0, 1), side.up), 5, accuracy: 1e-5, "★ Up 5 → 5 mm up")
+        o = LoadGizmoMath.typed(.down, value: 5, start: o, side: side, unit: .millimetres)
+        o = LoadGizmoMath.typed(.left, value: 2, start: o, side: side, unit: .millimetres)
+        XCTAssertEqual(simd_dot(o, side.right), -2, accuracy: 1e-5, "★ Left 2 → 2 mm left")
+        o = LoadGizmoMath.typed(.right, value: 2, start: o, side: side, unit: .millimetres)
+        XCTAssertEqual(simd_length(o - SIMD3(0, 0, 1)), 0, accuracy: 1e-5, "★ and back")
+        let inch = LoadGizmoMath.typed(.up, value: 0.5, start: .zero, side: side, unit: .inches)
+        XCTAssertEqual(simd_dot(inch, side.up), 12.7, accuracy: 1e-4, "★ in inches")
+        XCTAssertEqual(LoadGizmoMath.readout(offset: inch, side: side, unit: .inches).up, 0.5, accuracy: 1e-5, "★ read in inches")
+        let inchDrag = LoadGizmoMath.dragged(.up, start: .zero, by: SIMD2(0, 2), side: side, unit: .inches)
+        XCTAssertEqual(simd_dot(inchDrag, side.up), 2.54, accuracy: 1e-4, "★ 0.05 in notches")
+        // the protractor: the finger round the point 40° from 0° clicks onto 45°; typed 30° shows 30°
+        let c = SIMD2<Float>(10, 10)
+        let from = c + SIMD2(20, 0), to = c + 20 * SIMD2(cos(40 * Float.pi / 180), sin(40 * Float.pi / 180))
+        XCTAssertEqual(LoadGizmoMath.turned(startAngle: 0, centre: c, from: from, to: to), 45, accuracy: 1e-4, "★ 15° notches")
+        XCTAssertEqual(LoadGizmoMath.turned(startAngle: 170, centre: c, from: from, to: to), -150, accuracy: 1e-4, "★ within ±180")
+        let d30 = LoadWizardMath.direction(angle: 30, current: straight, straightIn: straight, side: side)
+        XCTAssertEqual(LoadWizardMath.angle(d30, straightIn: straight, side: side), 30, accuracy: 1e-3, "★ the typed angle")
+        // the protractor sits in the corner clear of the arrow (up-right here) and of the faces (below)
+        let q = LoadGizmoMath.protractorQuadrant(body: CGVector(dx: 80, dy: -80), faces: CGVector(dx: 0, dy: 60))
+        XCTAssertLessThan(q.dx, 0, "★ not where the arrow is")
+        XCTAssertLessThan(q.dy, 0, "★ nor towards the faces")
+    }
+
+    /// ★ Round 2: the blueprint lines — the up / down leg is the move up the view, the left / right leg the move across it, the
+    /// hypotenuse the direct line; they sway a little and slowly, and not at all with Reduce Motion.
+    func testTheBlueprintLines() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let offset = 12 * side.up + 10 * side.right + 3 * side.look   // the look's part is out of the view
+        let centre = SIMD3<Float>(5, -7, 20)
+        let b = LoadBlueprint(point: side.project(centre + offset), faces: side.project(centre))
+        XCTAssertEqual(b.upLeg, 12, accuracy: 1e-4, "★ the up / down leg")
+        XCTAssertEqual(b.acrossLeg, 10, accuracy: 1e-4, "★ the left / right leg")
+        XCTAssertEqual(b.hypotenuse, (144 + 100 as Float).squareRoot(), accuracy: 1e-4, "★ the hypotenuse")
+        XCTAssertEqual(b.corner.x, b.point.x, accuracy: 1e-6, "the corner: straight below the point")
+        XCTAssertEqual(b.corner.y, b.faces.y, accuracy: 1e-6, "… and level with the faces")
+        let r = LoadGizmoMath.readout(offset: offset, side: side, unit: .millimetres)
+        XCTAssertEqual(Float(r.up), b.upLeg, accuracy: 1e-4, "★ the gizmo's numbers are the legs")
+        XCTAssertEqual(Float(r.across), b.acrossLeg, accuracy: 1e-4)
+        // the drift: small, slow, smooth; still with Reduce Motion
+        let a = LoadBlueprint.sway(t: 1, phase: 0, length: 200, still: false)
+        let a2 = LoadBlueprint.sway(t: 1.7, phase: 0, length: 200, still: false)
+        XCTAssertLessThanOrEqual(abs(a), LoadBlueprint.drift)
+        XCTAssertNotEqual(a, a2, "★ it moves")
+        XCTAssertLessThan(abs(LoadBlueprint.sway(t: 1 + 1 / 30, phase: 0, length: 200, still: false) - a), 0.2, "★ a drift, never a flicker")
+        XCTAssertEqual(LoadBlueprint.sway(t: 1.7, phase: 0, length: 200, still: true), 0, "★ Reduce Motion: still")
+    }
+
     func testTheFieldsAndTheDragAgree() throws {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
         let straight = SIMD3<Float>(0, 0, -1)

@@ -561,7 +561,8 @@ public struct SelectionsList: View {
                     }
                     .foregroundStyle(DS.Color.accent.color)
                     .frame(maxWidth: .infinity).frame(height: Self.cueHeight)
-                    .background(DS.Surface.panel.color.overlay(DS.Color.accent.opacity(0.06).color))
+                    // ★ release 30 round 2: all but opaque — the row under it never shows through ("1 more" over a Weight)
+                    .background(DS.Surface.menu.color.overlay(DS.Color.accent.opacity(0.06).color))
                     .overlay(alignment: .top) { Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1) }
                 }
                 .frame(height: ConfirmLayout.target)

@@ -481,3 +481,131 @@ struct LoadHoldList: View {
         .accessibilityIdentifier("load-hold-list")
     }
 }
+
+// MARK: - Round 2 (his notes of 12-11): the placing view's 2D gizmo and its blueprint lines
+
+/// ★ His "the numbers attached to the 2D Gizmo ... If you tap the up button you can input a value to go up. Same with
+/// down/left/right and tapping the protractor between the gizmo arrows": the four move arrows round the load's point.
+public enum LoadGizmoAxis: String, CaseIterable, Sendable {
+    case up, down, left, right
+    public var title: String {
+        switch self { case .up: return "Up"; case .down: return "Down"; case .left: return "Left"; case .right: return "Right" }
+    }
+    /// The way it moves in the view (x right, y up).
+    public var way: SIMD2<Float> {
+        switch self {
+        case .up: return SIMD2(0, 1)
+        case .down: return SIMD2(0, -1)
+        case .left: return SIMD2(-1, 0)
+        case .right: return SIMD2(1, 0)
+        }
+    }
+    /// The same on the screen (y down).
+    public var screen: CGVector { CGVector(dx: CGFloat(way.x), dy: CGFloat(-way.y)) }
+    public var isAcross: Bool { way.x != 0 }
+}
+
+/// The gizmo's small number field, open: a move one way, or the angle (the protractor).
+public enum LoadGizmoField: Equatable, Sendable {
+    case move(LoadGizmoAxis)
+    case angle
+    public var key: String {
+        if case .move(let a) = self { return a.rawValue }
+        return "angle"
+    }
+}
+
+public enum LoadGizmoMath {
+    /// The move arrows' distance from the load's point (pt).
+    public static let radius: CGFloat = 64
+    /// What the gizmo and its numbers need round the point, kept inside the view (pt).
+    public static let reach: CGFloat = 120
+
+    /// The live numbers: the move across the view and up it, in the unit shown.
+    public static func readout(offset: SIMD3<Float>, side: AimSide, unit: PartUnit) -> (across: Double, up: Double) {
+        (unit.shown(simd_dot(offset, side.right)), unit.shown(simd_dot(offset, side.up)))
+    }
+
+    /// A typed move: `value` (in the unit shown) that way — Up 5 is 5 up.
+    public static func typed(_ axis: LoadGizmoAxis, value: Double, start: SIMD3<Float>, side: AimSide, unit: PartUnit) -> SIMD3<Float> {
+        let d = unit.mm(value)
+        return start + (side.right * axis.way.x + side.up * axis.way.y) * d
+    }
+
+    /// A drag on one arrow: along its line only (either way), notched.
+    public static func dragged(_ axis: LoadGizmoAxis, start: SIMD3<Float>, by: SIMD2<Float>, side: AimSide, unit: PartUnit) -> SIMD3<Float> {
+        LoadWizardMath.moved(start: start, by: axis.isAcross ? SIMD2(by.x, 0) : SIMD2(0, by.y), side: side, unit: unit)
+    }
+
+    /// A drag round the protractor: the turn the finger made about the point (model view, y up), on the angle it started at,
+    /// notched 15°, within −180 … 180.
+    public static func turned(startAngle: Float, centre c: SIMD2<Float>, from a: SIMD2<Float>, to b: SIMD2<Float>) -> Float {
+        let a0 = atan2(a.y - c.y, a.x - c.x), a1 = atan2(b.y - c.y, b.x - c.x)
+        let d: Float = (a1 - a0) * 180 / .pi
+        return LoadPlacementMath.notched(deg: wrapped(startAngle + d))
+    }
+
+    static func wrapped(_ d: Float) -> Float {
+        var v = d.truncatingRemainder(dividingBy: 360)
+        if v > 180 { v -= 360 }
+        if v < -180 { v += 360 }
+        return v
+    }
+
+    /// Of `candidates`, the one farthest from the arrow's body (a segment) and from `points` (the first, where all are clear).
+    public static func clearest(_ candidates: [CGPoint], body: (CGPoint, CGPoint), points: [CGPoint], clear: CGFloat = 70) -> CGPoint {
+        func seg(_ p: CGPoint) -> CGFloat {
+            let (a, b) = body
+            let dx = b.x - a.x, dy = b.y - a.y, l2 = dx * dx + dy * dy
+            let t = l2 > 1e-6 ? Swift.max(0, Swift.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
+            return hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy))
+        }
+        func room(_ p: CGPoint) -> CGFloat { ([seg(p)] + points.map { hypot(p.x - $0.x, p.y - $0.y) }).min() ?? .infinity }
+        if let first = candidates.first(where: { room($0) >= clear }) { return first }
+        return candidates.max { room($0) < room($1) } ?? .zero
+    }
+
+    /// The protractor's corner of the gizmo (a screen diagonal): the one clear of the arrow's body and of the faces.
+    public static func protractorQuadrant(body: CGVector, faces: CGVector?) -> CGVector {
+        let r = 1 / CGFloat(2).squareRoot()
+        let diagonals = [CGVector(dx: r, dy: -r), CGVector(dx: -r, dy: -r), CGVector(dx: -r, dy: r), CGVector(dx: r, dy: r)]
+        func unit(_ v: CGVector) -> CGVector? {
+            let l = hypot(v.dx, v.dy)
+            return l > 1 ? CGVector(dx: v.dx / l, dy: v.dy / l) : nil
+        }
+        let away: [CGVector] = [unit(body), faces.flatMap(unit)].compactMap { $0 }
+        func score(_ d: CGVector) -> CGFloat {
+            away.map { d.dx * $0.dx + d.dy * $0.dy }.max() ?? -1
+        }
+        var best = diagonals[0]
+        for d in diagonals.dropFirst() where score(d) < score(best) - 1e-6 { best = d }
+        return best
+    }
+}
+
+/// ★ His "the dashed line that connects the load arrow to the faces it's affecting ... drawn on a blueprint ... anchored onto
+/// the arrow ... 90° lines (up/down and left/right) with a 90° square at the inside corner and a hypotenuse connecting the
+/// two": in the view (model mm, y up), from the load's point to the middle of its faces.
+public struct LoadBlueprint: Equatable, Sendable {
+    public let point: SIMD2<Float>, corner: SIMD2<Float>, faces: SIMD2<Float>
+    public init(point: SIMD2<Float>, faces: SIMD2<Float>) {
+        self.point = point
+        self.faces = faces
+        corner = SIMD2(point.x, faces.y)   // up / down from the point, then across to the faces
+    }
+    /// The up / down leg: the move up the view.
+    public var upLeg: Float { abs(point.y - corner.y) }
+    /// The left / right leg: the move across the view.
+    public var acrossLeg: Float { abs(corner.x - faces.x) }
+    /// The direct line, labelled.
+    public var hypotenuse: Float { simd_length(point - faces) }
+
+    /// The lines' gentle drift (pt): a slow sway of each line's middle, small, never a flicker; still with Reduce Motion.
+    public static let drift: CGFloat = 1.6
+    public static let period: Double = 3.2
+    public static func sway(t: Double, phase: Double, length: CGFloat, still: Bool) -> CGFloat {
+        guard !still else { return 0 }
+        let k = Swift.min(1, length / 60)
+        return drift * k * CGFloat(sin(2 * .pi * t / period + phase))
+    }
+}
