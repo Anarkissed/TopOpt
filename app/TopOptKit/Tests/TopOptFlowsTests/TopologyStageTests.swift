@@ -234,11 +234,13 @@ final class TopologyStageTests: XCTestCase {
         // Starts to try (Generative Design), Member size, Round tube members, Full strength check and Exact shape (Topology
         // Optimization) joined. Was: page(strengthen: true) = Quality, Plastic, Generative, Safety margin, Plate, Calm surface.
         XCTAssertEqual(TopologySetupRow.page(process: .topologyOptimization).map(\.title),
-                       ["Process", "Quality", "Safety margin", "Plate", "Calm surface", "Member size", "Round tube members",
-                        "Full strength check", "Exact shape"])
+                       ["Process", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
+                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"])
+        // ★ RE-PINNED (stage 7 step 16 follow-ups, his 12-08/12-09): Soft floor (Topology Optimization's) ends the main list and
+        // the Finish section (Round tube members, moved into it, and Rounded edges) follows it, for both processes.
         XCTAssertEqual(TopologySetupRow.page(process: .generativeDesign).map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Round tube members", "Full strength check"])
+                        "Full strength check", "Round tube members", "Rounded edges"])
         XCTAssertTrue(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.protectSkin))
         XCTAssertFalse(TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true).contains(.cadFaces),
                        "★ CAD surfaces hidden (ruling 2026-10-26 23:44)")

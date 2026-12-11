@@ -8,9 +8,12 @@
 //   * Round tube members: Off │ On.
 //   * Full strength check: Step ends │ Every frame.
 //   * Exact shape (Topology Optimization only): Picked step only │ Whole path alongside.
+//   * ★ Step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor (Topology Optimization only; Off │ On) in the main
+//     list, and the Finish section: Round tube members (moved into it) and Rounded edges (Floor only │ Every wall │ Off).
 //
-// Step 16 stores them; the job keys (carve.process, carve.starts, plsm.push_smooth_mm, finish.tubes, carve.check_frames,
-// carve.exact) are steps 9 and 18: nothing here reaches a run yet.
+// Step 18 sends them (CarveJob.swift): carve.process, carve.starts and carve.start_seeds, plsm.push_smooth_mm,
+// carve.check_frames, carve.exact and carve.soft_floor go in the carve_path job; finish.tubes and finish.round_box wait for
+// the pick's carve_finish (step 21).
 //
 // ★ A PROJECT NEVER VANISHES: every field decodes when it is missing or holds a value this build does not know (synthesized
 // Codable would throw on a missing key, and a project that fails to decode drops off the list).
@@ -79,6 +82,24 @@ public enum ExactShape: String, Codable, CaseIterable, Equatable, Hashable, Send
     }
 }
 
+/// Rounded edges (the Finish section, his 12-08 ruling): where the finished shape is rounded against the design box.
+public enum RoundedEdges: String, Codable, CaseIterable, Equatable, Hashable, Sendable {
+    /// `finish.round_box: "floor"` (the default): the box face on the plate side.
+    case floorOnly = "floor"
+    /// `finish.round_box: "walls"`: every face of the box.
+    case everyWall = "walls"
+    /// `finish.round_box: "off"`.
+    case off = "off"
+
+    public var title: String {
+        switch self {
+        case .floorOnly: return "Floor only"
+        case .everyWall: return "Every wall"
+        case .off: return "Off"
+        }
+    }
+}
+
 /// The Setup page's stage 7 rows, as the project keeps them. Every default is his pick (plan section E).
 public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
     /// "Starts to try": 1 to 5 (his fork 1 pick b).
@@ -96,21 +117,48 @@ public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
     public var fullCheck: StrengthCheckFrames = .stepEnds
     /// Exact shape (Topology Optimization only).
     public var exactShape: ExactShape = .pickedStepOnly
+    /// ★ Soft floor (his 12-09 yes; Topology Optimization only): Off by default. `carve.soft_floor`; inside the setup
+    /// fingerprint (it changes the run).
+    public var softFloor = false
+    /// ★ Rounded edges (the Finish section): Floor only by default. `finish.round_box`; outside the fingerprint.
+    public var roundedEdges: RoundedEdges = .floorOnly
+
+    /// ★ Step 18: whether this build's engine runs the soft floor. The engine (stage 7 step 9's parser) still refuses
+    /// `carve.soft_floor: true` as "not in this build" until step 10c lands: the row is shown, Off and disabled, and the
+    /// job never says true. One switch, so the row comes alive with the engine step.
+    nonisolated(unsafe) public static var softFloorInThisBuild = false
 
     public init(process: DesignProcess = .topologyOptimization, starts: Int = CarveSettings.defaultStarts,
                 memberSize: MemberSize = .bold, roundTubes: Bool = false, fullCheck: StrengthCheckFrames = .stepEnds,
-                exactShape: ExactShape = .pickedStepOnly) {
+                exactShape: ExactShape = .pickedStepOnly, softFloor: Bool = false,
+                roundedEdges: RoundedEdges = .floorOnly) {
         self.process = process
         self.starts = Self.clampStarts(starts)
         self.memberSize = memberSize
         self.roundTubes = roundTubes
         self.fullCheck = fullCheck
         self.exactShape = exactShape
+        self.softFloor = softFloor
+        self.roundedEdges = roundedEdges
     }
 
     static func clampStarts(_ n: Int) -> Int { Swift.min(startsRange.upperBound, Swift.max(startsRange.lowerBound, n)) }
 
-    enum CodingKeys: String, CodingKey { case process, starts, memberSize, roundTubes, fullCheck, exactShape }
+    /// The soft floor the run uses: Topology Optimization only, and only when this build's engine runs it.
+    public var softFloorRuns: Bool { softFloor && process == .topologyOptimization && Self.softFloorInThisBuild }
+
+    /// The Quality row's time line (his 12-09: the time estimate doubles with Soft floor on). nil: Fast, as measured.
+    public func timeEstimate(_ q: RunQuality) -> String? {
+        guard softFloorRuns else { return q.timeEstimate }
+        switch q {
+        case .fast: return "About 2\u{00D7} longer (estimate)"
+        case .balanced, .fine: return "About 8\u{2013}20\u{00D7} longer (estimate)"
+        }
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case process, starts, memberSize, roundTubes, fullCheck, exactShape, softFloor, roundedEdges
+    }
 
     /// Every key may be missing, or hold a value this build does not know: each falls back to its default, alone.
     public init(from decoder: Decoder) throws {
@@ -121,7 +169,9 @@ public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
                   memberSize: read(MemberSize.self, .memberSize) ?? .bold,
                   roundTubes: read(Bool.self, .roundTubes) ?? false,
                   fullCheck: read(StrengthCheckFrames.self, .fullCheck) ?? .stepEnds,
-                  exactShape: read(ExactShape.self, .exactShape) ?? .pickedStepOnly)
+                  exactShape: read(ExactShape.self, .exactShape) ?? .pickedStepOnly,
+                  softFloor: read(Bool.self, .softFloor) ?? false,
+                  roundedEdges: read(RoundedEdges.self, .roundedEdges) ?? .floorOnly)
     }
 }
 
@@ -148,6 +198,7 @@ extension ProjectSnapshot {
     mutating func forgetMadeWithBeforeStage7() {
         minimizePlastic = nil
         generative = nil
+        carveSetup = nil   // ★ stage 7 step 18: nor its carve setup — its timeline starts clear
     }
 }
 

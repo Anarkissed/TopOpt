@@ -160,6 +160,26 @@ final class AppBuildHost {
         }
     }
 
+    /// ★ Stage 7 step 16 follow-ups: the Setup page's rows run below its fold at 13″ landscape (Soft floor and the Finish
+    /// section joined), so a row is scrolled into the page's own scroll the way he would before it is checked or clicked.
+    func scrollIntoSetup(_ key: String) {
+        for _ in 0..<12 {
+            guard let panel = frames.all["toSettingsPanel"], let f = frames.all[key] else { return }
+            var v = view.hitTest(NSPoint(x: f.midX, y: size.height - panel.midY))
+            while let x = v, !(x is NSScrollView) { v = x.superview }
+            guard let sv = v as? NSScrollView else { return }
+            let r = sv.convert(sv.bounds, to: nil)
+            let shown = CGRect(x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height)
+            if shown.insetBy(dx: -1, dy: -1).contains(f) { return }
+            let clip = sv.contentView
+            var o = clip.bounds.origin
+            let dy = f.maxY > shown.maxY - 8 ? f.maxY - (shown.maxY - 8) : f.minY - (shown.minY + 8)
+            o.y += clip.isFlipped ? dy : -dy
+            clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+            pump(0.4)
+        }
+    }
+
     /// Click the control `key` at its middle.
     func tap(_ key: String, _ what: String, settle: Double = 0.8, file: StaticString = #filePath, line: UInt = #line) throws {
         let f = try onScreen(key, what, file: file, line: line)

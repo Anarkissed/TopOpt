@@ -23,7 +23,9 @@ final class TOSettingsPageTests: XCTestCase {
         // his fork 2 pick b). Was: Quality, Plastic, Generative, Safety margin, Plate, Calm surface (his 11-30 list).
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Round tube members", "Full strength check", "Exact shape"], "★ the plan's table, its order (12-07)")
+                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                       "★ the plan's table, its order (12-07); ★ RE-PINNED (stage 7 step 16 follow-ups, his 12-08/12-09): Soft "
+                           + "floor joins the list, and the Finish section (Round tube members, moved, and Rounded edges) ends it")
         for control in [true, false] {
             TOSettingsHelp.controlLongGreyLines = control
             let long = TopologySetupRow.setupPage.filter { (TOSettingsHelp.entry($0).map { LatticeCaptions.words($0.grey) } ?? 99) > 5 }
@@ -84,6 +86,7 @@ final class TOSettingsPageHostedTests: XCTestCase {
             }
             XCTAssertEqual(missing, [], "★ every row has an (i)")
             for r in rows {
+                h.scrollIntoSetup("toSettingsRow-\(r.rawValue)")   // ★ step 16 follow-ups: the last rows run below the fold
                 let info = try h.onScreen("toSettingsInfo-\(r.rawValue)", "\(r.title)'s (i)")
                 let row = try h.onScreen("toSettingsRow-\(r.rawValue)", "\(r.title)'s row")
                 XCTAssertTrue(row.insetBy(dx: -1, dy: -1).contains(info), "\(r.title): the (i) is on its own row")

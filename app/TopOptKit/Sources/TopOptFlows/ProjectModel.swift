@@ -292,6 +292,9 @@ public final class ProjectModel: ObservableObject {
     /// ★ Stage 7 step 16: how this version was made before stage 7 (its file's Plastic and Generative), kept only while its
     /// results are the ones it ran with, so the Library keeps its label. Never shown, never sent.
     public var madeWithBeforeStage7: MadeWithBeforeStage7?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint this version's carve runs were made with; nil until
+    /// one starts. A fingerprinted edit on a version with runs makes the next version (`moveToNextVersionIfCarveSetupChanged`).
+    public var carveSetup: String?
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -430,6 +433,7 @@ public final class ProjectModel: ObservableObject {
         self.generative = false
         self.madeWithBeforeStage7 = MadeWithBeforeStage7.read(snapshot)
         self.carve = snapshot.carve ?? CarveSettings()   // ★ stage 7 step 16
+        self.carveSetup = snapshot.carveSetup   // ★ stage 7 step 18
         self.calmSurface = snapshot.calmSurface ?? CalmSurface()   // ★ release 27
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
@@ -4330,7 +4334,9 @@ public final class ProjectModel: ObservableObject {
                                // ★ release 29 (12-09 B): the notes seen on this version, written once one is (its own only)
                                notesSeen: notesSeen.flatMap { $0.version == id && !$0.keys.isEmpty ? $0 : nil },
                                // ★ stage 7 step 16: written only when a row differs from his defaults
-                               carve: carve == CarveSettings() ? nil : carve)
+                               carve: carve == CarveSettings() ? nil : carve,
+                               // ★ stage 7 step 18: the setup its carve runs were made with (nil until one starts)
+                               carveSetup: carveSetup)
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

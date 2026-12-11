@@ -201,7 +201,7 @@ extension WorkspaceStage {
 /// page gains Process, Starts to try, Member size, Round tube members, Full strength check and Exact shape.
 public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     case quality, plate, gravity, compute, units, process, starts, safetyMargin, calmSurface, memberSize, roundTubes, fullCheck,
-         exactShape, protectSkin, cadFaces, designBox, printParameters, material
+         exactShape, softFloor, roundedEdges, protectSkin, cadFaces, designBox, printParameters, material
 
     public var title: String {
         switch self {
@@ -216,6 +216,8 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .roundTubes: return "Round tube members"   // ★ stage 7 (his fork 10 a: Off)
         case .fullCheck: return "Full strength check"   // ★ stage 7 (was fork 8)
         case .exactShape: return "Exact shape"   // ★ stage 7 (was fork 11): Topology Optimization only
+        case .softFloor: return "Soft floor"   // ★ stage 7 (his 12-09 yes): Topology Optimization only
+        case .roundedEdges: return "Rounded edges"   // ★ stage 7 (his 12-08): the Finish section
         case .safetyMargin: return "Safety margin"   // ★ TO Settings page (his 11-30): it left the Selections footer
         case .calmSurface: return "Calm surface"   // ★ release 27 item 2 (calm-surface.md): Off / Manual
         case .protectSkin: return "Protect skin"
@@ -257,11 +259,22 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
     /// settings as we test": a row joins by its place here.
     /// ★ Stage 7 step 16: the plan's table, in its order (stage-7-app-plan.md "The settings"): Process, Starts to try,
     /// Quality, Safety margin, Plate, Calm surface, Member size, Round tube members, Full strength check, Exact shape.
+    /// ★ Stage 7 step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor ends the main list; the Finish section, its own
+    /// heading below the rows, holds Round tube members (moved into it) and Rounded edges (`finishRows`).
     public static let setupPage: [TopologySetupRow] = [.process, .starts, .quality, .safetyMargin, .plate, .calmSurface,
-                                                       .memberSize, .roundTubes, .fullCheck, .exactShape]
+                                                       .memberSize, .fullCheck, .exactShape, .softFloor,
+                                                       .roundTubes, .roundedEdges]
 
     /// ★ Stage 7 step 16: the rows stage 7 added (the Setup page's only).
-    public static let stage7Rows: Set<TopologySetupRow> = [.process, .starts, .memberSize, .roundTubes, .fullCheck, .exactShape]
+    public static let stage7Rows: Set<TopologySetupRow> = [.process, .starts, .memberSize, .roundTubes, .fullCheck, .exactShape,
+                                                           .softFloor, .roundedEdges]
+
+    /// ★ The Finish section (his 12-08 ruling): how a picked result is finished, never the run — outside the setup
+    /// fingerprint, so changing one never makes a new version.
+    public static let finishRows: [TopologySetupRow] = [.roundTubes, .roundedEdges]
+
+    /// The Finish section's heading (his 12-08 answer: "Yes, Finish").
+    public static let finishHeading = "Finish"
 
     /// The rows the Settings panel no longer draws: the Setup page's, and Allow growth here (the Selections panel's DESIGN
     /// BOXES now). RED CONTROL (tests): `controlPanelKeepsPageRows`, the panel as release 27 drew it.
@@ -276,7 +289,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         setupPage.filter {
             switch $0 {
             case .starts: return process == .generativeDesign
-            case .exactShape: return process == .topologyOptimization
+            case .exactShape, .softFloor: return process == .topologyOptimization
             default: return true
             }
         }

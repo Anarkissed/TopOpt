@@ -131,6 +131,11 @@ public enum VersionChanges {
         }
         if ca.fullCheck != cb.fullCheck { out.append(.init(.changed, .other, "Full strength check: \(cb.fullCheck.title)")) }
         if ca.exactShape != cb.exactShape { out.append(.init(.changed, .other, "Exact shape: \(cb.exactShape.title)")) }
+        // ★ stage 7 step 16 follow-ups: Soft floor and the Finish section's Rounded edges, by name
+        if ca.softFloor != cb.softFloor { out.append(.init(.changed, .other, cb.softFloor ? "Soft floor on" : "Soft floor off")) }
+        if ca.roundedEdges != cb.roundedEdges {
+            out.append(.init(.changed, .other, "Rounded edges: \(cb.roundedEdges.title)"))
+        }
 
         // ★ notes28: the safety margin and the load scenarios (the same groups only: a scenario names its groups by id)
         let sameGroups = Set(a.selection.groups.map(\.id)) == Set(b.selection.groups.map(\.id))

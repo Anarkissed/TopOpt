@@ -70,6 +70,17 @@ public enum TOSettingsHelp {
                 + "redone the careful way (usually about 6 minutes, up to about an hour). Whole path alongside: the careful "
                 + "run goes beside the preview the whole time and fills in the timeline as it arrives; it uses about twice "
                 + "the memory (about 4 GB)."),
+        // ★ stage 7 step 16 follow-ups: Soft floor (his 12-09 yes) and Rounded edges (his 12-08 ruling), the plan's captions
+        .softFloor: .init(
+            grey: "Keeps plastic off box walls",
+            info: "For Topology Optimization. On: during the run, plastic close to the design box's faces costs more, so "
+                + "the shape grows away from the walls instead of spreading along them. Your kept parts still reach the "
+                + "walls they sit on. It can take about twice as long, and the time estimate doubles with it on."),
+        .roundedEdges: .init(
+            grey: "Curves where it meets box",
+            info: "Once you pick a shape, it is rounded with a curve wherever it lies flat against the design box. Floor "
+                + "only: the box face on the plate side. Every wall: all its faces. Off: as it comes. Your kept parts, load "
+                + "areas and keep-outs stay exactly as they are, and the grams stay the same."),
         .safetyMargin: .init(
             grey: "How much stronger than needed",
             info: "200 % means the part holds twice your loads before it breaks. Higher gives thicker members. 150 % is the "
@@ -87,9 +98,13 @@ public enum TOSettingsHelp {
     /// RED CONTROL (tests): a row drawn with no (i).
     nonisolated(unsafe) static var controlNoInfo: TopologySetupRow? = nil
 
+    /// ★ Step 18: while this build's engine refuses the soft floor, its (i) says when it comes (the row is Off, disabled).
+    public static let softFloorComing = " Soft floor arrives with the next engine update."
+
     public static func entry(_ row: TopologySetupRow) -> Entry? {
         guard let e = entries[row] else { return nil }
-        let info = controlNoInfo == row ? "" : e.info
+        var info = controlNoInfo == row ? "" : e.info
+        if row == .softFloor, !info.isEmpty, !CarveSettings.softFloorInThisBuild { info += softFloorComing }
         guard controlLongGreyLines else { return Entry(grey: e.grey, info: info) }
         return Entry(grey: e.info.components(separatedBy: ". ").first ?? e.info, info: info)
     }
@@ -452,12 +467,34 @@ struct TOSettingsPage: View {
             ScrollView(.vertical, showsIndicators: true) {
                 VStack(alignment: .leading, spacing: DS.Space.m) {
                     topRow
-                    ForEach(rows, id: \.self) { row($0) }
+                    ForEach(mainRows, id: \.self) { row($0) }
+                    // ★ stage 7 step 16 follow-up (his 12-08 ruling): the Finish section, its own heading below the rows
+                    if !finishRows.isEmpty {
+                        finishHeading
+                        ForEach(finishRows, id: \.self) { row($0) }
+                    }
                 }
                 .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+    }
+
+    /// The rows above the Finish section, and the Finish section's own (TopologySetupRow.finishRows), each in page order.
+    private var mainRows: [TopologySetupRow] { rows.filter { !TopologySetupRow.finishRows.contains($0) } }
+    private var finishRows: [TopologySetupRow] { rows.filter { TopologySetupRow.finishRows.contains($0) } }
+
+    /// "Finish": the section's heading, a line above it (the panel's own header type).
+    private var finishHeading: some View {
+        VStack(alignment: .leading, spacing: DS.Space.s) {
+            Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1)
+            Text(TopologySetupRow.finishHeading)
+                .font(.system(size: 14.5, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                .saidWhole(TopologySetupRow.finishHeading)
+        }
+        .padding(.top, DS.Space.s)
+        .background(DSParts.publish("toSettingsFinish"))
+        .accessibilityIdentifier("to-settings-finish")
     }
 
     /// "What these words mean" at the very top (his 11-29), and Reset all at the right (the Lattice page's, asked in place).

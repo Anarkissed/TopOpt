@@ -101,9 +101,12 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(m.failure, .trueLoads(.asDrawn(margin: 0.4498, required: 1.5)))
         XCTAssertEqual(m.failure?.title, "Your part needs strengthening")
         XCTAssertEqual(m.failure?.message, "As drawn, your part holds 0.45× its load, and your safety margin asks for 1.50×. "
-                       + "Strengthen redesigns it to reach that, adding as little plastic as it can.")
-        XCTAssertEqual(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).offersStrengthen, true)
-        XCTAssertEqual(TrueLoadsWords.strengthenButton, "Strengthen")
+                       + "Raise the margin and run opens Setup with that margin, ready to run.")
+        // ★ stage 7 step 18 (plan section C, re-pinned on purpose): Strengthen is gone; the button opens Setup with the
+        // Safety margin the report found
+        XCTAssertEqual(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).raisedMargin, 1.5)
+        XCTAssertNil(TrueLoadsFailure.noPath.raisedMargin)
+        XCTAssertEqual(TrueLoadsWords.raiseMarginButton, "Raise the margin and run")
     }
 
     func testWithoutAsDrawnTheSheetIsTodays() {
@@ -251,7 +254,7 @@ final class Notes30TrueLoadsTests: XCTestCase {
         let r = TrueLoadsReport.TooSmall(thickestMM: 0.1, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0)
         let captions = [TrueLoadsWords.asDrawnTitle, TrueLoadsWords.tooSmallTitle(s), TrueLoadsWords.tooSmallTitle(r),
                         TrueLoadsWords.noPathTitle, TrueLoadsWords.padLabel, TrueLoadsWords.drawnPartLabel,
-                        TrueLoadsWords.strengthenButton]
+                        TrueLoadsWords.raiseMarginButton]
         for c in captions { XCTAssertLessThanOrEqual(c.split(separator: " ").count, 5, "≤ 5 words: \(c)") }
         let all = captions + [TrueLoadsWords.asDrawnText(margin: 0.45, required: 1.5), TrueLoadsWords.tooSmallText(s),
                               TrueLoadsWords.tooSmallText(r), TrueLoadsWords.noPathText, TrueLoadsWords.noPathLine,

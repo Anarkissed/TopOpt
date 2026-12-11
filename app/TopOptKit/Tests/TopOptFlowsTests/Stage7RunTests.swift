@@ -1,0 +1,787 @@
+// Stage7RunTests — stage 7 step 18 ("App: running, on the Mac and the iPad", stage-7-app-plan.md section B row 18 and B2)
+// and the step 16 follow-ups (Soft floor, the Finish section).
+//
+//   * the job JSON: every Setup setting to its B2 key, in B2's spellings; the Finish section and Quality's own grid stay out;
+//   * the setup fingerprint: a fingerprinted edit changes it, the rest never do;
+//   * cancel and resume against a stand-in bridge (step 15 is not landed): cancel keeps every frame; a run iOS stopped is
+//     picked up from its last step end and says so;
+//   * versioning (his 12-08 correction): a fingerprinted edit on a version with a run makes a new version with a clear
+//     timeline, named in a centred note, while the old one keeps running; a Finish edit stays on the version;
+//   * the Setup rows (Soft floor, the Finish section) and old projects decoding unchanged;
+//   * hosted: the Setup page's new rows by real clicks, the running screen with its bar, and the pictures (dark) when
+//     TOPOPT_STEP18_PICS names a folder; the live Mac run through a real worker when TOPOPT_STEP18_WORKER names one.
+#if canImport(AppKit) && canImport(MetalKit)
+import XCTest
+import SwiftUI
+import AppKit
+import TopOptKit
+@testable import TopOptFlows
+
+// MARK: - shared pieces
+
+enum Step18Fixtures {
+    static let repoRoot: URL = {
+        var u = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { u.deleteLastPathComponent() }
+        return u
+    }()
+    static var materialsPath: String { repoRoot.appendingPathComponent("core/src/materials/materials.json").path }
+    static var rulesPath: String { repoRoot.appendingPathComponent("core/src/settings/rules.json").path }
+    static var cubeSTL: URL { repoRoot.appendingPathComponent("core/tests/fixtures/stl/cube_10mm.stl") }
+    static var sample: URL { repoRoot.appendingPathComponent("tools/to-settings-sample", isDirectory: true) }
+
+    /// A frames.bin as the engine writes it (CarveFrameStoreTests' layout, stored): `count` frames on a 4x4x4 grid, a solid
+    /// block in the middle; frame k is step k/2, round 5(k+1), every second frame a step's end.
+    static func frames(_ count: Int, from first: Int = 0) -> Data {
+        var b = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { b.append(contentsOf: $0) } }
+        func i32(_ v: Int32) { withUnsafeBytes(of: v.littleEndian) { b.append(contentsOf: $0) } }
+        func f64(_ v: Double) { withUnsafeBytes(of: v.bitPattern.littleEndian) { b.append(contentsOf: $0) } }
+        b.append(contentsOf: Array("TOFRAME1".utf8))
+        u32(72); u32(0); i32(4); i32(4); i32(4)
+        f64(-2); f64(-2); f64(0); f64(1.0)
+        u32(0); u32(0); u32(0)
+        b.append(record(range: 0 ..< count))
+        _ = first
+        return b
+    }
+
+    /// The frame records alone (appended to a file a run already wrote).
+    static func record(range: Range<Int>) -> Data {
+        var b = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { b.append(contentsOf: $0) } }
+        func i32(_ v: Int32) { withUnsafeBytes(of: v.littleEndian) { b.append(contentsOf: $0) } }
+        func f64(_ v: Double) { withUnsafeBytes(of: v.bitPattern.littleEndian) { b.append(contentsOf: $0) } }
+        for k in range {
+            var design = [UInt8](repeating: 0, count: 64)
+            for z in 1...2 { for y in 1...2 { for x in 1...(k % 2 == 0 ? 2 : 1) { design[x + 4 * (y + 4 * z)] = 255 } } }
+            b.append(contentsOf: Array("FRM1".utf8))
+            u32(72); u32(UInt32(k / 2)); u32(UInt32(5 * (k + 1)))
+            u32(k % 2 == 1 ? CarveFrameFlags([.stepEnd, .gramsChecked, .marginChecked]).rawValue
+                           : CarveFrameFlags([.marginAbout]).rawValue)
+            i32(1); f64(1 - 0.1 * Double(k / 2)); f64(12.5 - Double(k)); f64(3.2)
+            u32(64); u32(64); f64(Double(k)); u32(0); u32(0)
+            b.append(contentsOf: design)
+        }
+        return b
+    }
+
+    /// The run's record as the engine starts it (B2: the job, with its ladder).
+    static func runJSON(_ run: String, steps: Int = 4) -> Data {
+        let rungs = (0..<steps).map { 1 - 0.1 * Double($0) }
+        let carve: [String: Any] = ["run": run, "role": "preview", "rungs": rungs]
+        let doc: [String: Any] = ["mode": "carve_path", "carve": carve, "loads": ["safety_margin": 1.5]]
+        return try! JSONSerialization.data(withJSONObject: doc)
+    }
+
+    /// A version folder that exists (project.json), so a run may be saved into it.
+    static func version(_ store: ProjectStore) throws -> UUID {
+        let id = UUID()
+        let dir = store.rootDir.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("project.json"))
+        return id
+    }
+
+    static func job(_ id: UUID, run: String = "run-standin", process: DesignProcess = .topologyOptimization) -> CarveRunJob {
+        CarveRunJob(projectID: id, run: run, jobJSON: Data(#"{"carve": {"run": "\#(run)"}}"#.utf8),
+                    modelPath: cubeSTL.path, projectName: "Cube",
+                    process: process, exact: .pickedStepOnly, seeds: [0], resolution: 64)
+    }
+
+    static func waitUntil(_ s: Double, _ cond: () -> Bool) {
+        let end = Date().addingTimeInterval(s)
+        while !cond(), Date() < end { _ = RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.02)) }
+    }
+
+    /// Pictures go here when TOPOPT_STEP18_PICS names a folder (dark, as he sees them).
+    static var picsDir: URL? { ProcessInfo.processInfo.environment["TOPOPT_STEP18_PICS"].map { URL(fileURLWithPath: $0) } }
+
+    @MainActor static func picture(_ h: AppBuildHost, _ name: String) throws {
+        guard let dir = picsDir else { return }
+        h.pump(0.6)
+        let hv = h.view
+        hv.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(hv.bitmapImageRepForCachingDisplay(in: hv.bounds))
+        hv.cacheDisplay(in: hv.bounds, to: rep)
+        let cg = try XCTUnwrap(rep.cgImage)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(dir.appendingPathComponent(name) as CFURL,
+                                                                  "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(dest, cg, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(dest))
+    }
+
+    /// The page colour (#16181c) behind a hosted piece, with the centred pop-ups' layer over it.
+    struct Stage<V: View>: View {
+        let content: V
+        var body: some View {
+            ZStack {
+                Color(red: 0x16 / 255, green: 0x18 / 255, blue: 0x1c / 255).ignoresSafeArea()
+                content
+                AppPopupLayer()
+            }
+        }
+    }
+}
+
+/// Step 15's bridge, stood in: it writes the run's record and frames into the version's runs folder as the engine does,
+/// one frame at a time, reads the cancel flag between frames, and stops (as iOS stopping the app) after `stopAfter` frames.
+final class StandInCarveBridge: CarveBridge, @unchecked Sendable {
+    var landed: Bool { true }
+    let total: Int
+    let stopAfter: Int?
+    let delay: TimeInterval
+    private(set) var resumedFrom: Int?
+    private(set) var runs = 0
+    var state: CarveRunState = .none
+    init(total: Int = 6, stopAfter: Int? = nil, delay: TimeInterval = 0.02) {
+        self.total = total; self.stopAfter = stopAfter; self.delay = delay
+    }
+
+    private func go(_ a: CarveBridgeArgs, from: Int, onRound: (Int) -> Void, onFrame: (CarveBridgeFrameInfo) -> Void,
+                    cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        runs += 1
+        let job = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: a.jobPath))) as? [String: Any]
+        let run = (job?["carve"] as? [String: Any])?["run"] as? String ?? "run-standin"
+        let dir = URL(fileURLWithPath: a.runsDir).appendingPathComponent(run, isDirectory: true)
+        let start = dir.appendingPathComponent("start0", isDirectory: true)
+        try FileManager.default.createDirectory(at: start, withIntermediateDirectories: true)
+        try Step18Fixtures.runJSON(run).write(to: dir.appendingPathComponent("run.json"))
+        let frames = start.appendingPathComponent("frames.bin")
+        if from == 0 { try Step18Fixtures.frames(0).write(to: frames) }
+        for k in from ..< total {
+            if cancel.pointee {
+                state = .cancelled
+                return CarveBridgeResult(state: "cancelled", cancelled: true, resumed: from > 0, threadsUsed: 4)
+            }
+            if let s = stopAfter, k == s, from == 0 {
+                state = .stopped
+                return CarveBridgeResult(state: "stopped", threadsUsed: 4)
+            }
+            let h = try FileHandle(forWritingTo: frames)
+            h.seekToEndOfFile(); h.write(Step18Fixtures.record(range: k ..< k + 1)); try h.close()
+            onRound(5 * (k + 1))
+            onFrame(CarveBridgeFrameInfo(startSeed: 0, step: k / 2, round: 5 * (k + 1), flags: k % 2 == 1 ? 1 : 0))
+            Thread.sleep(forTimeInterval: delay)
+        }
+        state = .done
+        return CarveBridgeResult(state: "done", resumed: from > 0, threadsUsed: 4)
+    }
+
+    func runCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                     onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        try go(a, from: 0, onRound: onRound, onFrame: onFrame, cancel: cancel)
+    }
+    func resumeCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                        onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        resumedFrom = stopAfter ?? 0
+        return try go(a, from: stopAfter ?? 0, onRound: onRound, onFrame: onFrame, cancel: cancel)
+    }
+    func performanceThreads() -> Int { 4 }
+    func memoryEstimateGB(jobPath: String) -> Double? { 1.0 }
+    func runState(runsDir: String, run: String) -> CarveRunState { state }
+}
+
+// MARK: - the job JSON (no view)
+
+@MainActor
+final class Stage7RunJobTests: XCTestCase {
+    override func tearDown() {
+        CarveSettings.softFloorInThisBuild = false
+        CarveJob.coarsePreviewInThisBuild = false
+        super.tearDown()
+    }
+
+    private func request(_ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) -> RunRequest {
+        var r = RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
+                           rulesPath: Step18Fixtures.rulesPath, resolution: q.resolution, projectName: "Cube",
+                           anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+        r.safetyMargin = margin
+        r.redesign = StrengthenRoute.redesignValue   // an old record's Strengthen: never reaches a carve job
+        r.generative = true
+        return r
+    }
+
+    private func job(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) throws -> [String: Any] {
+        try CarveJob.job(request(q, margin: margin), settings: s, run: "run-a")
+    }
+
+    /// Every Setup setting to its B2 key, in B2's spellings (Topology Optimization's defaults).
+    func testTopologyOptimizationDefaultsAreAPickPreview() throws {
+        let j = try job(CarveSettings())
+        XCTAssertEqual(j["mode"] as? String, "carve_path")
+        XCTAssertEqual(j["resolution"] as? Int, 64, "★ the chosen Quality's grid (step 12b's coarse preview waits for its engine)")
+        let c = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertEqual(c["run"] as? String, "run-a")
+        XCTAssertEqual(c["role"] as? String, "preview", "★ a Topology Optimization path is the preview")
+        XCTAssertEqual(c["process"] as? String, "topology_optimization")
+        XCTAssertEqual(c["exact"] as? String, "pick")
+        XCTAssertEqual(c["check_frames"] as? String, "step_ends")
+        XCTAssertNil(c["starts"], "★ starts: Generative Design only")
+        XCTAssertNil(c["start_seeds"])
+        XCTAssertNil(c["soft_floor"], "★ Off: no key")
+        XCTAssertNil(c["resolution_fallback"])
+        let plsm = try XCTUnwrap(j["plsm"] as? [String: Any])
+        XCTAssertEqual(plsm["push_smooth_mm"] as? Double, 8, "★ Member size Bold: 8 mm")
+        XCTAssertEqual(plsm["enabled"] as? Bool, true)
+        let loads = try XCTUnwrap(j["loads"] as? [String: Any])
+        XCTAssertNil(loads["redesign"], "★ the old Strengthen never reaches a carve job")
+        XCTAssertNil(loads["generative"], "★ nor the old Generative")
+        XCTAssertNil(j["finish"], "★ the Finish section waits for the pick's carve_finish")
+        XCTAssertNil(j["lattice"])
+    }
+
+    func testEachTopologyOptimizationSettingReachesItsKey() throws {
+        let s = CarveSettings(process: .topologyOptimization, starts: 5, memberSize: .fine, roundTubes: true,
+                              fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
+        let j = try job(s, .balanced, margin: 2.0)
+        let c = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Whole path alongside")
+        XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
+        XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
+        XCTAssertEqual(j["resolution"] as? Int, 96, "★ Balanced's grid")
+        XCTAssertEqual((j["loads"] as? [String: Any])?["safety_margin"] as? Double, 2.0, "★ the Safety margin: loads.safety_margin")
+        XCTAssertNil(c["starts"], "★ Starts to try is Generative Design's only")
+        XCTAssertNil(c["soft_floor"], "★ Soft floor: never sent while this build's engine refuses it")
+        XCTAssertNil(j["finish"], "★ Round tube members and Rounded edges are the finish's, never the run's")
+        CarveSettings.softFloorInThisBuild = true
+        XCTAssertEqual(((try job(s))["carve"] as? [String: Any])?["soft_floor"] as? Bool, true, "★ … carve.soft_floor once it runs")
+    }
+
+    func testGenerativeDesignIsAFinalWithItsStartsAndSeeds() throws {
+        CarveSettings.softFloorInThisBuild = true
+        let s = CarveSettings(process: .generativeDesign, starts: 4, exactShape: .wholePathAlongside, softFloor: true)
+        let j = try job(s, .fine)
+        let c = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertEqual(c["process"] as? String, "generative_design")
+        XCTAssertEqual(c["role"] as? String, "final", "★ Generative Design is final as it goes")
+        XCTAssertEqual(c["starts"] as? Int, 4)
+        XCTAssertEqual(c["start_seeds"] as? [Int], [0, 1, 2, 3], "★ seed 0 is the main blob")
+        XCTAssertNil(c["exact"], "★ Exact shape is Topology Optimization's only")
+        XCTAssertNil(c["soft_floor"], "★ Soft floor is Topology Optimization's only")
+        XCTAssertEqual(j["resolution"] as? Int, 128)
+        // "Try another start": one more start, one seed above the highest
+        let more = try CarveJob.job(request(), settings: s, run: "run-b", seeds: [4])
+        XCTAssertEqual((more["carve"] as? [String: Any])?["start_seeds"] as? [Int], [4])
+        XCTAssertEqual((more["carve"] as? [String: Any])?["starts"] as? Int, 1)
+    }
+
+    /// Step 12b's coarse preview, once its engine runs it: the chosen Quality's ÷ 1.42 with the fallback to its own.
+    func testTheCoarsePreviewWaitsForItsEngine() throws {
+        XCTAssertEqual([64, 96, 128].map(CarveJob.coarsePreview), [45, 68, 90], "B2's preview grids")
+        CarveJob.coarsePreviewInThisBuild = true
+        let j = try job(CarveSettings(), .balanced)
+        XCTAssertEqual(j["resolution"] as? Int, 68)
+        XCTAssertEqual((j["carve"] as? [String: Any])?["resolution_fallback"] as? Int, 96)
+        let gd = try job(CarveSettings(process: .generativeDesign), .balanced)
+        XCTAssertEqual(gd["resolution"] as? Int, 96, "a final runs on the chosen grid")
+    }
+
+    /// The same settings send the same bytes.
+    func testTheSameSettingsSendTheSameBytes() throws {
+        let a = try CarveJob.jobJSON(request(), settings: CarveSettings(), run: "run-a")
+        let b = try CarveJob.jobJSON(request(), settings: CarveSettings(), run: "run-a")
+        XCTAssertEqual(a, b)
+    }
+
+    // MARK: the setup fingerprint
+
+    /// B2's scope: loads (the Safety margin too), plsm (Member size), the process and the soft floor change it; starts,
+    /// seeds, Full strength check, Exact shape, Quality and the Finish section never do.
+    func testTheFingerprintCoversTheSetupOnly() throws {
+        CarveSettings.softFloorInThisBuild = true
+        let base = CarveSettings()
+        let f0 = try XCTUnwrap(CarveSetupFingerprint.of(request(), settings: base))
+        func fp(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) -> String? {
+            CarveSetupFingerprint.of(request(q, margin: margin), settings: s)
+        }
+        var s = base
+        s.exactShape = .wholePathAlongside; XCTAssertEqual(fp(s), f0, "★ Exact shape: outside")
+        s.fullCheck = .everyFrame; XCTAssertEqual(fp(s), f0, "★ Full strength check: outside")
+        s.roundTubes = true; XCTAssertEqual(fp(s), f0, "★ Round tube members (Finish): outside")
+        s.roundedEdges = .everyWall; XCTAssertEqual(fp(s), f0, "★ Rounded edges (Finish): outside")
+        XCTAssertEqual(fp(s, .fine), f0, "★ Quality (the resolution): outside")
+        var g = CarveSettings(process: .generativeDesign, starts: 2)
+        let g0 = fp(g)
+        g.starts = 5; XCTAssertEqual(fp(g), g0, "★ Starts to try (and the seeds): outside")
+        XCTAssertNotEqual(g0, f0, "★ the process: inside")
+        var m = base; m.memberSize = .fine
+        XCTAssertNotEqual(fp(m), f0, "★ Member size (plsm.push_smooth_mm): inside")
+        var sf = base; sf.softFloor = true
+        XCTAssertNotEqual(fp(sf), f0, "★ Soft floor: inside")
+        XCTAssertNotEqual(fp(base, margin: 2.0), f0, "★ the Safety margin (loads): inside")
+        var r = request(); r = RunRequest(modelPath: r.modelPath, material: r.material, materialsPath: r.materialsPath,
+                                          rulesPath: r.rulesPath, resolution: r.resolution, projectName: r.projectName,
+                                          anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -20))])
+        XCTAssertNotEqual(CarveSetupFingerprint.of(r, settings: base), f0, "★ a load: inside")
+    }
+}
+
+// MARK: - cancel and resume, against the stand-in bridge
+
+@MainActor
+final class Stage7RunCancelResumeTests: XCTestCase {
+    private var root: URL!
+    private var store: ProjectStore!
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("stage7-run-\(UUID().uuidString)")
+        store = ProjectStore(rootDir: root)
+        CarveResumeRecords.defaults = UserDefaults(suiteName: "stage7-run-\(UUID().uuidString)")!
+        CarveRunCenter.shared.reset()
+        FlexibleSaid.recording = true
+        AppPopups.recorded = []
+    }
+    override func tearDownWithError() throws {
+        FlexibleSaid.recording = false
+        CarveRunCenter.shared.reset()
+        CarveResumeRecords.defaults = .standard
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    /// Progress counts rounds; every frame lands in the version and on the bar; the run ends done; the record goes.
+    func testARunInTheAppCountsRoundsAndFillsTheBar() throws {
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let bridge = StandInCarveBridge(total: 6)
+        let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .pickedStepOnly,
+                                              runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        XCTAssertTrue(CarveRunCenter.shared.isRunning(id))
+        XCTAssertEqual(CarveResumeRecords.all().map(\.run), ["run-standin"], "★ remembered while it runs in the app")
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        XCTAssertEqual(run.phase, .done)
+        XCTAssertEqual(run.round, 30, "★ progress counts rounds: the last frame's round")
+        XCTAssertEqual(run.frameCount, 6, "every frame on the bar")
+        XCTAssertNotNil(run.image, "★ the latest frame on screen, meshed by the engine")
+        XCTAssertNotNil(run.firstFrameSeconds)
+        XCTAssertEqual(run.bar?.path.frames.count, 6)
+        XCTAssertEqual(run.bar?.exact, .pickedStepOnly, "★ before any final: the project's saved Exact shape")
+        XCTAssertEqual(run.threadsUsed, 4)
+        XCTAssertEqual(try fs.frames(CarveRunStart(run: "run-standin", seed: 0)).frames.count, 6, "kept in the version")
+        XCTAssertTrue(CarveResumeRecords.all().isEmpty, "★ a run that ended is forgotten")
+        XCTAssertEqual(run.statusLine, CarveRunWords.done)
+    }
+
+    /// Cancel keeps every frame made so far. RED CONTROL: the run left alone makes all of them.
+    func testCancelKeepsEveryFrameMadeSoFar() throws {
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let bridge = StandInCarveBridge(total: 40, delay: 0.08)
+        let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .wholePathAlongside,
+                                              runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        Step18Fixtures.waitUntil(10) { run.frameCount >= 3 }
+        run.cancel()
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        XCTAssertEqual(run.phase, .cancelled, "★ cancelled")
+        let kept = try fs.frames(CarveRunStart(run: "run-standin", seed: 0)).frames.count
+        XCTAssertGreaterThanOrEqual(kept, 3, "★ every frame made so far is kept")
+        XCTAssertLessThan(kept, 40, "RED CONTROL: it stopped early")
+        XCTAssertEqual(run.frameCount, kept, "the bar holds them all")
+        XCTAssertEqual(run.statusLine, CarveRunWords.cancelled)
+        XCTAssertTrue(CarveResumeRecords.all().isEmpty, "a cancelled run is never picked up")
+        XCTAssertEqual(run.bar?.exact, .wholePathAlongside, "★ before any final: the project's saved Exact shape")
+    }
+
+    /// iOS stopped the app mid-run: the next open picks it up from its last step end, says so in a centred pop-up, and the
+    /// frames run on from where they were. A run that ended is never picked up.
+    func testAStoppedRunIsPickedUpWhereItStopped() throws {
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let bridge = StandInCarveBridge(total: 6, stopAfter: 3)
+        let first = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .pickedStepOnly,
+                                                runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        Step18Fixtures.waitUntil(10) { first.phase != .running }
+        XCTAssertEqual(first.phase, .stopped, "iOS stopped it")
+        XCTAssertEqual(CarveResumeRecords.all().count, 1, "★ remembered for the next open")
+        // RED CONTROL: a bridge that says the run ended picks nothing up
+        let ended = StandInCarveBridge(); ended.state = .done
+        CarveRunCenter.shared.reset()
+        XCTAssertTrue(CarveRunCenter.shared.pickUpStopped(bridge: ended, announce: true, projects: store).isEmpty, "RED CONTROL: nothing")
+        XCTAssertTrue(CarveResumeRecords.all().isEmpty, "… and the record of an ended run goes")
+        // the stopped one, again
+        CarveResumeRecords.add(.init(job: Step18Fixtures.job(id), versionLabel: "v3", exact: .pickedStepOnly))
+        let picked = CarveRunCenter.shared.pickUpStopped(bridge: bridge, announce: true, projects: store)
+        XCTAssertEqual(picked.count, 1, "★ picked up")
+        XCTAssertEqual(AppPopups.recorded.last?.title, CarveRunWords.pickUpTitle, "★ said in a centred pop-up")
+        XCTAssertEqual(AppPopups.recorded.last?.title, "Picking up where it stopped")
+        let r = try XCTUnwrap(picked.first)
+        Step18Fixtures.waitUntil(10) { r.phase != .running }
+        XCTAssertEqual(r.phase, .done)
+        XCTAssertTrue(r.resumed, "★ resumed, not started again")
+        XCTAssertEqual(bridge.resumedFrom, 3, "★ from its last step end")
+        XCTAssertEqual(try fs.frames(CarveRunStart(run: "run-standin", seed: 0)).frames.count, 6,
+                       "★ the frames carry on from where they were (none made twice)")
+        XCTAssertTrue(CarveResumeRecords.all().isEmpty)
+    }
+
+    /// The iPad's room: Balanced and Fine offered only when they fit; the bridge's estimate wins over the app's rule.
+    func testTheIPadOffersOnlyWhatFitsItsMemory() throws {
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: false, availableGB: 1), RunQuality.allCases, "a Mac: all")
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 3), [.fast], "★ 3 GB: Fast only")
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 8), [.fast, .balanced])
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: nil), RunQuality.allCases)
+        XCTAssertEqual(CarveDevice.estimateGB(resolution: 64), 2.1, accuracy: 1e-9, "★ about 2 GB at Fast (plan section D)")
+        XCTAssertFalse(CarveDevice.fits(needGB: 2.1, availableGB: 1.5))
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: StandInCarveBridge()), 1.0,
+                       "★ the bridge's own estimate of the job")
+        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: CarveBridgeNotLanded()), 2.1,
+                       accuracy: 1e-9)
+        XCTAssertGreaterThan(CarveDevice.performanceCores, 0)
+        XCTAssertFalse(CarveBridgeNotLanded().landed, "the bridge is not landed in this build")
+        XCTAssertFalse(CarveRunFlow.runsTheCarve(remote: false) && !CarveBridges.current.landed,
+                       "★ until it lands, this device keeps today's run")
+    }
+}
+
+// MARK: - versioning (his 12-08 correction)
+
+@MainActor
+final class Stage7RunVersioningTests: XCTestCase {
+    private var root: URL!
+    private var store: ProjectStore!
+    private let fm = FileManager.default
+
+    override func setUpWithError() throws {
+        root = fm.temporaryDirectory.appendingPathComponent("stage7-versions-\(UUID().uuidString)", isDirectory: true)
+        store = ProjectStore(rootDir: root)
+        AppModel.controlEditsInPlace = false
+        CarveRunCenter.shared.reset()
+        CarveResumeRecords.defaults = UserDefaults(suiteName: "stage7-versions-\(UUID().uuidString)")!
+        FlexibleSaid.recording = true
+        AppPopups.recorded = []
+    }
+    override func tearDownWithError() throws {
+        FlexibleSaid.recording = false
+        CarveRunCenter.shared.reset()
+        CarveResumeRecords.defaults = .standard
+        if let root { try? fm.removeItem(at: root) }
+    }
+
+    /// v1 of a cube with a carve run in its version (no old result), opened.
+    private func carvedCube() throws -> (AppModel, ProjectModel, UUID) {
+        let src = root.appendingPathComponent("import", isDirectory: true)
+        try fm.createDirectory(at: src, withIntermediateDirectories: true)
+        let model = src.appendingPathComponent("cube.stl")
+        try fm.copyItem(at: Step18Fixtures.cubeSTL, to: model)
+        var force = ForceModel()
+        force.setGravity(direction: SIMD3(0, 0, -1))
+        let snap = ProjectSnapshot(id: UUID(), name: "Cube", material: "PLA", process: .fdm, modelFileName: "model.stl",
+                                   originalFileName: "cube.stl", savedAt: Date(timeIntervalSince1970: 100),
+                                   selection: SelectionModel(), force: force, quality: .fast)
+        try store.save(snap, modelSource: model)
+        try fm.removeItem(at: src)
+        let app = AppModel(materialsPath: Step18Fixtures.materialsPath, rulesPath: Step18Fixtures.rulesPath, store: store)
+        app.loadMaterials()
+        app.library.refresh()
+        try app.library.group(projectName: nil, partIDs: nil)
+        app.open(try XCTUnwrap(app.recentProjects.first { $0.id == snap.id }))
+        let p = try XCTUnwrap(app.project)
+        // its run: the setup it ran with, and its frames in the version
+        p.carveSetup = try XCTUnwrap(CarveSetupFingerprint.of(try XCTUnwrap(app.makeRunRequest(lattice: false)),
+                                                               settings: p.carve))
+        let dir = root.appendingPathComponent("worker/run-a", isDirectory: true)
+        try fm.createDirectory(at: dir.appendingPathComponent("start0"), withIntermediateDirectories: true)
+        try Step18Fixtures.frames(2).write(to: dir.appendingPathComponent("start0/frames.bin"))
+        try Step18Fixtures.runJSON("run-a").write(to: dir.appendingPathComponent("run.json"))
+        try CarveFrameStore(projectID: p.id, store: store).save(run: "run-a", from: dir, store: store)
+        app.persistCurrentProject()
+        return (app, p, snap.id)
+    }
+
+    /// A Finish edit (and Exact shape, Full strength check, Quality) stays on the version; a fingerprinted edit (Member size)
+    /// makes v2 with a clear timeline, named in a centred note; v1 keeps its frames. RED CONTROL: edits in place.
+    func testAFingerprintedEditMakesANewVersionAndAFinishEditNever() throws {
+        let (app, p, v1) = try carvedCube()
+        p.carve.roundedEdges = .everyWall
+        p.carve.roundTubes = true
+        p.carve.exactShape = .wholePathAlongside
+        p.carve.fullCheck = .everyFrame
+        p.quality = .balanced
+        XCTAssertNil(app.moveToNextVersionIfCarveSetupChanged(p), "★ the Finish section and the rest: the same version")
+        XCTAssertEqual(p.id, v1)
+        p.carve.memberSize = .fine
+        AppModel.controlEditsInPlace = true
+        XCTAssertNil(app.moveToNextVersionIfCarveSetupChanged(p), "RED CONTROL: edits in place")
+        AppModel.controlEditsInPlace = false
+        let made = try XCTUnwrap(app.moveToNextVersionIfCarveSetupChanged(p), "★ Member size is in the fingerprint: a new version")
+        XCTAssertEqual(p.id, made.id, "★ the workspace is on it")
+        XCTAssertNotEqual(p.id, v1)
+        XCTAssertEqual(app.library.version(p.id).map { "v\($0.number)" }, "v2", "★ v2, the next number")
+        XCTAssertEqual(AppPopups.recorded.last?.title, "Now on v2", "★ named in a centred note")
+        XCTAssertEqual(AppPopups.recorded.last?.text, CarveRunWords.newVersionText(old: "v1", new: "v2"))
+        XCTAssertTrue(CarveFrameStore(projectID: p.id, store: store).runs().isEmpty, "★ the new version: a clear timeline")
+        XCTAssertEqual(CarveFrameStore(projectID: v1, store: store).runs(), ["run-a"], "★ the old one keeps its frames")
+        XCTAssertNil(p.carveSetup, "the new version has not run")
+        XCTAssertNil(store.snapshot(id: p.id)?.carveSetup, "… nor does its file say so")
+        XCTAssertNotNil(store.snapshot(id: v1)?.carveSetup, "v1 keeps the setup its run was made with")
+        XCTAssertEqual(store.snapshot(id: p.id)?.carve?.memberSize, .fine, "★ the edit is v2's")
+        XCTAssertNil(app.moveToNextVersionIfCarveSetupChanged(p), "a version with no run takes its edits")
+    }
+
+    /// A load edit (the Safety margin) while the run is in progress: the new version, and the old run keeps going on its own
+    /// setup, into its own folder.
+    func testALoadEditDuringARunLeavesTheOldRunGoing() throws {
+        let (app, p, v1) = try carvedCube()
+        let bridge = StandInCarveBridge(total: 400, delay: 0.05)
+        let old = CarveRunCenter.shared.start(Step18Fixtures.job(v1, run: "run-b"), versionLabel: "v1", exact: .pickedStepOnly,
+                                              runner: BridgeCarveRunner(bridge: bridge),
+                                              store: CarveFrameStore(projectID: v1, store: store))
+        Step18Fixtures.waitUntil(10) { old.frameCount >= 1 }
+        _ = p.force.setSafetyMargin(2.0)
+        let made = try XCTUnwrap(app.moveToNextVersionIfCarveSetupChanged(p), "★ a load edit: a new version")
+        XCTAssertEqual(p.id, made.id)
+        XCTAssertTrue(CarveRunCenter.shared.isRunning(v1), "★ the old version keeps running")
+        XCTAssertFalse(CarveRunCenter.shared.isRunning(p.id), "the new one starts with none")
+        XCTAssertEqual(old.store.runsDir, CarveFrameStore(projectID: v1, store: store).runsDir, "★ into its own folder")
+        let before = old.frameCount
+        Step18Fixtures.waitUntil(5) { old.frameCount > before }
+        XCTAssertGreaterThan(old.frameCount, before, "★ … still making frames on its own setup")
+        old.cancel()
+        Step18Fixtures.waitUntil(10) { old.phase != .running }
+    }
+}
+
+// MARK: - the Setup rows (step 16 follow-ups) and old projects
+
+final class Stage7SetupFollowUpTests: XCTestCase {
+    override func tearDown() { CarveSettings.softFloorInThisBuild = false; super.tearDown() }
+
+    func testSoftFloorAndTheFinishSection() {
+        XCTAssertEqual(TopologySetupRow.softFloor.title, "Soft floor")
+        XCTAssertEqual(TopologySetupRow.roundedEdges.title, "Rounded edges")
+        XCTAssertEqual(TOSettingsHelp.entry(.softFloor)?.grey, "Keeps plastic off box walls")
+        XCTAssertEqual(TOSettingsHelp.entry(.roundedEdges)?.grey, "Curves where it meets box")
+        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("about twice as long") == true, "★ its (i) says it")
+        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.hasSuffix(TOSettingsHelp.softFloorComing) == true,
+                      "★ while the engine refuses it, its (i) says when it comes")
+        XCTAssertEqual(RoundedEdges.allCases.map(\.title), ["Floor only", "Every wall", "Off"])
+        XCTAssertEqual(RoundedEdges.allCases.map(\.rawValue), ["floor", "walls", "off"], "B2's finish.round_box")
+        let d = CarveSettings()
+        XCTAssertFalse(d.softFloor, "★ Soft floor: Off")
+        XCTAssertEqual(d.roundedEdges, .floorOnly, "★ Rounded edges: Floor only")
+        XCTAssertTrue(TopologySetupRow.page(process: .topologyOptimization).contains(.softFloor))
+        XCTAssertFalse(TopologySetupRow.page(process: .generativeDesign).contains(.softFloor), "★ Topology Optimization only")
+        for p in DesignProcess.allCases {
+            let page = TopologySetupRow.page(process: p)
+            XCTAssertEqual(Array(page.suffix(2)), [.roundTubes, .roundedEdges], "★ the Finish section is last, for \(p.title)")
+        }
+        XCTAssertFalse(TopologySetupRow.allCases.map(\.title).contains { $0.lowercased().contains("thickness") },
+                       "★ no minimum-thickness row (his ruling)")
+        for w in ["can’t", "can't", "don’t", "don't", " not ", "cannot", "never"] {
+            for r in [TopologySetupRow.softFloor, .roundedEdges] {
+                XCTAssertFalse((TOSettingsHelp.entry(r)?.info ?? "").lowercased().contains(w), "★ positive words: \(r.title)")
+            }
+        }
+    }
+
+    /// The time estimate doubles with Soft floor on (once its engine runs it); Off, today's words.
+    func testTheTimeEstimateDoublesWithSoftFloorOn() {
+        var s = CarveSettings(softFloor: true)
+        XCTAssertNil(s.timeEstimate(.fast), "the engine refuses it in this build: Fast as measured")
+        CarveSettings.softFloorInThisBuild = true
+        XCTAssertEqual(s.timeEstimate(.fast), "About 2\u{00D7} longer (estimate)", "★ doubles")
+        XCTAssertEqual(s.timeEstimate(.balanced), "About 8\u{2013}20\u{00D7} longer (estimate)", "★ 4-10× doubled")
+        for q in RunQuality.allCases { XCTAssertLessThanOrEqual(LatticeCaptions.words(s.timeEstimate(q) ?? ""), 5) }
+        s.process = .generativeDesign
+        XCTAssertNil(s.timeEstimate(.fast), "Generative Design has no soft floor")
+        s = CarveSettings()
+        XCTAssertEqual(s.timeEstimate(.balanced), RunQuality.balanced.timeEstimate, "Off: today's words")
+    }
+
+    /// ★ A project never vanishes: old carve blocks (no softFloor / roundedEdges), an unknown value, and an old file with no
+    /// carveSetup decode; his defaults and no run write nothing new.
+    func testOldProjectsDecodeUnchanged() throws {
+        let old = try JSONDecoder().decode(CarveSettings.self, from: Data(#"{"process":"generative_design","starts":2}"#.utf8))
+        XCTAssertEqual(old, CarveSettings(process: .generativeDesign, starts: 2), "★ step 16's block: the new keys default")
+        let odd = try JSONDecoder().decode(CarveSettings.self, from: Data(#"{"roundedEdges":"sideways","softFloor":"yes"}"#.utf8))
+        XCTAssertEqual(odd, CarveSettings(), "★ unknown values fall back alone")
+        let snap = ProjectSnapshot(id: UUID(), name: "Old", material: "PLA", process: .fdm, modelFileName: "m.stl",
+                                   originalFileName: "m.stl", savedAt: Date(timeIntervalSince1970: 1),
+                                   selection: SelectionModel(), force: ForceModel())
+        let bytes = try JSONEncoder().encode(snap)
+        let raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+        XCTAssertNil(raw["carveSetup"], "★ no run: no key (the same bytes as before)")
+        XCTAssertNil(raw["carve"])
+        let back = try JSONDecoder().decode(ProjectSnapshot.self, from: bytes)
+        XCTAssertNil(back.carveSetup)
+        var ran = snap; ran.carveSetup = "0123456789abcdef"
+        XCTAssertEqual(try JSONDecoder().decode(ProjectSnapshot.self, from: try JSONEncoder().encode(ran)).carveSetup,
+                       "0123456789abcdef")
+        var forgot = ran; forgot.forgetMadeWithBeforeStage7()
+        XCTAssertNil(forgot.carveSetup, "★ a draft, a new version or a copy: a clear timeline")
+        XCTAssertTrue(LibrarySettings.same(snap, ran), "★ the record is no setting: opening a version is no change")
+    }
+}
+
+// MARK: - hosted: the Setup page's new rows, the running screen and its pictures, the live Mac run
+
+@MainActor
+final class Stage7RunHostedTests: XCTestCase {
+    final class Said { var words: [String] = []; var flex: [String: CGRect] = [:] }
+
+    override nonisolated func setUp() { super.setUp(); FlexibleSaid.recording = true }
+    override nonisolated func tearDown() { FlexibleSaid.recording = false; super.tearDown() }
+
+    /// Each test starts with no runs and its own memory of runs in the app.
+    private func fresh() {
+        CarveRunCenter.shared.reset()
+        CarveResumeRecords.defaults = UserDefaults(suiteName: "stage7-hosted-\(UUID().uuidString)")!
+        addTeardownBlock { @MainActor in
+            CarveRunCenter.shared.reset()
+            CarveResumeRecords.defaults = .standard
+            AppPopups.shared.close()
+        }
+    }
+
+    private func topology() throws -> (AppBuildHost, ProjectModel, Said) {
+        fresh()
+        let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: false)
+        let p = r.project
+        p.lattice.flexible = nil
+        let said = Said()
+        let v = WorkspacePlaceholder(model: r.app, project: p)
+            .onPreferenceChange(FlexibleSaidKey.self) { said.words = $0 }
+            .onPreferenceChange(FlexibleKeepOutKey.self) { said.flex = $0 }
+        let h = AppBuildHost(v, size: AppBuildHost.landscape13, test: self)
+        h.pump(3)
+        return (h, p, said)
+    }
+
+    /// The Setup page: Soft floor in the main list (Off, disabled while the engine refuses it), then the Finish heading with
+    /// Round tube members and Rounded edges under it; Rounded edges by a real click. RED CONTROL: Soft floor's click lands
+    /// nowhere in this build.
+    func testTheSetupPageHasSoftFloorAndTheFinishSection() throws {
+        let (h, p, said) = try topology()
+        try h.tap("capsuleSetup", "the capsule's Setup", settle: 1.5)
+        _ = try h.onScreen("toSettingsPanel", "the Setup page's panel")
+        h.pump(0.5)
+        h.scrollIntoSetup("toSettingsRow-roundedEdges")   // the last rows run below the fold at 13″ landscape
+        let soft = try h.onScreen("toSettingsRow-softFloor", "★ Soft floor's row")
+        let finish = try h.onScreen("toSettingsFinish", "★ the Finish heading")
+        let tubes = try h.onScreen("toSettingsRow-roundTubes", "★ Round tube members")
+        let edges = try h.onScreen("toSettingsRow-roundedEdges", "★ Rounded edges")
+        XCTAssertLessThan(soft.maxY, finish.minY + 1, "★ Soft floor is in the main list, above the Finish section")
+        XCTAssertLessThan(finish.maxY, tubes.minY + 1, "★ the Finish heading is above its rows")
+        XCTAssertLessThan(tubes.maxY, edges.minY + 1)
+        for w in ["Soft floor", "Keeps plastic off box walls", "Finish", "Rounded edges", "Curves where it meets box",
+                  "Floor only \u{2502} Every wall \u{2502} Off", "Rounded edges: Floor only", "Soft floor: Off"] {
+            XCTAssertTrue(said.words.contains(w), "★ the page says “\(w)”")
+        }
+        let seg = try h.onScreen("toSettingsControl-roundedEdges", "Rounded edges' segments")
+        h.click(CGPoint(x: seg.maxX - 14, y: seg.midY), settle: 0.8)
+        XCTAssertEqual(p.carve.roundedEdges, .off, "★ Rounded edges: Off, by a real click")
+        h.scrollIntoSetup("toSettingsRow-softFloor")
+        let sf = try h.onScreen("toSettingsControl-softFloor", "Soft floor's segments")
+        h.click(CGPoint(x: sf.maxX - 14, y: sf.midY), settle: 0.8)
+        XCTAssertFalse(p.carve.softFloor, "★ Soft floor stays Off while this build's engine refuses it")
+        p.carve.roundedEdges = .floorOnly
+        try Step18Fixtures.picture(h, "setup_rows_soft_floor_and_finish.png")
+    }
+
+    /// The running screen: the run's name, its latest frame, progress in rounds and its timeline bar; Cancel keeps the frames.
+    func testTheRunningScreenShowsTheFrameTheRoundsAndTheBar() throws {
+        fresh()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stage7-screen-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root)
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .pickedStepOnly,
+                                              runner: BridgeCarveRunner(bridge: StandInCarveBridge(total: 400, delay: 0.1)),
+                                              store: fs)
+        let said = Said()
+        let v = Step18Fixtures.Stage(content: CarveRunScreen(run: run, onClose: {}))
+            .onPreferenceChange(FlexibleSaidKey.self) { said.words = $0 }
+        let h = AppBuildHost(v, size: AppBuildHost.landscape13, test: self)
+        Step18Fixtures.waitUntil(10) { run.frameCount >= 4 && run.image != nil }
+        h.pump(0.5)
+        _ = try h.onScreen("carveRunScreen", "★ the running screen")
+        _ = try h.onScreen("carveRunFrame", "★ its frame")
+        _ = try h.onScreen("carveRunBar", "★ its timeline bar")
+        _ = try h.onScreen("carveRunCancel", "★ Cancel")
+        XCTAssertTrue(said.words.contains("Topology Optimization \u{00B7} v3"), "★ the run's name: \(said.words)")
+        XCTAssertTrue(said.words.contains { $0.hasPrefix("Step ") && $0.contains("Round ") }, "★ progress counts rounds")
+        let f = try h.onScreen("carveRunCancel", "Cancel")
+        h.click(CGPoint(x: f.midX, y: f.midY), settle: 0.5)
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        XCTAssertEqual(run.phase, .cancelled, "★ Cancel, by a real click")
+        h.pump(0.5)
+        XCTAssertTrue(said.words.contains(CarveRunWords.cancelled), "★ every frame so far is kept, and it says so")
+        _ = try h.onScreen("carveRunClose", "Close")
+    }
+
+    /// The pictures (dark): the running screen with its bar, the new-version note, "Picking up where it stopped".
+    func testThePictures() throws {
+        guard Step18Fixtures.picsDir != nil else { throw XCTSkip("TOPOPT_STEP18_PICS names no folder") }
+        fresh()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stage7-pics-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root)
+        let id = try Step18Fixtures.version(store)
+        let bridge = StandInCarveBridge(total: 400, delay: 0.15)
+        let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .pickedStepOnly,
+                                              runner: BridgeCarveRunner(bridge: bridge),
+                                              store: CarveFrameStore(projectID: id, store: store))
+        let h = AppBuildHost(Step18Fixtures.Stage(content: CarveRunScreen(run: run, onClose: {})),
+                             size: AppBuildHost.landscape13, test: self)
+        Step18Fixtures.waitUntil(10) { run.frameCount >= 5 && run.image != nil }
+        try Step18Fixtures.picture(h, "running_screen_with_bar_standin.png")
+        run.cancel()
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        let notes = AppBuildHost(Step18Fixtures.Stage(content: Color.clear), size: AppBuildHost.landscape13, test: self)
+        AppPopups.shared.show(CarveRunWords.newVersionTitle("v4"), CarveRunWords.newVersionText(old: "v3", new: "v4"))
+        try Step18Fixtures.picture(notes, "new_version_note.png")
+        AppPopups.shared.show(CarveRunWords.pickUpTitle, CarveRunWords.pickUpText)
+        try Step18Fixtures.picture(notes, "picking_up_where_it_stopped.png")
+        AppPopups.shared.close()
+    }
+
+    /// ★ THE LIVE MAC RUN: the sample bracket (tools/to-settings-sample) at grid 32 through a real worker (its URL in
+    /// TOPOPT_STEP18_WORKER, its topopt-cli this build's core): the first frame on the running screen within 2 minutes of
+    /// Run; then Cancel, and every frame made so far is in the version.
+    func testLiveMacRunOnTheSampleBracket() throws {
+        guard let w = ProcessInfo.processInfo.environment["TOPOPT_STEP18_WORKER"], let url = URL(string: w),
+              let host = url.host, let port = url.port else { throw XCTSkip("TOPOPT_STEP18_WORKER names no worker") }
+        fresh()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stage7-live-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root)
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let base = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: Data(contentsOf: Step18Fixtures.sample.appendingPathComponent("job.json"))) as? [String: Any])
+        let runID = fs.newRunID()
+        let settings = CarveSettings()
+        let dict = CarveJob.build(base: base, settings: settings, run: runID, chosen: 32)
+        let job = CarveRunJob(projectID: id, run: runID, jobJSON: try CarveJob.data(dict),
+                              modelPath: Step18Fixtures.sample.appendingPathComponent("bracket.stl").path,
+                              projectName: "Sample bracket", process: settings.process, exact: settings.exactShape,
+                              seeds: CarveJob.seeds(settings), resolution: 32)
+        let config = RemoteRunnerConfig(host: host, port: port, expectedFingerprint: CoreFingerprint.value)
+        let run = CarveRunCenter.shared.start(job, versionLabel: "v1", exact: settings.exactShape,
+                                              runner: WorkerCarveRunner(config: config), store: fs)
+        let said = Said()
+        let h = AppBuildHost(Step18Fixtures.Stage(content: CarveRunScreen(run: run, onClose: {}))
+                                .onPreferenceChange(FlexibleSaidKey.self) { said.words = $0 },
+                             size: AppBuildHost.landscape13, test: self)
+        Step18Fixtures.waitUntil(120) { run.image != nil || run.phase != .running }
+        let first = try XCTUnwrap(run.firstFrameSeconds, "★ a frame on screen (phase \(run.phase))")
+        print("STEP18-LIVE first frame on screen after \(String(format: "%.1f", first)) s (run \(runID))")
+        XCTAssertLessThan(first, 120, "★ the first frame on screen within 2 minutes of Run")
+        Step18Fixtures.waitUntil(120) { run.frameCount >= 4 || run.phase != .running }
+        h.pump(1)
+        try Step18Fixtures.picture(h, "running_screen_with_bar_live_mac.png")
+        print("STEP18-LIVE frames \(run.frameCount), round \(run.round), step \(run.step), said \(said.words.filter { $0.hasPrefix("Step") })")
+        run.cancel()
+        Step18Fixtures.waitUntil(60) { run.phase != .running }
+        XCTAssertEqual(run.phase, .cancelled, "★ cancelled through the worker")
+        let kept = try fs.frames(CarveRunStart(run: runID, seed: 0)).frames.count
+        print("STEP18-LIVE cancelled; frames kept in the version: \(kept) (seen \(run.frameCount))")
+        XCTAssertGreaterThanOrEqual(kept, run.frameCount, "★ cancel keeps every frame made so far")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fs.runJSONURL(run: runID).path), "the run's record is in the version")
+    }
+}
+#endif

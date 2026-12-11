@@ -33,13 +33,20 @@ final class Stage7SetupTests: XCTestCase {
         .roundTubes: "Redraw bars as tubes",
         .fullCheck: "When the full check runs",
         .exactShape: "How the exact shape comes",
+        // ★ step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor, and the Finish section's Rounded edges
+        .softFloor: "Keeps plastic off box walls",
+        .roundedEdges: "Curves where it meets box",
     ]
 
     /// The rows, their order, their captions word for word (at most 5 words) and an (i) each, in positive words.
     func testTheRowsAreThePlansTableWordForWord() {
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Round tube members", "Full strength check", "Exact shape"], "★ the plan's table, in its order")
+                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                       "★ the plan's table, in its order; ★ step 16 follow-ups: Soft floor ends the main list, and the Finish "
+                           + "section holds Round tube members (moved into it) and Rounded edges")
+        XCTAssertEqual(TopologySetupRow.finishRows, [.roundTubes, .roundedEdges], "★ the Finish section's rows")
+        XCTAssertEqual(TopologySetupRow.finishHeading, "Finish", "★ his 12-08 answer: \u{201C}Yes, Finish\u{201D}")
         for r in TopologySetupRow.setupPage {
             let e = TOSettingsHelp.entry(r)
             XCTAssertEqual(e?.grey, Self.planCaptions[r], "★ \(r.title): the plan's caption, word for word")
@@ -88,7 +95,8 @@ final class Stage7SetupTests: XCTestCase {
         XCTAssertTrue(to.contains(.exactShape), "★ Topology Optimization: Exact shape")
         XCTAssertTrue(gd.contains(.starts), "★ Generative Design: Starts to try")
         XCTAssertFalse(gd.contains(.exactShape), "★ Generative Design: no Exact shape")
-        XCTAssertEqual(Set(to).symmetricDifference(Set(gd)), [.starts, .exactShape], "★ every other row always")
+        XCTAssertEqual(Set(to).symmetricDifference(Set(gd)), [.starts, .exactShape, .softFloor],
+                       "★ every other row always (★ step 16 follow-up: Soft floor is Topology Optimization's only)")
         // never on a Settings panel, on either stage
         for topology in [true, false] {
             let panel = TopologySetupRow.visible(protectCount: 1, isStep: true, designBoxDrawn: true, topologyStage: topology)
@@ -327,6 +335,7 @@ final class Stage7SetupHostedTests: XCTestCase {
 
     /// A real click on a row's segments, at their right end: the last choice.
     private func tapLast(_ h: AppBuildHost, _ row: TopologySetupRow) throws {
+        h.scrollIntoSetup("toSettingsRow-\(row.rawValue)")
         let f = try h.onScreen("toSettingsControl-\(row.rawValue)", "\(row.title)'s segments")
         h.click(CGPoint(x: f.maxX - 14, y: f.midY), settle: 0.8)
     }
@@ -339,6 +348,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         h.pump(0.5)
         XCTAssertEqual(p.carve, CarveSettings(), "premise: his defaults")
         for r in TopologySetupRow.page(process: .topologyOptimization) {
+            h.scrollIntoSetup("toSettingsRow-\(r.rawValue)")   // ★ step 16 follow-ups: the last rows run below the fold
             _ = try h.onScreen("toSettingsRow-\(r.rawValue)", "★ \(r.title)'s row")
             XCTAssertTrue(said.words.contains(r.title), "★ the page says \(r.title): \(said.words)")
             XCTAssertTrue(said.words.contains(Stage7SetupTests.planCaptions[r] ?? "?"), "★ … and its caption")

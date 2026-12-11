@@ -110,6 +110,10 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// (`CarveSettings`). Written only when one differs from his defaults, so older files decode and save as before; every
     /// key inside decodes when missing.
     public var carve: CarveSettings?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint (`CarveSetupFingerprint`) this version's carve runs
+    /// were made with — the version's runs share one setup. nil (never written) until a run starts, so older files decode
+    /// and save as before; a new version, a draft and a copy never carry it (their timeline starts clear).
+    public var carveSetup: String?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -121,7 +125,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
                 generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil,
-                carve: CarveSettings? = nil) {
+                carve: CarveSettings? = nil, carveSetup: String? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -147,6 +151,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.calmSurface = calmSurface
         self.notesSeen = notesSeen
         self.carve = carve
+        self.carveSetup = carveSetup
     }
 }
 

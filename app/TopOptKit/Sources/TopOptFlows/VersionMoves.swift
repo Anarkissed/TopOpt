@@ -97,6 +97,7 @@ extension ProjectModel {
         }
         run.reset()
         madeWithBeforeStage7 = nil   // ★ stage 7 step 16: the new version has not run; the old record stays with the old one
+        carveSetup = nil   // ★ stage 7 step 18: nor carved — its timeline starts clear; the old one keeps its runs
     }
 }
 
@@ -114,6 +115,27 @@ extension AppModel {
     }
     /// RED CONTROL (VersionNotes1123Tests): edits stay on the version with the result (today's draft on Back, the re-run card).
     @MainActor static var controlEditsInPlace = false
+
+    /// ★ STAGE 7 STEP 18 (his 12-08 correction, B2 "Versioning"): editing a load, or any setting the setup fingerprint covers
+    /// (`CarveSetupFingerprint`), on a version that has a preview, a final or a run in progress makes a NEW version, named in
+    /// a centred note. The new version starts with a clear timeline; the old one keeps its frames and keeps running on its
+    /// own setup (its run belongs to its folder). Starts, seeds, Full strength check, Exact shape, Quality and the Finish
+    /// section are outside the fingerprint: changing one stays on this version. nil: nothing moved.
+    @discardableResult
+    public func moveToNextVersionIfCarveSetupChanged(_ project: ProjectModel) -> RecentProject? {
+        guard !Self.controlEditsInPlace, self.project === project, library.mode == .library,
+              let from = library.version(project.id), let recorded = project.carveSetup,
+              CarveRunCenter.shared.isRunning(project.id)
+                || !CarveFrameStore(projectID: project.id, store: library.store).runs().isEmpty,
+              let request = makeRunRequest(lattice: false),
+              let live = CarveSetupFingerprint.of(request, settings: project.carve), live != recorded,
+              let snap = project.snapshot(savedAt: Date()) else { return nil }
+        guard let made = startNextVersion(project, live: snap, keepPreview: false) else { return nil }
+        let new = library.version(made.id).map { "v\($0.number)" } ?? ""
+        AppPopups.shared.show(CarveRunWords.newVersionTitle(new),
+                              CarveRunWords.newVersionText(old: "v\(from.number)", new: new))
+        return made
+    }
 
     /// ★ his iPad notes 11-23: the version chip's "Save" — what is on screen, saved (to the version it is on now).
     public func saveVersion() {
@@ -217,6 +239,7 @@ final class VersionEditWatch {
             baseline = project.snapshot(savedAt: Date())
             return
         }
+        if model.moveToNextVersionIfCarveSetupChanged(project) != nil { return }   // ★ stage 7 step 18 (his 12-08)
         model.moveToNextVersionIfEdited(project, baseline: baseline)
     }
 }
