@@ -896,7 +896,6 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
   if (c.grid_resolution > 0 && c.grid_resolution != job.resolution)
     not_in_build("\"finish.grid_resolution\" other than the job's \"resolution\" (" + std::to_string(job.resolution) + ")",
                  "moving a frame to another grid (\"Finish it\", stage 7 step 12b)");
-  if (c.has_mirror) not_in_build("\"finish.mirror\"", "Mirror (stage 7 step 13)");
 
   // ── THE SETUP TEXT (B2): the root without mode, resolution, the carve block, input, finish and model ──
   // (Reviewer's ruling on step 9: the carve part of the fingerprint is carve.process and the effective

@@ -584,7 +584,8 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
                    "parts only\n", e.what());
     }
   }
-  const TriangleMesh raw = mid ? marching_cubes(G, design, 0.5) : read_stl_file(raw_path).mesh;
+  std::string mirror_rec;  // step 13: Mirror (B2 finish.mirror); without it nothing changes
+  const TriangleMesh raw = carve_mirror_input(ask.mirror_plane, ask.mirror_keep, mid ? marching_cubes(G, design, 0.5) : read_stl_file(raw_path).mesh, design, G, CS.P, CS.kept, o.design_box ? &*o.design_box : nullptr, have_target ? &target_g : nullptr, &mirror_rec);
   if (raw.triangles.empty()) throw JobError("carve finish: the " + std::string(mid ? "frame" : "step's file") + " has no surface (" + raw_path + ")");
   const std::string round_words = mid ? "round " + std::to_string(in.input_round) : std::string("its end");
   char gwords[160];
@@ -654,6 +655,7 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
                      ", \"check_margin\": " + json_num(step_margin) + ", \"printed_grams\": " + json_num(target_g) +
                      "},\n  \"finish\": {\"keep_as_is\": false, \"grid_resolution\": " + std::to_string(job.resolution) +
                      ", \"tubes\": " + (ask.tubes ? "true" : "false") + ", \"round_box\": " + json_str(ask.round_box);
+  json += mirror_rec;
   // 3 the tube re-skin
   std::vector<std::pair<std::string, fine::PassReport>> reps;
   fine::Field p1;

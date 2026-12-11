@@ -382,8 +382,15 @@ static void test_not_in_this_build() {
           "\"finish.keep_as_is\": true is not in this build", "Keep it as it is");
   REJECTS(job("carve_finish", R"({"run": "f1"})", kRedoInput + R"(, "finish": {"grid_resolution": 45})"),
           "\"finish.grid_resolution\" other than the job's \"resolution\" (32) is not in this build", "Finish it");
-  REJECTS(job("carve_finish", R"({"run": "f1"})", kRedoInput + R"(, "finish": {"mirror": {"plane": "y", "keep": "high"}})"),
-          "\"finish.mirror\" is not in this build: Mirror (stage 7 step 13)", "Mirror");
+}
+
+// ── Mirror (stage 7 step 13): the key now runs, so it parses and is handed to the finish ──────────────────────────
+static void test_mirror_runs() {
+  const JobDescription j = PARSES(job("carve_finish", R"({"run": "f1"})",
+                                      kRedoInput + R"(, "finish": {"mirror": {"plane": "y", "keep": "high"}})"),
+                                  "a finish with a mirror parses (step 13 runs it)");
+  CHECK(j.carve.has_mirror && j.carve.mirror_plane == "y" && j.carve.mirror_keep == "high",
+        "finish.mirror read: plane y, the high half kept");
 }
 
 // ── old jobs: nothing new is read, and they parse as before ────────────────────────────────────────────────────
@@ -604,6 +611,7 @@ int main() {
   test_redo();
   test_finish();
   test_not_in_this_build();
+  test_mirror_runs();
   test_old_jobs();
   test_setup_fingerprint();
   if (g_failures == 0) {

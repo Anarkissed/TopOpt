@@ -51,6 +51,7 @@
 #include "topopt/job.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/settings.hpp"
+#include "topopt/carve_mirror.hpp"  // finish.mirror (step 13): the finish's one call (carve_mirror_input)
 
 namespace topopt {
 
