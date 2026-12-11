@@ -135,6 +135,7 @@ add_library(topopt
   src/mesh/lattice_union_volume.cpp
   src/mesh/lattice_volume_check.cpp
   src/mesh/mesh_simplify.cpp
+  src/mesh/mesh_thin.cpp
   src/mesh/lattice_dc.cpp
   src/mesh/lattice_boundary.cpp
   src/mesh/stepped_plan.cpp
@@ -493,6 +494,11 @@ add_test(NAME lattice_volume_check COMMAND test_lattice_volume_check)
 add_executable(test_mesh_simplify tests/unit/test_mesh_simplify.cpp)
 target_link_libraries(test_mesh_simplify PRIVATE topopt)
 add_test(NAME mesh_simplify COMMAND test_mesh_simplify)
+
+# The finish's thin mesh (12-11, plan-weld.md step 1): bounded quadric edge collapse in fixed tiles.
+add_executable(test_finish_thin tests/unit/test_finish_thin.cpp)
+target_link_libraries(test_finish_thin PRIVATE topopt)
+add_test(NAME finish_thin COMMAND test_finish_thin)
 
 # The sample coupon (ruling 2026-11-02, the addition).
 add_executable(test_lattice_coupon tests/unit/test_lattice_coupon.cpp)
