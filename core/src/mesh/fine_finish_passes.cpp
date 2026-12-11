@@ -214,22 +214,27 @@ WallCut::WallCut(const Space& S, const Field& p0) : S_(S), p0_(p0) {
     room[c] = (S.Nf[c] || p0[c] < 1.5 * s) && S.phiZ[c] >= 0 && S.phiZ[c] < h && S.phiDB[c] <= 0 && S.dk[c] > 1.5;
   {
     const Field b = behind(p0, room, S, ux_, uy_, uz_);
+    drop(room);  // THE FINISH'S MEMORY DIET (12-11): each map given back once read
     phiE_.resize(N);
     for (std::size_t c = 0; c < N; ++c) phiE_[c] = std::min(p0[c], b[c]);
   }
   // L1 (WL1): the closing by kL1CloseMm where the job allows material, then the Gaussian, guarded later by phiE + 0.4
   Field base;
   {
-    Mask dil(N), sE(N);
-    for (std::size_t c = 0; c < N; ++c) dil[c] = phiE_[c] <= kL1CloseMm, sE[c] = phiE_[c] < 0;
-    const Field sd = mask_sdf(dil, G);
     Mask closed(N);
-    for (std::size_t c = 0; c < N; ++c) {
-      const bool cl = sd[c] <= -kL1CloseMm;
-      const bool allowed_smooth = S.phiZ[c] >= 0 && S.phiDB[c] <= 0;
-      closed[c] = (cl && (allowed_smooth || sE[c])) || sE[c];
+    {
+      Mask dil(N), sE(N);
+      for (std::size_t c = 0; c < N; ++c) dil[c] = phiE_[c] <= kL1CloseMm, sE[c] = phiE_[c] < 0;
+      Field sd = mask_sdf(dil, G);
+      drop(dil);
+      for (std::size_t c = 0; c < N; ++c) {
+        const bool cl = sd[c] <= -kL1CloseMm;
+        const bool allowed_smooth = S.phiZ[c] >= 0 && S.phiDB[c] <= 0;
+        closed[c] = (cl && (allowed_smooth || sE[c])) || sE[c];
+      }
     }
     const Field phiC = mask_sdf(closed, G);
+    drop(closed);
     const Field gs = gaussian(phiC, G, kL1SigmaMm / s);
     base.resize(N);
     for (std::size_t c = 0; c < N; ++c) {
@@ -244,10 +249,12 @@ WallCut::WallCut(const Space& S, const Field& p0) : S_(S), p0_(p0) {
     band[c] = ((pz < 0 && pz > -(kRimMm + 0.5)) || (pz >= 0 && pz < h)) && S.phiDB[c] <= 0 && S.dk[c] > 1.5;
   }
   {
-    const Field v = behind(base, band, S, ux_, uy_, uz_);
+    Field v = behind(base, band, S, ux_, uy_, uz_);
+    drop(base), drop(band);
     long long fp = 0;
     for (std::size_t c = 0; c < N; ++c) fp += (v[c] < 0 && S.phiZ[c] < 0) ? 1 : 0;
     const TriangleMesh Tm = mesh_tets(v, G);
+    drop(v);
     a_ext_ = mesh_sdf(Tm, G);
     char buf[256];
     std::snprintf(buf, sizeof buf, "footprint into the zone %.2f cm3", fp * s * s * s / 1000.0);

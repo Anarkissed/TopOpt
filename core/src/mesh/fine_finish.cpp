@@ -1122,27 +1122,42 @@ Space make_space(const TriangleMesh& file, SpaceIn in) {
                     c = std::min(std::max(k, lo[2]), hi[2]);
           Nc[(static_cast<std::size_t>(k) * cy + j) * cx + i] = resid[(static_cast<std::size_t>(c) * cy + b) * cx + a];
         }
-    const Mask Nr = up(G, Nc, false);
-    Field chi0(N);
-    for (std::size_t c = 0; c < N; ++c) chi0[c] = Nr[c] ? 1.0f : 0.0f;
-    const Field chi = gaussian(chi0, G, G.h / G.s);
-    const Field phiN = mask_sdf(Nr, G);
+    Mask Nr = up(G, Nc, false);
+    drop(Nc);
     const double h = G.h, s = G.s;
     Field v(N);
-    for (std::size_t c = 0; c < N; ++c)
-      v[c] = static_cast<float>(std::max(std::min(0.5 - chi[c], 0.25 / h * (phiN[c] + h / 2)), 0.25 / h * (phiN[c] - h / 2)));
+    {  // THE FINISH'S MEMORY DIET (12-11): each map freed once read
+      Field chi;
+      {
+        Field chi0(N);
+        for (std::size_t c = 0; c < N; ++c) chi0[c] = Nr[c] ? 1.0f : 0.0f;
+        chi = gaussian(chi0, G, G.h / G.s);
+      }
+      const Field phiN = mask_sdf(Nr, G);
+      for (std::size_t c = 0; c < N; ++c)
+        v[c] = static_cast<float>(std::max(std::min(0.5 - chi[c], 0.25 / h * (phiN[c] + h / 2)), 0.25 / h * (phiN[c] - h / 2)));
+    }
     // Thin zones never retreat (under 3 cubes across): they keep every cube.
-    const std::vector<float> dN = edt(Nr, G);
-    Mask notdeep(N);
-    for (std::size_t c = 0; c < N; ++c) notdeep[c] = !(dN[c] * s > 1.5 * h);
-    const std::vector<float> e1 = edt(notdeep, G);
-    Mask notopened(N);
-    for (std::size_t c = 0; c < N; ++c) notopened[c] = !(e1[c] * s <= 1.5 * h);
-    const std::vector<float> e2 = edt(notopened, G);
-    for (std::size_t c = 0; c < N; ++c)
-      if (Nr[c] && !(e2[c] * s <= h)) v[c] = std::min(v[c], static_cast<float>(-0.25 * s));
-    const TriangleMesh T = mesh_tets(v, G);
-    const Field phiR = mesh_sdf(T, G);
+    {
+      Mask notopened(N);
+      {
+        Mask notdeep(N);
+        {
+          const std::vector<float> dN = edt(Nr, G);
+          for (std::size_t c = 0; c < N; ++c) notdeep[c] = !(dN[c] * s > 1.5 * h);
+        }
+        const std::vector<float> e1 = edt(notdeep, G);
+        for (std::size_t c = 0; c < N; ++c) notopened[c] = !(e1[c] * s <= 1.5 * h);
+      }
+      const std::vector<float> e2 = edt(notopened, G);
+      for (std::size_t c = 0; c < N; ++c)
+        if (Nr[c] && !(e2[c] * s <= h)) v[c] = std::min(v[c], static_cast<float>(-0.25 * s));
+    }
+    drop(Nr);
+    TriangleMesh T = mesh_tets(v, G);
+    drop(v);
+    Field phiR = mesh_sdf(T, G);
+    drop(T.vertices), drop(T.triangles);
     for (std::size_t c = 0; c < N; ++c) S.phiZ[c] = std::min(S.phiZ[c], phiR[c]);
   }
   return S;

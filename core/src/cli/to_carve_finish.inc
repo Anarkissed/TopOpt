@@ -635,7 +635,9 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     si.shell_mm = outer + (o.wall_loops - 1) * o.wall_line_width_mm;
   }
   if (o.infill_percent > 0.0 && o.infill_percent <= 100.0) si.infill = o.infill_percent / 100.0;
-  const fine::Space S = fine::make_space(raw, std::move(si));
+  // THE FINISH'S MEMORY DIET (12-11): S is not const so that a map is given back once its last reader is done (the
+  // passes read S through a const reference and never a map given back; each drop below names its readers)
+  fine::Space S = fine::make_space(raw, std::move(si));
   const fine::Grid& Gf = S.G;
   std::fprintf(stderr,
                "[finish] fine grid %d x %d x %d at %.3f mm (a quarter of the %.3f mm cube); exact zone: %d bolt Keep "
@@ -666,33 +668,45 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     p1 = fine::tube_reskin(S, p0, &r);
     reps.push_back({"tubes", r});
     // the wall cut reads the re-skin's FILE back (its exact distance), as the Python's chain read tube_reskin's file
-    p1 = fine::mesh_sdf(fine::mesh_tets(p1, Gf), Gf);
+    const TriangleMesh t1 = fine::mesh_tets(p1, Gf);
+    fine::Field().swap(p1);  // the diet: the mesh holds it now
+    p1 = fine::mesh_sdf(t1, Gf);
   }
   auto stage_file = [&](const char* name, const fine::Field& f) {  // TEST ONLY (--keep-stages)
     if (ask.keep_stages) write_stl_file(join_path(out_dir, std::string("stage_") + name + ".stl"), fine::mesh_tets(f, Gf));
   };
   stage_file("rejoined", p0);
   if (ask.tubes) stage_file("tubes", p1);
+  if (ask.tubes) fine::Field().swap(p0);  // the diet: with the re-skin on, its file is the wall cut's input; p0 is not read again
   const fine::Field& in_cut = ask.tubes ? p1 : p0;
   // 4 L1 and the exact wall cut; 5 Rounded edges. The last pass is the one run again to match the grams.
-  const fine::WallCut wall(S, in_cut);
+  auto wall = std::make_unique<const fine::WallCut>(S, in_cut);
+  std::vector<char>().swap(S.Nf);  // the diet: the forbidden cubes are read by the wall cut's let-in only (its constructor)
   const bool round = ask.round_box != "off" && S.in.has_box;
   const double R = S.in.has_box ? fine::round_box_mm(S.in.box) : 0.0;
   json += ", \"round_mm\": " + json_num(round ? R : 0.0) + "}";
   std::unique_ptr<fine::RoundBox> rbox;
   fine::Field p2;
   auto last_pass = [&](double factor, fine::PassReport* r) -> fine::Field {
-    if (!round) return wall.run(factor, r);
+    if (!round) return wall->run(factor, r);
     return rbox->run(factor, r);
   };
   if (round) {
     fine::PassReport r;
-    p2 = wall.run(1.0, &r);
+    p2 = wall->run(1.0, &r);
     reps.push_back({"wall_cut", r});
     stage_file("wall_cut", p2);
+    // the diet: the wall cut is not run again (Rounded edges is the last pass): its maps, its input and the exact
+    // shapes (read by the wall cut's run only; Rounded edges reads the zone, the box, the kept cubes) given back
+    wall.reset();
+    fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(S.phiX);
     // Rounded edges read the wall cut's FILE back (its exact distance), as the Python's test (a) read the finished
     // file: the pull and the round offset a true distance, so a thin skin does not open
-    p2 = fine::mesh_sdf(fine::mesh_tets(p2, Gf), Gf);
+    {
+      const TriangleMesh t2 = fine::mesh_tets(p2, Gf);
+      fine::Field().swap(p2);  // the diet: the mesh holds it now
+      p2 = fine::mesh_sdf(t2, Gf);
+    }
     rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
   }
   // E1's chain: his keep regions as drawn, his Keep clears cut exactly, welded as written; not clean -> the fine grid
