@@ -75,8 +75,12 @@ int usage(const char* argv0) {
                "[--snapshot-every N] [--snapshot-cap N]\n"
                "              [--threads N]\n"
                "         a carve job (mode carve_path, carve_redo or carve_finish; stage 7 step 9):\n"
-               "         run <job.json> --runs DIR [--threads N] [--materials PATH] [--rules PATH]:\n"
-               "         its files under DIR/<carve.run>/ (run.json, start<seed>/), FRAME lines as made\n"
+               "         run <job.json> --runs DIR [--threads N] [--materials PATH] [--rules PATH]\n"
+               "              [--resume] [--cancel-at STEP:ROUND]:\n"
+               "         its files under DIR/<carve.run>/ (run.json, start<seed>/), FRAME lines as made;\n"
+               "         --resume carries on the stopped run carve.run (stage 7 step 15); --cancel-at (TEST\n"
+               "         ONLY) sets the cancel flag at that step's round, as the app's Cancel does\n"
+               "       %s carve-state <runs DIR> <run ID>: STATE none|done|cancelled|failed|stopped\n"
                "       %s analyze <job.json> [--mesh PATH] [--smooth S] "
                "[--no-min-feature] [--out DIR]\n"
                "              [--materials PATH] [--rules PATH]\n"
@@ -127,7 +131,7 @@ int usage(const char* argv0) {
                "--no-iteration-csv disables)\n"
                "  snapshots/*.f16    float16 density snapshots (opt-in "
                "--snapshots; ~10.8 MB each at 5.4M voxels)\n",
-               argv0, argv0, argv0, argv0, argv0, argv0);
+               argv0, argv0, argv0, argv0, argv0, argv0, argv0);
   std::fprintf(stderr,
                "       %s flexible <job.json> [--out DIR] [--flexible-materials PATH]\n"
                "         the FLEXIBLE stage's squish maths (a job with a \"flexible\"\n"
@@ -1113,6 +1117,12 @@ int main(int argc, char** argv) {
   // `carve` — the carve (carve.hpp; stage 7 step 1, a dev door): nothing in `run` reaches it.
   if (argc >= 2 && std::string(argv[1]) == "carve")
     return run_carve(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-state` — a carve run's state from its files alone (carve.hpp carve_run_state; stage 7 step 15).
+  if (argc >= 2 && std::string(argv[1]) == "carve-state") {
+    if (argc != 4) return usage(argv[0]);
+    std::printf("STATE %s\n", topopt::carve_run_state(argv[2], argv[3]).c_str());
+    return 0;
+  }
   // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
   if (argc >= 2 && std::string(argv[1]) == "carve-finish")
     return run_carve_finish(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
@@ -1199,9 +1209,16 @@ int main(int argc, char** argv) {
   // --runs DIR, the project's runs folder (its files under DIR/<carve.run>/), never --out.
   std::string runs_dir;
   bool out_given = false, observability_given = false;
+  // Stage 7 step 15: carry on a stopped carve run; TEST ONLY: cancel it at a step's round.
+  bool carve_resume = false;
+  int cancel_step = -1, cancel_round = -1;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     // Value-less flags first.
+    if (arg == "--resume") {
+      carve_resume = true;
+      continue;
+    }
     if (arg == "--no-iteration-csv") {
       obs.iteration_csv = false;
       observability_given = true;
@@ -1233,6 +1250,9 @@ int main(int argc, char** argv) {
     } else if (arg == "--threads") {
       threads = std::atoi(argv[++i]);
       if (threads < 1) return usage(argv[0]);
+    } else if (arg == "--cancel-at") {
+      if (std::sscanf(argv[++i], "%d:%d", &cancel_step, &cancel_round) != 2 || cancel_step < 0 || cancel_round < 1)
+        return usage(argv[0]);
     } else {
       return usage(argv[0]);
     }
@@ -1300,9 +1320,19 @@ int main(int argc, char** argv) {
         topopt::CarveModeAsk ask;
         ask.runs_dir = runs_dir;
         ask.threads = threads;
+        ask.resume = carve_resume;
+        // TEST ONLY (--cancel-at): the flag set from the round callback, as the app's Cancel sets it.
+        static std::atomic<bool> cancel_flag{false};
+        if (cancel_step >= 0) {
+          ask.cancel = &cancel_flag;
+          ask.on_round = [cancel_step, cancel_round](int, int step, int round) {
+            if (step == cancel_step && round >= cancel_round) cancel_flag.store(true);
+          };
+        }
         const topopt::CarveModeResult r =
             topopt::carve_mode_job(job, dirname_of(job_path), materials, rules, ask);
-        std::printf("carve: record %s\n", r.run_json.c_str());
+        std::printf("carve: record %s%s%s\n", r.run_json.c_str(), r.cancelled ? " (cancelled)" : "",
+                    r.resumed ? " (carried on)" : "");
         return 0;
       } catch (const topopt::SolverStopped& e) {
         std::fprintf(stderr, "topopt-cli: %s: the solver stopped: %s\n", job.mode.c_str(), e.what());

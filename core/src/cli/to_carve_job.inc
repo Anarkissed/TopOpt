@@ -80,6 +80,7 @@ void carve_add_job_block(const std::string& carve_json, const std::string& block
   if (!in) return;
   std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
   in.close();
+  if (text.find("\n  \"job\": {\"kind\": \"carve_run\"") != std::string::npos) return;  // a carried-on run's, added before
   const std::size_t close = text.rfind('}');
   if (close == std::string::npos) return;
   std::size_t end = close;
@@ -129,9 +130,20 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   const std::string run_dir = join_path(ask.runs_dir, c.run);
   const std::string record_path = join_path(run_dir, "run.json");
   std::error_code ec;
-  if (std::filesystem::exists(record_path, ec))
+  // STAGE 7 STEP 15: a stopped run carries on under its own id; any other run id is new in the project.
+  CarveRunRecord stopped;
+  if (ask.resume) {
+    if (mode != "carve_path")
+      throw JobError("carry on: only a path carries on (a " + mode + " is one piece of work: run it again)");
+    const std::string was = carve_run_state(ask.runs_dir, c.run);
+    if (was != "stopped")
+      throw JobError("carry on: run " + c.run + " is " + (was == "none" ? std::string("not a run of this project") : was) +
+                     ": only a stopped run carries on");
+    stopped = carve_read_run_record(ask.runs_dir, c.run, "carve.run");
+  } else if (std::filesystem::exists(record_path, ec)) {
     throw JobError("\"carve.run\" \"" + c.run + "\" is already a run in this project (" + record_path +
                    "): a run id is new in the project");
+  }
 
   // ── THE INPUT RUN (a redo's or a finish's) or THE PREVIEW (a final's): its own record ──
   const bool redo = mode == "carve_redo", finish = mode == "carve_finish";
@@ -217,6 +229,10 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   if (have_in && in.setup_hash != setup_hash)
     throw JobError("the setup changed since this preview: run " + (c.preview_run.empty() ? c.input_run : c.preview_run) +
                    " was made with setup " + in.setup_hash + ", this job's is " + setup_hash);
+  if (ask.resume && (stopped.setup_hash != setup_hash || stopped.seeds != seeds))
+    throw JobError("carry on: run " + c.run + " was made with setup " + stopped.setup_hash + " (seeds " +
+                   carve_int_list(stopped.seeds) + "), this job's is " + setup_hash + " (seeds " + carve_int_list(seeds) +
+                   "): the job changed since it stopped");
 
   // ── THE RECORD ──
   const bool to = process == "topology_optimization";
@@ -229,6 +245,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
                      ", \"resolution\": " + std::to_string(job.resolution) +
                      ", \"resolution_used\": " + std::to_string(job.resolution) +
                      ", \"setup_hash\": " + json_str(setup_hash) + ", \"rungs\": " + carve_num_list(rungs);
+  if (ask.resume) head += ", \"carried_on\": true";
   if (mode == "carve_path")
     head += ", \"preview_run\": " + (c.preview_run.empty() ? std::string("null") : json_str(c.preview_run));
   else
@@ -243,7 +260,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   };
   std::vector<StartState> starts;
   for (const int s : seeds) starts.push_back(StartState{s});
-  bool passes = true;
+  bool passes = true, cancelled = false;
   std::string reason, run_state = "running";
   auto write_record = [&]() {
     std::string j = head + ",\n  \"starts\": [";
@@ -281,6 +298,11 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       st.state = "failed";
       st.reason = std::string("the solver stopped: ") + e.what();
       std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, st.reason.c_str());
+    } catch (const CarveCancelled& e) {  // stage 7 step 15: the app's cancel; no later start runs
+      st.state = "cancelled";
+      st.reason = e.what();
+      cancelled = true;
+      std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, e.what());
     } catch (...) {
       st.state = "failed";
       st.reason = "stopped by an error (see the log)";
@@ -290,11 +312,36 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
     }
     write_record();
   };
+  // Stage 7 step 15: the app's round callback, with the start's seed.
+  auto round_for = [&ask](int seed) -> std::function<void(int, int)> {
+    if (!ask.on_round) return nullptr;
+    return [&ask, seed](int step, int round) { ask.on_round(seed, step, round); };
+  };
   if (mode == "carve_path") {
     // One start after another (B2: Topology Optimization runs the main blob once; Generative Design its seeds).
-    for (StartState& st : starts)
+    for (StartState& st : starts) {
+      if (cancelled) break;
+      // Carrying on: a finished start is kept; a start with a step end carries on from it; any other runs again.
+      const std::string sd = join_path(run_dir, "start" + std::to_string(st.seed));
+      bool carry = false;
+      if (ask.resume) {
+        result.resumed = true;
+        if (std::filesystem::exists(join_path(sd, "carve.json"), ec)) {
+          st.state = "done";
+          st.carve_json = join_path(sd, "carve.json");
+          std::fprintf(stderr, "[carve job] run %s start %d: finished before the stop, kept\n", c.run.c_str(), st.seed);
+          continue;
+        }
+        carry = std::filesystem::exists(join_path(sd, "resume.json"), ec);
+        std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed,
+                     carry ? "carries on from its last step end" : "no step end was saved: runs from its start");
+      }
       run_engine(st, [&]() {
         CarveOptions o;
+        o.resume = carry;
+        o.cancel = ask.cancel;
+        o.on_frame = ask.on_frame;
+        o.on_round = round_for(st.seed);
         o.start_seed = st.seed;
         o.run_dir = run_dir;
         o.rungs = c.rungs;
@@ -308,8 +355,9 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
         carve_check_frames_from_name(c.check_frames, &o.check_frames);
         o.remove_only = !to;  // Generative Design is remove only
         o.threads = ask.threads > 0 ? ask.threads : 0;
-        return carve_job(job, job_dir, join_path(run_dir, "start" + std::to_string(st.seed)), materials, rules, o);
+        return carve_job(job, job_dir, sd, materials, rules, o);
       });
+    }
   } else if (redo) {
     run_engine(starts.front(), [&]() {
       CarveRedoAsk r;
@@ -330,6 +378,9 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
         r.snap_every = c.snap_every;
       }
       r.threads = ask.threads > 0 ? ask.threads : -1;  // -1: the input run's own
+      r.cancel = ask.cancel;
+      r.on_frame = ask.on_frame;
+      r.on_round = round_for(c.input_start);
       return carve_redo_job(job, job_dir, materials, rules, r);
     });
   } else {
@@ -354,7 +405,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   int done = 0;
   for (StartState& st : starts) {
     if (st.state != "done") {
-      ++result.failed_starts;
+      if (st.state == "failed") ++result.failed_starts;
       continue;
     }
     ++done;
@@ -379,14 +430,55 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
     passes = false;
     reason = starts.empty() ? "no start" : starts.front().reason;
   }
-  run_state = done > 0 ? "done" : "failed";
+  if (cancelled) {  // stage 7 step 15: a cancelled run is not carried on
+    passes = false;
+    reason = "cancelled";
+  }
+  run_state = cancelled ? "cancelled" : done > 0 ? "done" : "failed";
   write_record();
   result.passes = passes;
   result.state = run_state;
+  result.cancelled = cancelled;
   std::printf("CARVE run=%s mode=%s process=%s role=%s state=%s starts=%zu failed=%d passes=%s setup_hash=%s\n",
               c.run.c_str(), mode.c_str(), process.c_str(), role.c_str(), run_state.c_str(), starts.size(),
               result.failed_starts, (redo || finish) ? (passes ? "1" : "0") : "-", setup_hash.c_str());
   std::fflush(stdout);
-  if (done == 0) throw JobError("carve job: run " + c.run + " made no result: " + reason);
+  if (done == 0 && !cancelled) throw JobError("carve job: run " + c.run + " made no result: " + reason);
   return result;
+}
+
+// A RUN'S STATE, FROM ITS FILES ALONE (carve.hpp; stage 7 step 15).
+std::string carve_run_state(const std::string& runs_dir, const std::string& run) {
+  const std::string run_dir = join_path(runs_dir, run);
+  std::error_code ec;
+  if (!std::filesystem::exists(join_path(run_dir, "run.json"), ec)) return "none";
+  CarveRunRecord r;
+  try {
+    r = carve_read_run_record(runs_dir, run, "run");
+  } catch (const JobError&) {
+    return "failed";  // a record that does not read: nothing to carry on from
+  }
+  if (r.state == "done" || r.state == "cancelled" || r.state == "failed") return r.state;
+  // "waiting" or "running", and nothing runs it now: work kept to carry on from?
+  if (r.mode != "carve_path") return "failed";
+  for (const int seed : r.seeds) {
+    const std::string sd = join_path(run_dir, "start" + std::to_string(seed));
+    if (std::filesystem::exists(join_path(sd, "carve.json"), ec) || std::filesystem::exists(join_path(sd, "resume.json"), ec))
+      return "stopped";
+  }
+  return "failed";
+}
+
+// THE WORKER'S MEMORY TABLE (carve.hpp; tools/topopt-worker/topopt_worker.py carve_run_memory_bytes, in GB).
+double carve_memory_estimate_gb(int resolution) {
+  const int r = std::max(1, resolution);
+  const double cubes = static_cast<double>(r) * r * r;
+  if (r <= 64) return std::max(0.5, 2.1 * cubes / (64.0 * 64.0 * 64.0));
+  const double pr[3] = {64.0, 96.0, 128.0}, pm[3] = {2.1, 3.8, 9.0};
+  for (int q = 0; q < 2; ++q)
+    if (r <= pr[q + 1]) {
+      const double c0 = pr[q] * pr[q] * pr[q], c1 = pr[q + 1] * pr[q + 1] * pr[q + 1];
+      return pm[q] + (cubes - c0) / (c1 - c0) * (pm[q + 1] - pm[q]);
+    }
+  return 9.0 * cubes / (128.0 * 128.0 * 128.0);
 }

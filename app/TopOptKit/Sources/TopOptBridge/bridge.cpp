@@ -37,6 +37,10 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#include <thread>
 
 #if defined(__APPLE__)
 #include <os/log.h>
@@ -44,6 +48,7 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 
 #include "topopt/analyze.hpp"
 #include "topopt/build_orientation.hpp"
+#include "topopt/carve.hpp"  // ★ stage 7 step 15: the carve on the iPad
 #include "topopt/cell_plan.hpp"
 #include "topopt/clearance.hpp"
 #include "topopt/face_overrides.hpp"
@@ -2203,6 +2208,115 @@ LatticeJobResult run_lattice_job(const std::string& job_path,
                std::to_string(out.analysis_solves));
     return out;
   });
+}
+
+// ── ★ STAGE 7 STEP 15 (the engine half): THE CARVE ON THE IPAD ──────────────────────────────────────────
+int32_t carve_performance_threads() {
+  int n = 0;
+#if defined(__APPLE__)
+  size_t len = sizeof(n);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &n, &len, nullptr, 0) != 0 || n < 1) {
+    n = 0;
+    len = sizeof(n);
+    if (sysctlbyname("hw.physicalcpu", &n, &len, nullptr, 0) != 0) n = 0;
+  }
+#endif
+  if (n < 1) n = static_cast<int>(std::thread::hardware_concurrency());
+  return n < 1 ? 1 : n;
+}
+
+namespace {
+CarveRunResult carve_run(const char* where, bool resume, const std::string& job_path,
+                         const std::string& job_dir, const std::string& runs_dir,
+                         const std::string& materials_path, const std::string& rules_path,
+                         CarveRoundFn round_fn, CarveFrameFn frame_fn, void* ctx,
+                         const bool* cancel_flag, BridgeError& err) {
+  return guarded_err(where, err, [&]() -> CarveRunResult {
+    CarveRunResult out;
+    const auto t0 = std::chrono::steady_clock::now();
+    // ★ CORE'S OWN PARSER, ON THE SAME DOCUMENT THE WORKER RUNS (as run_lattice_job).
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    if (!job.carve.present) {
+      err.ok = false;
+      err.message = std::string(where) + ": mode must be \"carve_path\", \"carve_redo\" or \"carve_finish\" (got \"" +
+                    job.mode + "\")";
+      return out;
+    }
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    // The caller's flag, mirrored into the atomic the optimiser reads, once a round (M7.0a's pattern).
+    std::atomic<bool> cancelled{cancel_flag != nullptr && *cancel_flag};
+    topopt::CarveModeAsk ask;
+    ask.runs_dir = runs_dir;
+    ask.threads = carve_performance_threads();
+    ask.resume = resume;
+    ask.cancel = &cancelled;
+    ask.on_round = [&](int seed, int step, int round) {
+      if (round_fn != nullptr) round_fn(ctx, seed, step, round);
+      if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
+    };
+    if (frame_fn != nullptr)
+      ask.on_frame = [&](const topopt::CarveFrameEvent& e) {
+        CarveFrameInfo f;
+        f.start_seed = e.start_seed;
+        f.step = e.step;
+        f.round = e.round;
+        f.flags = e.flags;
+        f.pieces = e.pieces;
+        f.share = e.share;
+        f.grams = e.grams;
+        f.margin = e.margin;
+        f.seconds = e.seconds;
+        f.offset = e.offset;
+        f.bytes = e.bytes;
+        frame_fn(ctx, &f);
+      };
+    bridge_log(std::string(where) + ": ENTER job='" + job_path + "' runs='" + runs_dir + "' run='" + job.carve.run +
+               "' mode=" + job.mode + " threads=" + std::to_string(ask.threads));
+    const topopt::CarveModeResult r = topopt::carve_mode_job(job, job_dir, materials, rules, ask);
+    out.run_json = r.run_json;
+    out.summaries = r.summaries;
+    out.state = r.state;
+    out.passes = r.passes;
+    out.failed_starts = r.failed_starts;
+    out.cancelled = r.cancelled;
+    out.resumed = r.resumed;
+    out.threads_used = ask.threads;
+    out.wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    bridge_log(std::string(where) + ": DONE state=" + out.state + " starts=" + std::to_string(out.summaries.size()) +
+               " failed=" + std::to_string(out.failed_starts) + (out.cancelled ? " CANCELLED" : ""));
+    return out;
+  });
+}
+}  // namespace
+
+CarveRunResult run_carve_job(const std::string& job_path, const std::string& job_dir,
+                             const std::string& runs_dir, const std::string& materials_path,
+                             const std::string& rules_path, CarveRoundFn round_fn,
+                             CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                             BridgeError& err) {
+  return carve_run("run_carve_job", false, job_path, job_dir, runs_dir, materials_path, rules_path, round_fn,
+                   frame_fn, ctx, cancel_flag, err);
+}
+
+CarveRunResult resume_carve_job(const std::string& job_path, const std::string& job_dir,
+                                const std::string& runs_dir, const std::string& materials_path,
+                                const std::string& rules_path, CarveRoundFn round_fn,
+                                CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                                BridgeError& err) {
+  return carve_run("resume_carve_job", true, job_path, job_dir, runs_dir, materials_path, rules_path, round_fn,
+                   frame_fn, ctx, cancel_flag, err);
+}
+
+double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err) {
+  return guarded_err("carve_memory_estimate_gb", err, [&]() -> double {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    return topopt::carve_memory_estimate_gb(job.resolution);
+  });
+}
+
+std::string carve_run_state(const std::string& runs_dir, const std::string& run, BridgeError& err) {
+  return guarded_err("carve_run_state", err, [&]() -> std::string { return topopt::carve_run_state(runs_dir, run); });
 }
 
 OptimizeResult run_minimize_plastic_loadcase(
