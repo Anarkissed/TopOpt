@@ -38,7 +38,11 @@ inline constexpr double kKeptBlendMm = 1.5;       // kept cubes restored from th
 inline constexpr double kShiftOffMm = 2.0;        // the even shift is off within this of a kept cube ...
 inline constexpr double kShiftFullMm = 6.0;       // ... and full from this
 inline constexpr double kBoxBlendMm = 1.5;        // the design box planes as shipped, blended over this
-inline constexpr double kShiftSearchMm = 3.0;     // the even shift is searched within +-this (the bisection's bounds)
+// STAGE 7 FIX (2), 12-10: the even shift is searched within +-this many fine cells (the bisection's bounds; the exact
+// distance reaches as far). The Python's 3.0 mm was stated at its 2.1 mm cube (5.7 fine cells), here rounded up to whole
+// cells so it is the same share of every part's cube: a fixed 3 mm was short on the bracket's 2.19 mm cube (its 50 mm
+// box's wall cut stopped on -3.0000 mm, 0.5 % of the printed proxy short).
+inline constexpr double kShiftSearchCells = 6.0;
 // STAGE 7 STEP 12 FIX: the mesher draws a sharp crease that the grid does not follow as a saw-tooth one cell deep.
 // Where the wall cut meets the zone's wall the crease is rounded at kCreaseCells fine cells (half a cube), and the
 // last pass's map is softened at kSoftenCells fine cells before it is meshed (fine_finish_internal.hpp, soften: twice
@@ -82,7 +86,7 @@ void set_threads(int n);
 // ── Distances ───────────────────────────────────────────────────────────────────────────────────────────────────
 // The exact signed distance of a closed mesh at every fine cell (sm_lib.phi0 / mesh_sdf): inside by the engine's own
 // +Z winding rule (voxelize_onto_grid, the check's rule), the distance exact inside, and outside within the shift's
-// reach (kShiftSearchMm and two cells) of the surface; further out, the distance to the exact nearest surface point of
+// reach (kShiftSearchCells and two cells) of the surface; further out, the distance to the exact nearest surface point of
 // the nearest cell within two cells of it (a feature transform). The Python's open3d query is exact everywhere.
 Field mesh_sdf(const TriangleMesh& m, const Grid& G);
 // The signed distance of a cell set (sm_lib.sdf): (edt(~m) - edt(m)) s, the zero half a cell off the cell faces.

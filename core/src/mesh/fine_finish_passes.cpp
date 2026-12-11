@@ -308,7 +308,7 @@ double WallCut::final_cell(std::size_t c, double shift, const Field* add) const 
 }
 
 double WallCut::shift_for(const Field* add, double PT) const {
-  double lo = -kShiftSearchMm, hi = kShiftSearchMm;
+  double lo = -kShiftSearchCells * S_.G.s, hi = kShiftSearchCells * S_.G.s;
   for (int it = 0; it < 40; ++it) {
     const double mid = 0.5 * (lo + hi);
     const double P = printed_of(S_, [&](std::size_t c) { return final_cell(c, mid, add); });
@@ -651,7 +651,7 @@ Field RoundBox::run(double factor, PassReport* r) const {
   const Grid& G = S.G;
   const double PT = P0_ * factor;
   auto search = [&](double target) {
-    double lo = -kShiftSearchMm, hi = kShiftSearchMm;
+    double lo = -kShiftSearchCells * G.s, hi = kShiftSearchCells * G.s;
     for (int it = 0; it < 40; ++it) {
       const double mid = 0.5 * (lo + hi);
       if (printed_of(S, [&](std::size_t c) { return final_cell(c, mid); }) > target) lo = mid;
