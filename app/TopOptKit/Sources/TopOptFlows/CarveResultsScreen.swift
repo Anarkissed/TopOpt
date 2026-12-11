@@ -16,11 +16,13 @@ public struct CarveResultsScreen: View {
     /// The workspace's top-left block (Library, the name) and its tab row, where every page has them; scaled with this page.
     let topLeftBlock: AnyView?
 
+    @State private var engineMesh: ViewerMesh?
+    @State private var morphTo: ViewerMesh?
+    @State private var morphFrom: ViewerMesh?
+    @State private var morphStart: Date?
     @State private var dockHeight: CGFloat = 0
     @State private var frameMesh: ViewerMesh?
     @State private var finishedMesh: ViewerMesh?
-    @State private var mirrorMeshes: [String: ViewerMesh] = [:]
-    @State private var shown: CarvePickShown = .picked
     @State private var playing = false
     @State private var versionsOpen = true
     /// Each Generative Design start's line in the list: its best pickable frame's grams and strength.
@@ -42,21 +44,30 @@ public struct CarveResultsScreen: View {
         self.onFinished = onFinished
     }
 
-    /// What the viewer draws: the bar's frame, or (after a pick) the finished shape or one of Mirror's.
+    /// What the viewer draws: the bar's frame, or (after a pick, while it finishes) the newest shape: the picked frame, then
+    /// the engine's updates, then the finished shape — each dissolving in over the last (his 12-11 words: "so it looks like
+    /// it mutated to the new version").
     private var displayed: ViewerMesh? {
         guard run.pick != nil else { return frameMesh }
-        switch shown {
-        case .picked: return frameMesh
-        case .finished: return finishedMesh ?? frameMesh
-        case .mirror(let r): return mirrorMeshes[r] ?? finishedMesh
-        }
+        return morphTo ?? frameMesh
     }
+
+    /// The finishing shapes, newest last (the target of the next morph).
+    private var finishingTarget: ViewerMesh? { finishedMesh ?? engineMesh ?? frameMesh }
 
     public var body: some View {
         GeometryReader { geo in
         ZStack(alignment: .bottom) {
             DS.Color.background.color.ignoresSafeArea()
             MetalMeshView(mesh: displayed, camera: camera).ignoresSafeArea()
+            if run.pick != nil, let from = morphFrom, let start = morphStart {
+                // the last shape fades out over the new one: a dissolve, the shape seems to change into the next
+                TimelineView(.animation) { tl in
+                    MetalMeshView(mesh: from, camera: camera)
+                        .opacity(max(0, 1 - tl.date.timeIntervalSince(start) / Self.morphSeconds))
+                }
+                .ignoresSafeArea().allowsHitTesting(false)
+            }
             // ★ his 12-11 rule: IDENTICAL on every screen ("a smaller screen is the larger screen, scaled down evenly"). The whole
             // page (the top-left block, the view cube, the list, the dock) is laid out at the reference size and scaled as one
             // piece with the screen; the model's place is set in the same shares (fitAboveDock).
@@ -78,17 +89,19 @@ public struct CarveResultsScreen: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.top, PageChrome.gizmoInset).padding(.trailing, PageChrome.gizmoInset)
             if generative, run.pick == nil { versionsList }
+            if let flow = run.pick {
+                // ★ his 12-11 words: straight to Results; "Finishing carve" with its carving icon, the picked shape behind it
+                CarveFinishingWatch(flow: flow, store: run.store, engineMesh: $engineMesh, finishedMesh: $finishedMesh,
+                                    holdSeconds: Self.morphSeconds + 0.3,
+                                    onEnd: { run.closePick() },
+                                    onHolds: { r, m in onFinished?(flow, r, m) })
+                    .padding(.bottom, DS.Space.l + 24)
+                    .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height + 24) })
+            } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text(CarveResultsWords.hint).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
                     .padding(.leading, 6)
-                Group {
-                    if let flow = run.pick {
-                        CarvePickDock(flow: flow, run: run, projectName: projectName, shown: $shown,
-                                      finishedMesh: $finishedMesh, mirrorMeshes: $mirrorMeshes, onFinished: onFinished)
-                    } else {
-                        pathDock
-                    }
-                }
+                pathDock
                 .padding(18)
                 .frame(maxWidth: 1120, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
@@ -99,6 +112,7 @@ public struct CarveResultsScreen: View {
             }
             .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height) })
             .padding(.horizontal, PageChrome.edge).padding(.bottom, DS.Space.l)
+            }
             }
             .frame(width: geo.size.width / k, height: geo.size.height / k, alignment: .bottom)
             .scaleEffect(k, anchor: .topLeading)
@@ -114,8 +128,11 @@ public struct CarveResultsScreen: View {
         .onDisappear { camera.setFrameRegion(nil) }
         .transaction { $0.animation = nil }   // ★ his "live preview: just swap"
         .task(id: frameKey) { await loadFrame() }
-        .onChange(of: shown) { _ in keepView() }
-        .onChange(of: run.pick == nil) { none in if none { shown = .picked; finishedMesh = nil; mirrorMeshes = [:] } }
+        .onChange(of: run.pick == nil) { none in
+            finishedMesh = nil; engineMesh = nil; morphTo = nil; morphFrom = nil
+            if !none { morphTo = frameMesh }   // the picked frame first
+        }
+        .onChange(of: finishingTarget?.signature.contentHash) { _ in morph() }
         .onDisappear { playing = false }
         .background(DSParts.publish("carveResultsScreen"))
         .accessibilityElement(children: .contain)
@@ -173,6 +190,18 @@ public struct CarveResultsScreen: View {
     }
 
     /// Before the shown shape changes: his angle, zoom and pan are put back once the new shape is framed.
+    /// The dissolve to the newest finishing shape (his 12-11 words).
+    static let morphSeconds: Double = 0.9
+    private func morph() {
+        guard run.pick != nil, let next = finishingTarget, next.signature.contentHash != morphTo?.signature.contentHash else { return }
+        keepView()
+        let start = Date()
+        morphFrom = morphTo; morphStart = start; morphTo = next
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.morphSeconds) {
+            if morphStart == start { morphFrom = nil; morphStart = nil }
+        }
+    }
+
     private func keepView() {
         if displayed != nil { camera.restore(VersionCameraPose(camera.camera)) }
     }
@@ -302,9 +331,97 @@ public struct CarveResultsScreen: View {
             return ViewerMesh(vertices: m.vertices, indices: m.indices, faceIDs: [], smoothShaded: true)
         }.value
         if let mesh {   // the last shape stays up until the next is in (never a blank)
-            if run.pick == nil || shown == .picked { keepView() }
+            keepView()
             frameMesh = mesh
         }
+    }
+}
+
+/// ★ his 12-11 words: while a picked shape is finished, "Finishing carve" with a carving icon. It loads the engine's newest
+/// shape and the finished one (the page dissolves to each), sends a finished shape that holds to the Results page once its
+/// dissolve has played, and goes back to the path when the finish stops or does not pass (its centred pop-up says why).
+struct CarveFinishingWatch: View {
+    @ObservedObject var flow: CarvePickFlow
+    let store: CarveFrameStore
+    @Binding var engineMesh: ViewerMesh?
+    @Binding var finishedMesh: ViewerMesh?
+    let holdSeconds: Double
+    let onEnd: () -> Void
+    let onHolds: (CarveFinishedResult, ViewerMesh) -> Void
+
+    var body: some View {
+        HStack(spacing: 16) {
+            CarvingProgressIcon().frame(width: 40, height: 40)
+            Text(CarveResultsWords.finishingCarve).font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(DS.Color.textPrimary.color)
+        }
+        .padding(.horizontal, 28).padding(.vertical, 16)
+        .background(Capsule(style: .continuous).fill(DS.Surface.menu.color))
+        .overlay(Capsule(style: .continuous).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
+        .dsShadow(DS.Shadow.panel)
+        .background(DSParts.publish("carveFinishingLine"))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("carve-finishing-line")
+        .task(id: flow.engineFrames) {
+            guard let s = flow.engineShape else { return }
+            let mesh = await Task.detached { () -> ViewerMesh? in
+                guard let t = CarveTimelineTrack.load(s, from: store), let last = t.frames.last,
+                      let m = try? store.mesh(s, frame: last.index) else { return nil }
+                return ViewerMesh(vertices: m.vertices, indices: m.indices, faceIDs: [], smoothShaded: true)
+            }.value
+            if let mesh { engineMesh = mesh }
+        }
+        .task(id: flow.result?.start) {
+            guard let r = flow.result else { return }
+            let url = r.fileURL
+            let mesh = await Task.detached { CarveFinishedMesh.viewer(url) }.value
+            guard let mesh else { return }
+            finishedMesh = mesh
+            guard r.holds else { return }
+            try? await Task.sleep(nanoseconds: UInt64(holdSeconds * 1_000_000_000))   // the dissolve plays first
+            if !Task.isCancelled { onHolds(r, mesh) }
+        }
+        .onChange(of: flow.phase) { p in
+            switch p {
+            case .failed, .error, .cancelled: onEnd()
+            default: break
+            }
+        }
+    }
+}
+
+/// ★ his 12-11 words: "a unique progress icon that matches the theme of carving" — a gouge cutting a groove along a block,
+/// chips flying off behind it, one pass every 1.6 s.
+struct CarvingProgressIcon: View {
+    var body: some View {
+        TimelineView(.animation) { tl in
+            Canvas { ctx, size in
+                let w = size.width, h = size.height
+                let p = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                let block = CGRect(x: w * 0.08, y: h * 0.42, width: w * 0.84, height: h * 0.48)
+                let x = block.minX + block.width * p
+                ctx.drawLayer { l in
+                    l.fill(Path(roundedRect: block, cornerRadius: 5), with: .color(DS.Color.accent.color))
+                    l.blendMode = .destinationOut
+                    l.fill(Path(roundedRect: CGRect(x: block.minX - 2, y: block.minY - 2, width: x - block.minX + 2,
+                                                    height: h * 0.17), cornerRadius: 3), with: .color(.black))
+                    l.fill(Path(ellipseIn: CGRect(x: x - h * 0.1, y: block.minY - h * 0.05, width: h * 0.2, height: h * 0.2)),
+                           with: .color(.black))
+                }
+                var gouge = Path()
+                gouge.move(to: CGPoint(x: x, y: block.minY + h * 0.05))
+                gouge.addLine(to: CGPoint(x: x + w * 0.24, y: block.minY - h * 0.34))
+                ctx.stroke(gouge, with: .color(DS.Color.textPrimary.color), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                for i in 0..<3 {
+                    let a = (p * 3 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
+                    var c = ctx
+                    c.opacity = 1 - a
+                    c.fill(Path(ellipseIn: CGRect(x: x - w * 0.04 - a * w * (i == 1 ? 0.18 : 0.28), y: block.minY - h * 0.08 - a * h * 0.4,
+                                                  width: 4, height: 4)), with: .color(DS.Color.accent.color))
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 
@@ -313,135 +430,6 @@ private struct CarveDockHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// What the viewer shows after a pick.
-public enum CarvePickShown: Hashable {
-    case picked, finished
-    case mirror(String)   // a Mirror result, by its run
-}
-
-// MARK: - the pick's dock (on the same page, over the same viewer)
-
-struct CarvePickDock: View {
-    @ObservedObject var flow: CarvePickFlow
-    @ObservedObject var run: CarveRun
-    let projectName: String
-    @Binding var shown: CarvePickShown
-    @Binding var finishedMesh: ViewerMesh?
-    @Binding var mirrorMeshes: [String: ViewerMesh]
-    var onFinished: ((CarvePickFlow, CarveFinishedResult, ViewerMesh) -> Void)? = nil
-    @State private var shareURLs: [URL] = []
-
-    private var holding: CarveFinishedResult? { flow.result.flatMap { $0.holds ? $0 : nil } }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .center, spacing: DS.Space.m) {
-                segments
-                Spacer(minLength: DS.Space.m)
-                status
-            }
-            HStack(spacing: DS.Space.m) {
-                PillButton(CarveResultsWords.backToPath, style: .secondary) { run.closePick() }
-                    .accessibilityIdentifier("carve-results-back")
-                Spacer()
-                Menu {
-                    Button(ResultsExportCopy.stlItem) { share(CarveFinishedExport.stl(holding, projectName: projectName)) }
-                } label: {
-                    Text(CarvePickWords.export).font(DS.TypeScale.bodyStrong.font).frame(minWidth: 96, minHeight: 44)
-                } primaryAction: {
-                    guard let r = holding else { return }
-                    Task { share(await CarveFinishedExport.threeMF(r, projectName: projectName)) }
-                }
-                .disabled(holding == nil)
-                .accessibilityIdentifier("carve-results-export")
-                PillButton(CarvePickWords.sendToLattice, style: .primary,
-                           isEnabled: holding != nil && run.canSendToLattice) {
-                    if let r = holding { run.sendToLattice(r) }
-                }
-                .accessibilityIdentifier("carve-results-lattice")
-                if CarvePickFlow.mirrorInThisBuild {
-                    PillButton(CarvePickWords.mirror, style: .secondary, isEnabled: holding != nil && !flow.mirroring) {
-                        Task { await flow.mirror() }
-                    }
-                    .accessibilityIdentifier("carve-results-mirror")
-                }
-            }
-        }
-        .task(id: flow.result?.start) {
-            finishedMesh = nil
-            guard let url = flow.result?.fileURL else { return }
-            finishedMesh = await Task.detached { CarveFinishedMesh.viewer(url) }.value
-            if finishedMesh != nil { shown = .finished }   // the finished shape, as soon as it is in
-            if let m = finishedMesh, let r = holding { onFinished?(flow, r, m) }   // ★ then its own Results page
-        }
-        .task(id: flow.mirrors.map(\.start.run)) {
-            for m in flow.mirrors where mirrorMeshes[m.start.run] == nil {
-                let url = m.fileURL
-                mirrorMeshes[m.start.run] = await Task.detached { CarveFinishedMesh.viewer(url) }.value
-            }
-        }
-        .sheet(isPresented: Binding(get: { !shareURLs.isEmpty }, set: { if !$0 { shareURLs = [] } })) {
-            if !shareURLs.isEmpty { ShareSheet(items: shareURLs) }
-        }
-        .background(DSParts.publish("carvePickDock"))
-        .background(DSParts.publish(finishedMesh == nil ? "carvePickFinishedWaiting" : "carvePickFinishedIn"))
-    }
-
-    /// Picked | Finished (| Mirror 1 | Mirror 2): what the viewer shows, the app's segmented control.
-    private var segments: some View {
-        var items: [(String, CarvePickShown)] = [(CarvePickWords.picked, .picked), (CarvePickWords.finished, .finished)]
-        for (i, m) in flow.mirrors.enumerated() { items.append((CarveResultsWords.mirrorNumber(i + 1), .mirror(m.start.run))) }
-        return HStack(spacing: 2) {
-            ForEach(items, id: \.1) { title, s in
-                let on = s == shown
-                Button { shown = s } label: {
-                    Text(title).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(on ? DS.Color.textPrimary.color : DS.Color.textSecondary.color)
-                        .padding(.horizontal, 14).frame(minWidth: 84, minHeight: 36)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(on ? DS.Color.fillSelected.color : Color.clear))
-                        .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(title + (on ? ", selected" : ""))
-            }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(DS.Color.fillSubtle.color))
-    }
-
-    /// The finish's numbers (its own full check), or what it is doing.
-    @ViewBuilder private var status: some View {
-        switch flow.phase {
-        case .redoing, .finishing:
-            HStack(spacing: 10) {
-                ProgressView()
-                Text(flow.phase == .redoing ? CarvePickWords.redoing : CarvePickWords.finishing)
-                    .font(.system(size: 16, weight: .semibold)).foregroundStyle(DS.Color.textSecondary.color)
-            }
-        default:
-            let line: String? = {
-                switch shown {
-                case .picked: return flow.picked?.numbers
-                case .finished: return flow.result.flatMap { $0.lostParts > 0 ? CarvePickWords.losesAPart : $0.numbers }
-                case .mirror(let r): return flow.mirrors.first { $0.start.run == r }?.numbers
-                }
-            }()
-            Text(line ?? " ").font(.system(size: 21, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
-                .accessibilityIdentifier("carve-results-finished-numbers")
-        }
-    }
-
-    private func share(_ out: Result<URL, Error>?) {
-        switch out {
-        case .success(let url): shareURLs = [url]
-        case .failure(let e):
-            AppPopups.shared.show(CarvePickWords.exportAgainTitle, CarvePickWords.exportAgainText,
-                                  log: (e as? TopOptError)?.message ?? e.localizedDescription)
-        case nil: break
-        }
-    }
-}
 
 // MARK: - the finished file's export (3MF for Bambu Studio; STL in the menu)
 
@@ -500,6 +488,8 @@ public enum CarveResultsWords {
     public static let nextFrame = "Next frame"
     public static let pick = "Pick this shape"
     public static let backToPath = "Back to the path"
+    /// ★ his 12-11 words, while a picked shape is finished.
+    public static let finishingCarve = "Finishing carve"
     /// ★ his 12-11 words: the Results page's "^" menu item for a picked carve shape.
     public static let reselectCarvedShape = "Re-select Carved Shape"
     public static func start(_ n: Int) -> String { "Start \(n)" }

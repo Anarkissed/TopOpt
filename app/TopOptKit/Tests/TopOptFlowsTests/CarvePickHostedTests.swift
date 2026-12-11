@@ -185,6 +185,11 @@ final class CarvePickHostedTests: XCTestCase {
         try shot(h, "2_path_the_final_catching_up.png")
         // ★ his 12-11 note: once picked, the shape is finished, then goes to the regular Results page, with all its details
         try h.tap("carveResultsPick", "★ Pick this shape")
+        h.pump(1.5)
+        // ★ his 12-11 words: "Finishing carve" with its carving icon, the picked shape behind it; no panel
+        _ = try h.onScreen("carveFinishingLine", "★ Finishing carve")
+        XCTAssertNil(h.frames.all["carveResultsBar"], "★ the path's dock leaves while it finishes")
+        try shot(h, "3a_finishing_carve.png")
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
         XCTAssertNil(h.frames.all["carveResultsScreen"], "★ the finished shape leaves the path for the regular Results page")
         _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page, its Details")
@@ -258,6 +263,7 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
             return try await path.run(job, store: store, resume: resume, callbacks: callbacks, cancel: cancel)
         }
         let s = CarveRunStart(run: job.run, seed: job.seeds.first ?? 0)
+        try await Task.sleep(nanoseconds: 4_000_000_000)   // finishing takes a while: the page says so meanwhile
         try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: [
             "mode": "carve_finish", "passes": true, "reason": "",

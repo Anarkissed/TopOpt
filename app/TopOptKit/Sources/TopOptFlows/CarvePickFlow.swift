@@ -201,6 +201,10 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     public var onTrying: (() -> Void)?
     /// The automatic flow is still working (a return to the version waits for it rather than starting another).
     @Published public private(set) var working = false
+    /// ★ step 21: the start whose newest frame is the engine's latest shape while it finishes, and how many have come.
+    @Published public private(set) var engineShape: CarveRunStart?
+    @Published public private(set) var engineFrames = 0
+    func noteEngineFrame(_ s: CarveRunStart) { engineShape = s; engineFrames += 1 }
     /// The careful frame that was finished (Mirror finishes the same one).
     public private(set) var finished: CarveFrameRef?
     let cancelFlag = CarveCancel()
@@ -235,7 +239,10 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                              projectName: template.projectName, process: template.process, exact: template.exact,
                              seeds: [seed], resolution: CarveFinishJobs.chosenResolution(job) ?? template.resolution,
                              materialsPath: template.materialsPath, rulesPath: template.rulesPath)
-        let end = try await runner.run(rj, store: store, resume: false, callbacks: CarveRunCallbacks(), cancel: cancelFlag)
+        // ★ his 12-11 words: every updated shape from the engine shows while it finishes (the Results page morphs to it)
+        let end = try await runner.run(rj, store: store, resume: false, callbacks: CarveRunCallbacks(onFrame: { [weak self] ev in
+            Task { @MainActor in self?.noteEngineFrame(CarveRunStart(run: ev.run, seed: ev.startSeed)) }
+        }), cancel: cancelFlag)
         if end.state == .cancelled || cancelFlag.isCancelled { throw PickStop.cancelled }
         guard end.state == .done else { throw TopOptError(message: end.message ?? "The run stopped early.") }
     }
