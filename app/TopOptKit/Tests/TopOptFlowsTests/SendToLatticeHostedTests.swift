@@ -208,6 +208,45 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h2.picture("6b_worker_relattice_after_stated.png")
     }
 
+    /// ★ #362 (12-11): the Library tile of a re-lattice result that states no margin reads "n/a" with the words' mark, never
+    /// "Strong enough" (made data only: a Library of one part, its version holding that result).
+    func testTheLibraryTileOfAnUnstatedResultReadsUnknown() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2l-tile-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root.appendingPathComponent("store", isDirectory: true))
+        let src = root.appendingPathComponent("import", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let model = src.appendingPathComponent("Bracket.stl")
+        try ParityLibraryShots.boxSTL(SIMD3(60, 30, 20)).write(to: model, atomically: true, encoding: .utf8)
+        let snap = ProjectSnapshot(id: UUID(), name: "Bracket", material: "PA12", process: .fdm, modelFileName: "model.stl",
+                                   originalFileName: "Bracket.stl", savedAt: Date(timeIntervalSince1970: 100),
+                                   selection: SelectionModel(), force: ForceModel(), quality: .fast, optimized: true)
+        try store.save(snap, modelSource: model)
+        let unknown = RelatticeStated.facts(receipt: nil, provenance: nil)
+        let verdict = RelatticeStated.verdict(unknown)
+        let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                meshTriangleCount: 12, worstCaseMargin: verdict.margin, accepted: verdict.accepted,
+                                v3Passes: verdict.accepted, meshVertices: AppBuildFixtures.outcome().variants[0].meshVertices,
+                                meshIndices: AppBuildFixtures.outcome().variants[0].meshIndices)
+        let o = OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: 1, computedRemotely: true)
+        try store.saveResults(try OutcomeCodec.encode(OutcomeCodec.dto(from: o)), id: snap.id)
+        let core = FlexibleHisProject.repoRoot.appendingPathComponent("core")
+        let app = AppModel(materialsPath: core.appendingPathComponent("src/materials/materials.json").path, store: store)
+        app.loadMaterials()
+        app.library.refresh()
+        _ = app.library.proposal()
+        try app.library.group(projectName: "Test project", partIDs: nil)
+        app.library.route = .part(try XCTUnwrap(app.library.index.part(containing: snap.id)).id)
+        let h = AppBuildHost(AppBuildRoot(model: app), size: AppBuildHost.landscape13, test: self)
+        var waited = 0.0
+        while app.library.version(snap.id)?.summary == nil, waited < 10 { h.pump(0.25); waited += 0.25 }
+        h.pump(1)
+        let s = try XCTUnwrap(app.library.version(snap.id)?.summary?.first, "the tile's summary")
+        XCTAssertEqual(s.marginWords, "n/a", "★ unknown")
+        XCTAssertNotEqual(LibraryStyle.verdictSymbol(s).label, "Strong enough")
+        try h.picture("8_library_tile_unknown.png")
+    }
+
     /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for
     /// comparison with Send to Lattice's picture (both on the Lattice stage). The result carries a field, as the old entry needs.
     func testTheOldEntryOpensTheSameVariantPage() throws {

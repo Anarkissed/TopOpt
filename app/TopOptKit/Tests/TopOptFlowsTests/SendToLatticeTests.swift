@@ -272,6 +272,30 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertEqual(tab(0, knockdown: 0.2).layerShear, .unknown)
     }
 
+    /// ★ #362 (12-11): a Library tile whose result states no margin reads unknown ("n/a", the words' existing mark), never
+    /// "Strong enough"; a stated pass and a stated fail read as today; a Flexible version's tile is left exactly as it is.
+    @MainActor func testTheLibraryTileReadsUnknownOnlyWhenNothingIsStated() {
+        XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), "n/a", "★ unknown")
+        XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 1.8, accepted: true, flexible: false), "a stated pass: today's")
+        XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 0.9, accepted: false, flexible: false), "a stated fail: today's")
+        XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: false, flexible: false), "★ a fail stays a fail")
+        XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: true), "★ Flexible: unchanged")
+        XCTAssertEqual(LibraryTileWords.words(bareVines: "On bare vines", shownMargin: 0, accepted: true, flexible: false),
+                       "On bare vines", "bare vines keep their own words")
+        func tile(_ words: String?, _ margin: Double, _ ok: Bool) -> (String, String) {
+            let s = ResultSummary(massGrams: 7, worstCaseMargin: margin, accepted: ok, achievedVolumeFraction: 0.5, marginWords: words)
+            return (LibraryStyle.margin(s), LibraryStyle.verdictSymbol(s).label)
+        }
+        let unknown = tile(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), 0, true)
+        XCTAssertEqual(unknown.0, "n/a")
+        XCTAssertEqual(unknown.1, "n/a", "★ never \"Strong enough\"")
+        XCTAssertEqual(tile(nil, 1.8, true).1, "Strong enough")
+        XCTAssertEqual(tile(nil, 0.9, false).1, "Not strong enough")
+        let flex = tile(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: true), 0, true)
+        XCTAssertEqual(flex.0, "0.0×", "★ Flexible: today's words")
+        XCTAssertEqual(flex.1, "Strong enough", "★ Flexible: today's mark")
+    }
+
     /// The results row: a stated margin with its tick; none stated reads "n/a" with no tick (never "0.0× ✓").
     @MainActor func testTheRowSaysNAWithNoTickWhenNoMarginIsStated() {
         func row(_ margin: Double) -> ResultsVersionRow {
