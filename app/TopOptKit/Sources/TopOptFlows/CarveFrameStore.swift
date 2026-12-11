@@ -79,6 +79,45 @@ public struct CarveFrameStore {
     public func drawnPartsURL(run: String) -> URL {
         runDir(run).appendingPathComponent("drawn_parts.stl")
     }
+    /// ★ Step 21: the job the app sent for the run, kept beside the engine's record. A pick's redo and finish are built
+    /// from it, so their setup is the run's (run.json is the engine's record, not the job).
+    public func jobURL(run: String) -> URL {
+        runDir(run).appendingPathComponent("job.json")
+    }
+    /// ★ Step 21: a finished result (a carve_finish run): its file, beside its carve.json.
+    public func finishedURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("finished.stl")
+    }
+    /// ★ Step 21: the finished design and its fields (TOSurface's step 14), for Send to Lattice.
+    public func designURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("design.bin")
+    }
+    public func fieldsURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("fields.bin")
+    }
+
+    /// ★ Step 21: keep the run's job (the iPad writes into the version directly; the Mac's follower brings it in with
+    /// the run's files). Refused when the version's project is gone.
+    public func saveJob(run: String, data: Data) throws {
+        guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
+        guard projectStore.holdsProject(id: projectID) else {
+            throw TopOptError(message: "this version is gone; the run's job is not kept")
+        }
+        try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
+        try data.write(to: jobURL(run: run), options: .atomic)
+    }
+
+    /// ★ Step 21: the run's job, as sent; nil when the run has none (a run from before step 21).
+    public func job(run: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: jobURL(run: run)) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// ★ Step 21: a start's carve.json, read; nil when it has not come yet.
+    public func record(_ s: CarveRunStart) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: carveJSONURL(s)) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
 
     // MARK: listing
 

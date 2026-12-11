@@ -60,7 +60,7 @@ public struct CarveTimelineBar: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                startChooser
+                if startCount > 0 { startChooser }   // ★ step 21: Topology Optimization has one start, no chooser
                 Spacer(minLength: 12)
                 if model.process == .topologyOptimization { previewFinal }
             }

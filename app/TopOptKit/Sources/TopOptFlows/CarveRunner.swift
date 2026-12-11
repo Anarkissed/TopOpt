@@ -160,8 +160,11 @@ public final class WorkerCarveRunner: CarveRunning, @unchecked Sendable {
         // 2) the job, with the version's runs folder named
         let jobID = try await post(job)
         // 3) its events, and the final's when it runs alongside
+        // ★ step 21: the job is kept with the run (a pick builds from it); a finish's own files come in too
+        let isFinish = ((try? JSONSerialization.jsonObject(with: job.jobJSON)) as? [String: Any])?["mode"] as? String
+            == "carve_finish"
         let preview = Follower(runner: self, jobID: jobID, run: job.run, seeds: job.seeds, store: store,
-                               callbacks: callbacks, cancel: cancel)
+                               callbacks: callbacks, cancel: cancel, jobJSON: job.jobJSON, finish: isFinish)
         var end = try await preview.follow()
         if let final = preview.alongside {
             let f = Follower(runner: self, jobID: final.jobID, run: final.run, seeds: job.seeds, store: store,
@@ -245,10 +248,15 @@ public final class WorkerCarveRunner: CarveRunning, @unchecked Sendable {
         private var latest: CarveFrameEvent?
         private let sync = SyncGate()
 
+        /// ★ Step 21: the job the app sent (kept as job.json with the run), and whether it is a finish (its
+        /// finished.stl and step 14's design.bin and fields.bin come in with its carve.json).
+        let jobJSON: Data?
+        let finish: Bool
+
         init(runner: WorkerCarveRunner, jobID: String, run: String, seeds: [Int], store: CarveFrameStore,
-             callbacks: CarveRunCallbacks, cancel: CarveCancel) {
+             callbacks: CarveRunCallbacks, cancel: CarveCancel, jobJSON: Data? = nil, finish: Bool = false) {
             self.runner = runner; self.jobID = jobID; self.run = run; self.seeds = seeds; self.store = store
-            self.callbacks = callbacks; self.cancel = cancel
+            self.callbacks = callbacks; self.cancel = cancel; self.jobJSON = jobJSON; self.finish = finish
         }
 
         func follow() async throws -> CarveRunEnd {
@@ -345,14 +353,19 @@ public final class WorkerCarveRunner: CarveRunning, @unchecked Sendable {
                 if let drawn = await runner.file(jobID, "drawn_parts.stl") {
                     try drawn.write(to: dir.appendingPathComponent("drawn_parts.stl"))
                 }
+                if let j = jobJSON { try j.write(to: dir.appendingPathComponent("job.json")) }
                 for seed in seeds {
                     let sub = "start\(seed)"
-                    guard let frames = await runner.file(jobID, "\(sub)/frames.bin") else { continue }
                     let sd = dir.appendingPathComponent(sub, isDirectory: true)
-                    try FileManager.default.createDirectory(at: sd, withIntermediateDirectories: true)
-                    try frames.write(to: sd.appendingPathComponent("frames.bin"))
-                    if let cj = await runner.file(jobID, "\(sub)/carve.json") {
-                        try cj.write(to: sd.appendingPathComponent("carve.json"))
+                    // a path's and a redo's frames; a finish has none, only its result (step 21)
+                    let names = finish ? ["carve.json", "finished.stl", "design.bin", "fields.bin"]
+                                       : ["frames.bin", "carve.json"]
+                    for name in names {
+                        if !finish, name == "carve.json",
+                           !FileManager.default.fileExists(atPath: sd.appendingPathComponent("frames.bin").path) { break }
+                        guard let data = await runner.file(jobID, "\(sub)/\(name)") else { continue }
+                        try FileManager.default.createDirectory(at: sd, withIntermediateDirectories: true)
+                        try data.write(to: sd.appendingPathComponent(name))
                     }
                 }
                 try store.save(run: run, from: dir, store: store.projectStore)
@@ -501,6 +514,7 @@ public final class BridgeCarveRunner: CarveRunning, @unchecked Sendable {
 
     public func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
                     cancel: CarveCancel) async throws -> CarveRunEnd {
+        try? store.saveJob(run: job.run, data: job.jobJSON)   // ★ step 21: the job kept with the run
         let args = try Self.stage(job, store: store)
         let run = job.run
         let onRound: (Int) -> Void = { callbacks.onRound($0) }

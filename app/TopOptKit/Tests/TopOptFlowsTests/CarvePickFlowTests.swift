@@ -1,0 +1,361 @@
+// CarvePickFlowTests.swift — ★ Stage 7 step 21: the pick's jobs (B2 keys), its plan in every exact mode, the automatic pick
+// on checked numbers, a finished result read from its record, and the whole flow (redo, finish, Mirror, the automatic
+// flow) through a stand-in runner that writes what the engine writes.
+import XCTest
+@testable import TopOptFlows
+import TopOptKit
+
+// MARK: - a stand-in runner: each job's files, as the engine writes them
+
+final class StubPickRunner: CarveRunning, @unchecked Sendable {
+    var jobs: [[String: Any]] = []
+    var redoPasses = true
+    var finishPasses: [Bool] = []
+
+    func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
+             cancel: CarveCancel) async throws -> CarveRunEnd {
+        let j = try XCTUnwrap(try JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any])
+        jobs.append(j)
+        let seed = job.seeds.first ?? 0
+        let sd = store.startDir(CarveRunStart(run: job.run, seed: seed))
+        try FileManager.default.createDirectory(at: sd, withIntermediateDirectories: true)
+        func write(_ obj: [String: Any], _ url: URL) throws {
+            try JSONSerialization.data(withJSONObject: obj).write(to: url)
+        }
+        switch j["mode"] as? String {
+        case "carve_redo":
+            try write(["mode": "carve_redo", "state": "done", "input": j["input"] ?? [:]], store.runJSONURL(run: job.run))
+            try write(["mode": "carve_redo",
+                       "redo": ["matched": ["step": 0, "round": 40, "end": true], "passes": redoPasses,
+                                "reason": redoPasses ? "" : "the redone step holds 1.31x, under 1.50x"]],
+                      store.carveJSONURL(CarveRunStart(run: job.run, seed: seed)))
+        case "carve_finish":
+            let fin = j["finish"] as? [String: Any] ?? [:]
+            let pass = finishPasses.isEmpty ? true : finishPasses.removeFirst()
+            var f: [String: Any] = ["tubes": fin["tubes"] ?? false, "round_box": fin["round_box"] ?? "floor",
+                                    "mirror_match": ["x": 0.4, "y": 1.0, "z": 0.2]]
+            if let m = fin["mirror"] { f["mirror"] = m }
+            try write(["mode": "carve_finish", "passes": pass,
+                       "reason": pass ? "" : "kept part 2 is loose in the file",
+                       "check": ["margin": pass ? 2.41 : 1.62, "printed_grams": 88.4],
+                       "parts": [["part": 1, "present": true, "joined": true],
+                                 ["part": 2, "present": true, "joined": pass]],
+                       "finish": f],
+                      store.carveJSONURL(CarveRunStart(run: job.run, seed: seed)))
+            try CarvePickFlowTests.tetraSTL().write(to: store.finishedURL(CarveRunStart(run: job.run, seed: seed)))
+        default:
+            XCTFail("unexpected job mode")
+        }
+        return CarveRunEnd(state: .done)
+    }
+}
+
+@MainActor
+final class CarvePickFlowTests: XCTestCase {
+    private var root: URL!
+    private var projects: ProjectStore!
+    private let id = UUID()
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("CarvePickFlowTests-\(UUID().uuidString)")
+        projects = ProjectStore(rootDir: root)
+        let dir = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("project.json"))
+    }
+
+    override func tearDownWithError() throws {
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    // MARK: fixtures
+
+    /// A binary STL: a closed tetrahedron (4 corners, 4 triangles), each corner written with the same bits every time.
+    nonisolated static func tetraSTL() -> Data {
+        let p: [[Float]] = [[0, 0, 0], [10, 0, 0], [0, 10, 0], [0, 0, 10]]
+        let t = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+        var d = Data(count: 80)
+        var n = UInt32(t.count)
+        d.append(Data(bytes: &n, count: 4))
+        for tri in t {
+            var floats: [Float] = [0, 0, 0] + tri.flatMap { p[$0] }
+            d.append(Data(bytes: &floats, count: 48))
+            d.append(Data(count: 2))
+        }
+        return d
+    }
+
+    private func toPath(_ fallback: Int? = nil) -> [String: Any] {
+        var carve: [String: Any] = ["run": "run-path", "role": "preview", "process": "topology_optimization",
+                                    "exact": "pick", "check_frames": "step_ends", "soft_floor": true,
+                                    "settle": ["cubes": 0.02, "rounds": 10, "cap": 300]]
+        if let f = fallback { carve["resolution_fallback"] = f }
+        return ["mode": "carve_path", "resolution": fallback.map { Int(Double($0) / 1.42) } ?? 64, "material": "PLA",
+                "loads": ["safety_margin": 1.5], "carve": carve]
+    }
+
+    private func gdPath() -> [String: Any] {
+        ["mode": "carve_path", "resolution": 64, "material": "PLA", "loads": ["safety_margin": 1.5],
+         "carve": ["run": "run-gd", "role": "final", "process": "generative_design", "check_frames": "step_ends",
+                   "starts": 3, "start_seeds": [0, 1, 2]]]
+    }
+
+    private func template(_ job: [String: Any], process: DesignProcess = .topologyOptimization) throws -> CarveRunJob {
+        CarveRunJob(projectID: id, run: job["carve"].flatMap { ($0 as? [String: Any])?["run"] as? String } ?? "run-path",
+                    jobJSON: try CarveJob.data(job), modelPath: "/tmp/model.stl", projectName: "Bracket",
+                    process: process, exact: .pickedStepOnly, seeds: [0], resolution: 64)
+    }
+
+    private func frame(_ i: Int, step: Int, round: Int, end: Bool = false, grams: Double? = 100, checked: Bool = true,
+                       margin: Double? = 3.0, flags: CarveFrameFlags = []) -> CarveTimelineFrame {
+        CarveTimelineFrame(index: i, step: step, round: round, isStepEnd: end, share: 1 - 0.1 * Double(step), grams: grams,
+                           gramsChecked: checked, margin: margin, marginChecked: checked,
+                           flags: end ? flags.union(.stepEnd) : flags)
+    }
+
+    private func track(_ run: String, seed: Int = 0, _ frames: [CarveTimelineFrame]) -> CarveTimelineTrack {
+        CarveTimelineTrack(start: CarveRunStart(run: run, seed: seed), frames: frames, steps: 10, passMark: 1.5, ended: false)
+    }
+
+    // MARK: the jobs (B2)
+
+    func testARedoIsThePathsJobWithItsInputOnTheChosenGrid() throws {
+        let pick = CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)
+        let j = try CarveFinishJobs.redo(path: toPath(96), pick: pick, run: "run-redo1")
+        XCTAssertEqual(j["mode"] as? String, "carve_redo")
+        XCTAssertEqual(j["resolution"] as? Int, 96, "the chosen Quality's grid (the preview's fallback)")
+        XCTAssertEqual(j["material"] as? String, "PLA")
+        let carve = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertEqual(Set(carve.keys), ["run", "soft_floor", "settle"], "only the keys a redo takes")
+        XCTAssertEqual(carve["run"] as? String, "run-redo1")
+        let input = try XCTUnwrap(j["input"] as? [String: Any])
+        XCTAssertEqual(input["run"] as? String, "run-path")
+        XCTAssertEqual(input["step"] as? Int, 3)
+        XCTAssertEqual(input["round"] as? String, "end")
+        XCTAssertNil(j["finish"])
+        let mid = try CarveFinishJobs.redo(path: toPath(), pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: 25),
+                                           run: "run-redo2")
+        XCTAssertEqual((mid["input"] as? [String: Any])?["round"] as? Int, 25)
+        XCTAssertEqual(mid["resolution"] as? Int, 64, "no fallback: the path's own grid")
+        XCTAssertThrowsError(try CarveFinishJobs.redo(path: gdPath(), pick: pick, run: "run-x"), "Generative Design is never redone")
+        XCTAssertThrowsError(try CarveFinishJobs.redo(path: toPath(), pick: pick, run: "bad name"))
+        var notPath = toPath()
+        notPath["mode"] = "carve_redo"
+        XCTAssertThrowsError(try CarveFinishJobs.redo(path: notPath, pick: pick, run: "run-x"))
+    }
+
+    func testAFinishNamesItsFrameAndTheFinishSection() throws {
+        let f = CarveFrameRef(run: "run-redo1", start: 0, step: 0, round: nil)
+        let j = try CarveFinishJobs.finish(path: toPath(), frame: f, run: "run-fin1",
+                                           choice: CarveFinishChoice(tubes: true, roundBox: "walls"))
+        XCTAssertEqual(j["mode"] as? String, "carve_finish")
+        XCTAssertEqual(j["carve"] as? [String: String], ["run": "run-fin1"])
+        XCTAssertEqual((j["input"] as? [String: Any])?["run"] as? String, "run-redo1")
+        let fin = try XCTUnwrap(j["finish"] as? [String: Any])
+        XCTAssertEqual(fin["tubes"] as? Bool, true)
+        XCTAssertEqual(fin["round_box"] as? String, "walls")
+        XCTAssertNil(fin["mirror"])
+        let m = try CarveFinishJobs.finish(path: toPath(), frame: f, run: "run-fin2", choice: CarveFinishChoice(),
+                                           mirror: CarveMirrorChoice(plane: "y", keep: "high"))
+        XCTAssertEqual((m["finish"] as? [String: Any])?["mirror"] as? [String: String], ["plane": "y", "keep": "high"])
+        // the same settings always send the same bytes
+        XCTAssertEqual(try CarveJob.data(j), try CarveJob.data(try CarveFinishJobs.finish(
+            path: toPath(), frame: f, run: "run-fin1", choice: CarveFinishChoice(tubes: true, roundBox: "walls"))))
+    }
+
+    func testTheRedosMatchAndItsPass() throws {
+        let rec: [String: Any] = ["redo": ["matched": ["step": 0, "round": 40, "end": false], "passes": false,
+                                           "reason": "under the margin"]]
+        let m = try XCTUnwrap(CarveFinishJobs.matched(redoRecord: rec, redoRun: "run-r", start: 2))
+        XCTAssertEqual(m.frame, CarveFrameRef(run: "run-r", start: 2, step: 0, round: 40))
+        XCTAssertFalse(m.passes)
+        XCTAssertEqual(m.reason, "under the margin")
+        let end = try XCTUnwrap(CarveFinishJobs.matched(redoRecord: ["redo": ["matched": ["step": 0, "round": 80, "end": true],
+                                                                              "passes": true]], redoRun: "run-r", start: 0))
+        XCTAssertNil(end.frame.round, "the step's end is named \"end\"")
+        XCTAssertNil(CarveFinishJobs.matched(redoRecord: [:], redoRun: "run-r", start: 0))
+    }
+
+    func testTheSuggestedMirrorPlane() {
+        XCTAssertEqual(CarveMirrorChoice.suggested(["x": 0.4, "y": 1.0, "z": 0.2]), "y")
+        XCTAssertEqual(CarveMirrorChoice.suggested(["x": 1.0, "y": 1.0, "z": 1.0]), "x", "a tie: X first")
+        XCTAssertNil(CarveMirrorChoice.suggested([:]))
+        XCTAssertEqual(CarveMirrorChoice.pair("z").map(\.keep), ["low", "high"])
+    }
+
+    // MARK: the plan in each mode
+
+    func testThePlanInEveryMode() {
+        let preview = track("run-path", [frame(0, step: 0, round: 10), frame(1, step: 0, round: 20, end: true),
+                                         frame(2, step: 1, round: 30, end: true)])
+        let careful = track("run-final", [frame(0, step: 0, round: 15, end: true)])
+        let gd = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: preview)
+        XCTAssertEqual(CarvePickPlan.of(gd, selected: 0, showFinal: false),
+                       .finish(CarveFrameRef(run: "run-path", start: 0, step: 0, round: 10)))
+        let along = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview,
+                                          carefulPath: careful)
+        XCTAssertEqual(CarvePickPlan.of(along, selected: 1, showFinal: false),
+                       .finish(CarveFrameRef(run: "run-final", start: 0, step: 0, round: nil)))
+        XCTAssertEqual(CarvePickPlan.of(along, selected: 2, showFinal: false), .waitForFinal,
+                       "never finished from the preview")
+        let redone = track("run-redo", [frame(0, step: 0, round: 40, end: true)])
+        let pick = CarveTimelineBarModel(process: .topologyOptimization, exact: .pickedStepOnly, path: preview,
+                                         redoneSteps: [1: redone])
+        XCTAssertEqual(CarvePickPlan.of(pick, selected: 1, showFinal: false),
+                       .redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 0, round: nil)))
+        XCTAssertEqual(CarvePickPlan.of(pick, selected: 2, showFinal: true),
+                       .finish(CarveFrameRef(run: "run-redo", start: 0, step: 0, round: nil)),
+                       "a step already redone, shown as Final, is finished as it is")
+        XCTAssertNil(CarvePickPlan.of(pick, selected: 99, showFinal: false))
+    }
+
+    // MARK: the automatic pick
+
+    func testTheAutomaticPickReadsCheckedNumbersOnly() {
+        let a = track("run-gd", seed: 0, [frame(0, step: 0, round: 10, end: true, grams: 120),
+                                          frame(1, step: 1, round: 20, grams: 70, checked: false),   // "about": never
+                                          frame(2, step: 2, round: 30, end: true, grams: 90, margin: 1.2)])  // under the mark
+        let b = track("run-gd2", seed: 3, [frame(0, step: 0, round: 10, end: true, grams: 95),
+                                           frame(1, step: 1, round: 20, end: true, grams: 80,
+                                                 flags: [.breaks])])   // a broken step is never offered
+        let order = CarveAutoPick.passing([a, b]).map { "\($0.track.start.run)/\($0.frame.index)" }
+        XCTAssertEqual(order, ["run-gd2/0", "run-gd/0"], "lightest first, across every start")
+        XCTAssertTrue(CarveAutoPick.passing([track("x", [frame(0, step: 0, round: 1, checked: false)])]).isEmpty)
+        XCTAssertEqual(CarveAutoPick.nextSeed([0, 1, 2]), 3)
+        XCTAssertEqual(CarveAutoPick.nextSeed([]), 1)
+    }
+
+    func testTryAnotherStartIsThePathWithOneNewSeed() throws {
+        let j = try CarveAutoPick.anotherStart(path: gdPath(), run: "run-gd4", seed: 3)
+        let carve = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertEqual(carve["run"] as? String, "run-gd4")
+        XCTAssertEqual(carve["starts"] as? Int, 1)
+        XCTAssertEqual(carve["start_seeds"] as? [Int], [3])
+        XCTAssertEqual(carve["process"] as? String, "generative_design")
+        XCTAssertThrowsError(try CarveAutoPick.anotherStart(path: toPath(), run: "run-x", seed: 1))
+    }
+
+    // MARK: a finished result, and the finished file
+
+    func testTheFinishedFileReadsWelded() throws {
+        let url = root.appendingPathComponent("t.stl")
+        try Self.tetraSTL().write(to: url)
+        let m = try XCTUnwrap(CarveFinishedMesh.read(url))
+        XCTAssertEqual(m.vertices.count, 12, "4 corners, welded")
+        XCTAssertEqual(m.indices.count, 12)
+        try Data("solid x\n facet normal 0 0 1\n outer loop\n vertex 0 0 0\n vertex 1 0 0\n vertex 0 1 0\n endloop\n endfacet\nendsolid\n"
+            .utf8).write(to: url)
+        XCTAssertEqual(CarveFinishedMesh.read(url)?.indices.count, 3)
+    }
+
+    func testTheFinishSectionComesFromTheVersion() {
+        var s = CarveSettings()
+        s.roundTubes = true
+        s.roundedEdges = .off
+        XCTAssertEqual(CarveFinishChoice(s), CarveFinishChoice(tubes: true, roundBox: "off"))
+        XCTAssertEqual(CarveFinishChoice(CarveSettings()), CarveFinishChoice(tubes: false, roundBox: "floor"))
+    }
+
+    // MARK: the flow
+
+    func testPickedStepOnlyRedoesThenFinishesTheMatchedFrame() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        flow.runNames = ["run-redo1", "run-fin1"]
+        let ok = await flow.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(flow.phase, .done)
+        XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_redo", "carve_finish"])
+        let input = try XCTUnwrap(runner.jobs[1]["input"] as? [String: Any])
+        XCTAssertEqual(input["run"] as? String, "run-redo1", "the finish takes the redo's matched frame")
+        XCTAssertEqual(input["round"] as? String, "end")
+        let r = try XCTUnwrap(flow.result)
+        XCTAssertTrue(r.passes)
+        XCTAssertEqual(r.numbers, "Holds 2.4x, 88 g")
+        XCTAssertEqual(r.mirrorMatch["y"], 1.0)
+        XCTAssertNotNil(store.job(run: "run-redo1"), "each run keeps its job")
+        XCTAssertEqual(store.job(run: "run-fin1")?["mode"] as? String, "carve_finish")
+        XCTAssertEqual(flow.finished, CarveFrameRef(run: "run-redo1", start: 0, step: 0, round: nil))
+    }
+
+    func testARedoThatFailsIsNeverFinished() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.redoPasses = false
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        flow.runNames = ["run-redo1"]
+        let ok = await flow.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)))
+        XCTAssertFalse(ok)
+        XCTAssertEqual(flow.phase, .failed("the redone step holds 1.31x, under 1.50x"))
+        XCTAssertEqual(runner.jobs.count, 1, "no finish")
+        XCTAssertNil(flow.result)
+        XCTAssertEqual(CarvePickWords.failedText("the redone step holds 1.31x, under 1.50x"),
+                       "the redone step holds 1.31x, under 1.50x. Try the step before it.")
+    }
+
+    func testAStepRedoneForTheSameFrameIsNotRedoneAgain() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        let pick = CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)
+        let first = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        first.runNames = ["run-redo1", "run-fin1"]
+        _ = await first.run(.redoThenFinish(pick: pick))
+        let again = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        again.runNames = ["run-fin2"]
+        let ok = await again.run(.redoThenFinish(pick: pick))
+        XCTAssertTrue(ok)
+        XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_redo", "carve_finish", "carve_finish"])
+        XCTAssertEqual(CarvePickFlow.redoneSteps(store: store, of: CarveRunStart(run: "run-path", seed: 0)).keys.sorted(), [],
+                       "the bar's redone steps need the redo's frames (the engine), none in this stand-in")
+    }
+
+    func testAFinishThatLosesAPartSaysSo() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.finishPasses = [false]
+        let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store, runner: runner,
+                                 choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1"]
+        let ok = await flow.run(.finish(CarveFrameRef(run: "run-gd", start: 1, step: 4, round: nil)))
+        XCTAssertFalse(ok)
+        XCTAssertEqual(flow.phase, .failed(CarvePickWords.losesAPart))
+        XCTAssertEqual(flow.result?.lostParts, 1)
+        XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish"], "Generative Design: finished, never redone")
+    }
+
+    func testMirrorFinishesTheSameFrameTwiceOnTheSuggestedPlane() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1", "run-m1", "run-m2"]
+        _ = await flow.run(.finish(CarveFrameRef(run: "run-final", start: 0, step: 2, round: nil)))
+        await flow.mirror()
+        XCTAssertEqual(runner.jobs.count, 3)
+        let mirrors = runner.jobs.dropFirst().map { ($0["finish"] as? [String: Any])?["mirror"] as? [String: String] }
+        XCTAssertEqual(mirrors, [["plane": "y", "keep": "low"], ["plane": "y", "keep": "high"]])
+        XCTAssertEqual(runner.jobs.dropFirst().map { ($0["input"] as? [String: Any])?["run"] as? String },
+                       ["run-final", "run-final"])
+        XCTAssertEqual(flow.mirrors.map { $0.mirror?.keep }, ["low", "high"])
+    }
+
+    func testTheAutomaticFlowTakesTheNextLightestWhenAFinishFails() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.finishPasses = [false, true]
+        let gd = track("run-gd", [frame(0, step: 0, round: 10, end: true, grams: 120),
+                                  frame(1, step: 1, round: 20, end: true, grams: 90)])
+        let bar = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: gd)
+        let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store, runner: runner,
+                                 choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1", "run-fin2"]
+        let r = await flow.autoPick(bar, tracks: [gd])
+        XCTAssertNotNil(r)
+        XCTAssertEqual(runner.jobs.compactMap { ($0["input"] as? [String: Any])?["step"] as? Int }, [1, 0],
+                       "the lightest (90 g) first, then the next")
+        let none = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store,
+                                 runner: runner, choice: CarveFinishChoice())
+        let nothing = await none.autoPick(bar, tracks: [track("run-gd", [frame(0, step: 0, round: 1, checked: false)])])
+        XCTAssertNil(nothing, "no shape passes: nothing is handed on")
+    }
+}

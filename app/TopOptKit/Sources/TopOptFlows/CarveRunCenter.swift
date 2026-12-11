@@ -54,8 +54,6 @@ public enum CarveRunWords {
     public static func newVersionText(old: String, new: String) -> String {
         "Your change made \(new), with a clear timeline. \(old) keeps its frames and its run."
     }
-    public static let nextStepTitle = "Coming next"
-    public static let nextStepText = "Picking a shape and trying another start arrive with the next app update."
 }
 
 // MARK: - one run
@@ -87,6 +85,16 @@ public final class CarveRun: ObservableObject, Identifiable {
     @Published public private(set) var resumed = false
     /// Which start the bar shows (by seed).
     @Published public var shownSeed: Int
+    /// ★ Step 21: a start of another run of this version (Try another start's runs), when the bar shows one.
+    @Published public var shownStart: CarveRunStart?
+    /// ★ Step 21: Generative Design: every start of this version's paths with this run's setup, by seed (Try another
+    /// start adds a run of one start). Empty for Topology Optimization (one start, no chooser).
+    @Published public private(set) var starts: [CarveRunStart] = []
+    /// ★ Step 21: the runner the run went to; a pick's redo and finish go to the same one.
+    public internal(set) var runner: CarveRunning?
+    /// ★ Step 21: "Optimize, then Lattice": set by the run's caller; when the run ends, the lightest passing shape is
+    /// finished and handed here (nothing failing is ever handed on).
+    public var autoLattice: ((CarveFinishedResult) -> Void)?
     /// Seconds from Run to the first frame on screen.
     public private(set) var firstFrameSeconds: Double?
     public private(set) var finalRun: String?
@@ -138,11 +146,15 @@ public final class CarveRun: ObservableObject, Identifiable {
 
     /// The shown start's frames, from the version (the engine lists them), its bar and its latest picture.
     func reload() {
-        let start = CarveRunStart(run: job.run, seed: shownSeed)
+        let start = shownStart ?? CarveRunStart(run: job.run, seed: shownSeed)
+        if job.process == .generativeDesign {   // ★ step 21
+            starts = CarvePickFlow.versionStarts(store: store, run: job.run, seeds: job.seeds)
+        }
         guard let track = CarveTimelineTrack.load(start, from: store) else { return }
         var careful: CarveTimelineTrack?
-        if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: shownSeed), from: store) }
-        bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful)
+        if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: start.seed), from: store) }
+        bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful,
+                            redone: CarvePickFlow.redoneSteps(store: store, of: start))
         let count = track.frames.count
         guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
         frameCount = count
@@ -159,11 +171,11 @@ public final class CarveRun: ObservableObject, Identifiable {
 
     /// The bar's model (step 19): before any final exists it takes the project's saved Exact shape.
     static func barModel(process: DesignProcess, projectExact: ExactShape, path: CarveTimelineTrack,
-                         careful: CarveTimelineTrack?) -> CarveTimelineBarModel {
+                         careful: CarveTimelineTrack?, redone: [Int: CarveTimelineTrack] = [:]) -> CarveTimelineBarModel {
         let p: CarveTimelineBarModel.Process = process == .generativeDesign ? .generativeDesign : .topologyOptimization
         let exact: CarveExactMode = careful != nil ? .wholePathAlongside
             : CarveExactMode(rawValue: projectExact.rawValue) ?? .pickedStepOnly
-        return CarveTimelineBarModel(process: p, exact: exact, path: path, carefulPath: careful)
+        return CarveTimelineBarModel(process: p, exact: exact, path: path, carefulPath: careful, redoneSteps: redone)
     }
 
     func finish(_ end: CarveRunEnd) {
@@ -206,6 +218,7 @@ public final class CarveRunCenter: ObservableObject {
                       store: CarveFrameStore? = nil, resume: Bool = false) -> CarveRun {
         let store = store ?? CarveFrameStore(projectID: job.projectID)
         let run = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
+        run.runner = runner   // ★ step 21: a pick's jobs go to the same runner
         if resume { run.markResumed() }
         runs[job.projectID] = run
         let onDevice = runner is BridgeCarveRunner
