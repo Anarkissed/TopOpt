@@ -330,12 +330,14 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         store = ProjectStore(rootDir: root)
         CarveResumeRecords.defaults = UserDefaults(suiteName: "stage7-run-\(UUID().uuidString)")!
         CarveRunCenter.shared.reset()
+        AppPopups.shared.close()
         FlexibleSaid.recording = true
         AppPopups.recorded = []
     }
     override func tearDownWithError() throws {
         FlexibleSaid.recording = false
-        CarveRunCenter.shared.reset()
+        CarveRunCenter.shared.reset()   // ★ test-only: cancels a run still going and forgets them all
+        AppPopups.shared.close()        // ★ the flake: "Picking up where it stopped" stayed up over the next screen
         CarveResumeRecords.defaults = .standard
         try? FileManager.default.removeItem(at: root)
     }
@@ -430,9 +432,11 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: CarveBridgeNotLanded()), 2.1,
                        accuracy: 1e-9)
         XCTAssertGreaterThan(CarveDevice.performanceCores, 0)
-        XCTAssertFalse(CarveBridgeNotLanded().landed, "the bridge is not landed in this build")
-        XCTAssertFalse(CarveRunFlow.runsTheCarve(remote: false) && !CarveBridges.current.landed,
-                       "★ until it lands, this device keeps today's run")
+        XCTAssertFalse(CarveBridgeNotLanded().landed, "RED CONTROL: no carve in the app")
+        XCTAssertTrue(CarveBridges.current is TopOptCarveBridge, "★ step 15 landed: the app's bridge is the real one")
+        XCTAssertTrue(CarveBridges.current.landed, "★ … so this device runs the carve itself")
+        XCTAssertEqual(CarveBridges.current.performanceThreads(), TopOptKit.carvePerformanceThreads())
+        XCTAssertGreaterThan(CarveBridges.current.performanceThreads(), 0, "★ the performance cores")
     }
 }
 
@@ -456,6 +460,7 @@ final class Stage7RunVersioningTests: XCTestCase {
     override func tearDownWithError() throws {
         FlexibleSaid.recording = false
         CarveRunCenter.shared.reset()
+        AppPopups.shared.close()   // "Now on v2" stays up otherwise
         CarveResumeRecords.defaults = .standard
         if let root { try? fm.removeItem(at: root) }
     }
@@ -628,6 +633,7 @@ final class Stage7RunHostedTests: XCTestCase {
     /// Each test starts with no runs and its own memory of runs in the app.
     private func fresh() {
         CarveRunCenter.shared.reset()
+        AppPopups.shared.close()   // ★ the flake: never a pop-up of an earlier test over this one's screen
         CarveResumeRecords.defaults = UserDefaults(suiteName: "stage7-hosted-\(UUID().uuidString)")!
         addTeardownBlock { @MainActor in
             CarveRunCenter.shared.reset()
@@ -742,6 +748,107 @@ final class Stage7RunHostedTests: XCTestCase {
     /// ★ THE LIVE MAC RUN: the sample bracket (tools/to-settings-sample) at grid 32 through a real worker (its URL in
     /// TOPOPT_STEP18_WORKER, its topopt-cli this build's core): the first frame on the running screen within 2 minutes of
     /// Run; then Cancel, and every frame made so far is in the version.
+    func testLiveBridgeRunOnTheSampleBracket() throws {
+        guard ProcessInfo.processInfo.environment["TOPOPT_STEP18_BRIDGE"] != nil else {
+            throw XCTSkip("TOPOPT_STEP18_BRIDGE is not set (a live carve of minutes)")
+        }
+        fresh()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("stage7-bridge-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root)
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let bridge = TopOptCarveBridge()
+        XCTAssertTrue(CarveBridges.current is TopOptCarveBridge, "★ the app's own bridge")
+        let base = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: Data(contentsOf: Step18Fixtures.sample.appendingPathComponent("job.json"))) as? [String: Any])
+        func job(_ run: String) throws -> CarveRunJob {
+            let dict = CarveJob.build(base: base, settings: CarveSettings(), run: run, chosen: 32)
+            return CarveRunJob(projectID: id, run: run, jobJSON: try CarveJob.data(dict),
+                               modelPath: Step18Fixtures.sample.appendingPathComponent("bracket.stl").path,
+                               projectName: "Sample bracket", process: .topologyOptimization, exact: .pickedStepOnly,
+                               seeds: [0], resolution: 32, materialsPath: Step18Fixtures.materialsPath,
+                               rulesPath: Step18Fixtures.rulesPath)
+        }
+        func show(_ run: CarveRun) -> AppBuildHost {
+            AppBuildHost(Step18Fixtures.Stage(content: CarveRunScreen(run: run, onClose: {})), size: AppBuildHost.landscape13,
+                         test: self)
+        }
+        // ── 1. the memory check before Run, then Run: the first frame on screen; Cancel keeps every frame
+        let a = try job(fs.newRunID())
+        let need = CarveRunFlow.memoryNeedGB(a, store: fs, bridge: bridge)
+        print("STEP18-BRIDGE memory estimate \(need) GB (carve_memory_estimate_gb), threads \(bridge.performanceThreads())")
+        XCTAssertEqual(need, 0.5, accuracy: 1e-9, "★ carve_memory_estimate_gb: the worker's table at grid 32")
+        let first = CarveRunCenter.shared.start(a, versionLabel: "v1", exact: .pickedStepOnly,
+                                                runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        let h1 = show(first)
+        Step18Fixtures.waitUntil(120) { first.image != nil || first.phase != .running }
+        let seconds = try XCTUnwrap(first.firstFrameSeconds, "★ a frame on screen (phase \(first.phase))")
+        print("STEP18-BRIDGE first frame on screen after \(String(format: "%.1f", seconds)) s (run \(a.run))")
+        XCTAssertLessThan(seconds, 120)
+        Step18Fixtures.waitUntil(120) { first.frameCount >= 4 || first.phase != .running }
+        h1.pump(1)
+        try Step18Fixtures.picture(h1, "bridge_running_screen.png")
+        first.cancel()
+        Step18Fixtures.waitUntil(60) { first.phase != .running }
+        XCTAssertEqual(first.phase, .cancelled, "★ a cancel ends \"cancelled\", no error")
+        let kept = try fs.frames(CarveRunStart(run: a.run, seed: 0)).frames.count
+        XCTAssertGreaterThanOrEqual(kept, first.frameCount, "★ Cancel keeps every frame")
+        XCTAssertEqual(bridge.runState(runsDir: fs.runsDir.path, run: a.run), .cancelled, "★ carve_run_state: cancelled")
+        XCTAssertEqual(first.threadsUsed, bridge.performanceThreads(), "★ the performance cores")
+        print("STEP18-BRIDGE cancelled at round \(first.round): frames kept \(kept); state cancelled")
+        // ── 2. iOS ends the app mid-run: the run's files as they were (a copy taken while it runs, after a step end)
+        let b = try job(fs.newRunID())
+        let second = CarveRunCenter.shared.start(b, versionLabel: "v1", exact: .pickedStepOnly,
+                                                 runner: BridgeCarveRunner(bridge: bridge), store: fs)
+        let resumeFile = fs.startDir(CarveRunStart(run: b.run, seed: 0)).appendingPathComponent("resume.json")
+        Step18Fixtures.waitUntil(300) { FileManager.default.fileExists(atPath: resumeFile.path) || second.phase != .running }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: resumeFile.path), "premise: a step end kept work to carry on from")
+        let atEnd = second.frameCount
+        Step18Fixtures.waitUntil(120) { second.frameCount >= atEnd + 2 || second.phase != .running }
+        let snapshot = root.appendingPathComponent("as-ios-left-it", isDirectory: true)
+        try FileManager.default.copyItem(at: fs.runDir(b.run), to: snapshot)
+        let before = try TopOptKit.carveFrames(at: snapshot.appendingPathComponent("start0/frames.bin").path).frames
+        second.cancel()
+        Step18Fixtures.waitUntil(60) { second.phase != .running }
+        try FileManager.default.removeItem(at: fs.runDir(b.run))
+        try FileManager.default.moveItem(at: snapshot, to: fs.runDir(b.run))
+        XCTAssertEqual(bridge.runState(runsDir: fs.runsDir.path, run: b.run), .stopped,
+                       "★ carve_run_state: \"stopped\" (it was running and nothing runs it now)")
+        let lastEnd = try XCTUnwrap(before.last { $0.flags.contains(.stepEnd) }, "a step end before the stop")
+        print("STEP18-BRIDGE stopped with \(before.count) frames (last step end: step \(lastEnd.step), frame \(lastEnd.index))")
+        // ── 3. the next open: "Picking up where it stopped", resume_carve_job, and the frames carry on
+        CarveResumeRecords.add(.init(job: b, versionLabel: "v1", exact: .pickedStepOnly))
+        let picked = CarveRunCenter.shared.pickUpStopped(bridge: bridge, announce: true, projects: store)
+        XCTAssertEqual(picked.count, 1, "★ picked up")
+        let carried = try XCTUnwrap(picked.first)
+        let h2 = show(carried)
+        Step18Fixtures.waitUntil(120) { carried.image != nil || carried.phase != .running }
+        XCTAssertTrue(carried.resumed, "★ carried on, not started again")
+        XCTAssertEqual(AppPopups.shared.current?.title, "Picking up where it stopped", "★ said in a centred pop-up")
+        try Step18Fixtures.picture(h2, "bridge_picking_up_where_it_stopped.png")
+        AppPopups.shared.close()
+        let cutBack = try fs.frames(CarveRunStart(run: b.run, seed: 0)).frames
+        XCTAssertLessThanOrEqual(cutBack.count, before.count, "frames.bin cut back to its last step end")
+        Step18Fixtures.waitUntil(240) {
+            carried.step > lastEnd.step || carried.phase != .running
+        }
+        XCTAssertGreaterThan(carried.step, lastEnd.step, "★ the frames carry on past the step it stopped after")
+        h2.pump(1)
+        try Step18Fixtures.picture(h2, "bridge_running_screen_carried_on.png")
+        let after = try fs.frames(CarveRunStart(run: b.run, seed: 0)).frames
+        print("STEP18-BRIDGE carried on: \(carried.frameCount) frames now (from \(before.count) at the stop), step " +
+              "\(carried.step + 1), round \(carried.round); file frames \(after.count)")
+        carried.cancel()
+        Step18Fixtures.waitUntil(60) { carried.phase != .running }
+        XCTAssertEqual(carried.phase, .cancelled)
+        let runJSON = (try? String(contentsOf: fs.runJSONURL(run: b.run), encoding: .utf8)) ?? ""
+        let carveJSON = (try? String(contentsOf: fs.carveJSONURL(CarveRunStart(run: b.run, seed: 0)), encoding: .utf8)) ?? ""
+        XCTAssertTrue(runJSON.contains("carried_on"), "★ run.json says it carried on")
+        print("STEP18-BRIDGE run.json carried_on \(runJSON.contains("carried_on")); carve.json resumed_at_steps " +
+              "\(carveJSON.contains("resumed_at_steps"))")
+    }
+
     func testLiveMacRunOnTheSampleBracket() throws {
         guard let w = ProcessInfo.processInfo.environment["TOPOPT_STEP18_WORKER"], let url = URL(string: w),
               let host = url.host, let port = url.port else { throw XCTSkip("TOPOPT_STEP18_WORKER names no worker") }

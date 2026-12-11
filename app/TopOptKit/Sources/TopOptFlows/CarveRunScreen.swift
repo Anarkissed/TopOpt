@@ -72,7 +72,10 @@ public struct CarveRunScreen: View {
                 if run.isRunning {
                     PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
                         .background(DSParts.publish("carveRunBackground"))
+                    // step 15: a finish is never cancelled part way, so its Cancel stays greyed (no new words)
                     PillButton(CarveRunWords.cancel, style: .danger) { run.cancel() }
+                        .disabled(run.job.isFinish)
+                        .opacity(run.job.isFinish ? 0.4 : 1)
                         .background(DSParts.publish("carveRunCancel"))
                         .accessibilityIdentifier("carve-run-cancel")
                 } else {

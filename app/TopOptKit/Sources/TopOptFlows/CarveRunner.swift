@@ -83,6 +83,11 @@ public struct CarveRunJob: Equatable, Sendable {
         self.projectName = projectName; self.process = process; self.exact = exact; self.seeds = seeds
         self.resolution = resolution; self.materialsPath = materialsPath; self.rulesPath = rulesPath
     }
+
+    /// A carve_finish (the pick's finish): the engine never cancels one part way (1-4 minutes at Fast).
+    public var isFinish: Bool {
+        ((try? JSONSerialization.jsonObject(with: jobJSON)) as? [String: Any])?["mode"] as? String == "carve_finish"
+    }
 }
 
 /// What a run tells the app on the way (said in a centred pop-up).
@@ -426,8 +431,7 @@ public struct CarveBridgeArgs: Equatable, Sendable {
     public var jobPath: String, jobDir: String, runsDir: String, materialsPath: String, rulesPath: String
 }
 
-/// TOSurface's bridge, step 15 (NOT landed yet): one small protocol, so a stand-in tests the app side now. Coded against
-/// the DRAFT signatures; `carve_memory_estimate_gb` and `carve_run_state` were asked for and are not confirmed.
+/// TOSurface's bridge, step 15: one small protocol, so a stand-in tests the app side (`TopOptCarveBridge` is the real one).
 public protocol CarveBridge: AnyObject, Sendable {
     /// run_carve_job(job_path, job_dir, runs_dir, materials_path, rules_path, round_fn, frame_fn, ctx, cancel, err).
     func runCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
@@ -437,15 +441,16 @@ public protocol CarveBridge: AnyObject, Sendable {
                         onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult
     /// carve_performance_threads(): the performance cores the carve uses.
     func performanceThreads() -> Int
-    /// carve_memory_estimate_gb(job_path) (asked for): nil when the bridge does not say.
+    /// carve_memory_estimate_gb(job_path): nil when the job does not read.
     func memoryEstimateGB(jobPath: String) -> Double?
-    /// carve_run_state(runs_dir, run) (asked for): "done", "cancelled", "stopped", "failed" or "none".
+    /// carve_run_state(runs_dir, run): "done", "cancelled", "stopped", "failed" or "none". Only "stopped" carries on.
+    /// Never asked about a run this app is running now.
     func runState(runsDir: String, run: String) -> CarveRunState
     /// Whether this build carries the bridge's carve.
     var landed: Bool { get }
 }
 
-/// Until step 15's bridge lands: the iPad keeps today's on-device run (CarveRunFlow), and a carve asked of it says so.
+/// No carve in the app (tests' red control): the device keeps today's on-device run (CarveRunFlow).
 public final class CarveBridgeNotLanded: CarveBridge, @unchecked Sendable {
     public init() {}
     public static let notYet = "The iPad\u{2019}s own carve comes with the next engine; choose your Mac in Runs on."
@@ -467,7 +472,7 @@ public final class CarveBridgeNotLanded: CarveBridge, @unchecked Sendable {
 
 /// The bridge the app uses (tests put a stand-in here).
 public enum CarveBridges {
-    nonisolated(unsafe) public static var current: CarveBridge = CarveBridgeNotLanded()
+    nonisolated(unsafe) public static var current: CarveBridge = TopOptCarveBridge()
 }
 
 /// The iPad's runner: the job written beside the version, run in the app on the performance cores, its frames written by
@@ -564,32 +569,43 @@ public enum CarveDevice {
 }
 
 
-// MARK: - the bridge's own calls (step 15; DRAFT, compiled only once the bridge lands)
+// MARK: - the bridge's own calls (step 15, TOSurface's engine half)
 
-#if TOPOPT_CARVE_BRIDGE
-/// Step 15's bridge behind `CarveBridge`, against its DRAFT signatures (TopOptKit's wrappers over
-/// topoptbridge.run_carve_job / resume_carve_job / carve_performance_threads / carve_memory_estimate_gb /
-/// carve_run_state, written with the bridge). When it lands: define TOPOPT_CARVE_BRIDGE and set
-/// `CarveBridges.current = TopOptCarveBridge()` as the app starts.
+/// Step 15's bridge behind `CarveBridge`: TopOptKit's calls over topoptbridge.run_carve_job / resume_carve_job /
+/// carve_performance_threads / carve_memory_estimate_gb / carve_run_state. The app's bridge (`CarveBridges.current`).
 public final class TopOptCarveBridge: CarveBridge, @unchecked Sendable {
     public init() {}
     public var landed: Bool { true }
+    private func go(_ a: CarveBridgeArgs, resume: Bool, onRound: @escaping (Int) -> Void,
+                    onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        let r = try TopOptKit.runCarveJob(
+            jobPath: a.jobPath, jobDir: a.jobDir, runsDir: a.runsDir, materialsPath: a.materialsPath,
+            rulesPath: a.rulesPath, resume: resume,
+            onRound: { _, _, round in onRound(round) },
+            onFrame: { f in
+                onFrame(CarveBridgeFrameInfo(startSeed: f.startSeed, step: f.step, round: f.round, flags: f.flags.rawValue,
+                                             pieces: f.pieces, share: f.share, grams: f.grams ?? -1, margin: f.margin ?? -1,
+                                             seconds: f.seconds, offset: Int(f.offset), bytes: f.bytes))
+            },
+            cancel: cancel)
+        return CarveBridgeResult(runJSON: r.runJSON, summaries: r.summaries, state: r.state, passes: r.passes,
+                                 failedStarts: r.failedStarts, cancelled: r.cancelled, resumed: r.resumed,
+                                 threadsUsed: r.threadsUsed, wallSeconds: r.wallSeconds)
+    }
     public func runCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
                             onFrame: @escaping (CarveBridgeFrameInfo) -> Void,
                             cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
-        try TopOptKit.runCarveJob(jobPath: a.jobPath, jobDir: a.jobDir, runsDir: a.runsDir, materialsPath: a.materialsPath,
-                                  rulesPath: a.rulesPath, resume: false, onRound: onRound, onFrame: onFrame, cancel: cancel)
+        try go(a, resume: false, onRound: onRound, onFrame: onFrame, cancel: cancel)
     }
+    /// Only a "stopped" carve_path carries on; a stopped redo or finish reads "failed" and runs again.
     public func resumeCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
                                onFrame: @escaping (CarveBridgeFrameInfo) -> Void,
                                cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
-        try TopOptKit.runCarveJob(jobPath: a.jobPath, jobDir: a.jobDir, runsDir: a.runsDir, materialsPath: a.materialsPath,
-                                  rulesPath: a.rulesPath, resume: true, onRound: onRound, onFrame: onFrame, cancel: cancel)
+        try go(a, resume: true, onRound: onRound, onFrame: onFrame, cancel: cancel)
     }
     public func performanceThreads() -> Int { TopOptKit.carvePerformanceThreads() }
-    public func memoryEstimateGB(jobPath: String) -> Double? { TopOptKit.carveMemoryEstimateGB(jobPath: jobPath) }
+    public func memoryEstimateGB(jobPath: String) -> Double? { try? TopOptKit.carveMemoryEstimateGB(jobPath: jobPath) }
     public func runState(runsDir: String, run: String) -> CarveRunState {
-        CarveRunState(rawValue: TopOptKit.carveRunState(runsDir: runsDir, run: run)) ?? .none
+        (try? TopOptKit.carveRunState(runsDir: runsDir, run: run)).flatMap(CarveRunState.init(rawValue:)) ?? .none
     }
 }
-#endif

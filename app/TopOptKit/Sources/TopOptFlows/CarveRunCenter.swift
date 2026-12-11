@@ -93,8 +93,8 @@ public final class CarveRun: ObservableObject, Identifiable {
     public private(set) var threadsUsed: Int?
     let started = Date()
     let cancelFlag = CarveCancel()
-    /// iOS's background time ran out (not his cancel): the run is stopped, to pick up later.
-    var systemStop = false
+    /// A carry-on cuts frames.bin back to its last step end: the list is read again once it starts.
+    private var reloadedAfterCarryOn = false
     /// The frame the bar last followed (the latest), so a frame he chose himself stays chosen.
     private var followed: Int?
 
@@ -124,7 +124,10 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// Cancel: the run stops; every frame made so far stays in the version.
     public func cancel() { cancelFlag.cancel() }
 
-    func roundDone(_ r: Int) { if r > round { round = r } }
+    func roundDone(_ r: Int) {
+        if r > round { round = r }
+        if resumed, !reloadedAfterCarryOn { reloadedAfterCarryOn = true; reload() }
+    }
 
     /// A frame is in the version: the bar and the picture follow it.
     func frameArrived(_ e: CarveFrameEvent) {
@@ -144,6 +147,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: shownSeed), from: store) }
         bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful)
         let count = track.frames.count
+        if count < frameCount { frameCount = 0; image = nil; selected = nil; followed = nil }   // cut back (a carry-on)
         guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
         frameCount = count
         if selected == nil || selected == followed { selected = last.index }   // follows the run until he looks back
@@ -172,7 +176,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         if let f = end.finalRun { finalRun = f }
         switch end.state {
         case .done: phase = .done
-        case .cancelled: phase = systemStop ? .stopped : .cancelled
+        case .cancelled: phase = .cancelled
         case .stopped: phase = .stopped
         case .failed: phase = .failed(end.message ?? "The run stopped early.")
         case .none: phase = .failed(end.message ?? "The run stopped early.")
@@ -266,8 +270,11 @@ public final class CarveRunCenter: ObservableObject {
         return picked
     }
 
-    /// Tests: forget every run.
-    func reset() { runs = [:] }
+    /// Tests only: cancel any run still going and forget every run (no test sees another's runs).
+    func reset() {
+        for r in runs.values where r.isRunning { r.cancel() }
+        runs = [:]
+    }
 }
 
 // MARK: - the iPad's remembered runs (for "Picking up where it stopped")
@@ -356,11 +363,21 @@ public enum CarveBackgroundWork {
     @MainActor private static func handle(_ task: BGProcessingTask) {
         let runs = CarveRunCenter.shared.pickUpStopped(announce: false)
         guard !runs.isEmpty else { task.setTaskCompleted(success: true); return }
+        var ended = false
+        // iOS's time is up: the run is NEVER cancelled (a cancel reads "cancelled" and never carries on). It is left as
+        // it is; if iOS ends the app, carve_run_state reads "stopped" and the next open or background time carries it on.
         task.expirationHandler = {
-            Task { @MainActor in for r in runs where r.isRunning { r.systemStop = true; r.cancel() } }
+            Task { @MainActor in
+                guard !ended else { return }
+                ended = true
+                schedule()
+                task.setTaskCompleted(success: false)
+            }
         }
         Task { @MainActor in
             while runs.contains(where: { $0.isRunning }) { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !ended else { return }
+            ended = true
             task.setTaskCompleted(success: runs.allSatisfy { $0.phase == .done })
         }
     }
