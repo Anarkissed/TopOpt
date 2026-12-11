@@ -61,12 +61,37 @@ inline void hold_anchor_centres(const Space& S, const Field& p0, Field* phi) {
     (*phi)[b] = std::min((*phi)[b], p0[b]);
   }
 }
+// STAGE 7 STEP 12B (TOSolver's ruling 12-10: "a finish may change the look, but it must not thin the part next to
+// his anchors"; his pick 12-11): next to his anchors (Space::wLook under 1) the softening's own shift of the skin is
+// taken back: d = softened - hard is what the softening moved, and its Gaussian at kHoldSoftenCells (half the
+// softening's) is undone with the weight 1 - wLook. The convex edges that carry the load there keep their material
+// (the motor mount's coarse 0.5 step: 10.86x with no hold, 11.49x with it, the Python 11.55x) while the hard map's
+// cell-sized steps stay soft (A2's 0.5 step: the ripple within two cubes of its anchors 8.1 deg, 6.7 with no hold,
+// 9.1 on the step's own file; the hard map itself kept there read 11.70x but rougher still, and a Gaussian at the
+// softening's full s read 11.05x).
+inline void hold_near_anchors(const Space& S, const Field& hard, Field* phi) {
+  if (S.wLook.size() != phi->size()) return;
+  bool any = false;
+  for (const float w : S.wLook) any = any || w < 1.0f;
+  if (!any) return;
+  Field d(phi->size());
+  for (std::size_t c = 0; c < d.size(); ++c) d[c] = (*phi)[c] - hard[c];
+  const Field cd = gaussian(d, S.G, kHoldSoftenCells);
+  for (std::size_t c = 0; c < phi->size(); ++c) {
+    const float w = S.wLook[c];
+    if (w < 1.0f) (*phi)[c] -= (1.0f - w) * cd[c];
+  }
+}
 template <class Cells, class Search>
 Field soften_at(const Space& S, const Field& p0, double PT, double* shift, Cells&& cells, Search&& search) {
-  Field phi = soften(cells(*shift), S.G);
+  Field hard = cells(*shift);
+  Field phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   const double loss = PT - printed(phi, S);
   *shift = search(PT + loss);
-  phi = soften(cells(*shift), S.G);
+  hard = cells(*shift);
+  phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   hold_anchor_centres(S, p0, &phi);
   return phi;
 }

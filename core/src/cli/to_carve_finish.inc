@@ -699,6 +699,8 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   si.kept_c = CS.kept;
   si.anchor_c.assign(n, 0);
   for (std::size_t v = 0; v < n; ++v) si.anchor_c[v] = G.tags[v] == VoxelTag::Fixture || G.tags[v] == VoxelTag::Load;
+  si.fixture_c.assign(n, 0);
+  for (std::size_t v = 0; v < n; ++v) si.fixture_c[v] = G.tags[v] == VoxelTag::Fixture;
   if (o.design_box.has_value()) {
     si.has_box = true;
     si.box = *o.design_box;

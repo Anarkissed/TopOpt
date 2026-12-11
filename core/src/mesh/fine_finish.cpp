@@ -1040,6 +1040,22 @@ Space make_space(const TriangleMesh& file, SpaceIn in) {
     S.dk = edt(notK, G);
     for (float& v : S.dk) v *= static_cast<float>(G.s);
   }
+  // STAGE 7 STEP 12B: the softening's weight (Space::wLook): 0 within kHoldFullCubes solve cubes of an anchor
+  // (Fixture) cube, 1 past kHoldRampCubes more
+  S.wLook.assign(N, 1.0f);
+  if (I.fixture_c.size() == n) {
+    const Mask AL = up(G, I.fixture_c, false);
+    Mask notAL(N);
+    bool any = false;
+    for (std::size_t c = 0; c < N; ++c) notAL[c] = AL[c] ? 0 : 1, any = any || AL[c];
+    if (any) {
+      const std::vector<float> d = edt(notAL, G);
+      for (std::size_t c = 0; c < N; ++c) {
+        const double t = (d[c] * G.s - kHoldFullCubes * G.h) / (kHoldRampCubes * G.h);
+        S.wLook[c] = static_cast<float>(t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t);
+      }
+    }
+  }
   std::vector<char> forb(n);
   for (std::size_t v = 0; v < n; ++v) forb[v] = !I.allowed_c[v] && !I.kept_c[v];
   S.Nf = up(G, forb, true);
