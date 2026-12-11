@@ -1587,7 +1587,7 @@ public struct ResultsScreen: View {
             items.append(.action(PrintOrientationWords.drawerItem, id: "results-split-orientation") { startOrientation() })
         }
         items.append(.action("Open in Library", id: "results-split-library") { onClose() })
-        if let back = onBackToPath { items.append(.action(CarveResultsWords.backToPath, id: "results-split-carve-path") { back() }) }
+        if let back = onBackToPath { items.append(.action(CarveResultsWords.reselectCarvedShape, id: "results-split-carve-path") { back() }) }
         return items
     }
 

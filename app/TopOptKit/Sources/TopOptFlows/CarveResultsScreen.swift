@@ -500,6 +500,8 @@ public enum CarveResultsWords {
     public static let nextFrame = "Next frame"
     public static let pick = "Pick this shape"
     public static let backToPath = "Back to the path"
+    /// ★ his 12-11 words: the Results page's "^" menu item for a picked carve shape.
+    public static let reselectCarvedShape = "Re-select Carved Shape"
     public static func start(_ n: Int) -> String { "Start \(n)" }
     public static func mirrorNumber(_ n: Int) -> String { "Mirror \(n)" }
 
