@@ -190,6 +190,8 @@ final class CarvePickHostedTests: XCTestCase {
         // ★ his 12-11 words: "Finishing carve" with its carving icon, the picked shape behind it; no panel
         _ = try h.onScreen("carveFinishingLine", "★ Finishing carve")
         XCTAssertNil(h.frames.all["carveResultsBar"], "★ the path's dock leaves while it finishes")
+        _ = try h.probe("carveFinishingBackground", "★ Run in the Background", minHit: 44)
+        _ = try h.probe("carveFinishingCancel", "★ Cancel", minHit: 44)
         try shot(h, "3a_finishing_carve.png")
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
         XCTAssertNil(h.frames.all["carveResultsScreen"], "★ the finished shape leaves the path for the regular Results page")
@@ -228,14 +230,20 @@ final class CarvePickHostedTests: XCTestCase {
         let frameProps = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1 / fps]] as CFDictionary
         for i in 0..<n {
             let t = Double(i) / fps
-            let card = VStack(spacing: DS.Space.m) {
-                Canvas { g, size in CarvingProgressScene.draw(g, size, t: t) }.frame(width: 640, height: 230)
-                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
+            let card = VStack(spacing: 0) {   // the pop-up's own layout (CarveFinishingWatch)
+                Canvas { g, size in CarvingProgressScene.draw(g, size, t: t) }.frame(width: 520, height: 187)
+                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.headline).foregroundStyle(DS.Color.textPrimary.color)
+                    .padding(.top, 10)
                 Text(LatticeMacMakeCopy.clock(t)).dsStyle(DS.TypeScale.body).monospacedDigit()
-                    .foregroundStyle(DS.Color.textSecondary.color)
+                    .foregroundStyle(DS.Color.textSecondary.color).padding(.top, 4)
+                HStack(spacing: DS.Space.m) {
+                    PillButton(LatticeMacMakeCopy.background, style: .secondary) {}.fixedSize()
+                    PillButton(LatticeMacMakeCopy.cancel, style: .secondary) {}.fixedSize()
+                }
+                .padding(.top, DS.Space.m)
             }
             .padding(.horizontal, DS.Space.xl2).padding(.vertical, DS.Space.xl)
-            .frame(width: 880)
+            .frame(width: CarveFinishingWatch.width, height: CarveFinishingWatch.height)
             .background(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous).fill(DS.Surface.menu.color))
             .padding(24)
             .background(DS.Color.background.color)

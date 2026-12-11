@@ -17,6 +17,8 @@ public struct CarveResultsScreen: View {
     let topLeftBlock: AnyView?
 
     @State private var engineMesh: ViewerMesh?
+    /// ★ his 12-11 words: "Run in the Background" (Organic's): the card hides and the path is back; the finish goes on.
+    @State private var finishingInBackground = false
     @State private var morphTo: ViewerMesh?
     @State private var morphFrom: ViewerMesh?
     @State private var morphStart: Date?
@@ -48,7 +50,7 @@ public struct CarveResultsScreen: View {
     /// the engine's updates, then the finished shape — each dissolving in over the last (his 12-11 words: "so it looks like
     /// it mutated to the new version").
     private var displayed: ViewerMesh? {
-        guard run.pick != nil else { return frameMesh }
+        guard run.pick != nil, !finishingInBackground else { return frameMesh }
         return morphTo ?? frameMesh
     }
 
@@ -60,7 +62,7 @@ public struct CarveResultsScreen: View {
         ZStack(alignment: .bottom) {
             DS.Color.background.color.ignoresSafeArea()
             MetalMeshView(mesh: displayed, camera: camera).ignoresSafeArea()
-            if run.pick != nil, let from = morphFrom, let start = morphStart {
+            if run.pick != nil, !finishingInBackground, let from = morphFrom, let start = morphStart {
                 // the last shape fades out over the new one: a dissolve, the shape seems to change into the next
                 TimelineView(.animation) { tl in
                     MetalMeshView(mesh: from, camera: camera)
@@ -88,16 +90,20 @@ public struct CarveResultsScreen: View {
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding(.top, PageChrome.gizmoInset).padding(.trailing, PageChrome.gizmoInset)
-            if generative, run.pick == nil { versionsList }
+            if generative, run.pick == nil || finishingInBackground { versionsList }
             if let flow = run.pick {
                 // ★ his 12-11 words: straight to Results; "Finishing carve" with its carving icon, the picked shape behind it
                 CarveFinishingWatch(flow: flow, store: run.store, engineMesh: $engineMesh, finishedMesh: $finishedMesh,
                                     holdSeconds: Self.morphSeconds + 0.3,
                                     onEnd: { run.closePick() },
+                                    onBackground: { finishingInBackground = true },
                                     onHolds: { r, m in onFinished?(flow, r, m) })
+                    // in the background it keeps watching (the Results page opens when the shape is in), unseen
+                    .opacity(finishingInBackground ? 0 : 1).allowsHitTesting(!finishingInBackground)
                     .padding(.bottom, DS.Space.l)
                     .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height) })
-            } else {
+            }
+            if run.pick == nil || finishingInBackground {
             VStack(alignment: .leading, spacing: 8) {
                 Text(CarveResultsWords.hint).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
                     .padding(.leading, 6)
@@ -129,7 +135,7 @@ public struct CarveResultsScreen: View {
         .transaction { $0.animation = nil }   // ★ his "live preview: just swap"
         .task(id: frameKey) { await loadFrame() }
         .onChange(of: run.pick == nil) { none in
-            finishedMesh = nil; engineMesh = nil; morphTo = nil; morphFrom = nil
+            finishedMesh = nil; engineMesh = nil; morphTo = nil; morphFrom = nil; finishingInBackground = false
             if !none { morphTo = frameMesh }   // the picked frame first
         }
         .onChange(of: finishingTarget?.signature.contentHash) { _ in morph() }
@@ -250,7 +256,7 @@ public struct CarveResultsScreen: View {
                     }
                 }
                 PillButton(CarveResultsWords.pick, style: .primary,
-                           isEnabled: s.map { $0.track.canPick($0.frame) } == true && !run.isRunning) {
+                           isEnabled: s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil) {
                     playing = false
                     if let s { run.startPick(s.track, s.frame) }
                 }
@@ -347,24 +353,42 @@ struct CarveFinishingWatch: View {
     @Binding var finishedMesh: ViewerMesh?
     let holdSeconds: Double
     let onEnd: () -> Void
+    let onBackground: () -> Void
     let onHolds: (CarveFinishedResult, ViewerMesh) -> Void
     @State private var started = Date()
+    /// The card's size: his 12-11 outline's height (as first built), its sides brought in.
+    static let width: CGFloat = 700
+    static let height: CGFloat = 332
 
     var body: some View {
         // ★ his 12-11 words: a pop-up "large enough to actually have your eyes focus on the animation", where the dock was;
         // the Organic card's look (glass, the animation over its title, the time gone), its own carving scene
+        // ★ his 12-11 words: the same height as before; the scene and title smaller to fit Organic's two buttons; the sides in
         GlassPanel {
-            VStack(spacing: DS.Space.m) {
-                CarvingProgressScene().frame(width: 640, height: 230)
+            VStack(spacing: 0) {
+                CarvingProgressScene().frame(width: 520, height: 187)
                     .background(DSParts.publish("carveFinishingScene"))
-                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
+                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.headline).foregroundStyle(DS.Color.textPrimary.color)
+                    .padding(.top, 10)
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
                     Text(LatticeMacMakeCopy.clock(ctx.date.timeIntervalSince(started))).dsStyle(DS.TypeScale.body).monospacedDigit()
                         .foregroundStyle(DS.Color.textSecondary.color)
                 }
+                .padding(.top, 4)
+                HStack(spacing: DS.Space.m) {
+                    PillButton(LatticeMacMakeCopy.background, style: .secondary) { onBackground() }
+                        .fixedSize()
+                        .background(DSParts.publish("carveFinishingBackground"))
+                        .accessibilityIdentifier("carve-finishing-background")
+                    PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { onEnd() }   // stops the finish: the path again
+                        .fixedSize()
+                        .background(DSParts.publish("carveFinishingCancel"))
+                        .accessibilityIdentifier("carve-finishing-cancel")
+                }
+                .padding(.top, DS.Space.m)
             }
             .padding(.horizontal, DS.Space.xl2).padding(.vertical, DS.Space.xl)
-            .frame(width: 880)
+            .frame(width: Self.width, height: Self.height)
         }
         .background(DSParts.publish("carveFinishingLine"))
         .accessibilityElement(children: .combine)
