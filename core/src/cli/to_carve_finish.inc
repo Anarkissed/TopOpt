@@ -513,11 +513,15 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   std::uint64_t f_off = 0;
   std::uint32_t f_bytes = 0;
   bool step_made = false, frame_found = false;
+  double step_target = 0.0;  // the step's own target and rounds, for the design.bin variant (step 14)
+  int step_rounds = 0;
   try {
     const fj::Value doc = fj::parse(text, cj_path);
     for (const fj::Value& r : fj::as_array(fj::require(doc, "rungs", cj_path), "rungs").arr) {
       if (fj::as_int(fj::require(r, "rung", cj_path), "rung") != k) continue;
       step_made = true;
+      step_target = fj::as_number(fj::require(r, "target", cj_path), "target");
+      step_rounds = fj::as_int(fj::require(r, "iterations", cj_path), "iterations");
       if (mid) continue;
       target_g = fj::as_number(fj::require(r, "printed_grams", cj_path), "printed_grams");
       step_margin = fj::as_number(fj::require(r, "check_margin", cj_path), "check_margin");
@@ -802,6 +806,36 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n", G.origin.x,
                   G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
     std::ofstream(fp + ".json") << side;
+    // the finished file as a design.bin variant on the solve grid, its own check made as lattice_variant_job remakes
+    // it, and that check's fields beside it (step 14, to_carve_design.inc)
+    const CarveDesignWrite dw = carve_write_design(out_dir, setup, domain, materials.at(job.material), file, clean,
+                                                   step_target, step_rounds);
+    const char* beside = dw.fields_files.empty()      ? "no fields"
+                         : dw.fields_files.size() > 1 ? "fields.bin, scenario_fields.bin"
+                                                      : "fields.bin";
+    if (dw.written) {
+      std::fprintf(stderr, "[finish] design.bin: the finished file on the solve grid (a cube in by its centre) as one "
+                   "variant, its own check %.3fx solid (%.3fx gated, %s), printed share %.4f, fingerprint %llu; "
+                   "%.1f s\n", dw.margin, dw.margin_effective, dw.accepted ? "accepted" : "not accepted", dw.achieved,
+                   static_cast<unsigned long long>(dw.fingerprint), dw.seconds);
+      std::fprintf(stderr, "[finish] design.bin's gate: load path %s, the mark %.3fx; anchor cubes held %lld of %lld, "
+                   "load cubes held %lld of %lld; beside it: %s\n", dw.load_path_ok ? "joined" : "NOT joined",
+                   dw.margin_stop, dw.anchors_in, dw.anchors, dw.loads_in, dw.loads, beside);
+    } else {
+      std::fprintf(stderr, "[finish] design.bin: not written: %s\n", dw.refused.c_str());
+    }
+    json += ",\n  \"design\": {\"file\": " + json_str(dw.written ? "design.bin" : "") + ", \"fields\": " +
+            json_str(dw.fields_files.empty() ? "" : dw.fields_files[0]) + ", \"scenario_fields\": " +
+            json_str(dw.fields_files.size() > 1 ? dw.fields_files[1] : "") + ", \"refused\": " +
+            json_str(dw.refused) + ", \"fingerprint\": \"" + std::to_string(dw.fingerprint) + "\", \"margin\": " +
+            json_num(dw.margin) + ", \"margin_effective\": " + json_num(dw.margin_effective) + ", \"accepted\": " +
+            (dw.accepted ? "true" : "false") + ", \"requested\": " + json_num(dw.requested) + ", \"achieved\": " +
+            json_num(dw.achieved) + ", \"peak_mpa\": " + json_num(dw.peak_mpa) + ", \"load_path_ok\": " +
+            (dw.load_path_ok ? "true" : "false") + ", \"margin_stop\": " + json_num(dw.margin_stop) +
+            ", \"anchor_cubes\": [" + std::to_string(dw.anchors_in) + ", " + std::to_string(dw.anchors) +
+            "], \"load_cubes\": [" + std::to_string(dw.loads_in) + ", " + std::to_string(dw.loads) +
+            "], \"seconds\": " +
+            json_num(dw.seconds) + "}";
   }
   // ── THE RECORD ──
   json += ",\n  \"rejoin\": [";
