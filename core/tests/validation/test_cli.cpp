@@ -243,12 +243,49 @@ int main() {
   CHECK(run.pipeline.evaluated.size() == 3, "all three ladder rungs evaluated");
   CHECK(!run.pipeline.stopped_on_margin,
         "accept-all: the margin stop never triggered");
-  CHECK(run.pipeline.report.variants.size() == 3,
-        "report holds exactly 3 variants");
+  // RELEASE 27 (reviewer 2026-12-01 09:12Z): the vf 0.30 rung's finished file is the
+  // upright wall alone, the mounting plate gone and nothing at the fixture holes: an
+  // unheld body. Its re-check cannot solve and the rung is REFUSED; that refusal is the
+  // true answer (the old voxeliser's phantom columns fused the pieces and a floating
+  // solve read as "no stress"). Exactly the 0.70 and 0.50 rungs are accepted.
+  // RELEASE 29 (F1/F2, "not held"): with no Load voxel (self-weight) the export now
+  // carries the bodies that reach an anchor: at vf 0.30 that is the two pieces at the
+  // fixture holes, and the wall (with every crumb) is dropped. Both hole pieces reach
+  // their anchors on the re-check grid too. The file's right-hand piece also holds a
+  // 27-voxel lump joined to it only by a 0.6 mm skin under the part's top face; the
+  // re-check's voxels (centre inside the file) do not hold that skin, so the lump is
+  // a loaded piece that reaches no anchor and the analysis refuses before any solve
+  // (before release 29 the same file ran the solver to its cap and could not be
+  // re-checked). The rung is refused with that reason, word for word.
+  CHECK(run.pipeline.report.variants.size() == 2,
+        "report holds exactly the 2 accepted variants (vf 0.30 is refused: not held)");
+  CHECK(run.pipeline.evaluated.size() == 3 &&
+            run.pipeline.evaluated[2].report.rejection_reason ==
+                "not held: a loaded piece reaches no anchor",
+        "vf 0.30 is refused as \"not held: a loaded piece reaches no anchor\"");
+  // RELEASE 29 (C): the dropped wall is listed in vf 0.30's bodies block, its shares
+  // summing to most of the design; the one-body 0.70 and 0.50 carry no such key.
+  if (run.pipeline.evaluated.size() == 3) {
+    double shares = 0.0;
+    for (const topopt::DroppedPiece& d : run.pipeline.evaluated[2].report.dropped_pieces)
+      shares += d.share;
+    shares += run.pipeline.evaluated[2].report.dropped_more_share;
+    std::printf("[cli] vf 0.30: %zu dropped piece(s) listed, %lld summed, shares %.4f\n",
+                run.pipeline.evaluated[2].report.dropped_pieces.size(),
+                run.pipeline.evaluated[2].report.dropped_more_count, shares);
+    CHECK(!run.pipeline.evaluated[2].report.dropped_pieces.empty() && shares >= 0.8 &&
+              shares <= 0.95,
+          "vf 0.30 lists its dropped pieces, their shares summing to 0.8-0.95");
+    CHECK(run.pipeline.evaluated[0].report.dropped_pieces.empty() &&
+              run.pipeline.evaluated[1].report.dropped_pieces.empty(),
+          "vf 0.70 and 0.50 drop nothing and list nothing");
+  }
   const double expected_vf[3] = {0.7, 0.5, 0.3};
   for (std::size_t i = 0; i < run.pipeline.evaluated.size() && i < 3; ++i) {
     const topopt::MinimizePlasticVariant& ev = run.pipeline.evaluated[i];
-    CHECK(ev.accepted, "every rung is accepted");
+    CHECK(ev.accepted == (i < 2),
+          "vf 0.70 and 0.50 are accepted; vf 0.30 (an unheld wall) is refused");
+    if (i >= 2) continue;  // a refused rung carries no certified numbers to check
     CHECK(std::fabs(ev.report.volume_fraction - expected_vf[i]) <= 0.01,
           "achieved volume fraction within 0.01 of its request");
     CHECK(ev.report.margin.worst_case > job.margin_stop,
@@ -295,7 +332,7 @@ int main() {
         "M5.2b min_feature fields present in the report");
 
   // --- Exported meshes: one per accepted variant, re-importable, V3-holding ---
-  CHECK(run.mesh_paths.size() == 3, "one exported mesh per accepted variant");
+  CHECK(run.mesh_paths.size() == 2, "one exported mesh per accepted variant");
   const char* expected_names[3] = {"variant_070.", "variant_050.",
                                    "variant_030."};
   for (std::size_t i = 0; i < run.mesh_paths.size() && i < 3; ++i) {
@@ -338,9 +375,21 @@ int main() {
     const topopt::TriangleMesh proj =
         topopt::project_onto_cad_faces(src, run.model, po, att);
     const double ref = std::fabs(signed_volume(proj));
-    CHECK(std::fabs(vol - ref) <= 0.005 * ref,
+    // E1 (automatic finishing, 2026-11-03): the written mesh is now the projected
+    // mesh FINISHED (thin spots thickened, surface smoothed), so its own volume, which
+    // the run measured on the mesh it wrote, is the round trip's reference. Finishing
+    // adds material at thin spots (vf 0.30 here: +0.76 %), more than the 0.5 % bar.
+    const double written =
+        i < run.pipeline.report.variants.size() &&
+                run.pipeline.report.variants[i].finish.recheck_ran
+            ? run.pipeline.report.variants[i].finish.volume_after_mm3
+            : ref;
+    CHECK(std::fabs(vol - written) <= 0.005 * written,
           "re-imported volume within 0.5% of the mesh that was WRITTEN (the "
-          "projected one, since project_cad_faces now defaults on)");
+          "projected one, since project_cad_faces now defaults on, then finished)");
+    CHECK(i >= run.pipeline.report.variants.size() ||
+              run.pipeline.report.variants[i].finish.recheck_ran,
+          "each written variant was finished and re-checked (E1)");
 
     // A POSITIVE CONTROL for the line above, so it cannot pass by the
     // projection having quietly become a no-op: the armed default must actually
@@ -366,7 +415,7 @@ int main() {
     CHECK(!report2.empty(), "CLI run wrote report.json");
     CHECK(report2 == report_on_disk,
           "two CLI runs produce byte-identical report.json (determinism)");
-    for (std::size_t i = 0; i < 3; ++i) {
+    for (std::size_t i = 0; i < 2; ++i) {
       std::ifstream mesh_in(out2 + "/" + expected_names[i] + mesh_ext,
                             std::ios::binary);
       CHECK(mesh_in.good(), "CLI run wrote each variant mesh");

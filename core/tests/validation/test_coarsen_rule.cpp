@@ -16,6 +16,10 @@
 //       solve and, after a few in a row, latches MG off for the run (skipping the
 //       doomed hierarchy build); a healthy solve is unaffected (bit-identical) —
 //       the latch is inert unless MG actually stagnates.
+//       TO stage 5 close-out (11-28): the default smoother is now Chebyshev of
+//       degree 2, which CARRIES this field (checked first); the latch and the
+//       safe retry are reached only by the pre-stage-5 fixed-weight Jacobi, so
+//       (5) pins it on this thread for those two blocks, as test_mg_safe_retry does.
 
 #include "topopt/coarsen.hpp"
 #include "topopt/fea.hpp"
@@ -24,6 +28,8 @@
 #include "topopt/settings.hpp"
 #include "topopt/simp.hpp"
 #include "topopt/voxel.hpp"
+
+#include "fea/fea_matfree.hpp"  // mg_set_tuning: the pre-stage-5 smoother for (5)
 
 #include <algorithm>
 #include <cmath>
@@ -552,9 +558,34 @@ int main() {
     CHECK(!fea_matfree_mg_stagnation_latched(),
           "a converging solve never arms the latch (inert on healthy solves)");
 
+    // TO stage 5 close-out (11-28): today's default smoother (Chebyshev, degree
+    // 2) carries the same field with MG, and the latch never arms.
+    fea_matfree_reset_mg_stagnation_latch();
+    {
+      CgInfo ci;
+      solve(ey_checker, ci);
+      CHECK(ci.used_multigrid && ci.converged,
+            "stage 5 smoother: MG carries the checkerboard field");
+      CHECK(!fea_matfree_mg_stagnation_latched(),
+            "stage 5 smoother: the latch never arms on it");
+    }
+
+    // The latch and the safe retry below: the pre-stage-5 fixed-weight Jacobi
+    // (the smoother this field stalls), pinned on this thread until the reset.
+    {
+      topopt::fea_detail::MgTuning old;
+      old.smoother = topopt::fea_detail::MgSmoother::ScalarJacobi;
+      old.omega_over_lambda = 0.0;
+      topopt::fea_detail::mg_set_tuning(old);
+    }
+
     // Stagnating field: MG builds but never contracts -> fast-fail to Jacobi on
     // EVERY solve, and after kMgLatchThreshold in a row the run latches MG off.
+    // This is the SHIPPED latch policy, so the safe-smoother retry (which would
+    // rescue this field after the shipped stall) is off for this block and
+    // checked on its own just below.
     fea_matfree_reset_mg_stagnation_latch();
+    topopt::fea_matfree_set_mg_safe_retry(false);
     for (int s = 0; s < 4; ++s) {
       CgInfo si;
       solve(ey_checker, si);
@@ -565,6 +596,22 @@ int main() {
     }
     CHECK(fea_matfree_mg_stagnation_latched(),
           "after N consecutive stagnations the run latches MG off (skips the build)");
+    topopt::fea_matfree_set_mg_safe_retry(true);
+
+    // With the safe retry ON (the default), the same stagnating field is carried
+    // by the l1-Jacobi MG retry on every solve; after the latch trips, the
+    // shipped attempt is skipped and the retry runs directly.
+    fea_matfree_reset_mg_stagnation_latch();
+    for (int s = 0; s < 4; ++s) {
+      CgInfo si;
+      solve(ey_checker, si);
+      CHECK(si.used_multigrid && si.converged,
+            "stagnating field + safe retry: the l1-Jacobi MG retry carries");
+    }
+    CHECK(fea_matfree_mg_stagnation_latched() &&
+              topopt::fea_matfree_mg_safe_carries() == 4,
+          "safe retry: shipped attempt latched off, the retry carried all 4 solves");
+    topopt::fea_detail::mg_reset_tuning();  // back to today's smoother
 
     // The latch does not leak past a run: a reset re-arms MG, and a healthy solve
     // engages it again. (The driver calls this reset at the start of every run.)

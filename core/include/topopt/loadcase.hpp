@@ -4,9 +4,14 @@
 #include <string>
 #include <vector>
 
+#include "topopt/to_stage_switch.hpp"
+#include "topopt/material_length.hpp"  // TO rebuild stage 2: the reading size per material
+#include "topopt/printed_mass.hpp"     // TO rebuild stage 2: printed grams of the drawn part
+#include "topopt/part_scale.hpp"       // TO rebuild: too small for the nozzle  // TO rebuild: the stage in progress
 #include "topopt/clearance.hpp"    // ClearanceParams, ClearanceKind
 #include "topopt/face_region.hpp"  // FaceRegionSpec, ResolvedFaceRegion
 #include "topopt/fea.hpp"          // DirichletBC, NodalLoad
+#include "topopt/load_void_nodes.hpp"  // TO rebuild stage 1: a load on a node with no material
 #include "topopt/mesh.hpp"       // Vec3
 #include "topopt/pipeline.hpp"   // MinimizePlasticOptions
 #include "topopt/step.hpp"       // StepModel
@@ -93,8 +98,34 @@ struct ProductionLoadCase {
     // face ids, so a group naming no regions is byte-identical.
     std::vector<int> region_ids;
     Vec3 force{0.0, 0.0, 0.0};  // fx, fy, fz in N
+    // A LOAD AT A POINT (release 28; his yes 12-01; face_loads.hpp
+    // face_point_loads): when set, `force` acts at `point` (mm, model frame) and
+    // the group's faces carry its moment too, shared by geometry. Unset = the
+    // force spread by area, exactly as before.
+    bool has_point = false;
+    Vec3 point{0.0, 0.0, 0.0};
+    // `point` is his MOVE from the centre of the group's faces as the engine
+    // places them (the job key point_offset_mm): a zero move is today's loads.
+    bool point_from_centre = false;
   };
   std::vector<LoadGroup> load_groups;
+  // LOAD SCENARIOS (job loads.scenarios, two or more; empty = one load case). Each
+  // scenario's own groups and the anchors ON in it. `anchor_face_ids` must hold their
+  // UNION, and `anchor_region_ids` the union of their region anchors (every anchor is a
+  // support somewhere, so all are tagged and padded), and `load_groups` scenario 1's
+  // (the mirror). REGION anchors: when `region_anchors_named` (the job gave a
+  // scenario "anchor_region_ids"), a region anchor is ON exactly in the scenarios that
+  // name it; otherwise it is ON in every scenario (the jobs before the key).
+  struct Scenario {
+    std::string name;
+    std::vector<LoadGroup> groups;
+    std::vector<int> anchor_face_ids;
+    std::vector<int> anchor_region_ids;
+    bool region_anchors_named = false;
+  };
+  std::vector<Scenario> scenarios;
+  // The user's safety margin (job loads.safety_margin); 0 = the production default.
+  double safety_margin = 0.0;
 
   // WHICH LADDER (task 2026-08-03-growth-ladder). Both modes now SEARCH, both
   // recommend, and each is one line:
@@ -113,6 +144,16 @@ struct ProductionLoadCase {
   // search, no recommendation, and a safety feature silently dropped by a checkbox
   // that reads as an objective toggle. Mirrors BridgeLoadCase::minimize_plastic.
   bool minimize_plastic = true;
+  // CORE LIST item 50 — "Redesign to strengthen" (job loads.redesign): the run is
+  // rebuilt inside the design box from what is frozen (strengthen_part, run_job).
+  bool strengthen = false;
+  // REAL BOLTS (job loads.anchor_model "bearing"): every anchor is a compression-only,
+  // frictionless normal spring (DirichletBC::spring), not a clamp. False = clamped.
+  bool anchor_bearing = false;
+  // Install 3 (the strength check's settings): the bearing springs' steel stiffness through its 1 mm (MPa per mm of
+  // length, i.e. E / L) and the tangential share of a pressing spring. The defaults are the constants every run used.
+  double bearing_stiffness_mpa_per_mm = 200000.0;
+  double bearing_tangent_fraction = 1e-4;
 
   // The print/build direction (the interlayer-margin orientation). (0,0,0)
   // defaults to +Z. gravity_direction is set to its unit negation.
@@ -147,6 +188,11 @@ struct ProductionLoadCase {
   // default (0.45 mm); a negative outer width mirrors the inner. Only read when armed.
   int wall_loops = 0;
   double wall_line_width_mm = -1.0;          // inner; < 0 = core default (0.45 mm)
+  // The user's typed (Manual) pad depth in mm, from the job's loads.pad_mm: > 0 is
+  // the fixed pad, as TOPOPT_PAD_MM=<number> gives; < 0 (the default) = today's
+  // behaviour (TOPOPT_PAD_MM if set, else the automatic pad). Given with
+  // TOPOPT_PAD_MM, the job's value wins and one stderr line says so.
+  double pad_mm = -1.0;
   double wall_line_width_outer_mm = -1.0;    // outer; < 0 = mirror inner
 
   // Optional design-domain expansion (the "add material" feature). When
@@ -157,6 +203,7 @@ struct ProductionLoadCase {
   bool has_design_box = false;
   DesignBox design_box;
   std::vector<DesignBox> keep_out_boxes;
+  std::vector<KeepRegion> keep_regions;  // item KEEP: frozen exactly (job keep_regions)
 
   // Handoff 100 — "Keep clear" clearance regions. Each entry is a B-rep face and
   // its (editable) clearance distances; build_production_loadcase derives the
@@ -167,6 +214,13 @@ struct ProductionLoadCase {
   // Empty (the default) → no clearance → byte-identical to the pre-100 path.
   struct Clearance {
     int face_id = -1;
+    // ★ E4 (j): a Keep clear on a CUT PIECE (a face region). `region_faces` /
+    // `region_clips` are its member faces and its cuts; build_production_loadcase fills
+    // them from `face_regions` when the caller left them empty (run_job fills them
+    // itself, so the pre-flight probe's copy carries them too). -1 = not a region.
+    int region_id = -1;
+    std::vector<int> region_faces;
+    std::vector<ClearanceClip> region_clips;
     ClearanceParams params;  // kind (Bolt/Face) + the editable mm distances
     // Manual (user-placed) primitives carry their own geometry because they have
     // no B-rep face (handoff group-editing). When `manual` is true the rasterizer
@@ -274,6 +328,22 @@ struct LoadGroupReport {
   double force_mag = 0.0;       // |force| in newtons
   std::size_t voxels_tagged = 0;
   Status status = Status::Ok;
+  // A LOAD AT A POINT (release 28): filled only when the group gave a point, so
+  // a receipt without one is unchanged. What each picked face (or region) gets
+  // from the shared load, and whether it is a pull (out of the part, along its
+  // outward normal): the app points such faces out.
+  struct PointFace {
+    int face_id = -1;    // a picked face, or -1 for a region
+    int region_id = -1;  // a picked region, or -1 for a face
+    Vec3 force{0.0, 0.0, 0.0};  // N, the net force on it
+    double normal_n = 0.0;      // N, its part along the outward normal (+ = pull)
+    double pull_n = 0.0;        // N, the outward parts of the nodes that pull
+  };
+  bool has_point = false;
+  Vec3 point{0.0, 0.0, 0.0};     // mm, as given
+  Vec3 centroid{0.0, 0.0, 0.0};  // mm, area-weighted centroid of the loaded nodes
+  Vec3 moment{0.0, 0.0, 0.0};    // N mm, (point - centroid) x force
+  std::vector<PointFace> point_faces;
 };
 
 struct ProductionRunSetup;  // below
@@ -312,6 +382,7 @@ struct ProductionRunSetup {
   // declared.
   struct ClearanceReport {
     int face_id = -1;
+    int region_id = -1;  // ★ E4 (j): >= 0 for a cut piece; face_id is then -1
     ClearanceKind kind = ClearanceKind::Bolt;
     std::size_t voxels_frozen = 0;  // voxels this clearance set FrozenVoid
     bool in_grid = false;           // the region intersected the solved grid
@@ -390,6 +461,11 @@ struct ProductionRunSetup {
   // of the per-group log line. When external_loads comes back empty these are
   // what make the refusal legible (no_external_load_message).
   std::vector<LoadGroupReport> load_group_reports;
+  // options.external_loads in consecutive runs, one per live group (entries, and
+  // the group's declared number), so a re-check can tell its groups apart
+  // (load_void_nodes.hpp). Receipt only: nothing in the run reads it.
+  std::vector<std::size_t> external_load_group_sizes;
+  std::vector<std::size_t> external_load_group_ids;
 
   // ── WHICH LADDER THIS RUN IS, AND WHAT IT NEEDED (task
   // 2026-08-03-growth-ladder). Reported so a front-end NAMES the mode instead of
@@ -459,6 +535,10 @@ ProductionRunSetup build_production_loadcase(const StepModel& model,
 // `reports` (optional) receives one entry per clearance ACTUALLY rasterized, in
 // declaration order. Same rasterizer, same precedence guard, same skips (an
 // out-of-range AUTO face id contributes nothing) as the production build.
+// `keeps` (PROTECT, ruling 2026-10-27 03:57): every solved-grid element whose centre
+// is inside a keep region and outside the part joins the overlay, never skipped (a
+// protected hole stays open whatever the counterfactual); `keep_air_voxels` gets how
+// many it added.
 // THE PRE-FLIGHT REFUSAL, in words a person can act on (task 2026-08-03-
 // preflight-feasibility-and-divergence, bar P2). Call it when
 // `preflight_load_path(domain, options).walk` came back DECIDABLE and NOT
@@ -482,11 +562,40 @@ std::string preflight_refusal_report(
     const ProductionLoadCase& lc, const PreflightLoadPath& pf,
     const std::vector<int>& anchor_face_ids);
 
+// ★ E4 (j): fill a cut-piece Keep clear's member faces and clips from its resolved
+// region, and refuse -- std::invalid_argument, in his words, naming the piece -- a piece
+// that gives no Keep clear of the clearance's kind (a bolt on a piece with no round face,
+// a face Keep clear on a piece with no flat face).
+void resolve_clearance_region(ProductionLoadCase::Clearance& c,
+                              const ResolvedFaceRegion& region, const StepModel& model);
+
 DesignMask build_clearance_overlay(
     const StepModel& model, const VoxelGrid& part_grid,
     const VoxelGrid& solved_grid,
     const std::vector<ProductionLoadCase::Clearance>& clearances,
     int skip_index,
-    std::vector<ProductionRunSetup::ClearanceReport>* reports);
+    std::vector<ProductionRunSetup::ClearanceReport>* reports,
+    const std::vector<KeepRegion>& keeps = {}, long long* keep_air_voxels = nullptr);
+
+// TO rebuild stage 1: tag one face's voxels the way the stage switch says
+// (to_stage_switch.hpp): today's centre-within-half-a-voxel rule, or the voxels
+// the drawn face lies on. For the simple-job path (job.fixture_faces), which does
+// not go through build_production_setup. Works for a mesh pseudo-face too.
+std::size_t tag_face_by_stage(VoxelGrid& grid, const StepModel& model, int face_id,
+                              VoxelTag tag);
+// The same for a protection depth: `depth_voxels` layers on today's path,
+// `depth_mm` of true distance from the drawn face with stage 1 on. For callers
+// outside build_production_setup that preview what a run will freeze (the app
+// bridge's face_slab_preview), so the previewed count is the run's own.
+std::size_t mask_face_by_stage(const VoxelGrid& grid, const StepModel& model, int face_id,
+                               MaskValue value, int depth_voxels, double depth_mm,
+                               DesignMask& mask);
+// The same for a region. This is THE function a protection on a region is
+// frozen with (build_production_setup), and the one the lattice's region mask is
+// built with (region_lattice_mask), so with either switch value the lattice
+// region's voxels ARE the protection's voxels (bar R5) by construction.
+std::size_t mask_region_by_stage(const VoxelGrid& grid, const StepModel& model,
+                                 const ResolvedFaceRegion& region, MaskValue value,
+                                 int depth_voxels, double depth_mm, DesignMask& mask);
 
 }  // namespace topopt

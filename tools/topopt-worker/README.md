@@ -267,6 +267,17 @@ fields (`fields.bin`, which `stub_cli.py` now writes) and the WORKER's recorded
 duration, not the client's attach window. `e2e/protocol_smoke.py`
 is a pure-Python, HTTP-level proof of the heartbeat, the reconnect replay, and
 DELETE-only cancel — no Xcode needed. See `docs/handoffs/101-remote-run-liveness.md`.
+`e2e/demand_field_e2e.py` (pure-Python) proves the optional multipart `demand`
+field (a stress result for density by stress): saved beside the job as
+`demand.bin` and named `"demand": "demand.bin"` in the job; absent, nothing changes.
+`e2e/crlf_body_bytes_e2e.py` (pure-Python) proves an uploaded model, design or demand
+file that begins or ends with CR/LF bytes reaches disk byte-identical.
+`e2e/failure_block_e2e.py` (pure-Python, headless) proves the failure notice on the
+error event (TO stage 5, section 7): a failed run's report.json (or analysis_report.json)
+`failure` block rides the event with its code and plain sentence instead of the stderr; a
+CLI killed by SIGKILL with no report gets `out_of_memory`, any other exit with no report
+`stopped_unexpectedly` (the words: a copy of core/include/topopt/failure_notice.hpp's
+catalogue, `WORKER_FAILURE_WORDS`); a cancelled run gets none.
 
 The **handoff-121 queue** harness is pure-Python too (`./run_e2e.sh queue`):
 - `e2e/queue_state_machine.py` — headless proof of the `Scheduler` state machine

@@ -87,6 +87,10 @@ struct SimpParams {
   // not enter the tensor. A frozen voxel's design density never moves, so no
   // updater reads it; a Mode 2 beta step reads exactly this.
   const std::vector<double>* lattice_relative_density = nullptr;
+  // E-01 (TO rebuild stage 5): the solver settings the run was configured with
+  // (SimpOptions::solver_settings), handed to every solve made with these params;
+  // nullptr = the global switches, as before.
+  const SolverSettings* solver_settings = nullptr;
 
 
 };
@@ -1025,6 +1029,16 @@ struct SimpIterationObservation {
   IterationPhaseTimes phases;
 };
 
+// One load scenario (SimpOptions::scenarios): a name, its supports (an anchor that
+// is OFF in it is a weak, non-contact spring, DirichletBC::contact == false) and its
+// loads, node-indexed on the grid the optimizer solves.
+struct SimpScenario {
+  std::string name;
+  std::vector<DirichletBC> bcs;
+  std::vector<NodalLoad> loads;
+};
+inline constexpr double kScenarioPNorm = 8.0;
+
 struct SimpOptions {
   double volume_fraction = 0.5;  // target physical volume fraction, in (0, 1]
 
@@ -1123,6 +1137,11 @@ struct SimpOptions {
   // the identical system to the same tolerance. OPT-IN: leaving this at the
   // default keeps Gate-V2 and every existing caller unchanged. See SolverKind.
   SolverKind solver = SolverKind::JacobiCG;
+  // E-01 (TO rebuild stage 5): the run's solver settings as ONE value. Filled by
+  // configure_production_options (and the CLI's overrides after it); the run's
+  // SimpParams point at it. use_solver_settings == false = the global switches.
+  SolverSettings solver_settings;
+  bool use_solver_settings = false;
   // Iteration cap. For the OC / projected paths this is the convergence
   // criterion paired with `change_tol` (unchanged). For MMA it is the raised
   // SAFETY CAP behind objective-plateau termination (handoff 086-mma-plateau):
@@ -1611,7 +1630,40 @@ struct SimpOptions {
   // Grid points per voxel per axis. A DISCRETIZATION parameter, not a control
   // parameter — see topopt/semdot.hpp. Must be >= 1; ignored unless `semdot`.
   int semdot_grid_points = kSemdotDefaultGridPoints;
+
+  // LOAD SCENARIOS (the reviewer's overnight ruling of 2026-10-26 03:45). Empty (the
+  // DEFAULT) = one load case, the `bcs` / `loads` the optimizer is called with, byte
+  // for byte. With two or more, every iteration solves every scenario (each warm-started
+  // from its own last field) and the objective is a SMOOTH MAX of the normalised
+  // compliances, J = (sum_s (c_s / c_ref)^p)^(1/p), p = kScenarioPNorm, c_ref = the
+  // compliance at the run's first iteration of the scenario with the LARGEST load (ONE
+  // reference for all, so each scenario counts in proportion to its load: his ask of
+  // 2026-10-28; it was each scenario's own first compliance, and the load cancelled).
+  // The worst scenario governs, and the gradient is sum_s (r_s / J)^(p-1) / c_ref x
+  // dc_s. Each scenario's supports and loads are on the optimizer's grid. See
+  // simp_scenarios_compliance.
+  std::vector<SimpScenario> scenarios;
 };
+
+// LOAD SCENARIOS — what one optimize run carries across its iterations: each
+// scenario's first compliance (the normaliser), last field (its warm start) and last
+// compliance.
+struct ScenarioSolveState {
+  std::vector<double> c0;
+  std::vector<FeaSolution> warm;
+  std::vector<double> last;
+};
+// Solves every scenario on `density` and returns the smooth max J (SimpOptions::
+// scenarios; `c0` holds each scenario's first compliance, the largest load's is the
+// reference) as `compliance`, its gradient as `dcompliance`, the GOVERNING (largest
+// r_s) scenario's field as `solution`, and the summed CG work / timings. `warm_start`
+// false = every solve cold (the final, certified-tolerance solve).
+SimpCompliance simp_scenarios_compliance(const VoxelGrid& grid, const SimpParams& params,
+                                         const std::vector<double>& density,
+                                         const std::vector<SimpScenario>& scenarios,
+                                         double tolerance, int max_iterations,
+                                         SolverKind solver_kind, ScenarioSolveState& state,
+                                         bool warm_start);
 
 // One recorded step of the SIMP trajectory.
 // The draft-quality (handoff 2026-07-25-draft-quality) trajectory CG tolerance for
@@ -1730,7 +1782,17 @@ struct SimpOptimizeResult {
   // a rung rejection needs to say how far the solve missed (both 0 when not set).
   bool non_convergent = false;
   int non_convergent_iteration = 0;
+  // THE CONNECTION RULE (TOPOPT_CONNECTION=support): WHY the trajectory stopped, when
+  // the optimiser knows. -1 = not said (the caller decides from the solver's counter,
+  // fea_matfree_load_unheld_count); 0 = a real non-convergence; 1 = an unheld load
+  // (a loaded piece reaching no support), after any step-backs were used up. An
+  // optimiser that steps back MUST set it: a rung that stepped back and then failed
+  // for a real non-convergence has made the counter grow without ending on it.
+  int stop_cause_load_unheld = -1;
   double non_convergent_residual = 0.0;
+  // The CG tolerance the failing solve was run at (the loose trajectory one or the
+  // tight certification one), so a refusal can say which it missed (0 = not set).
+  double non_convergent_tolerance = 0.0;
   // --- ACTIVE DOMAIN outcome (active-domain phase 1) -----------------------
   // `active_domain_band` is the band width this run ACTUALLY ran with (0 = the
   // feature was off; a negative request has already been resolved to its auto

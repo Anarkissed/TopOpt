@@ -237,6 +237,51 @@ void test_present_is_not_a_load_case_property() {
         "`present` does not reach the load case (it is the caller's gate)");
 }
 
+// §5 — A LOAD AT A POINT (release 29): a group's point_offset_mm reaches the load
+// case as his move from the centre (has_point, point, point_from_centre), in
+// loads.groups and in a scenario's groups. A group without it arrives with
+// has_point false: the engine's path of before.
+void test_point_offset_reaches_the_load_case() {
+  const StepModel model = make_model();
+  JobDescription job = make_job();
+  JobLoadGroup moved;
+  moved.face_ids = {3};
+  moved.force = Vec3{0.0, 40.0, 0.0};
+  moved.has_point_offset = true;
+  moved.point_offset = Vec3{6.5, -2.0, 17.0};
+  job.loads.groups.push_back(moved);
+  topopt::JobScenario s1;
+  s1.name = "One";
+  s1.groups = {job.loads.groups[0]};
+  s1.anchor_face_ids = {0};
+  topopt::JobScenario s2;
+  s2.name = "Two";
+  s2.groups = {moved};
+  s2.anchor_face_ids = {0};
+  job.loads.scenarios = {s1, s2};
+  const ProductionLoadCase lc = production_loadcase_from_job(job, model);
+  CHECK(lc.load_groups.size() == 2, "point: both groups carried");
+  if (lc.load_groups.size() == 2) {
+    CHECK(!lc.load_groups[0].has_point,
+          "point: a group without point_offset_mm arrives with has_point false");
+    const ProductionLoadCase::LoadGroup& g = lc.load_groups[1];
+    CHECK(g.has_point && g.point_from_centre,
+          "point: point_offset_mm arrives as a move from the centre");
+    CHECK(near(g.point.x, 6.5) && near(g.point.y, -2.0) && near(g.point.z, 17.0),
+          "point: the move is carried as given");
+  }
+  CHECK(lc.scenarios.size() == 2, "point: both scenarios carried");
+  if (lc.scenarios.size() == 2 && lc.scenarios[0].groups.size() == 1 &&
+      lc.scenarios[1].groups.size() == 1) {
+    CHECK(!lc.scenarios[0].groups[0].has_point,
+          "point: scenario 1's group without the key has no point");
+    const ProductionLoadCase::LoadGroup& g = lc.scenarios[1].groups[0];
+    CHECK(g.has_point && g.point_from_centre && near(g.point.x, 6.5) &&
+              near(g.point.y, -2.0) && near(g.point.z, 17.0),
+          "point: a scenario group's move is carried");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -245,6 +290,7 @@ int main() {
   test_wall_ring_thickness();
   test_omitted_outer_width_still_mirrors();
   test_present_is_not_a_load_case_property();
+  test_point_offset_reaches_the_load_case();
   if (g_failures == 0) {
     std::printf("all job/load-case copy checks passed\n");
     return 0;

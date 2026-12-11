@@ -18,16 +18,32 @@ public struct RunScreen: View {
     let resolution: Int
     /// Re-run the same job from a failure sheet.
     var onRetry: () -> Void
+    /// ★ T5: the version this run makes ("v8"), for the card's overline "OPTIMIZING V8"; nil off the Library.
+    var version: String? = nil
+    /// ★ TO rebuild A-05 (agreed 2026-11-25): the too-weak-as-drawn pop-up's Strengthen — the setup's own Strengthen, then
+    /// the run. nil: the pop-up offers Close alone.
+    var onStrengthen: (() -> Void)? = nil
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" — the workspace lights the place on the part. nil: no Show me.
+    var onShowMe: ((FailureNotice) -> Void)? = nil
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    /// ★ notes29: Reduce Motion, or Settings › Skip all animations.
+    private var reduceMotion: Bool { systemReduceMotion || AppSettings.skipAllAnimations }
     @State private var pulse = false
+    /// ★ notes25 (his Img 1: "two pop-ups, one behind the other. There should only be one"): the Mac's print-accurate card
+    /// carries this run from his press to its end — no progress card and no top-lane pill of its own then.
+    @ObservedObject private var mac = LatticeMacMake.shared
 
     public init(model: RunModel, materialName: String, resolution: Int,
-                onRetry: @escaping () -> Void = {}) {
+                onRetry: @escaping () -> Void = {}, version: String? = nil, onStrengthen: (() -> Void)? = nil,
+                onShowMe: ((FailureNotice) -> Void)? = nil) {
         self.model = model
         self.materialName = materialName
         self.resolution = resolution
         self.onRetry = onRetry
+        self.version = version
+        self.onStrengthen = onStrengthen
+        self.onShowMe = onShowMe
     }
 
     public var body: some View {
@@ -36,7 +52,7 @@ public struct RunScreen: View {
             case .running:
                 // Once the first variant streams in, the results screen takes over
                 // (progressive results); the progress card yields to it.
-                if !(model.outcome?.variants.isEmpty ?? true) {
+                if !(model.outcome?.variants.isEmpty ?? true) || mac.covers(model) {   // ★ notes25: the Mac's one card instead
                     EmptyView()
                 } else if model.isMinimized {
                     minimizedChip
@@ -59,64 +75,70 @@ public struct RunScreen: View {
     /// workspace behind it is fully interactive. Tap to re-open the full card. Sits
     /// at the top (aligned with the nav row) so it never covers the bottom hint bar.
     private var minimizedChip: some View {
-        VStack {
+        // ★ B2 (U16, §4.34): the status pill in the top lane — centred, as wide as the row's controls allow, two lines:
+        // the run, then "Tap to view"
+        LaneSlot(key: "run-status") { _ in
             Button { model.restore() } label: {
-                HStack(spacing: DS.Space.sm) {
+                VStack(spacing: 1) {
                     RunProgressReadout(model: model, resolution: resolution,
                                        materialName: materialName, compact: true)
+                        .lineLimit(1)
                     Text("Tap to view")
                         .dsStyle(DS.TypeScale.caption)
                         .foregroundStyle(DS.Color.textTertiary.color)
                 }
-                .padding(.vertical, DS.Space.sm)
+                .padding(.vertical, DS.Space.s)
                 .padding(.horizontal, DS.Space.l)
-                .background(Capsule().fill(DS.Surface.sheet.color))
-                .overlay(Capsule().strokeBorder(DS.Color.strokeSheet.color, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous).fill(DS.Surface.sheet.color))
+                .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous)
+                    .strokeBorder(DS.Color.strokeSheet.color, lineWidth: 1))
                 .dsShadow(.panel)
             }
             .buttonStyle(.plain)
-            .padding(.top, DS.Space.xl3)   // align with the top chrome (nav) row
-            Spacer()
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
     // MARK: - Running card (design RUNNING)
 
+    /// ★ LOOK PER SCREEN (T5, mockup .running): 480 pt, radius 24, the dialog surface; the overline names the version; the
+    /// buttons sit at its right. No dimming: the part stays as it is behind it.
     private var runningCard: some View {
         ZStack {
-            // A light dimming so the card reads over the 3D stage without hiding it.
-            Rectangle().fill(.ultraThinMaterial).opacity(0.15).ignoresSafeArea()
-
-            GlassSheet {
-             VStack(alignment: .leading, spacing: DS.Space.l) {
-                Text("Optimizing")
-                    .dsStyle(DS.TypeScale.overline)
-                    .textCase(.uppercase)
-                    .foregroundStyle(DS.Color.accent.color)
-                    .opacity(pulse ? 1 : 0.65)
-
-                // The honest, live readout: variant N of M, current SIMP iteration,
-                // elapsed clock, and a LABELLED est.-remaining (once one variant has
-                // completed). No fabricated percentage — handoff 086 made rung
-                // termination adaptive, so an in-advance progress bar would lie.
-                RunProgressReadout(model: model, resolution: resolution, materialName: materialName)
-
-                HStack(spacing: DS.Space.m) {
-                    PillButton("Cancel", style: .secondary) { model.cancel() }
-                    PillButton(model.runningInBackground ? "In Background" : "Run in Background",
-                               style: .secondary,
-                               isEnabled: !model.runningInBackground) { model.runInBackground() }
-                }
-                .padding(.top, DS.Space.s)
-                .frame(maxWidth: .infinity)
-             }
-             .padding(.horizontal, DS.Space.xl3)
-             .padding(.vertical, DS.Space.xl2)
-             .frame(width: 430)
-            }
+            // centred on the page; behind it the page takes no taps while the card is up (as before), but is not dimmed
+            Color.clear.contentShape(Rectangle()).ignoresSafeArea()
+            runningCardBody
         }
+    }
+
+    private var runningCardBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(RunCardWords.title(model.runningJobMode) + (version.map { " \($0)" } ?? ""))   // ★ his 11-21
+                .font(.system(size: 11, weight: .bold)).tracking(0.8).textCase(.uppercase)
+                .foregroundStyle(DS.Color.accent.color)
+                .opacity(pulse ? 1 : 0.65)
+
+            // The honest, live readout: the result being made, its iteration, the elapsed clock, and a hedged time left
+            // (once one result has finished). No fabricated percentage — handoff 086 made rung termination adaptive, so an
+            // in-advance progress bar would lie.
+            RunProgressReadout(model: model, resolution: resolution, materialName: materialName)
+
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                PillButton("Cancel", style: .secondary) { model.cancel() }
+                PillButton(model.runningInBackground ? "In background" : "Run in background",   // ★ B3 (app-map §3.4): plain words
+                           style: .secondary,
+                           isEnabled: model.canSendToBackground) { model.runInBackground() }
+                    .background(CornerPairStyle.publish("runCardBackground"))
+            }
+            .padding(.top, 6)
+        }
+        .padding(.horizontal, 20).padding(.vertical, 18)
+        .frame(width: 480)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(DS.Surface.dialog.color))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(DS.Color.strokeStrong.color, lineWidth: 1))
+        .dsShadow(DS.Shadow.sheet)
+        .background(CornerPairStyle.publish("runCard"))
         .onAppear {
             guard !reduceMotion else { return }
             withAnimation(.easeInOut(duration: 1.8).repeatForever(autoreverses: true)) { pulse = true }
@@ -126,7 +148,21 @@ public struct RunScreen: View {
     // MARK: - Failure sheet (design-consistent, not an alert)
 
     @ViewBuilder private var failureSheet: some View {
-        if let failure = model.failure {
+        if case .notice(let n) = model.failure {
+            // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"): the ONE centred pop-up for a failure
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.dismissFailure() }
+                FailureNoticeCard(
+                    notice: n,
+                    showMe: n.offersShowMe ? onShowMe.map { show in { model.dismissFailure(); show(n) } } : nil,
+                    runAgain: n.offersRunAgain ? { model.dismissFailure(); onRetry() } : nil,
+                    close: { model.dismissFailure() })
+                    .background(CornerPairStyle.publish("runFailureSheet"))   // B1: hosted tests see whether a card is up
+                    .transition(.scale(scale: 0.97).combined(with: .opacity))
+            }
+        } else if let failure = model.failure, !model.failureShowsOnButton {   // ★ B1 (O1): engine text is a line on the button, not this card
             ZStack {
                 Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
                     .ignoresSafeArea()
@@ -134,7 +170,7 @@ public struct RunScreen: View {
 
                 GlassSheet {
                     VStack(spacing: DS.Space.m) {
-                        Image(systemName: "exclamationmark.triangle")
+                        Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 30, weight: .semibold))
                             .foregroundStyle(DS.Color.danger.color)
                             .padding(.bottom, DS.Space.xs)
@@ -144,26 +180,43 @@ public struct RunScreen: View {
                             .foregroundStyle(DS.Color.textPrimary.color)
                             .multilineTextAlignment(.center)
 
+                        // ★ TO rebuild stages 1-2: the report's own reason (its buttons below)
+                        let trueLoads: TrueLoadsFailure? = { if case .trueLoads(let f) = failure { return f }; return nil }()
+                        let blocks = model.outcome?.reportJSON.flatMap(RunReportBlocks.decode(reportJSON:))   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25)
+                        if blocks?.strengthen == nil {   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — a strengthen run's cards say what failed (the margin line would read 0.00×)
                         Text(failure.message)
                             .dsStyle(DS.TypeScale.body)
                             .foregroundStyle(DS.Color.textSecondary.color)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
+                        }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — (the margin line)
+                        if let blocks { RunReportCardsView(blocks: blocks) }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — the versions' cards + item 47's line
 
                         HStack(spacing: DS.Space.m) {
                             PillButton("Close", style: .secondary) { model.dismissFailure() }
+                            if let t = trueLoads {
+                                // ★ TO rebuild: the same job again would say the same, so no Try Again; the too-weak
+                                // pop-up offers Strengthen (A-05)
+                                if t.offersStrengthen, let strengthen = onStrengthen {
+                                    PillButton(TrueLoadsWords.strengthenButton) { model.dismissFailure(); strengthen() }
+                                        .background(CornerPairStyle.publish("runFailureStrengthen"))
+                                        .accessibilityIdentifier("run-failure-strengthen")
+                                }
+                            } else {
                             // A stall didn't cancel the background solve — offer to let
                             // it keep running (an honest guard admits its own timeout).
                             if model.canKeepWaiting {
                                 PillButton("Keep waiting", style: .secondary) { model.keepWaiting() }
                             }
                             PillButton("Try Again") { model.dismissFailure(); onRetry() }
+                            }
                         }
                         .padding(.top, DS.Space.s)
                     }
                     .padding(DS.Space.xl2)
                     .frame(width: 440)
                 }
+                .background(CornerPairStyle.publish("runFailureSheet"))   // B1: hosted tests see whether a card is up
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
             }
         }

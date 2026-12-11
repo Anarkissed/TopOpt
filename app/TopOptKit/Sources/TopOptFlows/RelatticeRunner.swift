@@ -16,6 +16,8 @@
 // the protections, the resolution, the material — travels verbatim from the
 // document that produced the variant. That is the whole of bar Z2 on the app
 // side: the load case is not reconstructed, it is re-used.
+// ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): save the protections — a variant's job carries the Lattice stage's own
+// (the anchors' skins, `RelatticeJobBuilder.Protections`), never Topology's Protect from the retained run.
 
 import Foundation
 import simd
@@ -31,6 +33,34 @@ public enum RelatticeJobBuilder {
     public struct BuildError: Error, CustomStringConvertible {
         public let description: String
         init(_ d: String) { description = d }
+    }
+
+    /// ★ release 29 item 1, fork 1 (the reviewer's ruling 12-09, (a)): THE PROTECTIONS A VARIANT'S JOB CARRIES IN PLACE OF THE
+    /// RETAINED RUN'S — the Lattice stage's own (`ProjectModel.variantJobProtections`): the anchors' skins, as the main Lattice
+    /// job sends them, and their keep regions. His rule, word for word: only the loads and anchors pass to the Lattice stage,
+    /// so Topology's Protect (the retained run's `loads.face_protections` and `keep_regions`) stays with Topology's run.
+    /// nil keeps the retained document's (Flexible, not in this item).
+    public struct Protections {
+        public var faceIDs: [Int]
+        public var depthMM: Double
+        public var depthsMM: [Double]
+        public var regionIDs: [RegionID]
+        public var regionDepthsMM: [Double]
+        public var keepRegions: [KeepRegionSpec]
+        public init(faceIDs: [Int], depthMM: Double, depthsMM: [Double], regionIDs: [RegionID], regionDepthsMM: [Double],
+                    keepRegions: [KeepRegionSpec]) {
+            self.faceIDs = faceIDs; self.depthMM = depthMM; self.depthsMM = depthsMM
+            self.regionIDs = regionIDs; self.regionDepthsMM = regionDepthsMM; self.keepRegions = keepRegions
+        }
+    }
+
+    /// The keys of `loads` the protections own (`RemoteRun.writeFaceProtections` writes these and no other). A variant's job
+    /// rewrites them (`Protections`), so the load case is compared without them (`loadCaseDifferences`).
+    public static let protectionLoadKeys = ["face_protections", "face_protection_depth_mm"]
+
+    /// The retained document's `resolution` (the grid the variant was solved on), or nil.
+    public static func resolution(of original: Data) -> Int? {
+        ((try? JSONSerialization.jsonObject(with: original)) as? [String: Any])?["resolution"] as? Int
     }
 
     /// `original` is the exact bytes submitted for the optimize run.
@@ -71,7 +101,15 @@ public enum RelatticeJobBuilder {
                              achievedVolumeFraction: Double,
                              designFileName: String,
                              lattice: LatticeSpec?,
-                             forecastOnly: Bool = false) throws -> Data {
+                             forecastOnly: Bool = false,
+                             /// ★ release 29 item 1, fork 1: the Lattice stage's own protections, in place of the retained
+                             /// run's (`Protections`); nil keeps the retained document's.
+                             protections: Protections? = nil,
+                             /// Whether this core's schema takes `lattice.stepped_cells`
+                             /// — the launch-time probe by default; a test may force it.
+                             steppedCellsWired: Bool = TopOptKit.steppedCellsWired,
+                             /// The Default Grade plan switch (ruling 4) — off in production.
+                             steppedPlans: Bool = LatticeSteppedCellWire.defaultGradePlansEnabled) throws -> Data {
         guard var job = (try? JSONSerialization.jsonObject(with: original))
                 as? [String: Any] else {
             throw BuildError("the retained job document is not readable JSON")
@@ -90,6 +128,16 @@ public enum RelatticeJobBuilder {
             variant["achieved_volume_fraction"] = achievedVolumeFraction
         }
         job["variant"] = variant
+        // ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): the variant's protections are the Lattice stage's own — the
+        // anchors' skins, through the ONE writer the optimize job uses — never Topology's Protect from the retained run (so
+        // core's tie no longer sets his Protect depth against a skin's). Everything else in `loads` travels verbatim (bar Z2).
+        if let p = protections, var loads = job["loads"] as? [String: Any] {
+            for k in protectionLoadKeys { loads[k] = nil }
+            RemoteRun.writeFaceProtections(into: &loads, faceIDs: p.faceIDs, depthMM: p.depthMM, depthsMM: p.depthsMM,
+                                           regionIDs: p.regionIDs, regionDepthsMM: p.regionDepthsMM)
+            job["loads"] = loads
+            job["keep_regions"] = p.keepRegions.isEmpty ? nil : p.keepRegions.map(\.json)
+        }
         // The optimize run may or may not have carried a lattice block. Either
         // way the re-lattice job carries the settings the user has NOW — that is
         // the point of the page. The load case is what must not change; the
@@ -139,11 +187,39 @@ public enum RelatticeJobBuilder {
             // density-override). This copy had already drifted — it dropped
             // `face_id` — which is the one-sided edit this file's own grading
             // comment above warns about, in the very next block.
+            // ★ BAR Z11 (maintainer, 2026-09-30, ruling a): the regions go out as the stage sends
+            // them, `face_id` INCLUDED. Core's variant path imports the ORIGINAL part, where the
+            // id is real, and it changes no geometry; keeping it keeps core's depth tie against
+            // the retained `loads.face_protections` (job.cpp's parse), its messages and its
+            // receipt echoes. The app does not re-implement the tie.
+            // (The outline's order is the emission's own — `LatticeFaceOutline`, ruling 1.)
             block["regions"] = lat.regions.map { $0.wireDictionary }
         }
         // Absent unless asked for, so a real re-lattice job is byte-identical to
         // the one this builder has always produced.
         if forecastOnly { block["forecast_only"] = true }
+        // ★ THE OUTER FINISH (B7 slice 2b): None "none", Skin "skin" (with skin "diagrid"), Covered "shell"; absent
+        // (core's "shell") only for Rim — `LatticeBoundaryTreatment.jobOuterFinish` says why.
+        if let of = lat.outerFinish { block["outer_finish"] = of }
+        // ★ B6 → E2 (release (2)): Start from − and the scenario switches. The load case is the run's own, so the names go
+        // only where that run carried them; every one on (or none of them there) writes nothing — core's own "every scenario".
+        if lat.wholePart { block["whole_part"] = true }
+        if !lat.scenariosLeftOut.isEmpty {
+            let ran = ((job["loads"] as? [String: Any])?["scenarios"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+            let kept = ran.filter { !lat.scenariosLeftOut.contains($0) }
+            if ran.count >= 2, kept.count < ran.count { block["scenarios"] = kept }
+        }
+        // ★ ASK FOR THE EMITTED SPANS when the lattice is organic (2026-09-02): the
+        // preview draws the organic field from them. Gated on the linked core knowing
+        // the key — `reject_unknown_keys` kills the whole job over one it does not.
+        if lat.algorithm == "organic", TopOptKit.latticeSchemaAccepts(key: "emit_organic_spans") {
+            block["emit_organic_spans"] = true
+        }
+        // ★ THE PLAN (2026-09-18): the preview's placed cells, verbatim, with each planned
+        // region's grid (`slot_origin_mm`, 2026-10-08) and ladder base (`plan_base_cell_mm`, K1)
+        // — the ONE writer, shared with RemoteRunner.
+        LatticeSteppedCellWire.writePlan(into: &block, for: lat, wired: steppedCellsWired,
+                                         enabled: steppedPlans)
         job["lattice"] = block
         return try JSONSerialization.data(withJSONObject: job,
                                           options: [.sortedKeys])
@@ -157,12 +233,13 @@ public enum RelatticeJobBuilder {
                              variant: LatticeVariantContext,
                              lattice: LatticeSpec?,
                              designFileName: String = "design.bin",
-                             forecastOnly: Bool = false) throws -> Data {
+                             forecastOnly: Bool = false,
+                             protections: Protections? = nil) throws -> Data {
         try build(original: original,
                   designFingerprint: variant.designFingerprint,
                   achievedVolumeFraction: variant.achievedVolumeFraction,
                   designFileName: designFileName, lattice: lattice,
-                  forecastOnly: forecastOnly)
+                  forecastOnly: forecastOnly, protections: protections)
     }
 
     /// The keys that determine the LOAD CASE. Bar Z2's app-side check: the
@@ -179,9 +256,18 @@ public enum RelatticeJobBuilder {
     /// same load case). Used by the test AND by the runner as a pre-flight, so a
     /// document that would certify under a different load case never leaves the
     /// device.
+    /// ★ release 29 item 1, fork 1: `loads` is compared without its protections (`protectionLoadKeys`) — a variant's job
+    /// carries the Lattice stage's own (`Protections`), never Topology's Protect, so they are the lattice question now.
     public static func loadCaseDifferences(_ a: Data, _ b: Data) -> [String] {
-        let da = (try? JSONSerialization.jsonObject(with: a)) as? [String: Any] ?? [:]
-        let db = (try? JSONSerialization.jsonObject(with: b)) as? [String: Any] ?? [:]
+        func doc(_ d: Data) -> [String: Any] {
+            var o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] ?? [:]
+            if var loads = o["loads"] as? [String: Any] {
+                for k in protectionLoadKeys { loads[k] = nil }
+                o["loads"] = loads
+            }
+            return o
+        }
+        let da = doc(a), db = doc(b)
         return loadCaseKeys.filter { key in
             let va = da[key], vb = db[key]
             if va == nil && vb == nil { return false }
@@ -208,6 +294,9 @@ public struct RelatticeResult {
     /// screen can show the composite margins and the strut-strength report the
     /// same way a lattice optimize run's does.
     public let receiptJSON: Data?
+    /// ★ THE RUN'S EMITTED SPANS, verbatim — `<mesh>_SPANS.txt` when the job asked for
+    /// it (organic). nil when it did not, or the file is absent.
+    public let spanText: String?
     /// The job's own provenance record — the no-ladder facts and the
     /// reproduction proof.
     public let provenanceJSON: Data?
@@ -215,11 +304,19 @@ public struct RelatticeResult {
     /// 2026-08-03-variant-postprocessing-fix). nil on a real re-lattice, whose
     /// outcome is the latticed object itself.
     public var forecastJSON: Data?
+    /// ★ `<out>/organic_probe.json` (final contract 2026-09-05), read mid-run.
+    public var probeJSON: Data?
+    /// ★★ K4 (the reviewer, 2026-10-11 03:28, item 3): the plan as laid — non-nil exactly when the submitted job
+    /// carried a plan (`lattice.stepped_cells`), read from the run's `run_info.json` `grading.plan_by_region`.
+    public var planLaid: LatticeReport.PlanLaid?
 
     public init(outcome: OptimizeOutcome, receiptJSON: Data?,
-                provenanceJSON: Data?, forecastJSON: Data? = nil) {
+                provenanceJSON: Data?, forecastJSON: Data? = nil, spanText: String? = nil,
+                probeJSON: Data? = nil) {
+        self.probeJSON = probeJSON
         self.outcome = outcome
         self.receiptJSON = receiptJSON
+        self.spanText = spanText
         self.provenanceJSON = provenanceJSON
         self.forecastJSON = forecastJSON
     }
@@ -293,7 +390,76 @@ public enum RelatticeRun {
         try drive(inputs, forecastOnly: false, isCancelled: isCancelled)
     }
 
+    /// ★ THE ORGANIC CELL-SIZE PROBE (final contract 2026-09-05). NOT a forecast:
+    /// it runs INSIDE a lattice-variant run right after the base solve. The job
+    /// carries the candidate list; core writes `<out>/organic_probe.json` before
+    /// emission (≈ 1–2 min solve + ≈ 30 s per candidate). This reads the file as
+    /// soon as the worker serves it, then CANCELS the run — a "Check sizes" is a
+    /// question, not a run nobody asked for. A worker that serves files only when
+    /// done still answers: the file is read at "done" instead.
+    /// ★ `organic_recommend` (brief 2026-09-06): core generates its own candidates
+    /// across the band and returns FIT and AUTO picks; the look target is the
+    /// Aesthetic lever, the margin the Structural one.
+    public struct Recommend: Equatable, Sendable {
+        public let mode: String            // "auto" = grading.intent
+        public let lookCellsAcross: Int
+        public let margin: Double
+        public let steps: Int
+        public init(mode: String = "auto", lookCellsAcross: Int = 8, margin: Double = 1.5, steps: Int = 5) {
+            self.mode = mode; self.lookCellsAcross = lookCellsAcross; self.margin = margin; self.steps = steps
+        }
+    }
+
+    public static func probe(_ inputs: Inputs, cellsMM: [Double], gradesMM: [[Double]],
+                             recommend: Recommend? = nil,
+                             isCancelled: @escaping () -> Bool = { false })
+        throws -> OrganicForecast {
+        let patched = try probeJob(inputs.jobJSON, cellsMM: cellsMM, gradesMM: gradesMM, recommend: recommend)
+        let probeInputs = Inputs(config: inputs.config, modelPath: inputs.modelPath,
+                                 jobJSON: patched, designBin: inputs.designBin,
+                                 projectName: inputs.projectName,
+                                 requestedVolumeFraction: inputs.requestedVolumeFraction)
+        let result = try drive(probeInputs, forecastOnly: false, probing: true,
+                               isCancelled: isCancelled)
+        guard let data = result.probeJSON, let probe = OrganicForecast.parse(data) else {
+            throw RelatticeError(
+                "The worker did not return a size check this app understands. "
+                + "Its core may be older than the size check.")
+        }
+        return probe
+    }
+
+    /// The job with the probe keys — pure, so it can be pinned. Refuses a job whose
+    /// grading is not organic (core refuses the keys there) and empty candidates.
+    public static func probeJob(_ jobJSON: Data, cellsMM: [Double], gradesMM: [[Double]],
+                                recommend: Recommend? = nil) throws -> Data {
+        guard var obj = (try? JSONSerialization.jsonObject(with: jobJSON)) as? [String: Any],
+              var lat = obj["lattice"] as? [String: Any] else {
+            throw RelatticeError("There is no lattice to check.")
+        }
+        guard let grading = obj["grading"] as? [String: Any],
+              (grading["algorithm"] as? String) == "organic" else {
+            throw RelatticeError("Size checking needs an organic lattice.")
+        }
+        let cells = cellsMM.filter { $0 > 0 }
+        let grades = gradesMM.filter { $0.count == 2 && $0[0] > 0 && $0[0] < $0[1] }
+        guard !cells.isEmpty || !grades.isEmpty || recommend != nil else {
+            throw RelatticeError("There are no sizes to check.")
+        }
+        if !cells.isEmpty { lat["organic_probe_cells_mm"] = cells }
+        if !grades.isEmpty { lat["organic_probe_grades_mm"] = grades }
+        if let r = recommend {
+            lat["organic_recommend"] = r.mode
+            lat["organic_look_cells_across"] = Swift.max(2, r.lookCellsAcross)
+            lat["organic_recommend_margin"] = Swift.max(1, r.margin)
+            lat["organic_recommend_steps"] = Swift.min(8, Swift.max(2, r.steps))
+        }
+        obj["lattice"] = lat
+        return try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])
+    }
+
     private static func drive(_ inputs: Inputs, forecastOnly: Bool,
+                              probing: Bool = false,
                               isCancelled: @escaping () -> Bool)
         throws -> RelatticeResult {
         let session = URLSession(configuration: {
@@ -330,6 +496,10 @@ public enum RelatticeRun {
             throw RelatticeError("the worker did not answer /health")
         }
         let fp = (health["fingerprint"] as? String) ?? "unknown"
+        // ★ notes25 (D9): the Runs on ⚠ follows what this live check says (WorkerHealth.swift)
+        if let live = health["fingerprint"] as? String {
+            WorkerHealth.heard(host: inputs.config.host, port: inputs.config.port, fingerprint: live)
+        }
         guard fp == inputs.config.expectedFingerprint else {
             throw RelatticeError(
                 "worker core mismatch: worker \(fp), app "
@@ -404,12 +574,30 @@ public enum RelatticeRun {
         let jobURL = base.appendingPathComponent("jobs").appendingPathComponent(jobID)
         let deadline = Date().addingTimeInterval(ceilingSeconds)
         var state = "queued"
+        func cancelOnWorker() {
+            var del = URLRequest(url: jobURL)
+            del.httpMethod = "DELETE"
+            session.dataTask(with: del).resume()
+        }
         while Date() < deadline {
             if isCancelled() {
-                var del = URLRequest(url: jobURL)
-                del.httpMethod = "DELETE"
-                session.dataTask(with: del).resume()
+                cancelOnWorker()
                 throw RelatticeError("cancelled")
+            }
+            // ★ PROBING: the answer is a file written before emission. Read it the
+            // moment the worker serves it, stop the run, return.
+            if probing {
+                let probeURL = jobURL.appendingPathComponent("files")
+                    .appendingPathComponent("organic_probe.json")
+                if let (pd, pc) = try? get(probeURL), pc == 200, !pd.isEmpty,
+                   OrganicForecast.parse(pd) != nil {
+                    cancelOnWorker()
+                    return RelatticeResult(
+                        outcome: OptimizeOutcome(variants: [], stoppedOnMargin: false,
+                                                 cancelled: true, acceptedCount: 0,
+                                                 computedRemotely: true),
+                        receiptJSON: nil, provenanceJSON: nil, probeJSON: pd)
+                }
             }
             let (d, code) = try get(jobURL)
             guard code == 200,
@@ -436,6 +624,14 @@ public enum RelatticeRun {
                 return nil
             }
             return d
+        }
+        if probing {
+            // The worker served files only at "done": the probe is still there.
+            return RelatticeResult(
+                outcome: OptimizeOutcome(variants: [], stoppedOnMargin: false,
+                                         cancelled: false, acceptedCount: 0,
+                                         computedRemotely: true),
+                receiptJSON: nil, provenanceJSON: nil, probeJSON: file("organic_probe.json"))
         }
         if forecastOnly {
             // No mesh, no receipt, no solve — one document.
@@ -464,6 +660,9 @@ public enum RelatticeRun {
                 + "(\(meshData.count) bytes) — not showing an empty part.")
         }
         let receipt = file("variant_\(vfTag)_lattice.report.json")
+        // Core writes the spans beside the mesh as `<base>_SPANS.txt`.
+        let spanText = file("variant_\(vfTag)_lattice_SPANS.txt")
+            .flatMap { String(data: $0, encoding: .utf8) }
         let provenance = file("lattice_variant.json")
         let fields = file("fields.bin").flatMap { RemoteFieldsContainer.parse($0) }
         let block = fields?.variants.first
@@ -498,7 +697,12 @@ public enum RelatticeRun {
             gridNz: fields?.gridNz ?? 0,
             gridOrigin: fields?.gridOrigin ?? .zero, spacing: fields?.spacing ?? 0,
             computedRemotely: true)
-        return RelatticeResult(outcome: outcome, receiptJSON: receipt,
-                               provenanceJSON: provenance)
+        var result = RelatticeResult(outcome: outcome, receiptJSON: receipt,
+                                     provenanceJSON: provenance, spanText: spanText)
+        if LatticeReport.PlanLaid.jobCarriesPlan(jobToSubmit) {
+            result.planLaid = LatticeReport.PlanLaid(runInfo: file("run_info.json").flatMap {
+                (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] })
+        }
+        return result
     }
 }

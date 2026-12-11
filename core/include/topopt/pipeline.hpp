@@ -7,12 +7,15 @@
 #include <optional>  // the optional design-volume box (M7.dom-core)
 #include <stdexcept>  // the driver throws std::invalid_argument (see below)
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "topopt/analyze.hpp"            // FixedDesignAnalysis (load scenarios)
 #include "topopt/build_frame.hpp"        // BakeBuildOrientation
 #include "topopt/plsm.hpp"               // PlsmOptions / PlsmMode (default Off)
 #include "topopt/build_orientation.hpp"  // BuildOrientationReport
 #include "topopt/fea.hpp"        // DirichletBC
+#include "topopt/frozen_sets.hpp"  // FrozenFaceSet (TO rebuild stage 1)
 #include "topopt/lattice_density_field.hpp"  // LatticeRegionSpec, LatticeBetaKnots
 #include "topopt/materials.hpp"  // Material
 #include "topopt/mesh.hpp"       // Vec3
@@ -111,6 +114,13 @@ struct DensitySnapshotEvent {
 // Inputs that shape one minimize_plastic run (beyond the part, material, BCs
 // and rule table passed to minimize_plastic()).
 struct MinimizePlasticOptions {
+  // TO rebuild stage 2, TOPOPT_STRENGTH=surface only (empty otherwise, and empty =
+  // none): the DRAWN part's fill per voxel of the PART grid build_job_setup made
+  // (file_fill_fractions of the model's mesh, 8 per voxel edge). minimize_plastic
+  // solves and reads the margin probe's and the certificate's stress on the drawn
+  // faces at these fills (its stress view); nothing else reads it.
+  std::vector<double> drawn_fill;
+
   // The volume-fraction ladder to walk, in the order given. Must be non-empty and
   // STRICTLY DESCENDING (heaviest/strongest first), and it is one of exactly two
   // KINDS — mixing them is refused, because one run reduces plastic against the
@@ -166,6 +176,70 @@ struct MinimizePlasticOptions {
   // EMPTY (default) the driver uses make_active_mask(grid) — byte-identical to
   // every existing caller. Must be empty or size grid.voxel_count().
   DesignMask design_mask;
+  // CORE LIST item 40 — WHAT FROZE `design_mask`, as the caller built it. RECEIPT
+  // ONLY: the optimizer never reads it. One entry per source of the mask's
+  // FrozenSolid voxels (build_production_loadcase: the anchor pad, then each face
+  // protection), each counting only the voxels no earlier entry and no Load/Fixture
+  // tag froze, so the entries add up. Copied into report.frozen_share.sources when
+  // a rung's target clamps to the density floor; any frozen voxel the entries do
+  // not cover is reported there as "other". Empty (the default) attributes the
+  // whole mask to "other".
+  std::vector<FrozenSourceCount> frozen_mask_sources;
+  // TO rebuild stage 1: the same freezes as drawn-face geometry (frozen_sets.hpp).
+  // Empty unless stage 1 is on; the mask stays the authority for the solve.
+  std::vector<FrozenFaceSet> frozen_sets;
+  // TO rebuild stage 1: the pad each fixed or loaded face got (frozen_sets.hpp).
+  std::vector<PadReceipt> pad_receipts;
+  // TO rebuild stage 2: the size in mm the deciding stress is read over; 0 = one
+  // voxel, as today. Set by the job's reader from the material (material_length.hpp)
+  // only when TOPOPT_STRENGTH=size.
+  double stress_reading_mm = 0.0;
+  // CORE LIST item 47 — WHICH ANCHOR a Fixture voxel came from: per anchor face
+  // (or region), the part-grid voxels its own tagging made Fixture. Read only to
+  // NAME the faces of an anchored piece a rung let go of (kAnchorDetachedReason);
+  // the verdict itself reads the grid's tags. Empty (the default) names none.
+  struct AnchorVoxels {
+    int face_id = -1;
+    int region_id = -1;
+    std::vector<std::size_t> part_voxels;
+  };
+  std::vector<AnchorVoxels> anchor_voxels;
+  // Release 29 (C, D, E): the job's keep regions (job.hpp keep_regions), read only to
+  // tell which bodies touch a kept part (VariantReport::dropped_pieces), which pieces a
+  // kept part joins (joined_by_kept_part) and whether a kept part is loose. The design
+  // mask stays the authority for the solve. Empty (the default) changes nothing.
+  std::vector<KeepRegion> keep_regions;
+
+  // CORE LIST item 50 — "Redesign to strengthen" (run_job's strengthen_part drives
+  // one-rung calls with these). All three default off, so every other run is
+  // untouched.
+  //   domain_box_only    — on the design-box path the part's own voxels OUTSIDE the
+  //                        box are not design space unless something froze them
+  //                        (a protection, a pad, an anchor or load skin): they are
+  //                        emptied, so the run builds from the box and the frozen
+  //                        material only.
+  //   volume_basis_domain — a rung's fraction is of the DOMAIN (the Active
+  //                        envelope), not of the part: no part-relative rescale.
+  //   initial_design     — when non-empty (size of the solved grid), the first
+  //                        rung starts from it instead of uniform (a repair's warm
+  //                        start). Ignored when warm_start_coarse is armed.
+  bool domain_box_only = false;
+  bool volume_basis_domain = false;
+  // CORE LIST item 42, option B — ONE PIECE (voxel.hpp bridge_split_bodies): after a
+  // rung's optimize, carrying bodies the part as drawn held in one body are bridged
+  // back together before the rung is certified, and the line says "bridged". Off by
+  // default; the production load case arms it.
+  bool bridge_pieces = false;
+  // LOAD SCENARIOS (the reviewer's overnight ruling of 2026-10-26 03:45): two or more
+  // load cases, node-indexed on the PART grid like `bcs` / external_loads (each
+  // scenario's own supports and loads; an anchor OFF in it is a weak non-contact
+  // spring). Empty (the DEFAULT) = the one load case, byte for byte. Every rung
+  // optimises the smooth max of them (SimpOptions::scenarios) and is certified on each:
+  // the worst governs the margin, and a scenario whose weak springs carry more than
+  // kScenarioUnheldShare of its load is "unheld" (its load has no path to its
+  // anchors) and the rung is rejected.
+  std::vector<SimpScenario> scenarios;
+  std::vector<double> initial_design;
 
   // M7.dom-core — the "add material" feature: an optional user-defined DESIGN
   // VOLUME (an axis-aligned box in model space, mm), typically LARGER than the
@@ -449,6 +523,13 @@ struct MinimizePlasticOptions {
   // is the common 0.4 mm-nozzle default and the value 191/192 measured with. Only read
   // when width_aware_knockdown is armed AND wall_loops > 0. Must be >= 0.
   double wall_line_width_mm = 0.45;
+  // TO rebuild stage 2 (the maintainer, 2026-11-26: the print settings the user set
+  // travel with the part): the solid top and bottom skins the slicer lays, in mm, for
+  // the PRINTED GRAMS only (no solve reads them). < 0 = not stated: the usual 1.0 mm
+  // top and 0.6 mm bottom (printed_mass.hpp). Set by the CLI from the job's
+  // loads.top_solid_mm / bottom_solid_mm (#362's notes30 keys).
+  double top_skin_mm = -1.0;
+  double bottom_skin_mm = -1.0;
   // The slicer extrusion/line width (mm) of the single OUTER wall loop. Bambu Studio /
   // OrcaSlicer expose the outermost perimeter's width SEPARATELY from the inner loops
   // (users routinely run a narrower outer for surface quality, a wider inner for
@@ -605,6 +686,10 @@ struct MinimizePlasticOptions {
   // `minimize_plastic` REFUSES a frozen-lattice run that does not state it.
   // Printability cannot be assumed and it cannot be skipped.
   double frozen_lattice_min_extrudable_width_mm = 0.0;
+  // ★ D1: the job's density cap, for the frozen-lattice floors. Without it the lightest
+  // printable density and the cell bounds were computed against the BAND's top, which can
+  // be a density the job forbids. 0 = not sent.
+  double frozen_lattice_max_relative_density = 0.0;
 
   // Refuse any region whose median cells-per-member is below
   // `lattice_cells_per_member_min` (5 for octet). true is the shipped posture and
@@ -957,7 +1042,32 @@ struct MinimizePlasticOptions {
   // ~1% on the harness grids). 1 = a single OC step per reseed. Ignored unless the
   // design trigger is armed.
   int draft_probe_iters = 1;
+
+  // TO rebuild stage 4, piece "pocket" (TOPOPT_STAGE4 contains pocket; read only
+  // then): the job will be LATTICED afterwards (a "lattice" block), so a sealed
+  // pocket is the lattice pass's to refuse and the solid part's report line and
+  // [pocket] log line are not written. run_job sets it; the multiscale and frozen
+  // lattice options count as latticed too.
+  bool pocket_lattice_posture = false;
 };
+
+// TO rebuild stage 4, piece "pocket": the sealed pockets of a printed field, by
+// plsm_void_topology's rule (plsm_topology.hpp): the void inside the part
+// (in_part and occ <= iso) is walked 6-CONNECTED; a pocket is sealed when the
+// whole not-printed set (Empty voxels outside the part included) gives it no
+// face-connected route to one of the grid's six boundary planes. Edge- or
+// corner-only contact is NOT a way out. Read-only, deterministic, O(voxels).
+// Adds what the topology counters lack: the largest pocket.
+struct SealedPocketSummary {
+  long long count = 0;
+  long long voxels = 0;
+  long long largest_voxels = 0;
+  double volume_mm3 = 0.0;
+  double largest_mm3 = 0.0;
+};
+SealedPocketSummary sealed_pocket_summary(int nx, int ny, int nz, double h,
+                                          const std::vector<double>& occ, double iso,
+                                          const std::vector<char>& in_part);
 
 // Handoff 131 — the VariantReport::rejection_reason a rung ended on the
 // rung-infeasibility signature carries. One definition, shared by the driver, the
@@ -1004,6 +1114,131 @@ inline constexpr const char* kLoadPathNotConnectedReason =
 // carve's operator, and the next (lighter) rung gets a fresh attempt.
 inline constexpr const char* kRungNonConvergentReason =
     "linear solve did not converge";
+
+// CORE LIST item 47 — the rung's design left an ANCHORED piece the part as drawn
+// joined to a load holding no load of its own (voxel.hpp lost_anchored_pieces):
+// a bolted hole the design cut away from the part (his Carriage Arms, 13185527:
+// 13 anchored holes, dropped by the export without a word). The rung WAS analysed,
+// so its numbers are measurements, of a part that no longer holds that bolt. Like
+// a severed rung it does not stop the ladder and does not seed the next rung; its
+// line's "bodies" block names the anchored faces. Below the connectivity reason
+// in precedence, above the margin.
+inline constexpr const char* kAnchorDetachedReason = "anchored piece detached";
+
+// THE CONNECTION RULE (TOPOPT_CONNECTION=support; the reviewer's ruling 2026-11-26):
+// the rung's design left a piece that carries an APPLIED load and reaches no
+// support, so the solve refused it before any iteration (fea.hpp FeaLoadUnheld).
+// Reported like a rung whose solve did not converge (no analysis, no inheritance,
+// the ladder goes on), with this reason in its place.
+inline constexpr const char* kLoadUnheldReason = "the load has no path to a mount";
+
+// NOT HELD (release 29, F1 + F2; analyze.hpp solve_not_held_rule): a piece is held
+// only when it reaches a support ("anchor" in the user's words). Each a refused
+// version's rejection_reason.
+inline constexpr const char* kNotHeldNoAnchorReason = "not held: the part reaches no anchor";
+inline constexpr const char* kNotHeldLoadedPieceReason =
+    "not held: a loaded piece reaches no anchor";
+inline constexpr const char* kNotHeldAnchorLineReason =
+    "not held: the part touches its anchors only along a line, so it can turn";
+// Release 29 (E, his 12-03 save rule): a kept part that sits loose in the file. Set at
+// the export (MinimizePlasticVariant::kept_part_loose), refused in the finish re-check.
+inline constexpr const char* kNotHeldKeptPartLooseReason =
+    "not held: one of your kept parts is not joined to the part";
+inline constexpr const char* kNotHeldMovesTooFarReason =
+    "not held: the part moves more than ten times its own size under the load";
+// The reason for a not-held rule (analyze.hpp: 1 to 4); "" for 0.
+inline const char* not_held_reason(int not_held) {
+  return not_held == kNotHeldNoAnchor      ? kNotHeldNoAnchorReason
+         : not_held == kNotHeldLoadedPiece ? kNotHeldLoadedPieceReason
+         : not_held == kNotHeldMovesTooFar ? kNotHeldMovesTooFarReason
+         : not_held == kNotHeldAnchorLine  ? kNotHeldAnchorLineReason
+                                           : "";
+}
+// The same under one load scenario, named the way scenario_unheld_reason names it:
+// "Scenario “X”: not held: ...".
+inline std::string scenario_not_held_reason(const std::string& name, int not_held) {
+  return "Scenario \u201C" + name + "\u201D: " + not_held_reason(not_held);
+}
+
+// REAL BOLTS (bearing anchors; the reviewer's ruling of 2026-10-25 21:45): more than
+// kAnchorsSlidingShare (analyze.hpp) of the anchors' total reaction is carried by the weak sliding
+// (tangential) springs, so the anchors cannot hold the load in some direction: the
+// part is held by springs that stand for no real support. Not a pass, whatever the
+// margin says. Below the connectivity facts, above the margin.
+// LOAD SCENARIOS: above this share of a scenario's load carried by its weak springs
+// (the anchors OFF in it), its load has no path to its anchors: "Scenario “<name>”'s
+// load has no path to its anchors" (scenario_unheld_reason), and the rung is rejected.
+inline constexpr double kScenarioUnheldShare = 0.05;
+// ...and their stiffness: this fraction of the part's own element stiffness per node
+// (E x h), isotropic. Weak enough to carry nothing a real path carries; never zero, so
+// the solve is never singular.
+inline constexpr double kScenarioWeakSpringRel = 1e-6;
+// THE LIGHTEST SCENARIO (his decisions, 2026-10-28: "make it fail with a notice", then
+// the line at 10 %: "Let it fail with a simple error note"). A scenario whose load (the
+// sum of its groups' force sizes) is under this share of the heaviest scenario's is
+// REFUSED, with the plain line scenario_too_light_reason. Measured on his Carriage Arms
+// (51 kg main, two twists): with load-scaled springs, multigrid stalled in version 1's
+// coarse search at 1, 3, 5, 7 and 9 % (each within its first 25 min); 9.8 % ran clean for
+// 2 h+. Below it a light arm hangs on springs too soft for the solver.
+inline constexpr double kScenarioMinLoadShare = 0.10;
+// ...times (F_s / F_max)^2 for scenario s, F the 2-norm of its nodal loads (his ask of
+// 2026-10-28: the springs follow the load), never below this (springs >= this x 1e-6 E h).
+// Softer (1e-8 E h at a 10 % load) left an arm nearly floating on his Carriage Arms and
+// multigrid stalled (residual growing) at every share tried; today's fixed 1e-6 E h never
+// did. The value is the softest floor whose run on his arms went through clean.
+inline constexpr double kScenarioWeakSpringMinScale = 0.03;
+// "" when every scenario carries at least kScenarioMinLoadShare of the heaviest one's
+// load, else the plain line for the first that does not: "Scenario “4” is too light: its
+// load is 5 kg, but it needs at least 5.1 kg (10% of Scenario “1”'s 51 kg). Raise it or
+// remove the scenario." Loads in N
+// (each scenario: the sum of its groups' force sizes), named in kg (/ 9.80665) to 3
+// significant figures in plain decimals, trailing zeros dropped (1534 kg -> "1530").
+std::string scenario_too_light_reason(
+    const std::vector<std::pair<std::string, double>>& name_and_load_n);
+// The plain wording he reads: "Scenario “<name>”'s load has no path to its anchors".
+std::string scenario_unheld_reason(const std::string& name);
+
+// LOAD SCENARIOS — the one per-scenario certification, shared by the rung gate
+// (minimize_plastic), analyze_job and "Redesign to strengthen": `certify` is run on
+// every scenario's supports and loads; the WORST (a non-convergent one first, else the
+// lowest margin_effective) governs and its analysis is returned; each scenario's
+// margin, peak and where, and the share of its load its weak springs carry (over
+// kScenarioUnheldShare = unheld: the governing analysis is then not accepted).
+// One scenario's OWN result fields on a design (his "the scenario selector changes the
+// views", 2026-10-27): the per-voxel von Mises (MPa, grid-indexed) and the per-node
+// displacement (mm, DOF-ordered) of that scenario's certification solve, in the
+// layout of MinimizePlasticVariant::von_mises_field / displacement_field, narrowed to
+// float32 as fields.bin narrows them (so a governing entry is fields.bin's bytes).
+struct ScenarioFields {
+  std::string name;
+  std::vector<float> von_mises;
+  std::vector<float> displacement;
+};
+struct ScenarioCertification {
+  FixedDesignAnalysis governing;
+  std::vector<ScenarioReport> reports;
+  std::string unheld;  // the first unheld scenario's name; "" = every one is held
+  // Every scenario's own fields, in `reports` order: filled only when `keep_fields`.
+  std::vector<ScenarioFields> fields;
+};
+ScenarioCertification certify_scenarios(
+    const VoxelGrid& grid, const std::vector<SimpScenario>& scenarios,
+    const std::function<FixedDesignAnalysis(const std::vector<DirichletBC>&,
+                                            const std::vector<NodalLoad>&)>& certify,
+    bool keep_fields = false,
+    // Install 3 (the strength check's settings): the share over which a scenario is unheld.
+    double unheld_share = kScenarioUnheldShare);
+// The weak springs (an anchor OFF in a scenario) sized for the material, grid and load:
+// kScenarioWeakSpringRel x E x h x max((F_s / F_max)^2, kScenarioWeakSpringMinScale)
+// per node, isotropic.
+// The two constants can be stated (Install 3, the strength check's settings); left out, they are the constants.
+std::vector<SimpScenario> sized_scenarios(std::vector<SimpScenario> scenarios,
+                                          double youngs_modulus_mpa, double spacing,
+                                          double weak_spring_rel = kScenarioWeakSpringRel,
+                                          double weak_spring_min_scale = kScenarioWeakSpringMinScale);
+
+inline constexpr const char* kAnchorsSlidingReason =
+    "anchors cannot hold the load in some direction (held by the sliding springs)";
 
 // Task 2026-08-03-preflight-feasibility-and-divergence — the FIFTH and SIXTH
 // rejection_reason values, from the two DIVERGENCE guards. Both are distinct
@@ -1074,6 +1309,11 @@ struct MinimizePlasticVariant {
   // The driver appends only accepted variants to the JobReport, and stops after
   // the first rejected (too-weak) rung.
   bool accepted = false;
+  // Release 29 (E): a printed voxel inside one of the job's keep regions lies on a body
+  // that holds no Fixture voxel (on a grid with one): a kept part loose in the file.
+  // Handed to FinishBlock::kept_part_loose by the export; refused in the finish
+  // re-check after "the part reaches no anchor".
+  bool kept_part_loose = false;
 
   // ── THE ANALYTIC DESIGN (task 2026-08-10-plsm-production, S1(d)) ──────────
   //
@@ -1293,12 +1533,19 @@ struct MinimizePlasticVariant {
   // which nodes/voxels are "printed". Empty for a cancelled rung (its analysis
   // is skipped, exactly like von_mises_field).
   std::vector<double> displacement_field;
+  // LOAD SCENARIOS: every scenario's own fields on this rung's design, in
+  // report.scenarios order (the governing one's are the two fields above, narrowed).
+  // Empty without scenarios, and for a rung whose certification never ran.
+  std::vector<ScenarioFields> scenario_fields;
 
   // (b) The extracted + cleaned variant isosurface, exposed for display. It is
   // ALREADY computed by check_v3 (stored in `v3.mesh`); this accessor exposes it
   // without recomputing marching cubes or copying the mesh. Empty for a
   // cancelled rung (its `v3` is default-constructed).
   const TriangleMesh& mesh() const { return v3.mesh; }
+  // CORE LIST item 41 — the solid the export writes: every body holding an anchor
+  // or a load (V3Report::exported_mesh). Equal to mesh() on a one-body part.
+  const TriangleMesh& exported_mesh() const { return v3.exported_mesh(); }
 
   // --- Optimization-history keyframes (app playback) -----------------------
   // Raw marching-cubes isosurfaces of the analysis density at snapshots through
@@ -1578,6 +1825,9 @@ struct MinimizePlasticResult {
   std::vector<char> rung_non_convergent;
   std::vector<int> rung_non_convergent_iteration;
   std::vector<double> rung_non_convergent_residual;
+  // The tolerance that failed solve ran at; 0 when not recorded (the strength
+  // check's own solve). Same length and order as the three above.
+  std::vector<double> rung_non_convergent_tolerance;
   // Task 2026-08-03-preflight-feasibility-and-divergence (bar P6: THE GUARDS ARE
   // OBSERVABLE) — the per-rung outcome of the two DIVERGENCE guards, filled with
   // the same finalize-only discipline and always parallel to `evaluated`. Every
@@ -1710,6 +1960,7 @@ struct SolvedDesignDomain {
   // Node-indexed inputs REMAPPED onto `grid` (verbatim copies when !expanded).
   std::vector<DirichletBC> bcs;
   std::vector<NodalLoad> external_loads;  // empty when the caller declared none
+  std::vector<SimpScenario> scenarios;    // LOAD SCENARIOS, remapped (empty when none)
 };
 
 // Resolve the domain `minimize_plastic(part_grid, ..., options)` solves on.
@@ -1780,6 +2031,25 @@ DesignMask design_domain_mask(const SolvedDesignDomain& domain,
 std::vector<NodalLoad> design_domain_loads(const SolvedDesignDomain& domain,
                                            const MinimizePlasticOptions& options,
                                            double material_density_g_cm3);
+
+// Stage 6 (TOReview 11-29 12:06Z): A RUNG'S CERTIFICATION ON A DENSITY THE CALLER MADE.
+// Exactly what minimize_plastic does to a rung's converged density (the same code,
+// which the rung gate runs too): resolve_design_domain, the run's scenarios and loads,
+// the connection rule's scope, knockdown_spec_for, load_path_connected at the printed
+// iso, the drawn-fill stress view (TOPOPT_STRENGTH=surface), analyze_fixed_design at
+// options.simp's tight tolerance with no orientation scoring, and certify_scenarios
+// when there are scenarios (the worst governs). `density_on_solved_grid` is indexed on
+// minimize_plastic_solved_grid(part_grid, options). For a run's own
+// variant.optimization.physical_density it returns that variant's
+// report.margin_effective bit for bit (a classic run with a declared build direction
+// and no orientation report: this function scores and applies no orientation).
+// Throws std::invalid_argument on a multiscale or frozen-lattice run (their
+// certificate takes the rung's own lattice posture) or a density of the wrong size.
+FixedDesignAnalysis certify_design_on_domain(const VoxelGrid& part_grid,
+                                             const Material& material,
+                                             const std::vector<DirichletBC>& bcs,
+                                             const MinimizePlasticOptions& options,
+                                             const std::vector<double>& density_on_solved_grid);
 
 // Which voxels of `domain.grid` are the ORIGINAL part — 1 where the voxel maps
 // back into `part_grid` and the part voxel there is not Empty, 0 elsewhere
