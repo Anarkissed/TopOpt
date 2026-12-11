@@ -721,6 +721,13 @@ public enum LatticeVariantProtectionTie {
 
 // MARK: - Send to Lattice's rule (★ release 30, stage 7 step 22)
 
+/// Which shape a send is for: the run's rung and its design's fingerprint.
+public struct SendToLatticeShape: Hashable, Sendable {
+    public let variantIndex: Int
+    public let fingerprint: UInt64?
+    public init(variantIndex: Int, fingerprint: UInt64?) { self.variantIndex = variantIndex; self.fingerprint = fingerprint }
+}
+
 /// ★ STEP 22, his 12-10 words: "the 'Send to Lattice' should be grey until you have 'Selected' a shape you want". The ONE
 /// rule every Send to Lattice button reads (today's temporary one on Results; step 21's screen).
 public enum SendToLatticeRule {
@@ -729,6 +736,9 @@ public enum SendToLatticeRule {
     /// ★ his 12-11 ("Not if you've seen it before and selected one"): the Lattice splash asks only while the project has no
     /// lattice type; once one is chosen, the send opens that lattice on the shape as a new version.
     public static func splashAsks(typeChosen: Bool) -> Bool { !typeChosen }
+    /// ★ #362 (12-11): a send for the shape still opening (its page not up yet, or the splash still asking) is ignored — one
+    /// version, one page; any other shape, or the same one once its page is up, goes as today.
+    public static func ignoresRepeat(opening: SendToLatticeShape?, sending: SendToLatticeShape) -> Bool { opening == sending }
 }
 
 // MARK: - Send to Lattice's words (★ release 30, stage 7 step 22)

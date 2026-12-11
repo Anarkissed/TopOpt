@@ -525,6 +525,9 @@ public struct WorkspacePlaceholder: View {
     /// ★ STEP 22 (his 12-11): the shape Send to Lattice sent to a project with no lattice type yet, held while the splash asks;
     /// a Structural or Aesthetic pick opens the variant page on it.
     @State private var sendToLatticeHeld: SendToLatticeHeld?
+    /// ★ #362 (12-11): the shape a send is still opening (from the call until its page is up, the splash's wait included) — a
+    /// repeat call for it in that window is ignored (step 21's hand-off and a tap must never make two versions).
+    @State private var sendToLatticeOpening: SendToLatticeShape?
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
     /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
@@ -1706,8 +1709,8 @@ public struct WorkspacePlaceholder: View {
                     project.lattice.flexible = .newSetup()   // Flexible (PR #362) H38': a new setup reads nothing in from Topology (his Img7)
                     showLatticeWizard = false   // Flexible (PR #362) H38: choosing Flexible lands on the Lattice page; the Squish page never opens by itself (his answer)
                     model.persistCurrentProject()
-                    sendToLatticeHeld = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
-                } onExit: { sendToLatticeHeld = nil; exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
+                } onExit: { sendToLatticeHeld = nil; sendToLatticeOpening = nil; exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
                 .transition(.opacity)
                 .zIndex(50)
                 // ★ B4: the reset's one-step Undo, over the selector it brought up
@@ -4273,6 +4276,8 @@ public struct WorkspacePlaceholder: View {
             if let vf = requestedVolumeFraction { return c.blocks.first { $0.requestedVolumeFraction == vf } }
             return c.blocks.count == 1 ? c.blocks[0] : nil
         }
+        let shape = SendToLatticeShape(variantIndex: variantIndex, fingerprint: block?.fingerprint)
+        guard !SendToLatticeRule.ignoresRepeat(opening: sendToLatticeOpening, sending: shape) else { return }   // ★ already opening
         let facts = VariantEntryFacts(
             hasGeometry: !meshVertices.isEmpty && !meshIndices.isEmpty, machine: machine,
             retainedJob: job, retainedDesign: design, runGeneratedLattice: false,
@@ -4291,6 +4296,7 @@ public struct WorkspacePlaceholder: View {
             AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.unreadable)
             return
         }
+        sendToLatticeOpening = shape   // in flight until its page is up (`openSentShape`) or the splash is left
         goToStage(.lattice)   // ★ his ruling: the Lattice STAGE, on that shape
         if showLatticePage { closeLatticePage() }   // an earlier send's page steps aside
         let held = SendToLatticeHeld(
@@ -4322,6 +4328,8 @@ public struct WorkspacePlaceholder: View {
         latticeVariantMesh = held.mesh
         viewOriginal = true
         showLatticePage = true
+        // ★ #362 (12-11): the page is up — after this turn a send works as today (a repeat in the same turn was ignored)
+        DispatchQueue.main.async { sendToLatticeOpening = nil }
     }
 
     /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's picked version through Send

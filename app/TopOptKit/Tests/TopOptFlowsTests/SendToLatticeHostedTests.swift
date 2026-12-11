@@ -247,6 +247,71 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.picture("8_library_tile_unknown.png")
     }
 
+    /// ★ #362 (12-11): two clicks in a row on Send to Lattice make ONE version and open ONE page. (Here the second click lands once
+    /// Results has stepped aside, so only one call arrives; the repeat call itself is pinned by
+    /// SendToLatticeTests.testARepeatSendForTheShapeStillOpeningIsIgnored.)
+    func testTwoSendsInARowMakeOneVersionAndASendAfterClosingStillWorks() throws {
+        let (h, p) = try results(mac: true)
+        let v1 = p.id
+        XCTAssertEqual(app.library.version(v1)?.number.description, "1", "premise: v1")
+        let send = try h.probe("resultsSendToLattice", "Send to Lattice")
+        // two clicks sent back to back, with no pump between them
+        let loc = NSPoint(x: send.midX, y: h.size.height - send.midY)
+        for _ in 0..<2 {
+            for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                h.window.sendEvent(NSEvent.mouseEvent(with: t, location: loc, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                      windowNumber: h.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                                      pressure: 1)!)
+            }
+        }
+        h.pump(2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the page is up on the shape")
+        let v2 = p.id
+        XCTAssertNotEqual(v2, v1)
+        XCTAssertEqual(app.library.version(v2)?.number.description, "2", "★ ONE new version, not two")
+        let numbers = try XCTUnwrap(app.library.index.part(containing: v2)).versions.map(\.number.description).sorted()
+        XCTAssertEqual(numbers, ["1", "2"], "★ only v2 was made")
+    }
+
+    /// ★ #362 (12-11): a send whose page opened and was closed is no longer in flight — the next send opens the page again, as
+    /// today (and, as today, as its own new version).
+    func testASendAfterThePageWasClosedStillWorks() throws {
+        let (h, p) = try results(mac: true)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "the first send's page")
+        try h.tap("latticePageClose", "the page's close", settle: 1.5)
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "the page is closed")
+        try reachResultsAgain(h, p, via: { try h.pickFromMenu("capsuleMenu", "Topology", what: "back to Topology") })
+        try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ a later send still opens the page")
+        XCTAssertEqual(app.library.version(p.id)?.number.description, "3", "★ as today: the later send is its own version")
+    }
+
+    /// ★ #362 (12-11): a send that was left at the splash ("Exit without selection") is no longer in flight — the next send asks
+    /// again, as today.
+    func testASendAfterTheSplashWasLeftStillWorks() throws {
+        let (h, p) = try results(mac: true, typeChosen: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "the splash")
+        try h.tap("latticeModeExit", "Exit without selection", settle: 2)
+        try reachResultsAgain(h, p, via: {})
+        try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the later send asks again")
+    }
+
+    /// Back to Topology's Results for a second send. This fixture's result and kept run files live in memory only (never saved to
+    /// the version), so a stage move that re-reads the version leaves Topology with neither: the same ones are put back, the pick
+    /// kept — as a saved version would give them.
+    private func reachResultsAgain(_ h: AppBuildHost, _ p: ProjectModel, via go: () throws -> Void) throws {
+        try go()
+        h.pump(2)
+        if p.run.outcome(lattice: false) == nil { p.run.restoreOutcome(SendToLatticeTests.remoteOutcome()); h.pump(2) }
+        p.relatticeArtifacts = RelatticeArtifacts(jobJSON: try RemoteRun.buildJobJSON(try XCTUnwrap(app.makeRunRequest())),
+                                                  designBin: SendToLatticeTests.design(fractions: [0.5]))
+        if app.library.chosenResult(folder: p.id) != 1 { app.library.pick(folder: p.id, result: 1); h.pump(1) }
+        try h.tap("capsuleResults", "Topology's Results", settle: 2)
+    }
+
     /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for
     /// comparison with Send to Lattice's picture (both on the Lattice stage). The result carries a field, as the old entry needs.
     func testTheOldEntryOpensTheSameVariantPage() throws {

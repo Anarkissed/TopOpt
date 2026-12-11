@@ -315,6 +315,14 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertNil(none.margin)
     }
 
+    /// ★ #362 (12-11): a send for the shape still opening is ignored; another shape, or nothing opening, goes as today.
+    func testARepeatSendForTheShapeStillOpeningIsIgnored() {
+        let a = SendToLatticeShape(variantIndex: 1, fingerprint: 1001)
+        XCTAssertTrue(SendToLatticeRule.ignoresRepeat(opening: a, sending: a))
+        XCTAssertFalse(SendToLatticeRule.ignoresRepeat(opening: nil, sending: a))
+        XCTAssertFalse(SendToLatticeRule.ignoresRepeat(opening: a, sending: SendToLatticeShape(variantIndex: 2, fingerprint: 1002)))
+    }
+
     /// ★ his 12-11: the splash asks only while no lattice type is chosen.
     func testTheSplashAsksOnlyWithNoTypeChosen() {
         XCTAssertTrue(SendToLatticeRule.splashAsks(typeChosen: false))
