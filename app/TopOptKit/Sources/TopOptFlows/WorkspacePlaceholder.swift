@@ -4508,10 +4508,9 @@ public struct WorkspacePlaceholder: View {
         }
         // ★ B1 (note 4): a remembered Mac not found yet is looked for first
         if compute.wantsRemote, compute.activeRemote == nil { findTheMac { startRelatticeRun() }; return }
-        guard let config = compute.activeRemote else {
-            model.toast = "Latticing a variant runs on a Mac worker — pick one in Compute."
-            return
-        }
+        // ★ his 12-11 ("I definitely want lattices to be able to run on the iPad alone as well"): no Mac chosen → this iPad
+        // runs the same job (`RelatticeOnDevice`); a Mac chosen → the worker, as before
+        let config = compute.activeRemote
         guard let file = project.importedFile else {
             model.toast = "Can’t re-lattice — the model file is missing."
             return
@@ -4541,10 +4540,11 @@ public struct WorkspacePlaceholder: View {
             return
         }
         // ★ B4 (T2): a re-lattice NO LONGER opens Results — the run lands as a dot and a message
-        let inputs = RelatticeRun.Inputs(
-            config: config, modelPath: file.path, jobJSON: job.json,
+        let inputs = config.map { RelatticeRun.Inputs(
+            config: $0, modelPath: file.path, jobJSON: job.json,
             designBin: art.designBin, projectName: project.name,
-            requestedVolumeFraction: ctx.requestedVolumeFraction)
+            requestedVolumeFraction: ctx.requestedVolumeFraction) }
+        let modelPath = file.path, designBin = art.designBin, jobJSON = job.json, vf = ctx.requestedVolumeFraction
         // THE RECEIPT WAS BEING THROWN AWAY (task
         // 2026-08-05-lattice-retention-app-control, S4). `RelatticeRun.run` has
         // always fetched the variant's graded lattice receipt and this call site
@@ -4556,8 +4556,16 @@ public struct WorkspacePlaceholder: View {
         // the per-region rows the job asked for (`report_region_cells`, set by Auto's posture)
         // are the rows kept — a second, unresolved build here would have dropped them.
         let echo = job.spec
-        run.runner = { _, _, _ in
-            let result = try RelatticeRun.run(inputs)
+        run.runner = { req, progress, _ in
+            let result: RelatticeResult
+            if let inputs {
+                result = try RelatticeRun.run(inputs)
+            } else {
+                _ = progress(0, 1, 0)   // one tick, as every on-device lattice run gives (no iterations to relay)
+                result = try RelatticeOnDevice.run(jobJSON: jobJSON, designBin: designBin, modelPath: modelPath,
+                                                   requestedVolumeFraction: vf, materialsPath: req.materialsPath,
+                                                   rulesPath: req.rulesPath)
+            }
             // ★ THE ORGANIC PREVIEW'S SOURCE (2026-09-02): the run's emitted spans and
             // its receipt, kept for the next bake. An unparseable or empty span file is
             // nil — the preview then falls back to the trace and SAYS so, rather than
@@ -4593,7 +4601,11 @@ public struct WorkspacePlaceholder: View {
         guard let request = model.makeRunRequest() else { return }
         if stoppedForTinyPiece(request) { model.toast = TinyCutPiece.toast; return }   // ★ his 11-16 (Install 3): no fix line here
         closeLatticePage()
-        run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        if config != nil {
+            run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        } else {
+            run.start(request.withJobMode("lattice_variant"))   // ★ his 12-11: here, a lattice run (the run card says Latticing)
+        }
     }
 
     private var latticePageOverlay: some View {

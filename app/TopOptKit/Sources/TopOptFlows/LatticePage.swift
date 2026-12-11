@@ -2021,6 +2021,7 @@ public struct LatticePage: View {
         return HStack(spacing: DS.Space.m) {
             if let re = a.relattice {
                 actionButton(re, action: onRelattice)
+                    .background(DSParts.publish("latticeThisVariant"))   // ★ hosted tests (his 12-11: the iPad's own run)
             }
         }
     }

@@ -200,9 +200,8 @@ final class VariantEntryGatingTests: XCTestCase {
             Case(name: "the model file is gone",
                  facts: healthy(modelPath: nil),
                  mustSay: ["model file is missing"]),
-            Case(name: "no Mac worker is selected",
-                 facts: healthy(workerSelected: false),
-                 mustSay: ["Mac worker", "Compute"]),
+            // ★ RE-PINNED (his 12-11, "lattices ... run on the iPad alone as well"): no Mac chosen no longer blocks — this
+            // iPad runs the same job (`testWithNoMacTheVariantLatticesOnThisIPad` below).
         ]
     }
 
@@ -244,6 +243,13 @@ final class VariantEntryGatingTests: XCTestCase {
         }
     }
 
+    /// ★ his 12-11: with no Mac chosen, a healthy variant's lattice is OPEN — it runs on this iPad.
+    func testWithNoMacTheVariantLatticesOnThisIPad() {
+        let v = VariantEntry.lattice(healthy(workerSelected: false))
+        XCTAssertTrue(v.enabled, v.reason ?? "")
+        XCTAssertFalse(v.allReasons.contains(RelatticeUnavailable.noWorkerSelected.reason))
+    }
+
     /// A variant blocked SEVERAL ways reports all of them, so nothing is hidden
     /// behind the first fix the user makes.
     func testAllBlockingReasonsAreReportedNotJustTheFirst() {
@@ -251,7 +257,7 @@ final class VariantEntryGatingTests: XCTestCase {
                         retainedDesign: nil, modelPath: nil, workerSelected: false)
         let v = VariantEntry.lattice(f)
         XCTAssertFalse(v.enabled)
-        XCTAssertGreaterThanOrEqual(v.allReasons.count, 3,
+        XCTAssertGreaterThanOrEqual(v.allReasons.count, 2,   // ★ RE-PINNED (his 12-11): no Mac chosen is no longer one
                                     "got \(v.allReasons)")
         XCTAssertEqual(v.reason, v.allReasons.first)
     }

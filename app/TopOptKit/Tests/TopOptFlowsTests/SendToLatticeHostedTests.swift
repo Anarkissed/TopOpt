@@ -132,14 +132,48 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertFalse(p.lattice.enabled, "★ today's exit: the lattice is off")
     }
 
-    /// No Mac chosen: the same gate as "Lattice this variant" — nothing opens, and the centred pop-up says why.
-    func testWithNoMacTheCentredPopUpSaysWhyAndNothingOpens() throws {
+    /// ★ His 12-11 ("lattices ... run on the iPad alone as well"): with no Mac chosen nothing blocks Send to Lattice.
+    func testWithNoMacSendToLatticeOpensTheShape() throws {
         let (h, _) = try results(mac: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNil(AppPopups.shared.current, "★ no Mac is no longer a block: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the page on the sent shape")
+    }
+
+    /// A shut gate (the run's kept files are gone): nothing opens, and the centred pop-up says why.
+    func testABlockedEntrySaysWhyInTheCentredPopUpAndNothingOpens() throws {
+        let (h, p) = try results(mac: true)
+        p.relatticeArtifacts = nil
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 1.5)
         let shown = try XCTUnwrap(AppPopups.shared.current, "★ a centred pop-up, never a note at the bottom")
         XCTAssertEqual(shown.title, SendToLatticeCopy.title)
-        XCTAssertEqual(shown.text, SendToLatticeCopy.blocked(RelatticeUnavailable.noWorkerSelected.reason))
+        XCTAssertFalse(shown.text.isEmpty)
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ a blocked entry opens nothing (AJ2)")
+    }
+
+    /// ★ His 12-11 — THE ROUTING. No Mac chosen: "Lattice this variant" starts THIS device's run with the lattice_variant job
+    /// (not remote). A Mac chosen: no on-device run starts (the worker path, as before — it looks for the Mac first).
+    func testLatticeThisVariantRunsOnThisIPadWithNoMacAndOnTheMacWithOne() throws {
+        final class Seen { var requests: [RunRequest] = [] }
+        for mac in [false, true] {
+            let seen = Seen()
+            RunModel.hostedTestRunner = { req, _, _ in
+                seen.requests.append(req)
+                return OptimizeOutcome(variants: [], stoppedOnMargin: false, cancelled: false, acceptedCount: 0)
+            }
+            defer { RunModel.hostedTestRunner = nil }
+            let (h, _) = try results(mac: mac)
+            try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+            XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "the page on the sent shape (mac: \(mac))")
+            try h.tap("latticeThisVariant", "Lattice this variant", settle: 2)
+            h.pump(1)
+            if mac {
+                XCTAssertFalse(seen.requests.contains { $0.jobMode == "lattice_variant" }, "★ a Mac chosen: no run here")
+            } else {
+                let r = try XCTUnwrap(seen.requests.last, "★ no Mac: this device's run started (toast: \(app.toast ?? "none"))")
+                XCTAssertEqual(r.jobMode, "lattice_variant", "★ the lattice_variant job")
+            }
+        }
     }
 
     /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for

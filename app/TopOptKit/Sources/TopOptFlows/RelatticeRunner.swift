@@ -706,3 +706,93 @@ public enum RelatticeRun {
         return result
     }
 }
+
+// MARK: - ★ his 12-11: a variant lattice on this iPad alone
+
+/// ★ HIS 12-11 ("I definitely want lattices to be able to run on the iPad alone as well"): with no Mac chosen, "Lattice this
+/// variant" runs HERE through the bridge's `run_lattice_job` (bridge.cpp) → core's own `lattice_variant_job`, the function
+/// the Mac's CLI runs. The job is the SAME document the worker is sent; the only keys touched are the two the worker itself
+/// rewrites as it saves the upload (topopt_worker.py: `model` → the saved model's name, `variant.design` → "design.bin"), so
+/// core resolves both beside the job exactly as on the Mac. The design is the run's own design.bin bytes, unchanged.
+///
+/// What differs from the worker, said here: no `/health` core check (this IS the app's core); no `fields.bin` (the worker's
+/// own analysis pass) — so the result carries no mass, stress field or grid until step 14's reader fills them (the seam);
+/// no cancel mid-run (the bridge takes no cancel flag, as for every on-device lattice run); the model's `.faces` sidecar is
+/// not beside the job (the worker path does not send it either).
+public enum RelatticeOnDevice {
+    /// The staged job: a folder of its own (never the project's), with the job, the design and a link to the model.
+    public struct Staged: Equatable {
+        public let jobDir: URL
+        public let jobPath: URL
+        public let outDir: URL
+    }
+
+    public static let designName = "design.bin"
+
+    /// The job as the worker saves it: `model` → the model's own file name, `variant.design` → "design.bin"; nothing else.
+    public static func jobAsTheWorkerSavesIt(_ jobJSON: Data, modelName: String) throws -> Data {
+        guard var doc = (try? JSONSerialization.jsonObject(with: jobJSON)) as? [String: Any] else {
+            throw RelatticeError("the re-lattice job is not readable JSON")
+        }
+        doc["model"] = modelName
+        if var v = doc["variant"] as? [String: Any] { v["design"] = designName; doc["variant"] = v }
+        return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys])
+    }
+
+    /// Writes the job, the design and a link to the model into a new folder under `root`.
+    public static func stage(jobJSON: Data, designBin: Data, modelPath: String,
+                             root: URL = FileManager.default.temporaryDirectory) throws -> Staged {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("relattice-\(UUID().uuidString)", isDirectory: true)
+        let out = dir.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let modelName = (modelPath as NSString).lastPathComponent
+        try fm.createSymbolicLink(at: dir.appendingPathComponent(modelName),
+                                  withDestinationURL: URL(fileURLWithPath: modelPath))
+        try designBin.write(to: dir.appendingPathComponent(designName))
+        let job = dir.appendingPathComponent("job.json")
+        try jobAsTheWorkerSavesIt(jobJSON, modelName: modelName).write(to: job)
+        return Staged(jobDir: dir, jobPath: job, outDir: out)
+    }
+
+    /// Runs the staged job here and reads its files by the names the worker serves them under.
+    public static func run(jobJSON: Data, designBin: Data, modelPath: String, requestedVolumeFraction: Double,
+                           materialsPath: String, rulesPath: String) throws -> RelatticeResult {
+        let staged = try stage(jobJSON: jobJSON, designBin: designBin, modelPath: modelPath)
+        defer { try? FileManager.default.removeItem(at: staged.jobDir) }
+        let r = try TopOptKit.runLatticeJob(jobPath: staged.jobPath.path, jobDir: staged.jobDir.path,
+                                            outDir: staged.outDir.path, materialsPath: materialsPath, rulesPath: rulesPath)
+        func file(_ name: String) -> Data? {
+            guard let d = try? Data(contentsOf: staged.outDir.appendingPathComponent(name)), !d.isEmpty else { return nil }
+            return d
+        }
+        let vfTag = String(format: "%03d", Int((requestedVolumeFraction * 100).rounded()))
+        guard let meshData = file("variant_\(vfTag)_lattice.stl")
+                ?? r.meshPaths.first.flatMap({ try? Data(contentsOf: URL(fileURLWithPath: $0)) }) else {
+            throw RelatticeError("the re-lattice finished but wrote no latticed mesh — not showing an empty part.")
+        }
+        let mesh = MeshExport.parseBinarySTL(meshData)
+        guard !mesh.vertices.isEmpty, !mesh.indices.isEmpty else {
+            throw RelatticeError("the latticed mesh is unreadable (\(meshData.count) bytes) — not showing an empty part.")
+        }
+        let provenance = file("lattice_variant.json")
+        let provSource = provenance.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["source"]
+            as? [String: Any]
+        // the worker path's own reading of the achieved fraction (its provenance; absent ⇒ 0, "not stated")
+        let variant = OptimizeVariant(
+            requestedVolumeFraction: requestedVolumeFraction,
+            achievedVolumeFraction: (provSource?["achieved_volume_fraction"] as? Double) ?? 0,
+            massGrams: 0, supportVolumeVoxels: 0,   // ★ seam: step 14's reader (the worker's fields.bin has these)
+            meshTriangleCount: mesh.indices.count / 3, worstCaseMargin: 0, accepted: true, v3Passes: true,
+            meshVertices: mesh.vertices, meshIndices: mesh.indices)
+        let outcome = OptimizeOutcome(variants: [variant], stoppedOnMargin: false, cancelled: false, acceptedCount: 1)
+        var result = RelatticeResult(outcome: outcome, receiptJSON: file("variant_\(vfTag)_lattice.report.json"),
+                                     provenanceJSON: provenance,
+                                     spanText: file("variant_\(vfTag)_lattice_SPANS.txt").flatMap { String(data: $0, encoding: .utf8) })
+        if LatticeReport.PlanLaid.jobCarriesPlan(jobJSON) {
+            result.planLaid = LatticeReport.PlanLaid(runInfo: file("run_info.json").flatMap {
+                (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] })
+        }
+        return result
+    }
+}

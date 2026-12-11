@@ -118,7 +118,7 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertTrue(a.primitivePlacementEnabled)
     }
 
-    /// The entry is the "Lattice this variant" gate, unchanged: the pick's two files pass it with a Mac chosen.
+    /// The entry is the "Lattice this variant" gate: the pick's two files pass it with a Mac chosen, and (his 12-11) without.
     func testThePickPassesTheExistingEntryGate() {
         let design = Self.design(fractions: [0.32])
         let ok = VariantEntry.lattice(VariantEntryFacts(hasGeometry: true, machine: .worker(name: "Test Mac"), retainedJob: job,
@@ -128,7 +128,7 @@ final class SendToLatticeTests: XCTestCase {
         let noMac = VariantEntry.lattice(VariantEntryFacts(hasGeometry: true, machine: .worker(name: "Test Mac"), retainedJob: job,
                                                            retainedDesign: design, runGeneratedLattice: false, modelPath: "/m.step",
                                                            workerSelected: false, runInFlight: false, requestedVolumeFraction: 0.32))
-        XCTAssertEqual(noMac.reason, RelatticeUnavailable.noWorkerSelected.reason)
+        XCTAssertTrue(noMac.enabled, "★ his 12-11: no Mac chosen → this iPad runs it (\(noMac.reason ?? ""))")
     }
 
     /// ★ His 12-10 words: grey until a shape is picked — the one rule, both ways.
@@ -145,6 +145,32 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertFalse(SendToLatticeCopy.info.lowercased().contains("kept part"), "never shown to him")
         XCTAssertEqual(SendToLatticeCopy.blocked("pick one first"), "Pick one first.")
         XCTAssertEqual(SendToLatticeCopy.blocked(nil), SendToLatticeCopy.unreadable)
+    }
+
+    /// ★ his 12-11 (the iPad alone): the on-device run's job is the worker's — the run's own design bytes, and only the two keys
+    /// the worker rewrites as it saves the upload (`model`, `variant.design`); the model linked, never copied or written over.
+    func testTheOnDeviceJobIsTheWorkersJob() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("s2l-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let model = root.appendingPathComponent("part.step")
+        try Data("solid".utf8).write(to: model)
+        let design = Self.design(fractions: [0.32])
+        let sent = Data(#"{"mode":"lattice_variant","model":"elsewhere/x.step","resolution":64,"variant":{"design":"d.bin","fingerprint":"7"}}"#.utf8)
+        let s = try RelatticeOnDevice.stage(jobJSON: sent, designBin: design, modelPath: model.path, root: root)
+        XCTAssertEqual(try Data(contentsOf: s.jobDir.appendingPathComponent("design.bin")), design, "★ the design's own bytes")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: s.jobDir.appendingPathComponent("part.step").path), model.path,
+                       "★ the model linked, not copied")
+        let job = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: s.jobPath)) as? [String: Any])
+        let was = try XCTUnwrap(JSONSerialization.jsonObject(with: sent) as? [String: Any])
+        XCTAssertEqual(job["model"] as? String, "part.step")
+        XCTAssertEqual((job["variant"] as? [String: Any])?["design"] as? String, "design.bin")
+        XCTAssertEqual((job["variant"] as? [String: Any])?["fingerprint"] as? String, "7")
+        XCTAssertEqual(Set(job.keys), Set(was.keys), "no key added or dropped")
+        XCTAssertEqual(job["resolution"] as? Int, 64)
+        XCTAssertEqual(job["mode"] as? String, "lattice_variant")
+        XCTAssertTrue(fm.fileExists(atPath: s.outDir.path))
     }
 
     /// ★ his 12-11: the splash asks only while no lattice type is chosen.
