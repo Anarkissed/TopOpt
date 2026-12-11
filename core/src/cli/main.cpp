@@ -35,6 +35,7 @@
 #include "topopt/fea.hpp"  // SolverStopped (the solver's safety net)
 #include "topopt/job.hpp"
 #include "topopt/carve.hpp"  // `carve` subcommand (stage 7 step 1)
+#include "topopt/carve_design.hpp"  // `carve-design-check` subcommand (stage 7 step 14)
 #include "topopt/lattice_layout_file.hpp"  // `lattice-file` subcommand
 #include "topopt/lattice_file_strength.hpp"  // its strength check (Install 3, V4)
 #include "topopt/lattice_sample.hpp"  // `lattice-sample` subcommand
@@ -731,6 +732,37 @@ int run_preflight(int argc, char** argv, const std::string& materials_default) {
 
 // `lattice-variant` subcommand — LATTICE A FINISHED VARIANT (task
 // 2026-08-02-lattice-a-variant). Returns the process exit code.
+// `carve-design-check` subcommand -- A FRESH CHECK OF A STORED PICK (carve_design.hpp; stage 7 step 14, a dev door):
+//   carve-design-check <job.json> --design <design.bin> --out DIR [--materials P]
+// The stored design gets the finish's own check again; its fields.bin (+ scenario_fields.bin) go to DIR and one
+// DESIGN-CHECK line (recorded and checked margins) to stdout. Exit 0 = checked, 1 = refused or failed, 2 = usage.
+int run_carve_design_check(int argc, char** argv, const std::string& materials_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, design, out_dir;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (i + 1 >= argc) return usage(argv[0]);
+    if (arg == "--design") design = argv[++i];
+    else if (arg == "--out") out_dir = argv[++i];
+    else if (arg == "--materials") materials_path = argv[++i];
+    else return usage(argv[0]);
+  }
+  if (design.empty() || out_dir.empty()) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: takes <job.json> --design <design.bin> --out DIR\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    topopt::carve_design_check_job(job, dirname_of(job_path), materials, design, out_dir);
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: %s\n", e.what());
+    return 1;
+  }
+}
+
 int run_lattice_variant(int argc, char** argv,
                         const std::string& materials_default,
                         const std::string& rules_default) {
@@ -1113,6 +1145,9 @@ int main(int argc, char** argv) {
   // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
   if (argc >= 2 && std::string(argv[1]) == "carve-finish")
     return run_carve_finish(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-design-check` — a fresh check of a stored pick's design.bin (stage 7 step 14, a dev door).
+  if (argc >= 2 && std::string(argv[1]) == "carve-design-check")
+    return run_carve_design_check(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,

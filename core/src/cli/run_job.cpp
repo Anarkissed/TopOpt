@@ -1,5 +1,6 @@
 #include "topopt/job.hpp"
 #include "topopt/carve.hpp"  // the carve (to_carve.inc; stage 7 step 1)
+#include "topopt/carve_design.hpp"  // the pick as a design.bin variant (to_carve_design.inc; stage 7 step 14)
 #include "topopt/fine_finish.hpp"  // the finish on the pick (to_carve_finish.inc; stage 7 step 12)
 #include "topopt/lattice_file_strength.hpp"  // Install 3 (V4)
 #include "topopt/lattice_layout_frame.hpp"   // brief E2: the Organic check, a frame of beams
@@ -15128,6 +15129,7 @@ namespace {
 
 #include "to_carve_frames.inc"  // the carve's frames and his drawn parts (stage 7 step 3)
 #include "to_carve.inc"  // the carve (carve.hpp; stage 7 step 1, the port of the trial's carve route)
+#include "to_carve_design.inc"  // the pick as a design.bin variant (stage 7 step 14; used by the finish)
 #include "to_carve_finish.inc"  // the finish on the pick (carve.hpp carve_finish_job; stage 7 step 12)
 
 }  // namespace topopt
