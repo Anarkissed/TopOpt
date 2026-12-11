@@ -5,7 +5,8 @@
 //      INDEPENDENT measure both ways (every new vertex, edge middle and triangle centre to the old surface; every old
 //      vertex to the new surface, each by the exact distance) within the bound, the volume kept within 0.01 %;
 //   §3 the same sphere in small tiles (a 6 mm cube, so it spans many): closed (the tiles meet exactly), every vertex
-//      on a tile seam kept where it was, within the bound, and the same bytes when run again (deterministic).
+//      on a tile seam kept where it was, within the bound, and the same bytes when run again (deterministic);
+//   §4 a zone kept as meshed (ThinOptions::fixed): every vertex there kept, closed.
 
 #include "topopt/fine_finish.hpp"
 #include "topopt/mesh_distance.hpp"
@@ -198,6 +199,23 @@ int main() {
       same = again.vertices[v].x == out.vertices[v].x && again.vertices[v].y == out.vertices[v].y &&
              again.vertices[v].z == out.vertices[v].z;
     CHECK(same, "§3 the same bytes when run again");
+  }
+  // §4 a kept zone (x > 3 mm): every vertex there kept where it was, closed, still thinner elsewhere
+  {
+    ThinOptions o;
+    o.fixed = [](const Vec3& p) { return p.x > 3.0; };
+    ThinStats st;
+    const TriangleMesh out = thin_mesh(ball, o, &st);
+    std::set<std::tuple<double, double, double>> kept;
+    for (const Vec3& v : out.vertices) kept.insert({v.x, v.y, v.z});
+    long zone = 0, missing = 0;
+    for (const Vec3& v : ball.vertices)
+      if (v.x > 3.0) ++zone, missing += kept.count({v.x, v.y, v.z}) ? 0 : 1;
+    std::printf("§4 a kept zone: %lld fixed, %ld in the zone, %ld missing; %lld -> %lld triangles\n", st.fixed, zone,
+                missing, st.triangles_in, st.triangles_out);
+    CHECK(st.fixed == zone && missing == 0, "§4 every vertex in the zone kept where it was");
+    CHECK(closed_manifold(out), "§4 closed and manifold");
+    CHECK(st.triangles_out < st.triangles_in, "§4 thinner elsewhere");
   }
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures == 0 ? 0 : 1;

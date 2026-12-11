@@ -12,8 +12,9 @@
 //   - the HARD bound, both ways, `max_move_mm` (0.035 mm): every new vertex lies within it of the ORIGINAL surface
 //     (the exact unsigned distance, MeshDistance, to the tile's original triangles), and every original vertex lies
 //     within it of the new surface (each is kept attached to its nearest triangle of the new fan, measured exactly,
-//     after every collapse that touches it). The second catches what a quadric misses: a thin member or a tip shortened
-//     along its own sides.
+//     after every collapse that touches it), and so is a point every 0.15 mm or less along every BENT original edge
+//     (its normals over 8 degrees apart). The second catches what a quadric misses: a thin member or a tip shortened
+//     along its own sides, and a ridge drawn by small triangles chorded across with every vertex in bound.
 // The new point is the merged planes' least-error point that KEEPS THE FAN'S VOLUME (Lindstrom & Turk, IEEE Vis '98),
 // so chords across a curved surface do not shrink the part: the grams stay (a 10 mm sphere meshed at 0.2 mm, thinned
 // to 2 % of its triangles, moves its volume by under 1e-7). Where the planes pin no point (a flat, a crease) it is the
@@ -35,6 +36,7 @@
 // and no randomness: the same input gives the same bytes on any thread count.
 
 #include <cstddef>
+#include <functional>
 
 #include "topopt/mesh.hpp"
 
@@ -45,6 +47,10 @@ struct ThinOptions {
   double max_move_mm = 0.035;   // the new surface's vertices to the old surface, and the old vertices to the new one
   double tile_mm = 64.0;        // the tile cube's side (<= 0: one tile)
   double min_normal_dot = 0.3;  // a changed triangle's normal may turn by at most acos of this
+  // A vertex for which this is true is kept as it is (never moved or removed), so the surface there, every triangle
+  // with three such corners, stays as meshed (the finish: near his keep regions and Keep clears, where the weld's
+  // booleans cut). Null: none.
+  std::function<bool(const Vec3&)> fixed;
 };
 
 struct ThinStats {
@@ -52,6 +58,8 @@ struct ThinStats {
   long long vertices_in = 0, vertices_out = 0;
   int tiles = 0;                    // tiles holding triangles
   long long locked = 0;             // vertices on a tile seam, and (per tile) any whose fan is not a closed disk
+  long long fixed = 0;              // vertices kept by ThinOptions::fixed
+  long long crease_points = 0;      // points along bent original edges held to the bound as the vertices are
   long long collapses = 0;
   long long refused_topology = 0;   // the link condition, a vertex left with under three neighbours
   long long refused_shape = 0;      // a normal turned too far, a triangle made far worse shaped

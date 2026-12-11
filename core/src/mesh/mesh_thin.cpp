@@ -251,7 +251,8 @@ void TileThinner::prepare() {
   // a free vertex whose fan is not a closed disk (an open edge, an edge on three triangles, two cones at a point) is
   // locked: no collapse is defined there
   for (std::size_t v = 0; v < static_cast<std::size_t>(n_own_verts_); ++v)
-    if (!lock_[v] && !fan_is_disk(static_cast<int>(v))) lock_[v] = 1, ++st_.locked;
+    if (!lock_[v] && opt_.fixed && opt_.fixed(P_[v])) lock_[v] = 1, ++st_.fixed;
+    else if (!lock_[v] && !fan_is_disk(static_cast<int>(v))) lock_[v] = 1, ++st_.locked;
   // the quadrics: each own triangle's plane, weighted by its area, on its three corners
   Q_.assign(nv, Quadric{});
   for (int t = 0; t < n_own_; ++t) {
@@ -277,6 +278,46 @@ void TileThinner::prepare() {
     pp_.push_back(P_[v]);
     pnext_.push_back(thead_[static_cast<std::size_t>(t)]);
     thead_[static_cast<std::size_t>(t)] = id;
+  }
+  // and points along every BENT original edge (its two triangles' normals more than 8 degrees apart) with a free end,
+  // every 0.15 mm or less: a ridge drawn by small triangles carries little area, which the area-weighted quadric hardly
+  // sees, so a collapse could otherwise chord across it with every vertex in bound (0.053 mm on the motor mount at 64)
+  {
+    std::vector<std::pair<std::uint64_t, int>> edges;  // (the edge, low id first; a triangle on it)
+    edges.reserve(static_cast<std::size_t>(n_own_) * 3);
+    for (int t = 0; t < n_own_; ++t)
+      for (int k = 0; k < 3; ++k) {
+        const int a = T_[static_cast<std::size_t>(t)][static_cast<std::size_t>(k)],
+                  b = T_[static_cast<std::size_t>(t)][static_cast<std::size_t>((k + 1) % 3)];
+        if (lock_[static_cast<std::size_t>(a)] && lock_[static_cast<std::size_t>(b)]) continue;
+        edges.push_back({(static_cast<std::uint64_t>(static_cast<std::uint32_t>(std::min(a, b))) << 32) |
+                             static_cast<std::uint32_t>(std::max(a, b)),
+                         t});
+      }
+    std::sort(edges.begin(), edges.end());
+    auto normal = [&](int t) {
+      const auto& tr = T_[static_cast<std::size_t>(t)];
+      const Vec3 &a = P_[static_cast<std::size_t>(tr[0])], &b = P_[static_cast<std::size_t>(tr[1])],
+                 &c = P_[static_cast<std::size_t>(tr[2])];
+      return cross(sub(b, a), sub(c, a));
+    };
+    for (std::size_t i = 0; i + 1 < edges.size(); ++i) {
+      if (edges[i].first != edges[i + 1].first || (i + 2 < edges.size() && edges[i + 2].first == edges[i].first)) continue;
+      const Vec3 n0 = normal(edges[i].second), n1 = normal(edges[i + 1].second);
+      const double l0 = std::sqrt(len2(n0)), l1 = std::sqrt(len2(n1));
+      if (!(l0 > 0.0 && l1 > 0.0) || dot(n0, n1) >= 0.99 * l0 * l1) continue;
+      const Vec3 &a = P_[static_cast<std::size_t>(edges[i].first >> 32)],
+                 &b = P_[static_cast<std::size_t>(edges[i].first & 0xffffffffu)];
+      const int pieces = std::min(8, std::max(2, static_cast<int>(std::ceil(std::sqrt(len2(sub(b, a))) / 0.15))));
+      for (int q = 1; q < pieces; ++q) {  // every 0.15 mm or less along it, the middle at least
+        const int id = static_cast<int>(pp_.size()), t = edges[i].second;
+        pp_.push_back(add(a, mul(sub(b, a), static_cast<double>(q) / pieces)));
+        pnext_.push_back(thead_[static_cast<std::size_t>(t)]);
+        thead_[static_cast<std::size_t>(t)] = id;
+        ++st_.crease_points;
+      }
+      ++i;
+    }
   }
   // every edge with a free end, once (a closed, consistently wound surface walks each edge once each way)
   for (int t = 0; t < n_own_; ++t)

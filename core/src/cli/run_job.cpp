@@ -1340,6 +1340,106 @@ bool cap_face(TriangleMesh& pm, const Box& B, int a, bool hi, const std::vector<
 }  // namespace local_weld
 #endif
 
+// THE WELD'S ZONE (the finish keeps the file as meshed there, mesh_thin.hpp ThinOptions::fixed): the surfaces its
+// booleans cut along, each keep region and, when the run has a cutter, each Keep clear, as exact primitives (a box or
+// a capped cylinder in its own frame; a Keep clear that is not a bolt by its whole box, inside included). near(p):
+// within `band` of one of those surfaces. Deep inside a keep region the file is thinned: the weld cuts it all away.
+struct WeldZone {
+  struct Prim {
+    bool cyl = false, whole = false;
+    Vec3 c{}, ax[3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+    double h[3] = {0.0, 0.0, 0.0};  // half extents (a cylinder: radius, radius, half its length along ax[2])
+    double lo[3] = {0.0, 0.0, 0.0}, hi[3] = {0.0, 0.0, 0.0};  // its world box, grown by the band
+  };
+  std::vector<Prim> prims;
+  double band = 0.0;
+  void add(Prim q) {
+    for (int j = 0; j < 3; ++j) {
+      double e = band;
+      for (int i = 0; i < 3; ++i) e += std::fabs(j == 0 ? q.ax[i].x : j == 1 ? q.ax[i].y : q.ax[i].z) * q.h[i];
+      const double cj = j == 0 ? q.c.x : j == 1 ? q.c.y : q.c.z;
+      q.lo[j] = cj - e, q.hi[j] = cj + e;
+    }
+    prims.push_back(q);
+  }
+  bool near(const Vec3& p) const {
+    for (const Prim& q : prims) {
+      if (p.x < q.lo[0] || p.x > q.hi[0] || p.y < q.lo[1] || p.y > q.hi[1] || p.z < q.lo[2] || p.z > q.hi[2]) continue;
+      if (q.whole) return true;
+      const Vec3 d{p.x - q.c.x, p.y - q.c.y, p.z - q.c.z};
+      double l[3];
+      for (int i = 0; i < 3; ++i) l[i] = d.x * q.ax[i].x + d.y * q.ax[i].y + d.z * q.ax[i].z;
+      double sd;
+      if (q.cyl) {
+        const double a = std::sqrt(l[0] * l[0] + l[1] * l[1]) - q.h[0], b = std::fabs(l[2]) - q.h[2];
+        sd = std::hypot(std::max(a, 0.0), std::max(b, 0.0)) + std::min(std::max(a, b), 0.0);
+      } else {
+        const double a = std::fabs(l[0]) - q.h[0], b = std::fabs(l[1]) - q.h[1], c = std::fabs(l[2]) - q.h[2];
+        const double oa = std::max(a, 0.0), ob = std::max(b, 0.0), oc = std::max(c, 0.0);
+        sd = std::sqrt(oa * oa + ob * ob + oc * oc) + std::min(std::max({a, b, c}), 0.0);
+      }
+      if (std::fabs(sd) <= band) return true;
+    }
+    return false;
+  }
+};
+WeldZone weld_zone(const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears, bool cutting,
+                   double band) {
+  WeldZone z;
+  z.band = band;
+  for (const KeepRegion& k : keeps) {
+    WeldZone::Prim q;
+    q.cyl = k.cylinder;
+    if (k.oriented) {
+      q.c = k.center;
+      for (int i = 0; i < 3; ++i) q.ax[i] = k.axes[i];
+      q.h[0] = k.half.x, q.h[1] = k.cylinder ? k.half.x : k.half.y, q.h[2] = k.half.z;
+    } else {
+      q.c = Vec3{0.5 * (k.min.x + k.max.x), 0.5 * (k.min.y + k.max.y), 0.5 * (k.min.z + k.max.z)};
+      const double e[3] = {0.5 * (k.max.x - k.min.x), 0.5 * (k.max.y - k.min.y), 0.5 * (k.max.z - k.min.z)};
+      if (k.cylinder) {  // keep_region_solid's: along k.axis, the radius half the first other extent
+        const Vec3 E[3] = {{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}};
+        q.ax[0] = E[(k.axis + 1) % 3], q.ax[1] = E[(k.axis + 2) % 3], q.ax[2] = E[k.axis];
+        q.h[0] = q.h[1] = k.axis == 0 ? e[1] : e[0];
+        q.h[2] = e[k.axis];
+      } else {
+        q.h[0] = e[0], q.h[1] = e[1], q.h[2] = e[2];
+      }
+    }
+    z.add(q);
+  }
+  if (cutting)
+    for (const ClearanceGeometry& g : clears) {
+      if (!g.valid) continue;
+      WeldZone::Prim q;
+      if (g.kind == ClearanceKind::Bolt && g.mask == nullptr) {
+        const Vec3 w = g.axis_dir;
+        const Vec3 a = std::fabs(w.x) < 0.9 ? Vec3{1.0, 0.0, 0.0} : Vec3{0.0, 1.0, 0.0};
+        Vec3 u{a.y * w.z - a.z * w.y, a.z * w.x - a.x * w.z, a.x * w.y - a.y * w.x};
+        const double ul = std::sqrt(u.x * u.x + u.y * u.y + u.z * u.z);
+        u = Vec3{u.x / ul, u.y / ul, u.z / ul};
+        const Vec3 v{w.y * u.z - w.z * u.y, w.z * u.x - w.x * u.z, w.x * u.y - w.y * u.x};
+        const double tm = 0.5 * (g.t_lo + g.t_hi);
+        q.cyl = true;
+        q.c = Vec3{g.axis_point.x + tm * w.x, g.axis_point.y + tm * w.y, g.axis_point.z + tm * w.z};
+        q.ax[0] = u, q.ax[1] = v, q.ax[2] = w;
+        q.h[0] = q.h[1] = g.radius, q.h[2] = 0.5 * (g.t_hi - g.t_lo);
+      } else {
+#ifdef TOPOPT_HAVE_MANIFOLD
+        const manifold::Box b = clearance_solid(g, 0.01).BoundingBox();
+        if (!(b.max.x >= b.min.x)) continue;
+        q.whole = true;
+        q.c = Vec3{0.5 * (b.min.x + b.max.x), 0.5 * (b.min.y + b.max.y), 0.5 * (b.min.z + b.max.z)};
+        q.h[0] = 0.5 * (b.max.x - b.min.x), q.h[1] = 0.5 * (b.max.y - b.min.y), q.h[2] = 0.5 * (b.max.z - b.min.z);
+#else
+        continue;
+#endif
+      }
+      z.add(q);
+    }
+  return z;
+}
+
 // The file welded near his keep regions and Keep clears only (see above); false, with `why`, when it cannot be (the
 // caller then welds the whole file). `cut_mm3` the Keep clears' cut, summed over the clusters.
 bool weld_near_keeps(const TriangleMesh& file, const TriangleMesh& part, const std::vector<KeepRegion>& keeps,

@@ -717,13 +717,22 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     // THE THIN MESH (his 12-11 decisions "Let's do both. Weld locally and a thin mesh", "Gentle"; plan-weld.md): the
     // file thinned first, within 0.007 mm (RMS to its planes) and 0.035 mm both ways, so the weld holds a quarter of
     // it or less. TEST ONLY --finish-no-thin keeps the file as meshed.
+    // THE WELD'S ZONE AS MESHED (run_job.cpp WeldZone): within 0.11 mm (kFuse, the joint's slab) plus 0.2 mm and two
+    // fine cells of the surfaces his keep regions and Keep clears cut along, the file is not thinned, so the weld's
+    // booleans cut the same triangles as before (a thinned surface under his part's kFuse lip moved it 0.05 mm on the
+    // motor mount).
     if (!ask.no_thin) {
       ThinStats ts;
-      m = thin_mesh(std::move(m), ThinOptions{}, &ts);
-      std::fprintf(stderr, "[finish] thin mesh: %lld -> %lld triangles (%.1f %%) in %d tile(s), %lld locked; the furthest "
-                   "moved vertex %.4f mm from the old surface, the furthest old vertex %.4f mm from the new; %.1f s\n",
+      ThinOptions to;
+      const WeldZone zone = weld_zone(job.keep_regions, fin.keep_clears,
+                                      fin.keep_clear_cut != nullptr && fin.keep_clear_cut->any, 0.31 + 2.0 * Gf.s);
+      if (!zone.prims.empty()) to.fixed = [&zone](const Vec3& p) { return zone.near(p); };
+      m = thin_mesh(std::move(m), to, &ts);
+      std::fprintf(stderr, "[finish] thin mesh: %lld -> %lld triangles (%.1f %%) in %d tile(s), %lld locked, %lld kept near "
+                   "the keep regions and Keep clears, %lld crease points; the furthest moved vertex %.4f mm from the old "
+                   "surface, the furthest old point %.4f mm from the new; %.1f s\n",
                    ts.triangles_in, ts.triangles_out, ts.triangles_in > 0 ? 100.0 * ts.triangles_out / ts.triangles_in : 0.0,
-                   ts.tiles, ts.locked, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
+                   ts.tiles, ts.locked, ts.fixed, ts.crease_points, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
     }
     // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped.
     // THE LOCAL WELD (12-11, plan-weld.md): only near the keep regions and Keep clears (weld_near_keeps), the whole
