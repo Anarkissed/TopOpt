@@ -95,8 +95,8 @@ public struct CarveResultsScreen: View {
                                     holdSeconds: Self.morphSeconds + 0.3,
                                     onEnd: { run.closePick() },
                                     onHolds: { r, m in onFinished?(flow, r, m) })
-                    .padding(.bottom, DS.Space.l + 24)
-                    .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height + 24) })
+                    .padding(.bottom, DS.Space.l)
+                    .background(GeometryReader { d in Color.clear.preference(key: CarveDockHeightKey.self, value: d.size.height) })
             } else {
             VStack(alignment: .leading, spacing: 8) {
                 Text(CarveResultsWords.hint).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
@@ -348,17 +348,24 @@ struct CarveFinishingWatch: View {
     let holdSeconds: Double
     let onEnd: () -> Void
     let onHolds: (CarveFinishedResult, ViewerMesh) -> Void
+    @State private var started = Date()
 
     var body: some View {
-        HStack(spacing: 16) {
-            CarvingProgressIcon().frame(width: 40, height: 40)
-            Text(CarveResultsWords.finishingCarve).font(.system(size: 22, weight: .semibold))
-                .foregroundStyle(DS.Color.textPrimary.color)
+        // ★ his 12-11 words: a pop-up "large enough to actually have your eyes focus on the animation", where the dock was;
+        // the Organic card's look (glass, the animation over its title, the time gone), its own carving scene
+        GlassPanel {
+            VStack(spacing: DS.Space.m) {
+                CarvingProgressScene().frame(width: 640, height: 230)
+                    .background(DSParts.publish("carveFinishingScene"))
+                Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
+                TimelineView(.periodic(from: .now, by: 1)) { ctx in
+                    Text(LatticeMacMakeCopy.clock(ctx.date.timeIntervalSince(started))).dsStyle(DS.TypeScale.body).monospacedDigit()
+                        .foregroundStyle(DS.Color.textSecondary.color)
+                }
+            }
+            .padding(.horizontal, DS.Space.xl2).padding(.vertical, DS.Space.xl)
+            .frame(width: 880)
         }
-        .padding(.horizontal, 28).padding(.vertical, 16)
-        .background(Capsule(style: .continuous).fill(DS.Surface.menu.color))
-        .overlay(Capsule(style: .continuous).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
-        .dsShadow(DS.Shadow.panel)
         .background(DSParts.publish("carveFinishingLine"))
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("carve-finishing-line")
@@ -390,38 +397,87 @@ struct CarveFinishingWatch: View {
     }
 }
 
-/// ★ his 12-11 words: "a unique progress icon that matches the theme of carving" — a gouge cutting a groove along a block,
-/// chips flying off behind it, one pass every 1.6 s.
-struct CarvingProgressIcon: View {
+/// ★ his 12-11 words: "a unique progress icon that matches the theme of carving" (the Organic card's size and feel, its own
+/// scene): a block of material on the floor; a spinning cutter sweeps across it in passes, chips flying off behind it, and a
+/// bracket comes out of the block (an arch, two holes, rounded shoulders), each fresh cut edge lit blue. Carved, the shape
+/// glows once, fades, and a new block is carved — every 7 s, for as long as the finish runs.
+struct CarvingProgressScene: View {
+    static let cycle = 7.0
     var body: some View {
-        TimelineView(.animation) { tl in
-            Canvas { ctx, size in
-                let w = size.width, h = size.height
-                let p = tl.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                let block = CGRect(x: w * 0.08, y: h * 0.42, width: w * 0.84, height: h * 0.48)
-                let x = block.minX + block.width * p
-                ctx.drawLayer { l in
-                    l.fill(Path(roundedRect: block, cornerRadius: 5), with: .color(DS.Color.accent.color))
-                    l.blendMode = .destinationOut
-                    l.fill(Path(roundedRect: CGRect(x: block.minX - 2, y: block.minY - 2, width: x - block.minX + 2,
-                                                    height: h * 0.17), cornerRadius: 3), with: .color(.black))
-                    l.fill(Path(ellipseIn: CGRect(x: x - h * 0.1, y: block.minY - h * 0.05, width: h * 0.2, height: h * 0.2)),
-                           with: .color(.black))
-                }
-                var gouge = Path()
-                gouge.move(to: CGPoint(x: x, y: block.minY + h * 0.05))
-                gouge.addLine(to: CGPoint(x: x + w * 0.24, y: block.minY - h * 0.34))
-                ctx.stroke(gouge, with: .color(DS.Color.textPrimary.color), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
-                for i in 0..<3 {
-                    let a = (p * 3 + Double(i) / 3).truncatingRemainder(dividingBy: 1)
-                    var c = ctx
-                    c.opacity = 1 - a
-                    c.fill(Path(ellipseIn: CGRect(x: x - w * 0.04 - a * w * (i == 1 ? 0.18 : 0.28), y: block.minY - h * 0.08 - a * h * 0.4,
-                                                  width: 4, height: 4)), with: .color(DS.Color.accent.color))
-                }
-            }
+        TimelineView(.animation) { ctx in
+            Canvas { g, size in Self.draw(g, size, t: AppSettings.animationClock(ctx.date)) }   // still with Skip all animations
         }
         .accessibilityHidden(true)
+    }
+
+    /// What the carving takes away from the block `b`.
+    static func cuts(_ b: CGRect) -> Path {
+        var p = Path()
+        p.addEllipse(in: CGRect(x: b.midX - b.width * 0.23, y: b.maxY - b.height * 0.6, width: b.width * 0.46, height: b.height * 1.1))
+        let r = b.height * 0.14
+        for cx in [b.minX + b.width * 0.2, b.maxX - b.width * 0.2] {
+            p.addEllipse(in: CGRect(x: cx - r, y: b.minY + b.height * 0.32 - r, width: 2 * r, height: 2 * r))
+        }
+        p.addEllipse(in: CGRect(x: b.minX - b.width * 0.13, y: b.minY - b.height * 0.38, width: b.width * 0.32, height: b.height * 0.62))
+        p.addEllipse(in: CGRect(x: b.maxX - b.width * 0.19, y: b.minY - b.height * 0.38, width: b.width * 0.32, height: b.height * 0.62))
+        return p
+    }
+
+    static func draw(_ g: GraphicsContext, _ size: CGSize, t: Double) {
+        let phase = t.truncatingRemainder(dividingBy: cycle) / cycle
+        let carve = min(1, phase / 0.72)                                   // the cutter's pass, 72 % of the cycle
+        let glow = phase < 0.72 ? 0 : min(1, (phase - 0.72) / 0.08)         // then the carved shape glows
+        let fade = phase < 0.9 ? 1 : max(0, 1 - (phase - 0.9) / 0.1)       // and fades for the next block
+        let b = CGRect(x: size.width * 0.2, y: size.height * 0.12, width: size.width * 0.6, height: size.height * 0.76)
+        let front = b.minX - 8 + (b.width + 16) * carve
+        let cuts = cuts(b)
+        g.fill(Path(CGRect(x: size.width * 0.1, y: b.maxY, width: size.width * 0.8, height: 2)),
+               with: .color(DS.Color.textPrimary.opacity(0.16).color))
+        g.drawLayer { l in
+            l.opacity = fade
+            let block = Path(roundedRect: b, cornerRadius: 6)
+            l.fill(block, with: .linearGradient(Gradient(colors: [Color(white: 0.9), Color(white: 0.66)]),
+                                                startPoint: CGPoint(x: b.minX, y: b.minY), endPoint: CGPoint(x: b.maxX, y: b.maxY)))
+            var cut = l
+            cut.clip(to: Path(CGRect(x: 0, y: 0, width: front, height: size.height)))
+            cut.blendMode = .destinationOut
+            cut.fill(cuts, with: .color(.black))
+            var edge = l
+            edge.clip(to: block)
+            if carve < 1 {   // the fresh cut, lit just behind the cutter
+                edge.clip(to: Path(CGRect(x: front - size.width * 0.16, y: 0, width: size.width * 0.16, height: size.height)))
+                edge.stroke(cuts, with: .color(DS.Color.accent.color), lineWidth: 3)
+            } else {
+                edge.stroke(cuts, with: .color(DS.Color.accent.color.opacity(0.35 + 0.65 * glow * (1 - (phase - 0.72) / 0.28))),
+                            lineWidth: 3)
+            }
+        }
+        guard carve < 1 else { return }
+        // the cutter: a shaft down to a spinning bit, zig-zagging up and down the block in passes as it goes across
+        let y = b.minY + b.height * (0.12 + 0.76 * (0.5 + 0.5 * sin(carve * .pi * 2 * 5)))
+        var shaft = Path()
+        shaft.move(to: CGPoint(x: front, y: y - size.height * 0.34))
+        shaft.addLine(to: CGPoint(x: front, y: y))
+        g.stroke(shaft, with: .color(DS.Color.textPrimary.opacity(0.85).color), style: StrokeStyle(lineWidth: 7, lineCap: .round))
+        let r = size.height * 0.055
+        g.fill(Path(ellipseIn: CGRect(x: front - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(DS.Color.accent.color))
+        let spin = t * 14
+        var flute = Path()
+        flute.move(to: CGPoint(x: front - cos(spin) * r * 0.8, y: y - sin(spin) * r * 0.8))
+        flute.addLine(to: CGPoint(x: front + cos(spin) * r * 0.8, y: y + sin(spin) * r * 0.8))
+        g.stroke(flute, with: .color(.white.opacity(0.9)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+        // the chips: thrown up and back from the bit, falling away
+        for i in 0..<8 {
+            let a = (t * 1.7 + Double(i) / 8).truncatingRemainder(dividingBy: 1)
+            let spread = 0.55 + 0.45 * sin(Double(i) * 2.3)
+            let cx = front - a * size.width * 0.13 * spread
+            let cy = y - a * size.height * 0.42 * spread + a * a * size.height * 0.55
+            let s = 3 + Double(i % 3)
+            var c = g
+            c.opacity = 1 - a
+            c.fill(Path(roundedRect: CGRect(x: cx, y: cy, width: s, height: s * 0.7), cornerRadius: 1),
+                   with: .color(Color(white: 0.85)))
+        }
     }
 }
 
