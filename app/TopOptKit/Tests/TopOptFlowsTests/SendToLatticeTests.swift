@@ -147,21 +147,28 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertEqual(SendToLatticeCopy.blocked(nil), SendToLatticeCopy.unreadable)
     }
 
-    /// The one function: gated as the variant entry is, the Lattice STAGE entered, the splash asks EVERY time (his 12-11) with
-    /// the shape held; a Structural / Aesthetic pick opens the variant page on it, with no faces to tap.
+    /// ★ his 12-11: the splash asks only while no lattice type is chosen.
+    func testTheSplashAsksOnlyWithNoTypeChosen() {
+        XCTAssertTrue(SendToLatticeRule.splashAsks(typeChosen: false))
+        XCTAssertFalse(SendToLatticeRule.splashAsks(typeChosen: true))
+    }
+
+    /// The one function: gated as the variant entry is, the Lattice STAGE entered; no type yet → the splash asks with the shape
+    /// held (a Structural / Aesthetic pick opens the variant page on it); a type chosen → the next version, the page on the
+    /// shape at once (his 12-11). No faces to tap.
     func testTheOneFunctionGoesThroughTheExistingPath() throws {
         let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
         let start = try XCTUnwrap(ws.range(of: "    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],"))
-        let body = String(ws[start.lowerBound...].prefix(3200))   // sendToLattice and its openSentShape
+        let body = String(ws[start.lowerBound...].prefix(4000))   // sendToLattice and its openSentShape
         XCTAssertTrue(body.contains("let gate = VariantEntry.lattice(facts)"), "★ the existing entry gate")
         XCTAssertTrue(body.contains("AppPopups.shared.show(SendToLatticeCopy.title"), "★ a centred pop-up when it can't go")
         XCTAssertTrue(body.contains("goToStage(.lattice)"), "★ the Lattice stage")
-        XCTAssertTrue(body.contains("sendToLatticeHeld = SendToLatticeHeld("), "★ the shape is held while the splash asks")
+        XCTAssertTrue(body.contains("sendToLatticeHeld = held"), "★ the shape is held while the splash asks")
+        XCTAssertTrue(body.contains("model.saveAndStartNewVersion()"), "★ the version chip's own new version")
         XCTAssertTrue(body.contains("faceIDs: [], faceGeometry: []"), "★ the shape has no faces to tap")
         XCTAssertTrue(body.contains("latticeVariantContext = held.context"), "★ the existing variant page's context")
         XCTAssertTrue(body.contains("showLatticePage = true"))
-        XCTAssertTrue(ws.contains("latticeStageModeNeeded || (sendToLatticeHeld != nil && stage == .lattice && !editFaces.isEditing)"),
-                      "★ the splash shows on every send, type set or not")
+        XCTAssertTrue(ws.contains("            if latticeStageModeNeeded {\n"), "★ the splash's own first-visit rule, unchanged")
         XCTAssertTrue(ws.contains("if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }"),
                       "★ a Structural / Aesthetic pick opens the page on the sent shape")
         XCTAssertEqual(ws.components(separatedBy: "func sendToLattice(").count - 1, 1, "★ ONE function")

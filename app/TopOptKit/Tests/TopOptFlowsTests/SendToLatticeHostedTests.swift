@@ -16,6 +16,8 @@ import AppKit
 @MainActor
 final class SendToLatticeHostedTests: XCTestCase {
     static let key = "topopt.computeLocation.v1"
+    /// The app of the last `results(...)`.
+    var app: AppModel!
 
     override func setUp() async throws {
         let saved = UserDefaults.standard.data(forKey: Self.key)
@@ -36,12 +38,14 @@ final class SendToLatticeHostedTests: XCTestCase {
     }
 
     /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
-    func results(mac: Bool, field: Bool = false) throws -> (AppBuildHost, ProjectModel) {
+    func results(mac: Bool, field: Bool = false, typeChosen: Bool = true) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
         let p = r.project
+        app = r.app
         p.lattice.flexible = nil
         p.lattice.chooseLatticeType(.structural)
+        if !typeChosen { p.lattice.clearLatticeType() }   // a project whose Lattice stage has not asked yet
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
         let o = SendToLatticeTests.remoteOutcome()
         // `field`: each version carries its own stress field (the old entry builds its page only then)
@@ -73,19 +77,38 @@ final class SendToLatticeHostedTests: XCTestCase {
         return h.frames.all[key]
     }
 
-    /// ★ Send to Lattice on a finished version (his 12-11): the Lattice stage's splash asks which lattice EVERY time — here the
-    /// project's type is already set, and on a second send after the splash was answered — and the pick opens that lattice's
-    /// page on THE SENT shape (the "Working on" bar names it), face tapping off, Results stepped aside.
-    func testSendToLatticeShowsTheSplashEveryTimeAndThePickOpensThePageOnTheSentShape() throws {
+    /// ★ His 12-11 ("Not if you've seen it before and selected one. If you already have a Lattice open/selected/worked on, it
+    /// should open that and create a new version"): a type already chosen → no splash; that lattice opens on THE SENT shape
+    /// (the "Working on" bar names it, face tapping off, Results stepped aside) on the NEXT version, the old one kept.
+    func testWithATypeChosenTheSendOpensThatLatticeOnTheShapeAsANewVersion() throws {
         let (h, p) = try results(mac: true)
-        XCTAssertEqual(p.lattice.stageMode, .structural, "premise: the type is already set (today's splash would not ask)")
+        XCTAssertEqual(p.lattice.stageMode, .structural, "premise: a type is chosen")
+        let old = p.id
+        let before = try XCTUnwrap(app.library.version(old)?.number, "premise: a Library version")
         let send = try h.probe("resultsSendToLattice", "★ Send to Lattice on Results")
         _ = try h.onScreen("resultsSendToLatticeInfo", "★ its (i)")
         XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ a shape is picked: live")
         try h.picture("1_results_send_to_lattice.png")
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
-        // 1st send: the splash, and no page yet
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
+        XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ that lattice's page is up, working on the sent shape")
+        XCTAssertNil(h.frames.all["latticeModeModal"], "★ no splash: the type was chosen before")
+        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
+        XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
+        XCTAssertEqual(p.lattice.stageMode, .structural, "★ the same lattice")
+        XCTAssertNotEqual(p.id, old, "★ a new version")
+        XCTAssertGreaterThan(app.library.version(p.id)?.number ?? 0, before, "★ the next number")
+        XCTAssertTrue(app.library.store.holdsProject(id: old), "★ the old version is kept")
+        try h.picture("3_lattice_on_the_sent_shape_new_version.png")
+    }
+
+    /// ★ His 12-11: no lattice type chosen yet → the Lattice splash asks (today's first-visit rule) with the shape held; the
+    /// pick opens that lattice's page on the sent shape.
+    func testWithNoTypeTheSplashAsksAndThePickOpensThePageOnTheSentShape() throws {
+        let (h, p) = try results(mac: true, typeChosen: false)
+        XCTAssertNil(p.lattice.stageMode, "premise: no type yet")
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
         XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
@@ -93,35 +116,20 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
         XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the pick opens the page, working on the sent shape")
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
-        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
-        XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
+        XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape")
         XCTAssertEqual(p.lattice.stageMode, .structural)
-        try h.picture("3_structural_page_on_the_sent_shape.png")
-        // 2nd send, after the splash was seen and answered: it asks again; this time Aesthetic
-        try h.tap("latticePageClose", "the page's ‹", settle: 1.5)
-        try h.pickFromMenu("capsuleMenu", "Topology", what: "back to Topology")
-        h.pump(1)
-        try h.tap("capsuleResults", "Topology's Results", settle: 2)
-        try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
-        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks again on the second send")
-        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
-        try h.tap("latticeModeUse-aesthetic", "Use Aesthetic", settle: 2)
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the pick opens the page on the sent shape")
-        XCTAssertEqual(p.lattice.stageMode, .aesthetic, "★ the splash's pick is the type, as the splash sets it today")
-        try h.picture("4_aesthetic_page_on_the_second_send.png")
     }
 
     /// The splash's "Exit without selection" on a send does what it does today (`exitLatticeWithoutType`): no lattice, back on
     /// Topology, no page; the held shape is let go.
     func testExitingTheSplashOnASendDoesWhatItDoesToday() throws {
-        let (h, p) = try results(mac: true)
+        let (h, p) = try results(mac: true, typeChosen: false)
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash")
         try h.tap("latticeModeExit", "Exit without selection", settle: 2)
         XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page")
         XCTAssertFalse(p.lattice.enabled, "★ today's exit: the lattice is off")
-        XCTAssertEqual(p.lattice.stageMode, .structural, "★ today's exit keeps the type")
     }
 
     /// No Mac chosen: the same gate as "Lattice this variant" — nothing opens, and the centred pop-up says why.

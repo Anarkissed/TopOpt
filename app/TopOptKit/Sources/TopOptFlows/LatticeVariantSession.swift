@@ -726,6 +726,9 @@ public enum LatticeVariantProtectionTie {
 public enum SendToLatticeRule {
     /// Live only once a shape is picked; grey before.
     public static func enabled(shapePicked: Bool) -> Bool { shapePicked }
+    /// ★ his 12-11 ("Not if you've seen it before and selected one"): the Lattice splash asks only while the project has no
+    /// lattice type; once one is chosen, the send opens that lattice on the shape as a new version.
+    public static func splashAsks(typeChosen: Bool) -> Bool { !typeChosen }
 }
 
 // MARK: - Send to Lattice's words (★ release 30, stage 7 step 22)

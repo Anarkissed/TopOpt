@@ -522,8 +522,8 @@ public struct WorkspacePlaceholder: View {
     /// and carries the ladder, the sim and the receipt, which the wizard
     /// deliberately does not.
     @State private var showLatticeWizard = false
-    /// ★ STEP 22 (his 12-11: "it should show the Lattice splash screen offering which lattice to choose"): the shape Send to
-    /// Lattice sent, held while the splash asks; a Structural or Aesthetic pick opens the variant page on it.
+    /// ★ STEP 22 (his 12-11): the shape Send to Lattice sent to a project with no lattice type yet, held while the splash asks;
+    /// a Structural or Aesthetic pick opens the variant page on it.
     @State private var sendToLatticeHeld: SendToLatticeHeld?
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
@@ -768,11 +768,6 @@ public struct WorkspacePlaceholder: View {
     /// ★ THE STAGE IS ON AND THE QUESTION IS UNANSWERED. `nil` is "not yet asked" —
     /// deliberately not a default, so a project made before the modes existed reopens
     /// the choice rather than inheriting one nobody made.
-    /// ★ STEP 22 (his 12-11): the splash is up when the stage asks for its type, and on EVERY Send to Lattice (type set or not).
-    private var latticeSplashUp: Bool {
-        latticeStageModeNeeded || (sendToLatticeHeld != nil && stage == .lattice && !editFaces.isEditing)
-    }
-
     private var latticeStageModeNeeded: Bool {
         // ★ B4 (L1 amended): the selector on first entry — one type per project
         !editFaces.isEditing && LatticeTypeSelector.isShown(onLatticeStage: stage == .lattice || showLatticePage,
@@ -1699,7 +1694,7 @@ public struct WorkspacePlaceholder: View {
             // everything and blurs it, it has no cancel, and answering it is the only
             // way out — because the two modes make DIFFERENT CLAIMS about the same
             // object and a default would pick one silently. See `LatticeStageMode`.
-            if latticeSplashUp {
+            if latticeStageModeNeeded {
                 LatticeStageModeModal { mode in
                     // ★ B4 (reviewer 08:45): the pick goes through the ONE "type" place, which clears any other type
                     project.lattice.chooseLatticeType(mode)
@@ -4297,12 +4292,24 @@ public struct WorkspacePlaceholder: View {
             return
         }
         goToStage(.lattice)   // ★ his ruling: the Lattice STAGE, on that shape
-        // ★ his 12-11: the splash asks which lattice EVERY time; the shape waits for the pick (`openSentShape`)
-        if showLatticePage { closeLatticePage() }   // an earlier send's page steps aside for the splash
-        sendToLatticeHeld = SendToLatticeHeld(
+        if showLatticePage { closeLatticePage() }   // an earlier send's page steps aside
+        let held = SendToLatticeHeld(
             context: ctx, field: field,
             mesh: ViewerMesh(vertices: meshVertices, indices: meshIndices, faceIDs: [], faceGeometry: [],
                              pseudoFaces: false, smoothShaded: true))
+        // ★ his 12-11 (corrected): no lattice chosen yet → the splash asks (today's first-visit rule), the shape held for the pick;
+        // a lattice already chosen → that lattice opens on the sent shape at once, as a NEW VERSION (the old one kept)
+        guard !SendToLatticeRule.splashAsks(typeChosen: project.lattice.stageMode != nil || project.lattice.flexible != nil) else {
+            sendToLatticeHeld = held
+            return
+        }
+        sendToLatticeHeld = nil
+        // the version chip's own "Save and start a new version" (VersionMoves.swift): this version saved and kept as it is, the
+        // workspace moved in place to the next one — only for a Library version (outside the Library there are no versions)
+        if model.library.mode == .library, model.library.version(project.id) != nil, run.phase != .running {
+            model.saveAndStartNewVersion()
+        }
+        openSentShape(held)
     }
 
     /// ★ STEP 22: the splash's Structural / Aesthetic pick — the variant page's state, as `openLatticePage` sets it for a
