@@ -10,8 +10,9 @@
 //   7. Rounded edges' radius: a tenth of the box's smallest side, never under the cut's own rim;
 //   8. a box's mesh: the distance deep inside is the exact one (the tube re-skin reads the ridge of it), to 1e-4 mm;
 //   9. the fine grid holds every kept cube given to it, also one far from the file (a kept part the file lost).
-//  10. the hold next to his anchors (stage 7 step 12b): a softening that moved the skin is taken back in full where
-//      the softening's weight is 0 (next to an anchor) and left as it is where the weight is 1.
+//  10. the hold next to his anchors (stage 7 step 12b): a softening that thinned the part is taken back in full where
+//      the softening's weight is 0 (next to an anchor) and left as it is where the weight is 1; one that added to it
+//      is left as it is everywhere.
 // Pure C++/std; a few seconds.
 #include <algorithm>
 #include <cmath>
@@ -248,8 +249,15 @@ int main() {
           if (G.x(i) < 0) held = std::max(held, std::fabs(static_cast<double>(phi[c] - b[c])));
           else left = std::min(left, static_cast<double>(phi[c] - b[c]));
         }
-    std::printf("hold next to anchors: the move left %.2e mm where held, at least %.4f mm where not\n", held, left);
-    check(held < 1e-4 && left > 0.1 - 1e-5, "the softening's move taken back next to an anchor, left alone past it");
+    fine::Field add = b;
+    for (float& v : add) v -= 0.1f;
+    const fine::Field add0 = add;
+    fine::hold_near_anchors(S, b, &add);
+    const bool kept = add == add0;
+    std::printf("hold next to anchors: the thinning left %.2e mm where held, at least %.4f mm where not; an addition %s\n",
+                held, left, kept ? "kept everywhere" : "TAKEN BACK");
+    check(held < 1e-4 && left > 0.1 - 1e-5 && kept,
+          "the softening's thinning taken back next to an anchor (left alone past it); its additions kept");
   }
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;

@@ -50,9 +50,10 @@ inline constexpr double kShiftSearchCells = 6.0;
 // round about a cell wide and a wiggle a cell or two long goes.
 inline constexpr double kCreaseCells = 2.0;
 inline constexpr double kSoftenCells = 1.0;
-// STAGE 7 STEP 12B: next to his anchors the softening's shift of the skin is taken back (fine_finish_internal.hpp,
-// hold_near_anchors): in full within kHoldFullCubes solve cubes of an anchor (Fixture) cube, blended out over
-// kHoldRampCubes more, through a Gaussian of kHoldSoftenCells fine cells (the steps of the hard map stay soft).
+// STAGE 7 STEP 12B: next to his anchors the softening's thinning is taken back (fine_finish_internal.hpp,
+// hold_near_anchors; what it added stays): in full within kHoldFullCubes solve cubes of an anchor (Fixture) cube,
+// blended out over kHoldRampCubes more, through a Gaussian of kHoldSoftenCells fine cells (the hard map's steps stay
+// soft).
 inline constexpr double kHoldFullCubes = 1.0;
 inline constexpr double kHoldRampCubes = 1.0;
 inline constexpr double kHoldSoftenCells = 0.5;
@@ -159,7 +160,7 @@ struct Space {
   Field phiZ;    // the exact "don't grow here" zone (sm_zone2.zone_exact), < 0 inside it
   Field phiX;    // the exact shapes alone (Keep clears and keep-outs): the zone the cubes do not stand for
   Field phiDB;   // the design box (max of its planes), < 0 inside; without a box: -1e3 everywhere
-  // STAGE 7 STEP 12B (TOSolver's 12-10 ruling): his anchors keep their material. The weight the softening's shift
+  // STAGE 7 STEP 12B (TOSolver's 12-10 ruling): his anchors keep their material. The weight the softening's thinning
   // of the skin is kept with: 0 within kHoldFullCubes solve cubes of an anchor (Fixture) cube, rising to 1 over
   // kHoldRampCubes more (hold_near_anchors: the motor mount's coarse 0.5 step read 6 % under the Python where the
   // softening thinned the back plate beside its screw anchors by 0.05 to 0.4 mm; the zone crease's rounding,
