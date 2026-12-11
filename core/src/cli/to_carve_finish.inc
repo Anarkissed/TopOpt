@@ -475,9 +475,11 @@ const char* finish_kind_words(const char* k) {
 
 }  // namespace
 
-CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::string& job_dir, const MaterialLibrary& materials,
                                 const SettingsRules& rules, const CarveFinishAsk& ask) {
   namespace fj = flexible::json;
+  // STEP 12B: the job as it runs: its resolution is the grid the finish runs and checks on (below)
+  JobDescription job = job_asked;
   const auto t_all = std::chrono::steady_clock::now();
   auto since = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - t_all).count(); };
   const CarveOptions::Redo& in = ask.input;
@@ -485,14 +487,14 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // ── THE ASK (B2: refusals by key) ──
   if (in.input_run.empty() || k < 0 || in.input_start < 0)
     throw JobError("carve finish: name the input by run, start and step (step 0 and up)");
-  if (ask.keep_as_is)
-    throw JobError("carve finish: \"finish.keep_as_is\" applies to a preview frame (\"Keep it as it is\", step 12b)");
+  if (ask.keep_as_is && ask.tubes)
+    throw JobError("carve finish: \"finish.tubes\" does not apply with \"finish.keep_as_is\" (\"Keep it as it is\": the "
+                   "finish is off)");
+  if (ask.keep_as_is && ask.grid_resolution != 0)
+    throw JobError("carve finish: \"finish.grid_resolution\" does not apply with \"finish.keep_as_is\" (\"Keep it as it "
+                   "is\": the frame stays on the preview's grid)");
   if (ask.round_box != "floor" && ask.round_box != "walls" && ask.round_box != "off")
     throw JobError("carve finish: \"finish.round_box\" is \"floor\", \"walls\" or \"off\", not \"" + ask.round_box + "\"");
-  if (ask.grid_resolution != 0 && ask.grid_resolution != job.resolution)
-    throw JobError("carve finish: \"finish.grid_resolution\" " + std::to_string(ask.grid_resolution) +
-                   " moves the frame to another grid (a preview frame's \"Finish it\", step 12b); this job's grid is " +
-                   std::to_string(job.resolution));
   refuse_flexible_job(job, "carve_finish_job");
   if (job.mode != "minimize_plastic") throw JobError("carve finish: unsupported mode: " + job.mode);
   if (materials.find(job.material) == materials.end())
@@ -513,8 +515,13 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   std::uint64_t f_off = 0;
   std::uint32_t f_bytes = 0;
   bool step_made = false, frame_found = false;
+  // STEP 12B: the input run's role and grid (a run from before step 12b records neither: a final on the job's grid)
+  std::string in_role = "final";
+  int in_res = job_asked.resolution;
   try {
     const fj::Value doc = fj::parse(text, cj_path);
+    if (const fj::Value* v = fj::find(doc, "role")) in_role = fj::as_string(*v, "role");
+    if (const fj::Value* v = fj::find(doc, "resolution_used")) in_res = fj::as_int(*v, "resolution_used");
     for (const fj::Value& r : fj::as_array(fj::require(doc, "rungs", cj_path), "rungs").arr) {
       if (fj::as_int(fj::require(r, "rung", cj_path), "rung") != k) continue;
       step_made = true;
@@ -543,14 +550,38 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   if (mid && !frame_found)
     throw JobError("carve finish: run " + in.input_run + " start " + std::to_string(in.input_start) + " step " + std::to_string(k) +
                    " wrote no frame at round " + std::to_string(in.input_round) + " between its ends");
+  // STEP 12B: A PREVIEW FRAME ON A COARSER GRID. "Finish it" moves it to the chosen Quality's grid (finish.grid_
+  // resolution, the job's root resolution when absent) with that grid's own kept zone, then the step 12 finish;
+  // "Keep it as it is" (finish.keep_as_is) keeps the frame's own surface on the preview's grid with the finish off:
+  // the wall cut alone, his drawn parts welded, the file check on every kept part and the full check (both on the job's
+  // grid, the chosen Quality's: the shape that ships, read as the final's is). A final frame is already on its grid.
+  const bool coarse = in_role == "preview" && in_res < job_asked.resolution;
+  const int grid_res = ask.grid_resolution != 0 ? ask.grid_resolution : job_asked.resolution;
+  if (ask.keep_as_is && !coarse)
+    throw JobError("carve finish: \"finish.keep_as_is\" (\"Keep it as it is\") applies to a frame of a preview on a "
+                   "coarser grid; run " + in.input_run + " is " +
+                   (in_role == "preview" ? "a preview on this job's own grid (resolution " + std::to_string(in_res) + ")"
+                                         : std::string("a final")) + ": finish it");
+  if (!coarse && grid_res != job_asked.resolution)
+    throw JobError("carve finish: \"finish.grid_resolution\" " + std::to_string(grid_res) + " moves a frame to another "
+                   "grid, a coarser preview's \"Finish it\" only; run " + in.input_run + "'s frame is on this job's grid "
+                   "(resolution " + std::to_string(job_asked.resolution) + ")");
+  if (coarse && grid_res < in_res)
+    throw JobError("carve finish: \"finish.grid_resolution\" " + std::to_string(grid_res) + " is under the preview's grid "
+                   "(resolution " + std::to_string(in_res) + "): a frame moves to the same or a finer grid");
+  job.resolution = ask.keep_as_is ? job_asked.resolution : grid_res;
+  const bool move = coarse && !ask.keep_as_is && grid_res != in_res;
   // a step whose own check refused its file has no checked grams: the finish keeps the file's own (the passes'
-  // proxy keeps them; no grams pass after the first) and says so
-  const bool have_target = target_g > 0.0;
-  if (!have_target) grams_is = "none";
+  // proxy keeps them; no grams pass after the first) and says so. A frame moved across grids keeps the grams its
+  // moved surface reads on the new grid (below); "Keep it as it is" matches no grams (the frame as it is).
+  const double picked_g = target_g, picked_margin = step_margin;
+  bool have_target = target_g > 0.0 && !ask.keep_as_is;
+  if (!have_target) grams_is = ask.keep_as_is ? "the frame as it is" : "none";
   const std::string raw_path = mid ? join_path(in_dir, "frames.bin") : join_path(in_dir, raw_name);
   const std::string fill_path = join_path(in_dir, "rung" + std::to_string(k) + ".fill.f64");
   std::error_code ec;
-  if (!std::filesystem::exists(raw_path, ec))
+  // (a step's end moved across grids is read from its design: its file is not needed)
+  if ((mid || !move) && !std::filesystem::exists(raw_path, ec))
     throw JobError(std::string("carve finish: the ") + (mid ? "run's frames are" : "step's file is") + " gone (" + raw_path + ")");
   const std::string out_dir = join_path(join_path(ask.runs_dir, ask.run_id), "start" + std::to_string(in.input_start));
   std::filesystem::create_directories(out_dir, ec);
@@ -573,7 +604,21 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   const double pass_mark = o.margin_stop > 0.0 ? o.margin_stop : 1.5;
   const CarveSpace CS = carve_space(G, mask);
   std::vector<double> design;
-  if (mid) {
+  // STEP 12B: a coarse preview's frame read on its own grid (from the step's design sidecar), then moved onto this
+  // grid by signed distance with this grid's own kept zone (carve_fill_to_grid, as the redo moves the step before)
+  VoxelGrid Gp;
+  std::vector<double> design_p;
+  CarveMoveInfo moved_info;
+  if (coarse) {
+    design_p = carve_read_fill_any(fill_path, "the preview step's design", &Gp);
+    if (mid) design_p = finish_read_frame(raw_path, f_off, f_bytes, Gp);
+    design = carve_grid_is(Gp, G) ? design_p : carve_fill_to_grid(Gp, design_p, G, CS.P, CS.kept, &moved_info);
+    if (move)
+      std::fprintf(stderr, "[finish] the preview frame moved across grids: %d x %d x %d at %.4f mm -> %d x %d x %d at %.4f mm "
+                           "by signed distance, this grid's own kept zone (%zu kept cubes held); design volume %.1f -> "
+                           "%.1f cm^3\n", Gp.nx, Gp.ny, Gp.nz, Gp.spacing, G.nx, G.ny, G.nz, G.spacing,
+                   moved_info.kept_cubes, moved_info.volume_from_mm3 / 1000.0, moved_info.volume_to_mm3 / 1000.0);
+  } else if (mid) {
     design = finish_read_frame(raw_path, f_off, f_bytes, G);
   } else if (std::filesystem::exists(fill_path, ec)) {
     try {
@@ -584,8 +629,37 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
                    "parts only\n", e.what());
     }
   }
-  const TriangleMesh raw = mid ? marching_cubes(G, design, 0.5) : read_stl_file(raw_path).mesh;
+  // THE INPUT (one line): a frame between a step's ends, or a frame moved onto this grid, meshed at 0.5 on its grid;
+  // else the step's own file ("Keep it as it is": the preview's file, its coarse surface as shipped)
+  const bool from_design = mid || move;
+  const VoxelGrid& Gin = coarse && !move ? Gp : G;
+  const std::vector<double>& din = coarse && !move ? design_p : design;
+  const TriangleMesh raw = from_design ? marching_cubes(Gin, din, 0.5) : read_stl_file(raw_path).mesh;
   if (raw.triangles.empty()) throw JobError("carve finish: the " + std::string(mid ? "frame" : "step's file") + " has no surface (" + raw_path + ")");
+  // STEP 12B: a frame moved across grids keeps the grams its moved surface reads on this grid (the coarse finish's
+  // own target: the moved copy, checked), never the coarse check's
+  double moved_margin = -1.0, moved_grams = -1.0;
+  if (move) {
+    const std::string mp = join_path(out_dir, "moved.stl");
+    write_stl_file(mp, raw);
+    SolverRunState own;
+    const fea_detail::RunStateScope own_scope(&own);
+    try {
+      const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(out_dir, "moved_check"), materials, rules, mp, SmoothRequest{});
+      moved_margin = ar.analysis.margin_effective;
+      moved_grams = ar.voxel_mass_grams;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[finish] the moved frame's check refused (%s)\n", e.what());
+    }
+    if (moved_grams > 0.0) {
+      target_g = moved_grams, step_margin = moved_margin, have_target = true;
+      grams_is = "checked on this grid, the frame moved";
+    } else {
+      have_target = false, grams_is = "none";
+    }
+    std::fprintf(stderr, "[finish] the moved frame on this grid: %.3fx, %.2f g printed (the grams kept); the preview's own "
+                         "check read %.3fx, %.2f g on its grid\n", moved_margin, moved_grams, picked_margin, picked_g);
+  }
   const std::string round_words = mid ? "round " + std::to_string(in.input_round) : std::string("its end");
   char gwords[160];
   if (have_target)
@@ -642,18 +716,33 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // 1 the step's file on the fine grid
   fine::Field p0 = fine::mesh_sdf(raw, Gf);
   // 2 the rejoin (his save fix)
-  const std::vector<RejoinNote> rejoin = finish_rejoin(p0, S, CS, model.mesh, design);
+  // ("Keep it as it is": the frame as it is; the file check below says whether it holds every kept part)
+  const std::vector<RejoinNote> rejoin =
+      ask.keep_as_is ? std::vector<RejoinNote>{} : finish_rejoin(p0, S, CS, model.mesh, design);
   for (const RejoinNote& r : rejoin)
     std::fprintf(stderr, "[finish] rejoin: kept part %d: %s\n", r.part, r.what.c_str());
-  if (rejoin.empty()) std::fprintf(stderr, "[finish] rejoin: the step's file holds every kept part, joined\n");
+  if (ask.keep_as_is) std::fprintf(stderr, "[finish] keep it as it is: the frame's own surface, no rejoin, no smoothing\n");
+  else if (rejoin.empty()) std::fprintf(stderr, "[finish] rejoin: the step's file holds every kept part, joined\n");
   std::string json = "{\n  \"kind\": \"carve\", \"mode\": \"carve_finish\", \"run\": " + json_str(ask.run_id) +
                      ", \"input\": {\"run\": " + json_str(in.input_run) + ", \"start\": " +
                      std::to_string(in.input_start) + ", \"step\": " + std::to_string(k) +
                      ", \"round\": " + (mid ? std::to_string(in.input_round) : std::string("\"end\"")) +
-                     ", \"frame\": \"final\", \"file\": " + json_str(raw_path) + ", \"grams_is\": " + json_str(grams_is) +
+                     ", \"frame\": " + json_str(in_role) + ", \"resolution_used\": " + std::to_string(in_res) +
+                     ", \"picked_margin\": " + json_num(picked_margin) + ", \"picked_grams\": " + json_num(picked_g) +
+                     ", \"file\": " + json_str(raw_path) + ", \"grams_is\": " + json_str(grams_is) +
                      ", \"check_margin\": " + json_num(step_margin) + ", \"printed_grams\": " + json_num(target_g) +
-                     "},\n  \"finish\": {\"keep_as_is\": false, \"grid_resolution\": " + std::to_string(job.resolution) +
-                     ", \"tubes\": " + (ask.tubes ? "true" : "false") + ", \"round_box\": " + json_str(ask.round_box);
+                     "},\n  \"finish\": {\"keep_as_is\": " + (ask.keep_as_is ? "true" : "false") + ", \"grid_resolution\": " +
+                     std::to_string(ask.keep_as_is ? in_res : job.resolution) + ", \"check_resolution\": " +
+                     std::to_string(job.resolution) + ", \"tubes\": " + (ask.tubes ? "true" : "false") + ", \"round_box\": " +
+                     json_str(ask.keep_as_is ? std::string("off") : ask.round_box);
+  if (move) {
+    char mb[400];
+    std::snprintf(mb, sizeof mb, ", \"moved\": {\"from\": {\"n\": [%d, %d, %d], \"h\": %.9f}, \"to\": {\"n\": [%d, %d, %d], "
+                  "\"h\": %.9f}, \"volume_from_mm3\": %.3f, \"volume_to_mm3\": %.3f, \"kept_cubes\": %zu, \"margin\": %s, "
+                  "\"grams\": %s}", Gp.nx, Gp.ny, Gp.nz, Gp.spacing, G.nx, G.ny, G.nz, G.spacing, moved_info.volume_from_mm3,
+                  moved_info.volume_to_mm3, moved_info.kept_cubes, json_num(moved_margin).c_str(), json_num(moved_grams).c_str());
+    json += mb;
+  }
   // 3 the tube re-skin
   std::vector<std::pair<std::string, fine::PassReport>> reps;
   fine::Field p1;
@@ -671,8 +760,8 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   if (ask.tubes) stage_file("tubes", p1);
   const fine::Field& in_cut = ask.tubes ? p1 : p0;
   // 4 L1 and the exact wall cut; 5 Rounded edges. The last pass is the one run again to match the grams.
-  const fine::WallCut wall(S, in_cut);
-  const bool round = ask.round_box != "off" && S.in.has_box;
+  const fine::WallCut wall(S, in_cut, !ask.keep_as_is);
+  const bool round = !ask.keep_as_is && ask.round_box != "off" && S.in.has_box;
   const double R = S.in.has_box ? fine::round_box_mm(S.in.box) : 0.0;
   json += ", \"round_mm\": " + json_num(round ? R : 0.0) + "}";
   std::unique_ptr<fine::RoundBox> rbox;

@@ -295,6 +295,17 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
   const VoxelGrid& G = domain.grid;
   const std::size_t n = G.voxel_count();
   const double h = G.spacing;
+  // STEP 12B (TOSolver's 12-10 ruling): A PREVIEW ON A COARSER GRID CHECKS AT THE FINAL GRID. Every full check (the
+  // start's, each step's end, a checked frame) reads the file at carve.resolution_fallback, the chosen Quality's
+  // resolution: the coarse grid's own check reads about 1.5x too strong (the motor mount's 0.5 step: 17.51x at 45,
+  // 11.25x at 64, the same step redone at 64 11.69x), so the numbers on the frames and the path's end are the final
+  // grid's. The frames between step ends carry the run's own estimate on its grid scaled by the latest calibration:
+  // the check at the final grid over the run's own reading of the same shape (the start's own check on this grid,
+  // then each step's end). Without the key, a final, or a preview on its own grid: the job's own grid, as before.
+  const bool check_final_grid = opt.role == CarveRole::Preview && opt.resolution_fallback > job.resolution;
+  JobDescription job_check = job;
+  if (check_final_grid) job_check.resolution = opt.resolution_fallback;
+  double about_scale = 1.0;  // the frames' estimate x this: the final grid's check over the run's own reading
   // The kept cubes (the joined check): the voxels the design mask pins solid, and the load and
   // anchor voxels, inside the allowed space. (The trial grouped them into 26-connected islands
   // first; the check reads only their union, so the answer is the same.)
@@ -477,6 +488,22 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
   }
   std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
                start_margin, start_grams, start_solid_grams);
+  if (check_final_grid) {
+    const double m_own = start_margin;
+    try {
+      const AnalyzeJobResult ar = analyze_job(job_check, job_dir, join_path(cdir, "start_check_final_grid"), materials,
+                                              rules, fill_stl, SmoothRequest{});
+      start_margin = ar.analysis.margin_effective;
+      start_grams = ar.voxel_mass_grams;
+      start_solid_grams = ar.mesh_mass_grams;
+      if (m_own > 0.0 && start_margin > 0.0) about_scale = start_margin / m_own;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[carve] the start's check at the final grid refused: %s\n", e.what());
+    }
+    std::fprintf(stderr, "[carve] the preview checks at the final grid (resolution %d): the start reads margin %.3f, "
+                         "%.1f g printed (%.1f g solid) there; the run's own estimates x %.4f until the first step's end\n",
+                 job_check.resolution, start_margin, start_grams, start_solid_grams, about_scale);
+  }
   std::string json = "{\n  \"kind\": \"carve\", \"mode\": \"" + std::string(redo ? "carve_redo" : "carve_path") +
                      "\", \"start_from\": \"" +
                      std::string(opt.start_seed < 0 ? "fill" : opt.start_seed == 0 ? "main_blob" : "random") + "\"" +
@@ -730,14 +757,14 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
     f.share = ref_af > 0.0 ? af / ref_af : 0.0;
     f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
     const double est = own_estimate(ev);
-    f.margin = est;
+    f.margin = check_final_grid && est >= 0.0 ? est * about_scale : est;
     f.estimate = est;
     if (est >= 0.0) f.flags |= kFrameMarginAbout;
     f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
     if (check_every) {  // step 8: this frame's own full check, before it is written
       char nm[48];
       std::snprintf(nm, sizeof(nm), "frame_s%d_r%d", f.step, f.round);
-      const CarveCheck c = carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm);
+      const CarveCheck c = carve_check_surface(job_check, job_dir, materials, rules, G, *ev.density, cdir, nm);
       if (opt.threads > 0) fea_set_matfree_threads(opt.threads);  // the check re-pinned them
       f.check_s = c.seconds;
       frame_check_s += c.seconds;
@@ -748,6 +775,7 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
         f.flags = (f.flags & ~static_cast<std::uint32_t>(kFrameMarginAbout)) | kFrameGramsChecked | kFrameMarginChecked;
         about_af = af;
         about_g = c.grams;
+        if (check_final_grid && f.estimate > 0.0) about_scale = c.margin / f.estimate;
         ++frames_checked;
         std::fprintf(stderr, "[carve] frame step %d round %d: the full check on its own surface: %.3fx (peak %.2f MPa), "
                              "%.1f g printed (%.1f g solid); %.1f s; the run's own estimate %.3fx (%.1f s)\n",
@@ -823,7 +851,7 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
     if (!m.empty()) {
       write_stl_file(rp, m);
       try {
-        const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
+        const AnalyzeJobResult ar = analyze_job(job_check, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
                                                 materials, rules, rp, SmoothRequest{});
         chk_margin = ar.analysis.margin_effective;
         chk_peak = ar.analysis.max_von_mises;
@@ -857,7 +885,16 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
     const bool first_split = split_here && first_split_step < 0 && !opt.split_before;
     if (first_split) first_split_step = static_cast<int>(rs);
     const bool checked = chk_margin >= 0.0;
-    const double strength = checked ? chk_margin : v.report.margin_effective;
+    // (a coarse preview's unchecked step: the run's own reading, calibrated as the frames' are)
+    const double strength = checked            ? chk_margin
+                            : check_final_grid ? v.report.margin_effective * about_scale
+                                               : v.report.margin_effective;
+    if (check_final_grid && checked && v.report.margin_effective > 0.0) {
+      about_scale = chk_margin / v.report.margin_effective;
+      std::fprintf(stderr, "[carve] rung %zu: checked at the final grid (resolution %d): %.3fx against the run's own %.3fx "
+                           "on its grid; the next step's estimates x %.4f\n",
+                   rs, job_check.resolution, chk_margin, v.report.margin_effective, about_scale);
+    }
     const bool fails = strength < pass_mark;
     const bool breaks = !joined;
     const bool last = fails || breaks || r + 1 == rungs.size();  // the ladder stops after this step
@@ -951,7 +988,7 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
             std::to_string(held_by.size()) + ", \"kept_voxels_unprinted\": " + std::to_string(kept_unprinted) +
             ", \"specks\": " + std::to_string(specks) + ", \"optimiser_s\": " + std::to_string(opt_s) +
             ", \"total_s\": " + std::to_string(all_s) + ", \"stl\": \"rung" + std::to_string(rs) + ".stl\"" + path_json +
-            "}";
+            (check_final_grid ? ", \"about_scale\": " + std::to_string(about_scale) : std::string()) + "}";
     seed_design = rho;  // the next step starts from this one (the ladder's own warm start)
     // That design, saved exactly: rung<r>.fill.f64 (raw little-endian float64, one value per solve
     // voxel) and its sidecar rung<r>.fill.f64.json (the solve grid). `--fill rung<r>.fill.f64` starts a

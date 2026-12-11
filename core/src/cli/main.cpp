@@ -640,7 +640,7 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
   const std::string job_path = argv[2];
   std::string materials_path = materials_default, rules_path = rules_default;
   topopt::CarveFinishAsk ask;
-  bool bad = false;
+  bool bad = false, round_box_given = false;
   auto num = [&](const std::string& v, long lo, long hi, long* out) {
     char* end = nullptr;
     const long k = std::strtol(v.c_str(), &end, 10);
@@ -666,12 +666,19 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
     } else if (arg == "--finish-tubes") {
       bad = val != "on" && val != "off";
       ask.tubes = val == "on";
-    } else if (arg == "--finish-round-box") ask.round_box = val;
+    } else if (arg == "--finish-round-box") ask.round_box = val, round_box_given = true;
     else if (arg == "--finish-grid-resolution") bad = !num(val, 1, 512, &k), ask.grid_resolution = static_cast<int>(k);
     else if (arg == "--threads") bad = !num(val, 0, 256, &k), ask.threads = static_cast<int>(k);
     else if (arg == "--materials") materials_path = val;
     else if (arg == "--rules") rules_path = val;
     else bad = true;
+  }
+  // "Keep it as it is" takes no Rounded edges (B2: finish.round_box is refused with finish.keep_as_is); the engine
+  // refuses tubes and the grid with it
+  if (ask.keep_as_is && round_box_given) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: --finish-round-box does not apply with --finish-keep-as-is (the "
+                         "finish is off)\n");
+    return 2;
   }
   bool ok_id = !ask.run_id.empty() && ask.run_id.size() <= 64 && !ask.input.input_run.empty();
   for (const char c : ask.run_id + ask.input.input_run)

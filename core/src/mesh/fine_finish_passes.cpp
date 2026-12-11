@@ -202,7 +202,7 @@ void finish_pass(Field& phi, const Field& p0, const Grid& G, PassReport* r) {
 }
 
 // ── THE WALL CUT (sm_walls2.py, mode WL1) ────────────────────────────────────────────────────────────────────────
-WallCut::WallCut(const Space& S, const Field& p0) : S_(S), p0_(p0) {
+WallCut::WallCut(const Space& S, const Field& p0, bool smooth) : S_(S), p0_(p0), smooth_(smooth) {
   const double t0 = now_s();
   const Grid& G = S.G;
   const std::size_t N = G.size();
@@ -218,8 +218,11 @@ WallCut::WallCut(const Space& S, const Field& p0) : S_(S), p0_(p0) {
     for (std::size_t c = 0; c < N; ++c) phiE_[c] = std::min(p0[c], b[c]);
   }
   // L1 (WL1): the closing by kL1CloseMm where the job allows material, then the Gaussian, guarded later by phiE + 0.4
+  // (not when `smooth` is off: the let-in design itself)
   Field base;
-  {
+  if (!smooth_) {
+    base = phiE_;
+  } else {
     Mask dil(N), sE(N);
     for (std::size_t c = 0; c < N; ++c) dil[c] = phiE_[c] <= kL1CloseMm, sE[c] = phiE_[c] < 0;
     const Field sd = mask_sdf(dil, G);
@@ -265,8 +268,8 @@ WallCut::WallCut(const Space& S, const Field& p0) : S_(S), p0_(p0) {
     }
   }
   P0_ = printed(p0, S);
-  std::fprintf(stderr, "[finish] wall cut: let-in, L1, footprint and rim weights made (%s); %.1f s\n", prep_log_.c_str(),
-               now_s() - t0);
+  std::fprintf(stderr, "[finish] wall cut: let-in, %sfootprint and rim weights made (%s); %.1f s\n",
+               smooth_ ? "L1, " : "no L1 (the frame's own surface), ", prep_log_.c_str(), now_s() - t0);
 }
 
 // cutround(c) (sm_walls2): the design shifted, guarded by phiE + 0.4 outside the zone, cut by the zone with its rims
@@ -400,7 +403,16 @@ Field WallCut::run(double factor, PassReport* r) const {
   double cst = has_add ? shift_for(add, PT) : c1;
   // STAGE 7 STEP 12 FIX: softened before it is meshed, at the pass's grams
   const double cst_hard = cst;
-  Field phi = soften_at(
+  auto hard_at = [&](double sh) {
+    Field f(N);
+    par(G.nz, [&](int k) {
+      const std::size_t b = G.at(0, 0, k), e = b + static_cast<std::size_t>(G.nx) * G.ny;
+      for (std::size_t c = b; c < e; ++c) f[c] = static_cast<float>(final_cell(c, sh, add));
+    });
+    return f;
+  };
+  // (not when `smooth` is off: the cut alone, at the shift that keeps the grams)
+  Field phi = !smooth_ ? hard_at(cst) : soften_at(
       S, p0_, PT, &cst,
       [&](double sh) {
         Field f(N);

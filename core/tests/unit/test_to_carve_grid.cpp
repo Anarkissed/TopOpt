@@ -12,14 +12,25 @@
 //      move is not volume-exact: the trilinear read of a distance shrinks a small ball, and its distance outside the
 //      skin band is measured to the nearest body cube's centre, which thickens a flat slab; on the motor mount's 0.5
 //      step it moved 190.9 -> 185.0 cm^3. The engine keeps the Python's rule, the reference its numbers were made by.)
-//   5. a fill moved onto its own grid comes back as it was (its skin band value for value, 0 and 1 elsewhere).
-// Pure C++/std; milliseconds.
+//   5. a fill moved onto its own grid comes back as it was (its skin band value for value, 0 and 1 elsewhere);
+//   6. the finish's refusals for a preview frame (carve_finish_job, before any setup): "Keep it as it is" on a final
+//      frame and on a preview that ran on the job's own grid; with tubes or a grid; a grid other than the job's for a
+//      final frame; a grid under the preview's. "Keep it as it is" on a coarse preview frame passes them (and is
+//      stopped later by its missing file here).
+// Pure C++/std and a temporary folder; milliseconds.
+#include <unistd.h>
+
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include "topopt/carve.hpp"
+#include "topopt/job.hpp"
+#include "topopt/materials.hpp"
+#include "topopt/settings.hpp"
 
 using namespace topopt;
 
@@ -210,6 +221,70 @@ int main() {
     for (std::size_t v = 0; v < fa.size(); ++v) worst = std::fmax(worst, std::fabs(fb[v] - fa[v]));
     std::printf("  own grid: worst change %.3g\n", worst);
     check(worst < 1e-12, "a fill moved onto its own grid comes back as it was");
+  }
+  // 6 the finish's refusals for a preview frame
+  {
+    namespace fs = std::filesystem;
+    const fs::path runs = fs::temp_directory_path() / ("to_carve_grid_finish_" + std::to_string(::getpid()));
+    fs::remove_all(runs);
+    auto run = [&](const std::string& id, const std::string& role, int res) {
+      fs::create_directories(runs / id / "start0");
+      std::ofstream(runs / id / "start0" / "carve.json")
+          << "{\"role\": \"" << role << "\", \"resolution_used\": " << res
+          << ", \"rungs\": [{\"rung\": 5, \"printed_grams\": 139.3, \"check_margin\": 17.5, \"stl\": \"rung5.stl\"}]}\n";
+    };
+    run("F", "final", 64);
+    run("Q", "preview", 64);
+    run("P", "preview", 45);
+    JobDescription job;
+    job.mode = "minimize_plastic";
+    job.material = "PLA";
+    job.resolution = 64;
+    MaterialLibrary mats;
+    mats["PLA"] = Material{};
+    const SettingsRules rules{};
+    auto refusal = [&](const std::string& input, bool keep, bool tubes, int grid) -> std::string {
+      CarveFinishAsk a;
+      a.runs_dir = runs.string();
+      a.run_id = "fin";
+      a.input.input_run = input;
+      a.input.input_start = 0;
+      a.input.input_step = 5;
+      a.keep_as_is = keep;
+      a.tubes = tubes;
+      a.grid_resolution = grid;
+      try {
+        carve_finish_job(job, runs.string(), mats, rules, a);
+      } catch (const std::exception& e) {
+        return e.what();
+      }
+      return "";
+    };
+    auto has = [](const std::string& s, const char* w) { return s.find(w) != std::string::npos; };
+    std::string r = refusal("F", true, false, 0);
+    std::printf("  keep_as_is on a final: %s\n", r.c_str());
+    check(has(r, "applies to a frame of a preview on a coarser grid") && has(r, "a final"),
+          "\"Keep it as it is\" on a final frame is refused");
+    r = refusal("Q", true, false, 0);
+    check(has(r, "applies to a frame of a preview on a coarser grid") && has(r, "own grid"),
+          "\"Keep it as it is\" on a preview that ran on the job's own grid is refused");
+    r = refusal("P", true, true, 0);
+    check(has(r, "\"finish.tubes\" does not apply"), "\"Keep it as it is\" with tubes is refused");
+    r = refusal("P", true, false, 64);
+    check(has(r, "\"finish.grid_resolution\" does not apply"), "\"Keep it as it is\" with a grid is refused");
+    r = refusal("F", false, false, 96);
+    check(has(r, "moves a frame to another grid"), "a grid other than the job's for a final frame is refused");
+    r = refusal("P", false, false, 40);
+    check(has(r, "under the preview's grid"), "a grid under the preview's is refused");
+    r = refusal("P", true, false, 0);
+    std::printf("  keep_as_is on a coarse preview: %s\n", r.c_str());
+    check(has(r, "is gone"), "\"Keep it as it is\" on a coarse preview frame passes the refusals");
+    r = refusal("P", false, false, 0);
+    std::printf("  finish it on a coarse preview: %s\n", r.c_str());
+    check(!has(r, "does not apply") && !has(r, "applies to a frame") && !has(r, "moves a frame") &&
+              !has(r, "under the preview's grid") && !has(r, "is gone"),
+          "\"Finish it\" on a coarse preview frame passes the refusals (its step's end is read from its design)");
+    fs::remove_all(runs);
   }
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;

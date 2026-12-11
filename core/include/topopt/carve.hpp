@@ -194,6 +194,10 @@ struct CarveOptions {
   // of the final grid (a length), and a made start without a reference file is measured against the same seed's
   // start made on the final grid and moved onto the preview's (ref_final_grid.fill.f32; carve.json
   // "ref_final_grid"), as Acoarse's reference was. A redo of such a preview remakes that start on its own grid.
+  // And every full check of such a preview (the start's, each step's end, a checked frame) runs at the final grid
+  // (TOSolver's 12-10 ruling: the coarse grid's own check reads about 1.5x too strong); the frames between step ends
+  // carry the run's own estimate x the latest calibration (the final grid's check over the run's own reading of the
+  // same shape). carve.json records "check_resolution" and each step's "about_scale".
   int resolution_fallback = 0;
   // THE MOVE ACROSS GRIDS (set by carve_redo_job: a redo from a coarser preview). When the start (`fill`) is on
   // another grid than this job's, it is moved onto this grid by signed distance with this grid's own kept zone
@@ -328,7 +332,17 @@ std::vector<double> carve_fill_to_grid(const VoxelGrid& from, const std::vector<
 // job's safety margin, or the file is not clean; such a file is never offered. Writes to
 // `<runs_dir>/<run_id>/start<input.start>/`: finished.stl, finished.fill.f64 (+ .json), finished_check/, and
 // carve.json with mode "carve_finish", the input, every kept part, passes and the reason; one `FINISH ...` line
-// on stdout. Refused for now: `finish.keep_as_is` and a frame on another grid (both step 12b).
+// on stdout.
+// STEP 12B, A FRAME OF A PREVIEW ON A COARSER GRID (the input run's carve.json: role "preview", resolution_used below
+// this job's resolution): "Finish it" moves the frame onto `grid_resolution`'s grid (the job's root resolution when
+// 0; never under the preview's) by signed distance with that grid's own kept zone (carve_fill_to_grid), meshes it at
+// 0.5 there, checks it, keeps those grams, and runs the finish above. "Keep it as it is" (`keep_as_is`) keeps the
+// frame's own surface (the step's file, or the frame meshed on the preview's grid): no rejoin, no smoothing, no
+// tubes, no Rounded edges; the wall cut alone (fine::WallCut without L1), his drawn parts welded, the file check on
+// every kept part and the full check on the job's own grid; no grams matched. Refused: `keep_as_is` on a final frame
+// (or a preview on the job's own grid), with `tubes` or `grid_resolution`; `grid_resolution` other than the job's for
+// a final frame. carve.json's input records "frame" (the input run's role), "resolution_used" and the picked
+// frame's own numbers; "finish" records keep_as_is, the grid and the check's grid, and "moved".
 struct CarveFinishAsk {
   std::string runs_dir, run_id;
   CarveOptions::Redo input;         // input.run, input.start, input.step, input.round (-1 = "end")

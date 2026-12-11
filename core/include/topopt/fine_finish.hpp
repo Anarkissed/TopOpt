@@ -198,7 +198,10 @@ void finish_pass(Field& phi, const Field& p0, const Grid& G, PassReport* r);
 // pass made filled, hygiene. Made once (its fixed fields); run(factor) aims the proxy at the input's x factor.
 class WallCut {
  public:
-  WallCut(const Space& S, const Field& p0);
+  // `smooth` false (STAGE 7 STEP 12B, "Keep it as it is"): the wall cut alone on the frame's own surface: no L1
+  // (closing, Gaussian) and the last pass not softened; the let-in, the footprint into the zone, the exact cut with
+  // its rims, the same grams by one even shift, thin skins, kept pieces, windows, voids and hygiene as ever.
+  WallCut(const Space& S, const Field& p0, bool smooth = true);
   Field run(double factor, PassReport* r) const;
   double proxy_in() const { return P0_; }
 
@@ -210,6 +213,7 @@ class WallCut {
   const Field& p0_;
   Field phiE_, a_ext_, wR_, ux_, uy_, uz_;
   double P0_ = 0.0;
+  bool smooth_ = true;
   std::string prep_log_;
 };
 

@@ -284,7 +284,11 @@ std::string carve_grid_json(const CarveOptions& opt, const CarveGridWalk& walk) 
   std::string j = ", \"role\": \"" + std::string(carve_role_name(opt.role)) + "\", \"resolution\": " +
                   std::to_string(walk.asked) + ", \"resolution_used\": " + std::to_string(walk.used) +
                   ", \"resolution_fallback\": " +
-                  (opt.resolution_fallback > 0 ? std::to_string(opt.resolution_fallback) : std::string("null"));
+                  (opt.resolution_fallback > 0 ? std::to_string(opt.resolution_fallback) : std::string("null")) +
+                  ", \"check_resolution\": " +
+                  std::to_string(opt.role == CarveRole::Preview && opt.resolution_fallback > walk.used
+                                     ? opt.resolution_fallback
+                                     : walk.used);
   if (opt.resolution_fallback > 0) {
     j += ", \"grid_refused\": [";
     for (std::size_t q = 0; q < walk.refused.size(); ++q)
