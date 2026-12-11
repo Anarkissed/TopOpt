@@ -2047,6 +2047,16 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
                         reportJSON: reportJSON)   // Flexible (PR #362) H56d: redesign to strengthen (overnight plan 2026-10-25)
     }
 
+    /// ★ #362 (12-11): a rung's interlayer margin from report.json's `margin` block. Core always writes the key
+    /// (core/src/settings/report.cpp:142) and writes null only for a value that is not finite (report.cpp:31), which its margin
+    /// is only when no tension crosses the layers (report.cpp:635: infinite). So a null reads as infinite (stated: layers won't
+    /// split); a MISSING key (no block, an older report) reads 0, unstated.
+    static func interlayerMargin(_ margin: [String: Any]?) -> Double {
+        guard let v = margin?["interlayer"] else { return 0 }
+        if v is NSNull { return .infinity }
+        return (v as? Double) ?? 0
+    }
+
     private func makeVariant(streamed s: StreamedVariant?,
                              report rv: [String: Any]?,
                              fields f: RemoteFieldsContainer.Variant?,
@@ -2081,7 +2091,7 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             maxStressMPa: rv?["max_stress_mpa"] as? Double ?? 0,
             maxInterlayerTensionMPa: rv?["max_interlayer_tension_mpa"] as? Double ?? 0,
             inPlaneMargin: (margin?["in_plane"] as? Double) ?? 0,
-            interlayerMargin: (margin?["interlayer"] as? Double) ?? 0,
+            interlayerMargin: Self.interlayerMargin(margin),   // ★ #362 (12-11): null is core's ∞, a missing key unstated
             meshVertices: s?.vertices ?? [], meshIndices: s?.indices ?? [],
             // The per-voxel fields the results overlays consume (handoff 122). Empty
             // when fields.bin wasn't fetched → the overlays stay honestly gated. v1

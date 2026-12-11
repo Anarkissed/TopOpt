@@ -166,12 +166,15 @@ public struct ResultsPrinting: Equatable, Sendable {
 }
 
 public enum ResultsChecks {
-    /// ★ #362 (12-11): the Checks header. A row to look at: how many, as today. Nothing to look at: "All good" only when the
-    /// strength is stated; with none stated, the existing unknown wording ("n/a", as its row and tile read), never "All good".
-    public static func header(_ checks: [ResultsCheck], strengthStated: Bool) -> (text: String, tint: RGBA) {
+    /// ★ #362 (12-11): the Checks header — "All good" means every row is stated and passes. A row to look at: how many, as
+    /// today. Nothing to look at: "All good" only with the strength AND the layer check stated; either one unstated reads the
+    /// existing unknown wording ("n/a", as its row and tile read). A Flexible version keeps today's header (the tile's rule).
+    public static func header(_ checks: [ResultsCheck], strengthStated: Bool, layerStated: Bool,
+                              flexible: Bool = false) -> (text: String, tint: RGBA) {
         let warns = checks.filter { $0.kind == .warn }.count
         if warns > 0 { return ("\(warns) to look at", DS.Color.warning) }
-        return strengthStated ? ("All good", DS.Color.okGreen) : (LayerShear.unknown.label, DS.Color.textSecondary)
+        return flexible || (strengthStated && layerStated) ? ("All good", DS.Color.okGreen)
+                                                           : (LayerShear.unknown.label, DS.Color.textSecondary)
     }
 
     /// ★ #362 (12-11): whether a strength line is stated — the same inputs `checks` draws its strength lines from: the print
@@ -715,6 +718,10 @@ struct ResultsChecksAndDetails: View {
     var link: ((ResultsCheck) -> Void)? = nil
     /// ★ #362 (12-11): the result states its strength (`ResultsChecks.strengthStated`); false: the header never says "All good".
     var strengthStated = true
+    /// ★ #362 (12-11): the selected result's layer check is stated (not "n/a"); false: never "All good".
+    var layerStated = true
+    /// ★ #362 (12-11): a Flexible version (`LibraryTileWords.isFlexible`): its header as today.
+    var flexible = false
 
     /// ★ LOOK PER SCREEN (R-c, mockup #topo-results): §4.3's panel, 300 pt as the mockup draws it; its header says how many
     /// to look at, in the warning colour ("All good" in green).
@@ -730,7 +737,7 @@ struct ResultsChecksAndDetails: View {
                     .dsPanelRow("resultsCheckRow-" + c.id)
             }
         }
-        panel.countLabel = ResultsChecks.header(checks, strengthStated: strengthStated)
+        panel.countLabel = ResultsChecks.header(checks, strengthStated: strengthStated, layerStated: layerStated, flexible: flexible)
         return panel
             // open, under the view buttons; ★ his note 2026-10-27: folded, it drops out of the middle of the screen, down by
             // Export (R-a: just above the corner)

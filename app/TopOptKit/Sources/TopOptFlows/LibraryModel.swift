@@ -654,7 +654,7 @@ public final class LibraryModel: ObservableObject {
                 let up = PrintDraw.up(frame: PrintFrameTurn.of(report: o.reportJSON),
                                       orientation: BuildOrientation(plateUp: snap?.plateUp), gravity: snap?.force.gravity)
                 let marginWords = OrganicBareVines.marginWords(reportJSON: o.reportJSON)   // ★ notes30: a load on bare vines
-                let flexible = snap?.lattice?.flexible != nil
+                let flexible = LibraryTileWords.isFlexible(snap?.lattice)
                 let infill = (snap?.printParams ?? .fdmDefault).infillPercent
                 return o.variants.enumerated().map { i, v in
                     let shown = ShownMargin.of(v, infillPercent: infill)
@@ -909,6 +909,9 @@ enum LibraryTileWords {
     /// The rule's number, kept with each version's summary (`LibraryVersion.summaryRule`): bump it whenever what the words say
     /// changes, so a summary worked out under an older rule is worked out again (`LibraryModel.loadSummaries`).
     static let rule = 1
+    /// ★ #362 (12-11): the ONE Flexible test the tile and Results' Checks header share — a Flexible version keeps its words as
+    /// they were (Flexible carries no strength certificate yet).
+    static func isFlexible(_ lattice: LatticeSettings?) -> Bool { lattice?.flexible != nil }
     /// A kept summary from before this rule.
     static func isStale(_ v: LibraryVersion) -> Bool { v.summary != nil && (v.summaryRule ?? 0) < rule }
     /// ★ #362 (12-11): the "Strong enough" chip keeps a result its check kept whose tile does not read unknown — the same rule

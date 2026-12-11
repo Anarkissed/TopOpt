@@ -286,20 +286,73 @@ final class SendToLatticeTests: XCTestCase {
         let none = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
         XCTAssertFalse(ResultsChecks.strengthStated(margin: 0, answer: nil, struts: nil))
         XCTAssertFalse(ResultsChecks.strengthStated(margin: nil, answer: nil, struts: nil))
-        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false).text, "n/a", "★ unknown strength: never All good")
-        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false).tint, DS.Color.textSecondary)
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false, layerStated: true).text, "n/a", "★ unknown strength: never All good")
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false, layerStated: true).tint, DS.Color.textSecondary)
         // a stated pass
         let pass = ResultsChecks.checks(tab: tab, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
         XCTAssertTrue(ResultsChecks.strengthStated(margin: 2, answer: nil, struts: nil))
-        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true).text, "All good", "★ a stated pass: as today")
-        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true).tint, DS.Color.okGreen)
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true, layerStated: true).text, "All good", "★ a stated pass: as today")
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true, layerStated: true).tint, DS.Color.okGreen)
         // a stated fail, and a warning with nothing stated: how many to look at, as today
         let fail = ResultsChecks.checks(tab: tab, margin: 1.2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
         XCTAssertTrue(ResultsChecks.strengthStated(margin: 1.2, answer: nil, struts: nil))
-        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true).text, "1 to look at")
-        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true).tint, DS.Color.warning)
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true, layerStated: true).text, "1 to look at")
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true, layerStated: true).tint, DS.Color.warning)
         let thin = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 2, bridged: false)
-        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: false).text, "1 to look at")
+        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: false, layerStated: true).text, "1 to look at")
+    }
+
+    /// ★ #362 (12-11): "All good" means every row is stated and passes — an unknown layer check also reads "n/a"; a Flexible
+    /// version keeps today's header (the tile's own Flexible test).
+    @MainActor func testAnUnknownLayerCheckAlsoBlocksAllGoodAndFlexibleKeepsItsHeader() {
+        func tab(_ interlayer: Double) -> ResultVariantVM {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 2, accepted: true, v3Passes: true,
+                                    interlayerMargin: interlayer, meshVertices: tri, meshIndices: [0, 1, 2])
+            return ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0]
+        }
+        func checks(_ t: ResultVariantVM) -> [ResultsCheck] {
+            ResultsChecks.checks(tab: t, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        }
+        let both = tab(3), noLayer = tab(0)
+        XCTAssertEqual(ResultsChecks.header(checks(both), strengthStated: true, layerStated: both.layerShear != .unknown).text,
+                       "All good", "★ strength and layers stated, both pass")
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: true, layerStated: noLayer.layerShear != .unknown).text,
+                       "n/a", "★ strength stated, the layer check unknown: never All good")
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: false, layerStated: false).text, "n/a")
+        // Flexible: as today, whatever is unstated — by the tile's own test
+        var flex = LatticeSettings()
+        flex.flexible = .newSetup()
+        XCTAssertTrue(LibraryTileWords.isFlexible(flex))
+        XCTAssertFalse(LibraryTileWords.isFlexible(LatticeSettings()))
+        XCTAssertFalse(LibraryTileWords.isFlexible(nil))
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: false, layerStated: false,
+                                            flexible: LibraryTileWords.isFlexible(flex)).text, "All good", "★ Flexible: unchanged")
+        XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: LibraryTileWords.isFlexible(flex)),
+                       nil, "the tile's Flexible words, by the same test")
+        // a warning reads as today, Flexible or not
+        let thin = ResultsChecks.checks(tab: noLayer, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 1, bridged: false)
+        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: true, layerStated: false, flexible: true).text, "1 to look at")
+    }
+
+    /// ★ #362 (12-11): the Mac's report.json — core writes the interlayer key always, null only for its infinite margin (no
+    /// tension across the layers): a null reads infinite (stated, layers won't split); a missing key reads 0 (unstated).
+    @MainActor func testTheMacReportsNullInterlayerIsInfiniteAndAMissingOneUnstated() throws {
+        let present = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"in_plane": 4, "interlayer": null, "worst_case": 4}"#.utf8)) as? [String: Any])
+        let missing = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"in_plane": 4, "worst_case": 4}"#.utf8)) as? [String: Any])
+        let number = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"interlayer": 2.5}"#.utf8)) as? [String: Any])
+        XCTAssertEqual(RemoteRun.interlayerMargin(present), .infinity, "★ present null: core's infinity")
+        XCTAssertEqual(RemoteRun.interlayerMargin(missing), 0, "★ missing: unstated")
+        XCTAssertEqual(RemoteRun.interlayerMargin(nil), 0, "no margin block: unstated")
+        XCTAssertEqual(RemoteRun.interlayerMargin(number), 2.5)
+        func layer(_ m: Double) -> LayerShear {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 4, accepted: true, v3Passes: true,
+                                    interlayerMargin: m, meshVertices: tri, meshIndices: [0, 1, 2])
+            return ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0].layerShear
+        }
+        XCTAssertEqual(layer(RemoteRun.interlayerMargin(present)), .low, "★ stated: Layers won't split")
+        XCTAssertEqual(layer(RemoteRun.interlayerMargin(missing)), .unknown)
     }
 
     /// ★ #362 (12-11): the "Strong enough" chip uses the tile's rule — an "n/a" result is not in it; stated passes, Flexible

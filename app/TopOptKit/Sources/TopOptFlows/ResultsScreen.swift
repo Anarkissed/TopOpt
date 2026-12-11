@@ -194,7 +194,8 @@ public struct ResultsScreen: View {
                 orientation: PrintOrientationHost? = nil,
                 placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)? = nil,   // ★ TO rebuild: a pad's face by its plain name
                 firstSight: (@MainActor (String) -> Bool)? = nil,   // ★ release 29 (12-09 B): a note seen, kept in the version
-                certify: OrganicCertifyCard? = nil) {
+                certify: OrganicCertifyCard? = nil,
+                flexible: Bool = false) {
         // `resultsModel` is a TEST SEAM (the M7 /app/ house style — the run is tested
         // through an injected scheduler / runner / notifier the same way). The screen
         // owns its ResultsModel as a @StateObject, so a test hosting this view has no
@@ -232,6 +233,7 @@ public struct ResultsScreen: View {
         self.takeOpenOn = takeOpenOn
         self.printOrientation = printOrientation
         self.certify = certify
+        self.flexible = flexible
         // ★ notes27: one reference (WorkspaceBodySizeTests: Results' own size has 16 bytes of room)
         self.printSource = printUp == nil && orientation == nil ? nil
             : ResultsPrintSource(up: printUp, chosenFace: chosenFace, host: orientation)
@@ -275,6 +277,8 @@ public struct ResultsScreen: View {
 
     /// ★ Organic cut 2 (his certify wizard, 11-19): the open pop-up (the workspace keeps the walk); nil: none.
     let certify: OrganicCertifyCard?
+    /// ★ #362 (12-11): a Flexible version — its Checks header as today (`LibraryTileWords.isFlexible`).
+    let flexible: Bool
     @StateObject private var spotMemo = OrganicSpotPaintMemo()
 
     /// ★ notes27 (his 11-24: "You can colour the struts without the stress map on when the "Strengthened" row is selected and
@@ -1732,7 +1736,9 @@ public struct ResultsScreen: View {
                                         rows: { model.printing = printing; return model.detailRows($0, version: selectedRow) }, pill: crowded,   // ★ notes27
                                         link: { _ in startOrientation() },   // ★ notes27 P6: the orientation row's "Print orientation"
                                         strengthStated: ResultsChecks.strengthStated(margin: selectedRow?.margin, answer: model.latticeAnswer,
-                                                                                     struts: model.reportBlocks?.latticeFile))   // ★ #362
+                                                                                     struts: model.reportBlocks?.latticeFile),   // ★ #362
+                                        layerStated: model.selected.map { $0.layerShear != .unknown } ?? true,   // ★ #362
+                                        flexible: flexible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
