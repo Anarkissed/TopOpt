@@ -73,21 +73,55 @@ final class SendToLatticeHostedTests: XCTestCase {
         return h.frames.all[key]
     }
 
-    /// ★ Send to Lattice on a finished version: the Lattice stage opens on THAT shape (the "Working on" bar names it), face
-    /// tapping is off, and Results has stepped aside.
-    func testSendToLatticeOpensTheLatticeStageOnThePicksShapeWithFaceTappingOff() throws {
-        let (h, _) = try results(mac: true)
+    /// ★ Send to Lattice on a finished version (his 12-11): the Lattice stage's splash asks which lattice EVERY time — here the
+    /// project's type is already set, and on a second send after the splash was answered — and the pick opens that lattice's
+    /// page on THE SENT shape (the "Working on" bar names it), face tapping off, Results stepped aside.
+    func testSendToLatticeShowsTheSplashEveryTimeAndThePickOpensThePageOnTheSentShape() throws {
+        let (h, p) = try results(mac: true)
+        XCTAssertEqual(p.lattice.stageMode, .structural, "premise: the type is already set (today's splash would not ask)")
         let send = try h.probe("resultsSendToLattice", "★ Send to Lattice on Results")
         _ = try h.onScreen("resultsSendToLatticeInfo", "★ its (i)")
         XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ a shape is picked: live")
         try h.picture("1_results_send_to_lattice.png")
         XCTAssertLessThanOrEqual(SendToLatticeCopy.title.split(separator: " ").count, 5, "his rule: 5 words or fewer")
+        // 1st send: the splash, and no page yet
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
         XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.text ?? "")")
-        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the Lattice stage's variant page is up, working on the picked shape")
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
+        try h.picture("2_splash_on_send.png")
+        try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the pick opens the page, working on the sent shape")
+        XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
         XCTAssertNotNil(h.frames.all["latticeWorkingOnNoFaceTaps"], "★ face tapping is off on the shape (zone boxes place it)")
         XCTAssertNil(h.frames.all["resultsExport"], "★ Results stepped aside")
-        try h.picture("2_lattice_stage_on_the_picked_shape.png")
+        XCTAssertEqual(p.lattice.stageMode, .structural)
+        try h.picture("3_structural_page_on_the_sent_shape.png")
+        // 2nd send, after the splash was seen and answered: it asks again; this time Aesthetic
+        try h.tap("latticePageClose", "the page's ‹", settle: 1.5)
+        try h.pickFromMenu("capsuleMenu", "Topology", what: "back to Topology")
+        h.pump(1)
+        try h.tap("capsuleResults", "Topology's Results", settle: 2)
+        try h.tap("resultsSendToLattice", "Send to Lattice again", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks again on the second send")
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page before the pick")
+        try h.tap("latticeModeUse-aesthetic", "Use Aesthetic", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the pick opens the page on the sent shape")
+        XCTAssertEqual(p.lattice.stageMode, .aesthetic, "★ the splash's pick is the type, as the splash sets it today")
+        try h.picture("4_aesthetic_page_on_the_second_send.png")
+    }
+
+    /// The splash's "Exit without selection" on a send does what it does today (`exitLatticeWithoutType`): no lattice, back on
+    /// Topology, no page; the held shape is let go.
+    func testExitingTheSplashOnASendDoesWhatItDoesToday() throws {
+        let (h, p) = try results(mac: true)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash")
+        try h.tap("latticeModeExit", "Exit without selection", settle: 2)
+        XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
+        XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ no page")
+        XCTAssertFalse(p.lattice.enabled, "★ today's exit: the lattice is off")
+        XCTAssertEqual(p.lattice.stageMode, .structural, "★ today's exit keeps the type")
     }
 
     /// No Mac chosen: the same gate as "Lattice this variant" — nothing opens, and the centred pop-up says why.

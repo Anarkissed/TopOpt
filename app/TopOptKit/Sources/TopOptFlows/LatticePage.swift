@@ -278,6 +278,7 @@ public struct LatticePage: View {
         VStack(alignment: .leading, spacing: LatticeChromeLayout.titleToFromSetup) {
             HStack(spacing: LatticeChromeLayout.topLeftRowSpacing) {
                 circleButton(system: "chevron.left", label: "Close lattice") { onClose() }
+                    .background(DSParts.publish("latticePageClose"))   // ★ step 22: hosted tests
                 HStack(spacing: DS.Space.m) {
                     Text(project.name.isEmpty ? "Untitled" : project.name)
                         .dsStyle(DS.TypeScale.headline)
