@@ -36,20 +36,28 @@ final class SendToLatticeHostedTests: XCTestCase {
     }
 
     /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
-    func results(mac: Bool) throws -> (AppBuildHost, ProjectModel) {
+    func results(mac: Bool, field: Bool = false) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
         let p = r.project
         p.lattice.flexible = nil
         p.lattice.chooseLatticeType(.structural)
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
-        p.run.restoreOutcome(SendToLatticeTests.remoteOutcome())
+        let o = SendToLatticeTests.remoteOutcome()
+        // `field`: each version carries its own stress field (the old entry builds its page only then)
+        p.run.restoreOutcome(!field ? o : OptimizeOutcome(variants: o.variants.map { v in
+            OptimizeVariant(requestedVolumeFraction: v.requestedVolumeFraction, achievedVolumeFraction: v.achievedVolumeFraction,
+                            massGrams: v.massGrams, supportVolumeVoxels: 0, meshTriangleCount: 1, worstCaseMargin: 2,
+                            accepted: true, v3Passes: true, meshVertices: v.meshVertices, meshIndices: v.meshIndices,
+                            vonMisesField: [1, 2, 3, 4, 5, 6, 7, 8])
+        }, stoppedOnMargin: false, cancelled: false, acceptedCount: 3, voxelVolumeMM3: 1, gridNx: 2, gridNy: 2, gridNz: 2,
+           gridOrigin: .zero, spacing: 1, computedRemotely: true, solvedBy: "Test Mac"))
         p.relatticeArtifacts = RelatticeArtifacts(jobJSON: Data("{\"resolution\": 64}".utf8),
                                                   designBin: SendToLatticeTests.design(fractions: [0.5]))
         // ★ his 12-10: Send to Lattice is live once a shape is picked — this version in the Library, its result b picked
         r.app.library.refresh()
         _ = r.app.library.proposal()
-        try r.app.library.group(projectName: "Send to Lattice", partIDs: nil)
+        try r.app.library.group(projectName: "Test project", partIDs: nil)
         r.app.library.pick(folder: p.id, result: 1)
         XCTAssertEqual(r.app.library.chosenResult(folder: p.id), 1, "premise: a shape is picked")
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape13, test: self)
@@ -90,6 +98,19 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertEqual(shown.title, SendToLatticeCopy.title)
         XCTAssertEqual(shown.text, SendToLatticeCopy.blocked(RelatticeUnavailable.noWorkerSelected.reason))
         XCTAssertNil(h.frames.all["latticeWorkingOn"], "★ a blocked entry opens nothing (AJ2)")
+    }
+
+    /// The SAME variant page opened the OLD way (the Lattice ⌃'s "Lattice an optimized result ›", `openLatticePage`), for
+    /// comparison with Send to Lattice's picture (both on the Lattice stage). The result carries a field, as the old entry needs.
+    func testTheOldEntryOpensTheSameVariantPage() throws {
+        let (h, _) = try results(mac: true, field: true)
+        try h.pickFromMenu("capsuleMenu", "Structural", what: "the stage menu")
+        h.pump(1)
+        try h.tap("latticeSplitMore", "the Lattice ⌃", settle: 1)
+        try h.tap("lattice-split-result", "Lattice an optimized result ›", settle: 1)
+        try h.tap("lattice-split-result-1", "its result b", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeWorkingOn"), "★ the old entry's variant page is up")
+        try h.picture("2b_old_entry_same_variant_page.png")
     }
 
     /// ★ His 12-10 words: grey until a shape is picked (Pick this), live once one is. Results as the workspace mounts it.
