@@ -193,6 +193,12 @@ final class CarvePickHostedTests: XCTestCase {
         _ = try h.probe("carveFinishingBackground", "★ Run in the Background", minHit: 44)
         _ = try h.probe("carveFinishingCancel", "★ Cancel", minHit: 44)
         try shot(h, "3a_finishing_carve.png")
+        // Run in the Background: the card hides, the path is back; Pick brings the card back (as Organic's Lattice button)
+        try h.tap("carveFinishingBackground", "★ Run in the Background", settle: 1)
+        _ = try h.onScreen("carveResultsBar", "★ the path again while it finishes")
+        try h.tap("carveResultsPick", "★ Pick brings the card back", settle: 1)
+        XCTAssertNil(h.frames.all["carveResultsBar"], "★ the card is back, the path's dock gone")
+        _ = try h.onScreen("carveFinishingLine", "★ Finishing carve again")
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
         XCTAssertNil(h.frames.all["carveResultsScreen"], "★ the finished shape leaves the path for the regular Results page")
         _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page, its Details")
@@ -306,7 +312,7 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
             return try await path.run(job, store: store, resume: resume, callbacks: callbacks, cancel: cancel)
         }
         let s = CarveRunStart(run: job.run, seed: job.seeds.first ?? 0)
-        try await Task.sleep(nanoseconds: 4_000_000_000)   // finishing takes a while: the page says so meanwhile
+        try await Task.sleep(nanoseconds: 9_000_000_000)   // finishing takes a while: the page says so meanwhile
         try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: [
             "mode": "carve_finish", "passes": true, "reason": "",

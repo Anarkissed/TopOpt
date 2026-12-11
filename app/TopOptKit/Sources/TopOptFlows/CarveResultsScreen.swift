@@ -256,8 +256,12 @@ public struct CarveResultsScreen: View {
                     }
                 }
                 PillButton(CarveResultsWords.pick, style: .primary,
-                           isEnabled: s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil) {
+                           isEnabled: finishingInBackground
+                               || (s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil)) {
                     playing = false
+                    // ★ his 12-11 words ("a way to bring back the pop-up like Organic"): as Organic's Lattice button brings
+                    // its card back, Pick brings "Finishing carve" back while a finish runs in the background
+                    if finishingInBackground { finishingInBackground = false; return }
                     if let s { run.startPick(s.track, s.frame) }
                 }
                 .background(DSParts.publish("carveResultsPick"))
