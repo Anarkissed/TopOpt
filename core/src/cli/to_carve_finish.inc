@@ -814,14 +814,13 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
                          : dw.fields_files.size() > 1 ? "fields.bin, scenario_fields.bin"
                                                       : "fields.bin";
     if (dw.written) {
-      std::fprintf(stderr, "[finish] design.bin: the finished file's share of each solve cube as one variant, its own "
-                   "check %.3fx solid (%.3fx gated, %s), printed share %.4f, fingerprint %llu; %.1f s\n", dw.margin,
-                   dw.margin_effective, dw.accepted ? "accepted" : "not accepted", dw.achieved,
+      std::fprintf(stderr, "[finish] design.bin: the finished file on the solve grid (a cube in by its centre) as one "
+                   "variant, its own check %.3fx solid (%.3fx gated, %s), printed share %.4f, fingerprint %llu; "
+                   "%.1f s\n", dw.margin, dw.margin_effective, dw.accepted ? "accepted" : "not accepted", dw.achieved,
                    static_cast<unsigned long long>(dw.fingerprint), dw.seconds);
       std::fprintf(stderr, "[finish] design.bin's gate: load path %s, the mark %.3fx; anchor cubes held %lld of %lld, "
-                   "load cubes held %lld of %lld (%lld held full by the file's centre rule); beside it: %s\n",
-                   dw.load_path_ok ? "joined" : "NOT joined", dw.margin_stop, dw.anchors_in, dw.anchors, dw.loads_in,
-                   dw.loads, dw.tagged_held_full, beside);
+                   "load cubes held %lld of %lld; beside it: %s\n", dw.load_path_ok ? "joined" : "NOT joined",
+                   dw.margin_stop, dw.anchors_in, dw.anchors, dw.loads_in, dw.loads, beside);
     } else {
       std::fprintf(stderr, "[finish] design.bin: not written: %s\n", dw.refused.c_str());
     }
@@ -835,7 +834,7 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
             (dw.load_path_ok ? "true" : "false") + ", \"margin_stop\": " + json_num(dw.margin_stop) +
             ", \"anchor_cubes\": [" + std::to_string(dw.anchors_in) + ", " + std::to_string(dw.anchors) +
             "], \"load_cubes\": [" + std::to_string(dw.loads_in) + ", " + std::to_string(dw.loads) +
-            "], \"tagged_held_full\": " + std::to_string(dw.tagged_held_full) + ", \"seconds\": " +
+            "], \"seconds\": " +
             json_num(dw.seconds) + "}";
   }
   // ── THE RECORD ──

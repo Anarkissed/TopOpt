@@ -1,23 +1,22 @@
 // THE PICK AS A design.bin VARIANT (stage 7 step 14; the Lattice hand-over, part 1). Included in run_job.cpp after
-// to_carve.inc and before to_carve_finish.inc, whose finish calls it once the finished shape's coarse fill is made.
+// to_carve.inc and before to_carve_finish.inc, whose finish calls it once the finished file is made.
 //
 // WHAT IT WRITES. One design.bin (design_store.hpp, format v1, today's writer, unchanged) beside the finish's
 // carve.json, holding ONE variant: the FINISHED FILE as shipped (finished.stl: his drawn parts welded in, his Keep
-// clears cut) on the grid the carve SOLVED on (the design box's expanded grid when there is one), each cube's SHARE
-// inside the file (4 x 4 x 4 sample points a cube, each inside or out by voxelize_onto_grid's +Z winding rule), so
-// the lattice's skin follows the file's surface and not the cubes' steps. One exception: a cube tagged as an
-// anchor or a load whose CENTRE the file holds is held full (1), as the run holds its kept cubes and as the
-// finish's file check counts a kept cube "held"; without it a load cube half-cut by a drawn face reads under 0.5
-// and the load path reads broken on a pick that passes. Not finished.fill.f64: that is the smoothed shape BEFORE
-// his drawn parts are welded back, and it lost load and anchor cubes the file holds (the motor mount at 0.5: load
-// cubes 2,269 of 2,276 in the fill against 2,276 in the file), so its check read "not accepted". `lattice_variant_job` reads it with
-// no change to the lattice code, so a Topology Optimization or Generative Design pick can be latticed like an old
-// run's rung.
+// clears cut) voxelised onto the grid the carve SOLVED on (the design box's expanded grid when there is one), one
+// or zero a cube by its centre (voxelize_onto_grid, the codebase's re-check of an edited mesh on a run's own grid,
+// and the finish's file check's own rule for a kept cube "held"), so its check reads what the file's own check
+// reads (the motor mount at 0.5: 11.522x both). Two fills were tried and not kept:
+//   * finished.fill.f64 (the smoothed shape BEFORE his drawn parts are welded back): it lost load and anchor
+//     cubes the file holds (2,269 of 2,276 load cubes against 2,276), so its load path read broken and its check
+//     "not accepted" on a pick that passes;
+//   * each cube's SHARE inside the file (4^3 samples): it read 5-38 % weaker than the file (partly filled cubes in
+//     thin members), and the lattice made from it was no smoother (the lattice's own skin is built on the cubes).
 //
 // WHY THE FIELD GETS ITS OWN CHECK HERE. `lattice_variant_job` refuses a stored design whose RECORDED solid margin it
 // cannot reproduce (margin_reproduces, run_job.cpp). The finish's own check reads the FILE (analyze_job on
-// finished.stl, re-voxelised), which is a different object from the coarse fill: its margin would never reproduce.
-// So the fill is certified here exactly as `lattice_variant_job`'s `certify_stored` certifies a stored design: the
+// finished.stl, re-voxelised on a grid of its own), not the stored cubes on the solved grid: its margin is close but
+// would not reproduce. So the stored cubes are certified here exactly as `lattice_variant_job`'s `certify_stored` certifies a stored design: the
 // same analyze_fixed_design call, argument for argument (cert grid, SimpParams with penalty 3, the remapped loads of
 // design_domain_loads, load_path_connected at 0.5, knockdown_spec_for, the part grid's solid count, the resolved
 // build direction, the orientation report, "inferred", no auto-apply), and the same scenario rule (certify_scenarios
@@ -125,7 +124,6 @@ struct CarveDesignWrite {
   double margin_stop = 0.0;
   long long anchors = 0, anchors_in = 0, loads = 0, loads_in = 0;
   std::vector<std::string> fields_files;  // fields.bin (+ scenario_fields.bin), this check's own
-  long long tagged_held_full = 0;          // anchor / load cubes the file holds by their centre, raised to full
   double seconds = 0.0;
 };
 
@@ -141,31 +139,14 @@ CarveDesignWrite carve_write_design(const std::string& dir, const JobSetup& setu
     w.refused = "the finished file is not one clean solid, so it has no inside to store";
     return w;
   }
-  // the finished file on the solved grid: each cube's share inside (4^3 samples), its tagged cubes held full
+  // the finished file on the solved grid, one or zero a cube by its centre
   std::vector<double> fill(G.voxel_count(), 0.0);
   try {
-    constexpr int kSub = 4;
-    VoxelGrid fine_ref;
-    fine_ref.nx = G.nx * kSub, fine_ref.ny = G.ny * kSub, fine_ref.nz = G.nz * kSub;
-    fine_ref.spacing = G.spacing / kSub;
-    fine_ref.origin = G.origin;
-    fine_ref.tags.assign(static_cast<std::size_t>(fine_ref.nx) * fine_ref.ny * fine_ref.nz, VoxelTag::Empty);
-    const VoxelGrid sub = voxelize_onto_grid(file, fine_ref);
-    const double each = 1.0 / (kSub * kSub * kSub);
-    for (int k = 0; k < sub.nz; ++k)
-      for (int j = 0; j < sub.ny; ++j)
-        for (int i = 0; i < sub.nx; ++i)
-          if (sub.solid(i, j, k)) fill[G.index(i / kSub, j / kSub, k / kSub)] += each;
-    const VoxelGrid centre = voxelize_onto_grid(file, G);
+    const VoxelGrid occ = voxelize_onto_grid(file, G);
     for (int k = 0; k < G.nz; ++k)
       for (int j = 0; j < G.ny; ++j)
-        for (int i = 0; i < G.nx; ++i) {
-          const std::size_t v = G.index(i, j, k);
-          if ((G.tags[v] == VoxelTag::Fixture || G.tags[v] == VoxelTag::Load) && centre.solid(i, j, k)) {
-            if (fill[v] < 1.0) ++w.tagged_held_full;
-            fill[v] = 1.0;
-          }
-        }
+        for (int i = 0; i < G.nx; ++i)
+          if (occ.solid(i, j, k)) fill[G.index(i, j, k)] = 1.0;
   } catch (const std::exception& e) {
     w.refused = std::string("the finished file could not be put on the solved grid: ") + e.what();
     return w;
