@@ -712,8 +712,7 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // E1's chain: his keep regions as drawn, his Keep clears cut exactly, welded as written; not clean -> the fine grid
   std::shared_ptr<const KeepClearCut> cut_once;
   const RunFinish fin = make_run_finish(job, o, &model, G, &cut_once);
-  auto weld = [&](const fine::Field& phi, std::string* note) {
-    TriangleMesh m = fine::mesh_tets(phi, Gf);
+  auto weld = [&](TriangleMesh m, std::string* note) {  // m: the pass's map meshed (fine::mesh_tets)
     const double vox = h * h * h;
     // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
     if (fin.part != nullptr && !job.keep_regions.empty())
@@ -742,7 +741,7 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // 8 the grams: the last pass at factor 1, then aimed at the check's miss (at most three passes)
   const std::string fin_stl = join_path(out_dir, "finished.stl"), chk_dir = join_path(out_dir, "finished_check");
   double f_prev = 0.0, g_prev = 0.0, factor = 1.0;
-  fine::Field phi;
+  std::vector<double> cf;  // the finished shape's coarse fill (below), taken from each pass's map before it is meshed
   fine::PassReport last_r;
   std::string weld_note;
   CarveCheck chk;
@@ -751,8 +750,15 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   int pass_n = 0;
   for (; pass_n < 3; ++pass_n) {
     last_r = fine::PassReport{};
-    phi = last_pass(factor, &last_r);
-    file = weld(phi, &weld_note);
+    // THE FINISH'S MEMORY DIET (12-11): the pass's map is read twice, by its coarse fill and by the mesher; it is given
+    // back before the weld and the check (neither reads it)
+    TriangleMesh m0;
+    {
+      const fine::Field phi = last_pass(factor, &last_r);
+      cf = fine::coarse_fill(phi, Gf);
+      m0 = fine::mesh_tets(phi, Gf);
+    }
+    file = weld(std::move(m0), &weld_note);
     write_stl_file(fin_stl, file);
     std::filesystem::remove_all(chk_dir, ec);
     {
@@ -790,6 +796,11 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   }
   if (pass_n == 3) pass_n = 2;
   reps.push_back({round ? "rounded_edges" : "wall_cut", last_r});
+  // the diet: no fine map is read after the passes (the file, its check and design.bin read the file)
+  wall.reset(), rbox.reset();
+  fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(p2);
+  fine::Field().swap(S.dk), fine::Field().swap(S.phiZ), fine::Field().swap(S.phiX), fine::Field().swap(S.phiDB);
+  std::vector<char>().swap(S.K);
   // 7 the file check on every kept part
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
@@ -813,7 +824,6 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   const bool passes = reason.empty();
   // the coarse fill of the finished shape (the app's own drawing of it, and a later run's start)
   {
-    const std::vector<double> cf = fine::coarse_fill(phi, Gf);
     const std::string fp = join_path(out_dir, "finished.fill.f64");
     std::ofstream(fp, std::ios::binary).write(reinterpret_cast<const char*>(cf.data()), static_cast<std::streamsize>(cf.size() * sizeof(double)));
     char side[256];
