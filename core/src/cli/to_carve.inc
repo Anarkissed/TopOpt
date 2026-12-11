@@ -306,6 +306,7 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
   JobDescription job_check = job;
   if (check_final_grid) job_check.resolution = opt.resolution_fallback;
   double about_scale = 1.0;  // the frames' estimate x this: the final grid's check over the run's own reading
+  double end_estimate = -1.0;  // a coarse preview: the run's own estimate of the step's end design (its calibration)
   // The kept cubes (the joined check): the voxels the design mask pins solid, and the load and
   // anchor voxels, inside the allowed space. (The trial grouped them into 26-connected islands
   // first; the check reads only their union, so the answer is the same.)
@@ -746,6 +747,10 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
     if (ev.boundary) {  // the step's design (after the rejoin): written after its check, below
       end_design = *ev.density;
       end_round = ev.iteration;
+      // A coarse preview: the run's own estimate of this very shape, the same reading the frames between carry, so
+      // the step's check at the final grid over it calibrates the next step's frames (one estimate, about 0.6 s on
+      // the motor mount at 45; the run's own margin reads 1 to 3 % under it).
+      end_estimate = check_final_grid ? own_estimate(ev) : -1.0;
       return;
     }
     last_round = *ev.density;  // the step's last round, as made (before the rejoin)
@@ -885,16 +890,20 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
     const bool first_split = split_here && first_split_step < 0 && !opt.split_before;
     if (first_split) first_split_step = static_cast<int>(rs);
     const bool checked = chk_margin >= 0.0;
-    // (a coarse preview's unchecked step: the run's own reading, calibrated as the frames' are)
+    // (a coarse preview's unchecked step: the run's own reading of its end, calibrated as the frames' are)
+    const double own_end = end_estimate > 0.0 ? end_estimate : v.report.margin_effective;
     const double strength = checked            ? chk_margin
-                            : check_final_grid ? v.report.margin_effective * about_scale
+                            : check_final_grid ? own_end * about_scale
                                                : v.report.margin_effective;
-    if (check_final_grid && checked && v.report.margin_effective > 0.0) {
-      about_scale = chk_margin / v.report.margin_effective;
-      std::fprintf(stderr, "[carve] rung %zu: checked at the final grid (resolution %d): %.3fx against the run's own %.3fx "
-                           "on its grid; the next step's estimates x %.4f\n",
-                   rs, job_check.resolution, chk_margin, v.report.margin_effective, about_scale);
+    if (check_final_grid && checked && own_end > 0.0) {
+      about_scale = chk_margin / own_end;
+      std::fprintf(stderr, "[carve] rung %zu: checked at the final grid (resolution %d): %.3fx against the run's own %s "
+                           "%.3fx on its grid; the next step's estimates x %.4f\n",
+                   rs, job_check.resolution, chk_margin, end_estimate > 0.0 ? "estimate of the same shape" : "margin",
+                   own_end, about_scale);
     }
+    const double end_estimate_used = end_estimate;
+    end_estimate = -1.0;
     const bool fails = strength < pass_mark;
     const bool breaks = !joined;
     const bool last = fails || breaks || r + 1 == rungs.size();  // the ladder stops after this step
@@ -988,7 +997,10 @@ CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job
             std::to_string(held_by.size()) + ", \"kept_voxels_unprinted\": " + std::to_string(kept_unprinted) +
             ", \"specks\": " + std::to_string(specks) + ", \"optimiser_s\": " + std::to_string(opt_s) +
             ", \"total_s\": " + std::to_string(all_s) + ", \"stl\": \"rung" + std::to_string(rs) + ".stl\"" + path_json +
-            (check_final_grid ? ", \"about_scale\": " + std::to_string(about_scale) : std::string()) + "}";
+            (check_final_grid ? ", \"own_estimate_end\": " + std::to_string(end_estimate_used) + ", \"about_scale\": " +
+                                    std::to_string(about_scale)
+                              : std::string()) +
+            "}";
     seed_design = rho;  // the next step starts from this one (the ladder's own warm start)
     // That design, saved exactly: rung<r>.fill.f64 (raw little-endian float64, one value per solve
     // voxel) and its sidecar rung<r>.fill.f64.json (the solve grid). `--fill rung<r>.fill.f64` starts a

@@ -186,8 +186,9 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
   const fine::Grid& Gf = S.G;
   const std::size_t N = Gf.size();
   std::vector<RejoinNote> notes;
-  // the island of each fine cell (-1: not kept)
+  // the island of each fine cell (-1: not kept), and its kept cube
   std::vector<int> isl_f(N, -1);
+  std::vector<std::size_t> cube_f(N, 0);
   {
     std::vector<int> isl_c(CS.n, -1);
     for (std::size_t q = 0; q < CS.islands.size(); ++q)
@@ -198,9 +199,14 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
           const int ci = Gf.c0[0] + i / fine::kUp, cj = Gf.c0[1] + j / fine::kUp, ck = Gf.c0[2] + k / fine::kUp;
           if (ci < 0 || cj < 0 || ck < 0 || ci >= CS.nx || cj >= CS.ny || ck >= CS.nz) continue;
           isl_f[Gf.at(i, j, k)] = isl_c[CS.at(ci, cj, ck)];
+          cube_f[Gf.at(i, j, k)] = CS.at(ci, cj, ck);
         }
   }
   const int NI = static_cast<int>(CS.islands.size());
+  // STEP 12B: a part joined as a whole can still hold kept cubes whose material is apart from the body (a frame
+  // moved from a coarser grid: a kept cube the coarse design did not reach is set solid on its own, a speck the wall
+  // cut's hygiene then drops, and with it the anchor or load cube it held). Such a part is not joined either.
+  std::vector<long long> stray(static_cast<std::size_t>(NI), 0);
   auto state = [&](std::vector<char>& ok, std::vector<char>& present) {
     fine::Mask in(N);
     for (std::size_t c = 0; c < N; ++c) in[c] = p0[c] < 0;
@@ -218,9 +224,18 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
     int mainl = 0;
     for (int q = 1; q <= nl; ++q)
       if (mainl == 0 || kept_in[static_cast<std::size_t>(q)] > kept_in[static_cast<std::size_t>(mainl)]) mainl = q;
+    std::vector<char> cube_mat(CS.n, 0), cube_main(CS.n, 0);
+    for (std::size_t c = 0; c < N; ++c) {
+      if (isl_f[c] < 0 || lab[c] == 0) continue;
+      cube_mat[cube_f[c]] = 1;
+      if (lab[c] == mainl) cube_main[cube_f[c]] = 1;
+    }
     ok.assign(static_cast<std::size_t>(NI), 0);
     present.assign(static_cast<std::size_t>(NI), 0);
     for (int q = 0; q < NI; ++q) {
+      stray[static_cast<std::size_t>(q)] = 0;
+      for (std::size_t v : CS.islands[static_cast<std::size_t>(q)])
+        if (cube_mat[v] && !cube_main[v]) stray[static_cast<std::size_t>(q)] += 1;
       long long inside = 0;
       int best = 0;
       for (int l = 1; l <= nl; ++l) {
@@ -229,7 +244,7 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
       }
       const bool pr = tot[static_cast<std::size_t>(q)] > 0 && 2 * inside >= tot[static_cast<std::size_t>(q)];
       present[static_cast<std::size_t>(q)] = pr;
-      ok[static_cast<std::size_t>(q)] = pr && best == mainl;
+      ok[static_cast<std::size_t>(q)] = pr && best == mainl && stray[static_cast<std::size_t>(q)] == 0;
     }
   };
   std::vector<char> ok, present;
@@ -253,9 +268,13 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
           p0[c] = v;
         }
       }
-      char buf[256];
-      std::snprintf(buf, sizeof buf, "%s in the step's file; his drawn part put back in its kept cubes (%.2f cm3)",
-                    present[static_cast<std::size_t>(q)] ? "apart from the body" : "lost",
+      char buf[256], what[96];
+      if (!present[static_cast<std::size_t>(q)]) std::snprintf(what, sizeof what, "lost");
+      else if (stray[static_cast<std::size_t>(q)] > 0)
+        std::snprintf(what, sizeof what, "joined, but %lld of its kept cubes apart from the body",
+                      stray[static_cast<std::size_t>(q)]);
+      else std::snprintf(what, sizeof what, "apart from the body");
+      std::snprintf(buf, sizeof buf, "%s in the step's file; his drawn part put back in its kept cubes (%.2f cm3)", what,
                     added * Gf.s * Gf.s * Gf.s / 1000.0);
       notes.push_back({q, buf});
     }
@@ -825,6 +844,10 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     phi = last_pass(factor, &last_r);
     file = weld(phi, &weld_note);
     write_stl_file(fin_stl, file);
+    if (ask.keep_stages) {  // TEST ONLY: each pass's field before the weld, and its welded file
+      stage_file(("pass" + std::to_string(pass_n + 1)).c_str(), phi);
+      write_stl_file(join_path(out_dir, "stage_pass" + std::to_string(pass_n + 1) + "_welded.stl"), file);
+    }
     std::filesystem::remove_all(chk_dir, ec);
     {
       const auto t0 = std::chrono::steady_clock::now();
