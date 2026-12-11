@@ -725,14 +725,15 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
                    ts.triangles_in, ts.triangles_out, ts.triangles_in > 0 ? 100.0 * ts.triangles_out / ts.triangles_in : 0.0,
                    ts.tiles, ts.locked, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
     }
-    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
-    if (fin.part != nullptr && !job.keep_regions.empty())
-      m = keep_regions_exact(m, *fin.part, job.keep_regions, vox, h / fine::kUp);
+    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped.
+    // THE LOCAL WELD (12-11, plan-weld.md): only near the keep regions and Keep clears (weld_near_keeps), the whole
+    // file as before when the stitched file is not clean or has more bodies (said on stderr). TEST ONLY
+    // --finish-whole-weld welds the whole file.
     double cut = 0.0;
-    if (fin.part != nullptr && fin.keep_clear_cut != nullptr)
-      m = keep_clear_exact(m, *fin.keep_clear_cut, *fin.part, fin.keep_clears, job.keep_regions, vox, &cut,
-                           fin.ctx.min_thickness_mm);
-    m = weld_as_written(m);
+    std::string how;
+    m = finish_weld_file(std::move(m), fin.part, job.keep_regions, fin.keep_clear_cut.get(), fin.keep_clears, vox,
+                         h / fine::kUp, fin.ctx.min_thickness_mm, !ask.whole_weld, &cut, &how);
+    if (!how.empty()) std::fprintf(stderr, "[finish] weld: %s\n", how.c_str());
     const WrittenAudit w = audit_as_written(m);
     char buf[320];
     if (w.non_manifold_edges || w.non_manifold_vertices || w.boundary_edges) {

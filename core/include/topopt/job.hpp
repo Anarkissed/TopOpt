@@ -1840,4 +1840,13 @@ TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job
                              const StepModel& model, double min_piece_mm3,
                              double* cut_mm3 = nullptr, double thin_mm = 0.0);
 
+// TEST ONLY (12-11, plan-weld.md): THE FINISH'S WELD of `file` against his `part`, `keeps` and Keep `clears` (the
+// cutter made as a run makes it): near the keep regions only when `local` (run_job.cpp weld_near_keeps; it falls back
+// to the whole file when the stitched file is not clean), else the whole file as every finish before it; then welded
+// as written. `note` says which ran.
+TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
+                                  const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears,
+                                  double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
+                                  std::string* note);
+
 }  // namespace topopt

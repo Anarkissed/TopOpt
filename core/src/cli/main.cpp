@@ -605,6 +605,7 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
 //   [--finish-tubes on|off] [--finish-round-box floor|walls|off] [--finish-grid-resolution N] [--finish-keep-as-is]
 //   [--threads N] [--keep-stages] (TEST ONLY: each stage's own file written too)
 //   [--finish-no-thin] (TEST ONLY: the weld's input not thinned first, for comparisons)
+//   [--finish-whole-weld] (TEST ONLY: the whole file welded as before, not near the keep regions only)
 // Exit 0 = finished (passes or not: carve.json and the FINISH line say), 1 = refused or failed, 2 = usage.
 int run_carve_finish(int argc, char** argv, const std::string& materials_default, const std::string& rules_default) {
   if (argc < 3) return usage(argv[0]);
@@ -624,6 +625,7 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
     if (arg == "--finish-keep-as-is") { ask.keep_as_is = true; continue; }
     if (arg == "--keep-stages") { ask.keep_stages = true; continue; }  // TEST ONLY
     if (arg == "--finish-no-thin") { ask.no_thin = true; continue; }  // TEST ONLY
+    if (arg == "--finish-whole-weld") { ask.whole_weld = true; continue; }  // TEST ONLY
     if (i + 1 >= argc) { bad = true; break; }
     const std::string val = argv[++i];
     long k = 0;

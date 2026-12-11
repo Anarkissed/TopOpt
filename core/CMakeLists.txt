@@ -2927,6 +2927,10 @@ if(OpenCASCADE_FOUND AND Eigen3_FOUND)
       target_compile_definitions(test_finish_run PRIVATE TOPOPT_HAVE_3MF)
     endif()
     add_test(NAME finish_run COMMAND test_finish_run)
+    # The finish's local weld (12-11, plan-weld.md step 3): near the keep regions, the whole-file weld's shape.
+    add_executable(test_finish_local_weld tests/unit/test_finish_local_weld.cpp)
+    target_link_libraries(test_finish_local_weld PRIVATE topopt manifold::manifold)
+    add_test(NAME finish_local_weld COMMAND test_finish_local_weld)
   endif()
 
   # ★ THE DEPTH TIE + THE PAD, COUNTED APART (task 2026-08-12-lattice-page-

@@ -95,6 +95,7 @@
 #include "topopt/voxel.hpp"
 #ifdef TOPOPT_HAVE_MANIFOLD
 #include "manifold/manifold.h"
+#include "manifold/polygon.h"  // the finish's local weld: its box caps (TriangulateIdx)
 #endif
 #ifdef TOPOPT_HAVE_3MF
 #include "topopt/threemf.hpp"
@@ -664,6 +665,11 @@ TriangleMesh manifold_mesh(const manifold::MeshGL& g) {
 // thinner than `join_thin_mm` on some axis; and a piece left loose and that thin is dropped (the finish's fine surface
 // stands 0.09 mm proud of a plate's side face that is the design box's: a skin no printer makes, which fell off as a
 // body).
+// keep_regions_exact's nudges of the voxel surface (see there), here so the finish's local weld can move the rest of
+// the file by the first, as the whole file's weld moved it.
+constexpr double kKeepNudge = 1e-3;  // mm
+constexpr double kKeepNudges[3][3] = {
+    {0.5377, 0.8326, 0.1327}, {-0.4103, 0.2311, 0.8821}, {0.7071, -0.5513, 0.4428}};
 TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh& part,
                                 const std::vector<KeepRegion>& keeps,
                                 double min_piece_mm3 = 0.0, double join_thin_mm = 0.0) {
@@ -692,10 +698,9 @@ TriangleMesh keep_regions_exact(const TriangleMesh& exported, const TriangleMesh
   // surface is, and in the kFuse overlap the two coplanar sheets left edges on four
   // triangles once written as floats (2 on the tilted test); 1 um apart they fuse
   // cleanly, far below any print resolution. The part side is never moved.
-  constexpr double kNudge = 1e-3;  // mm
+  constexpr double kNudge = kKeepNudge;  // mm
   // The nudges tried, in order: the first is the one every earlier export used.
-  constexpr double kNudges[3][3] = {
-      {0.5377, 0.8326, 0.1327}, {-0.4103, 0.2311, 0.8821}, {0.7071, -0.5513, 0.4428}};
+  const auto& kNudges = kKeepNudges;
   const manifold::Manifold E0 = to_manifold(exported);
   const manifold::Manifold E = E0.Translate(
       {kNudge * kNudges[0][0], kNudge * kNudges[0][1], kNudge * kNudges[0][2]});
@@ -983,6 +988,589 @@ TriangleMesh keep_clear_exact(const TriangleMesh& file, const KeepClearCut& cut,
                        "cut out of its Keep clears.\n");
   return file;
 #endif
+}
+
+// ── THE FINISH'S LOCAL WELD (his 12-11 decisions "Let's do both. Weld locally and a thin mesh", "Gentle";
+// agent-scratch/tosurface/plan-weld.md) ──────────────────────────────────────────────────────────────────────────
+// The weld above (keep regions as drawn, Keep clears cut) changes the file only inside his keep regions and Keep clears
+// (and within kFuse of them), yet it held the WHOLE file in Manifold: 4.8 GB on the motor mount at Balanced. The finish
+// welds only near them:
+//   - CLUSTERS: the keep regions' and Keep clears' boxes, joined where they come within 5 mm; each cluster's box is
+//     theirs grown 2 mm, each face then moved out (at most 0.5 mm) into the widest gap between the file's vertex
+//     coordinates there, so no vertex lies on or near a cut plane. The boxes never overlap.
+//   - CUT: the file is split along every box plane (each crossed edge gets one cut point, shared by its two triangles,
+//     on the plane exactly), so every triangle lies inside one box or outside all of them, and a box's piece and the
+//     rest meet along the same vertices.
+//   - CAP: each piece is closed with the box faces where they lie inside the file: on a face, the piece's open edges,
+//     reversed, run in chains from one box edge to another, joined counter-clockwise along the face's rim (its corners
+//     added), or in closed loops; manifold::TriangulateIdx makes the cap. A face the file does not cross is capped
+//     whole when the file holds it (its outermost loop a hole, or, crossing nothing, its centre enclosed).
+//   - WELD: the piece through keep_regions_exact (the cluster's keep regions only; no joint, see below) and
+//     keep_clear_exact (the run's cutter), exactly as the whole file was: the nudges, the slivers, the loose pieces.
+//     Nothing they change lies within 2 mm of a box face.
+//   - STITCH: the caps taken off (the triangles with all three corners on one box face), the piece put back on the
+//     rest by its cut vertices (as float, as the file holds them). The whole file's weld moved the design by its
+//     first nudge (1 um) and rounded it to float; the rest is moved and rounded the same way, so they meet exactly.
+// The caller checks the stitched file (clean, no more bodies than the file had: the joint of ONE BODY is decided on
+// the whole file) and otherwise welds the whole file as before, saying so. Deterministic: no threads of its own, a
+// fixed order everywhere.
+struct LocalWeldStats {
+  int clusters = 0;
+  long long triangles_in = 0;   // the file's
+  long long split_added = 0;    // the triangles the box planes added
+  long long welded_in = 0;      // the pieces' triangles (caps included) through the weld
+  long long biggest_piece = 0;
+  double seconds = 0.0;
+};
+
+#ifdef TOPOPT_HAVE_MANIFOLD
+namespace local_weld {
+
+struct Box {
+  double lo[3], hi[3];
+};
+inline double coord(const Vec3& v, int a) { return a == 0 ? v.x : a == 1 ? v.y : v.z; }
+inline void set_coord(Vec3& v, int a, double c) { (a == 0 ? v.x : a == 1 ? v.y : v.z) = c; }
+Box box_of(const manifold::Manifold& m) {
+  const manifold::Box b = m.BoundingBox();
+  return Box{{b.min.x, b.min.y, b.min.z}, {b.max.x, b.max.y, b.max.z}};
+}
+Box grown(const Box& b, double g) {
+  return Box{{b.lo[0] - g, b.lo[1] - g, b.lo[2] - g}, {b.hi[0] + g, b.hi[1] + g, b.hi[2] + g}};
+}
+bool overlap(const Box& a, const Box& b) {
+  for (int k = 0; k < 3; ++k)
+    if (a.lo[k] > b.hi[k] || b.lo[k] > a.hi[k]) return false;
+  return true;
+}
+Box join(const Box& a, const Box& b) {
+  Box r;
+  for (int k = 0; k < 3; ++k) r.lo[k] = std::min(a.lo[k], b.lo[k]), r.hi[k] = std::max(a.hi[k], b.hi[k]);
+  return r;
+}
+inline std::array<float, 3> as_float(const Vec3& v) {
+  return {static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
+}
+
+// The plane near `target` along `axis`, moved by at most `reach` in direction `dir` (-1, +1): the middle of the widest
+// gap between the mesh's vertex coordinates in that window.
+double plane_in_gap(const TriangleMesh& M, int axis, double target, int dir, double reach) {
+  const double w0 = dir < 0 ? target - reach : target, w1 = dir < 0 ? target : target + reach;
+  std::vector<double> c{w0, w1};
+  for (const Vec3& v : M.vertices) {
+    const double x = coord(v, axis);
+    if (x >= w0 && x <= w1) c.push_back(x);
+  }
+  std::sort(c.begin(), c.end());
+  double best = -1.0, at = target;
+  for (std::size_t i = 1; i < c.size(); ++i)
+    if (c[i] - c[i - 1] > best) best = c[i] - c[i - 1], at = 0.5 * (c[i] + c[i - 1]);
+  return at;
+}
+
+// Every triangle the plane (axis) = c crosses split along it: one cut point per crossed edge (on the plane exactly,
+// shared by the edge's two triangles), so the mesh stays conforming. The triangles added.
+long long split_by_plane(TriangleMesh& M, int axis, double c) {
+  auto side = [&](int v) {
+    const double x = coord(M.vertices[static_cast<std::size_t>(v)], axis);
+    return x < c ? -1 : x > c ? 1 : 0;
+  };
+  std::unordered_map<std::uint64_t, int> cuts;
+  auto cut = [&](int u, int w) {
+    const int a = std::min(u, w), b = std::max(u, w);
+    const std::uint64_t key = (static_cast<std::uint64_t>(a) << 32) | static_cast<std::uint32_t>(b);
+    const auto it = cuts.find(key);
+    if (it != cuts.end()) return it->second;
+    const Vec3 pa = M.vertices[static_cast<std::size_t>(a)], pb = M.vertices[static_cast<std::size_t>(b)];
+    const double t = (c - coord(pa, axis)) / (coord(pb, axis) - coord(pa, axis));
+    Vec3 p{pa.x + t * (pb.x - pa.x), pa.y + t * (pb.y - pa.y), pa.z + t * (pb.z - pa.z)};
+    set_coord(p, axis, c);
+    const int id = static_cast<int>(M.vertices.size());
+    M.vertices.push_back(p);
+    cuts.emplace(key, id);
+    return id;
+  };
+  auto d2 = [&](int p, int q) {
+    const Vec3 &a = M.vertices[static_cast<std::size_t>(p)], &b = M.vertices[static_cast<std::size_t>(q)];
+    return (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) + (a.z - b.z) * (a.z - b.z);
+  };
+  const std::size_t nt = M.triangles.size();
+  long long added = 0;
+  for (std::size_t t = 0; t < nt; ++t) {
+    const std::array<int, 3> tr = M.triangles[t];
+    const int s[3] = {side(tr[0]), side(tr[1]), side(tr[2])};
+    if (!((s[0] < 0 || s[1] < 0 || s[2] < 0) && (s[0] > 0 || s[1] > 0 || s[2] > 0))) continue;
+    int k0 = -1;
+    for (int k = 0; k < 3; ++k)
+      if (s[k] == 0) k0 = k;
+    if (k0 >= 0) {  // one corner on the plane: the opposite edge cut
+      const int a = tr[static_cast<std::size_t>(k0)], b = tr[static_cast<std::size_t>((k0 + 1) % 3)],
+                cc = tr[static_cast<std::size_t>((k0 + 2) % 3)];
+      const int m = cut(b, cc);
+      M.triangles[t] = {a, b, m};
+      M.triangles.push_back({a, m, cc});
+      ++added;
+      continue;
+    }
+    const int k = s[0] != s[1] && s[0] != s[2] ? 0 : s[1] != s[0] && s[1] != s[2] ? 1 : 2;  // the lone corner
+    const int a = tr[static_cast<std::size_t>(k)], b = tr[static_cast<std::size_t>((k + 1) % 3)],
+              cc = tr[static_cast<std::size_t>((k + 2) % 3)];
+    const int mab = cut(a, b), mca = cut(cc, a);
+    M.triangles[t] = {a, mab, mca};
+    if (d2(b, mca) <= d2(cc, mab)) {  // the quad mab, b, cc, mca by its shorter diagonal
+      M.triangles.push_back({mab, b, mca});
+      M.triangles.push_back({b, cc, mca});
+    } else {
+      M.triangles.push_back({mab, b, cc});
+      M.triangles.push_back({mab, cc, mca});
+    }
+    added += 2;
+  }
+  return added;
+}
+
+// One face's cap over the piece's open edges on it (`edges`: the cap's own direction, the open edges reversed). The
+// cap's normal points out of the box. `covered` is asked only when the face holds no open edge at all.
+bool cap_face(TriangleMesh& pm, const Box& B, int a, bool hi, const std::vector<std::pair<int, int>>& edges,
+              const std::function<bool()>& covered, int corner_id[8], std::string* why) {
+  const int u = hi ? (a + 1) % 3 : (a + 2) % 3, v = hi ? (a + 2) % 3 : (a + 1) % 3;  // u x v = the outward normal
+  const double c = hi ? B.hi[a] : B.lo[a], ul = B.lo[u], uh = B.hi[u], vl = B.lo[v], vh = B.hi[v];
+  auto pu = [&](int id) { return coord(pm.vertices[static_cast<std::size_t>(id)], u); };
+  auto pv = [&](int id) { return coord(pm.vertices[static_cast<std::size_t>(id)], v); };
+  auto per = [&](int id) -> double {  // the rim's parameter, counter-clockwise from (ul, vl); -1 off the rim
+    const double x = pu(id), y = pv(id);
+    if (y == vl) return (x - ul) / (uh - ul);
+    if (x == uh) return 1.0 + (y - vl) / (vh - vl);
+    if (y == vh) return 2.0 + (uh - x) / (uh - ul);
+    if (x == ul) return 3.0 + (vh - y) / (vh - vl);
+    return -1.0;
+  };
+  auto corner = [&](int k) {  // the face's corner k (0: (ul, vl), 1: (uh, vl), 2: (uh, vh), 3: (ul, vh)), made once
+    const bool uhi = k == 1 || k == 2, vhi = k >= 2;
+    const int bit = (hi ? 1 << a : 0) | (uhi ? 1 << u : 0) | (vhi ? 1 << v : 0);
+    int& id = corner_id[bit];
+    if (id < 0) {
+      Vec3 p;
+      set_coord(p, a, c), set_coord(p, u, uhi ? uh : ul), set_coord(p, v, vhi ? vh : vl);
+      id = static_cast<int>(pm.vertices.size());
+      pm.vertices.push_back(p);
+    }
+    return id;
+  };
+  std::unordered_map<int, int> nxt;
+  std::unordered_set<int> has_in;
+  for (const auto& e : edges) {
+    if (!nxt.emplace(e.first, e.second).second || !has_in.insert(e.second).second) {
+      *why = "two cut edges meet at one point on a box face";
+      return false;
+    }
+  }
+  std::vector<std::vector<int>> chains, loops;
+  std::unordered_set<int> walked;
+  for (const auto& e : edges) {
+    if (has_in.count(e.first)) continue;
+    std::vector<int> ch{e.first};
+    for (int x = e.first; nxt.count(x) && ch.size() <= edges.size() + 1;) walked.insert(x), x = nxt[x], ch.push_back(x);
+    chains.push_back(std::move(ch));
+  }
+  for (const auto& e : edges) {
+    if (walked.count(e.first)) continue;
+    std::vector<int> lp;
+    int x = e.first;
+    do {
+      walked.insert(x), lp.push_back(x);
+      const auto it = nxt.find(x);
+      if (it == nxt.end()) {
+        *why = "an open cut on a box face";
+        return false;
+      }
+      x = it->second;
+    } while (x != e.first && lp.size() <= edges.size());
+    if (x != e.first) {
+      *why = "an open cut on a box face";
+      return false;
+    }
+    loops.push_back(std::move(lp));
+  }
+  manifold::PolygonsIdx polys;
+  auto add = [&](const std::vector<int>& ids) {
+    manifold::SimplePolygonIdx sp;
+    for (int id : ids) sp.push_back({manifold::vec2(pu(id), pv(id)), id});
+    polys.push_back(std::move(sp));
+  };
+  for (const auto& lp : loops) add(lp);
+  if (!chains.empty()) {
+    std::vector<std::pair<double, int>> starts;  // (rim parameter, chain)
+    for (std::size_t i = 0; i < chains.size(); ++i) {
+      const double ts = per(chains[i].front()), te = per(chains[i].back());
+      if (ts < 0.0 || te < 0.0) {
+        *why = "a cut ends inside a box face";
+        return false;
+      }
+      starts.push_back({ts, static_cast<int>(i)});
+    }
+    std::sort(starts.begin(), starts.end());
+    std::vector<char> done(chains.size(), 0);
+    for (const auto& s0 : starts) {
+      if (done[static_cast<std::size_t>(s0.second)]) continue;
+      std::vector<int> ring;
+      int ci = s0.second;
+      do {
+        if (done[static_cast<std::size_t>(ci)]) {
+          *why = "the cuts on a box face do not close";
+          return false;
+        }
+        done[static_cast<std::size_t>(ci)] = 1;
+        for (int id : chains[static_cast<std::size_t>(ci)])
+          if (ring.empty() || ring.back() != id) ring.push_back(id);
+        const int end = chains[static_cast<std::size_t>(ci)].back();
+        const double te = per(end);
+        // the next chain counter-clockwise along the rim (the same point first)
+        int nj = -1;
+        double tj = 0.0;
+        for (const auto& s : starts)
+          if (s.first > te || (s.first == te && chains[static_cast<std::size_t>(s.second)].front() == end)) {
+            nj = s.second, tj = s.first;
+            break;
+          }
+        if (nj < 0) nj = starts.front().second, tj = starts.front().first + 4.0;
+        for (int k = 0; k < 8; ++k)
+          if (static_cast<double>(k) > te && static_cast<double>(k) < tj) ring.push_back(corner(k % 4));
+        ci = nj;
+      } while (ci != s0.second);
+      if (ring.size() > 1 && ring.front() == ring.back()) ring.pop_back();
+      add(ring);
+    }
+  } else {
+    bool whole;
+    if (!loops.empty()) {  // the outermost loop (holding the lowest point) a hole: the face is held all round
+      std::size_t li = 0, vi = 0;
+      for (std::size_t i = 0; i < loops.size(); ++i)
+        for (std::size_t j = 0; j < loops[i].size(); ++j) {
+          const int p = loops[i][j], q = loops[li][vi];
+          if (pu(p) < pu(q) || (pu(p) == pu(q) && pv(p) < pv(q))) li = i, vi = j;
+        }
+      double area = 0.0;
+      const auto& lp = loops[li];
+      for (std::size_t j = 0; j < lp.size(); ++j) {
+        const int p = lp[j], q = lp[(j + 1) % lp.size()];
+        area += pu(p) * pv(q) - pu(q) * pv(p);
+      }
+      whole = area < 0.0;
+    } else {
+      whole = covered();
+    }
+    if (whole) add({corner(0), corner(1), corner(2), corner(3)});
+  }
+  if (polys.empty()) return true;
+  std::vector<manifold::ivec3> tris;
+  try {
+    tris = manifold::TriangulateIdx(polys);
+  } catch (const std::exception& e) {
+    *why = std::string("a box face's cap did not triangulate: ") + e.what();
+    return false;
+  }
+  if (tris.empty()) {
+    *why = "a box face's cap did not triangulate";
+    return false;
+  }
+  for (const auto& t : tris) pm.triangles.push_back({t.x, t.y, t.z});
+  return true;
+}
+
+}  // namespace local_weld
+#endif
+
+// The file welded near his keep regions and Keep clears only (see above); false, with `why`, when it cannot be (the
+// caller then welds the whole file). `cut_mm3` the Keep clears' cut, summed over the clusters.
+bool weld_near_keeps(const TriangleMesh& file, const TriangleMesh& part, const std::vector<KeepRegion>& keeps,
+                     const KeepClearCut* cutter, const std::vector<ClearanceGeometry>& clears, double min_piece_mm3,
+                     double thin_mm, TriangleMesh* out, double* cut_mm3, LocalWeldStats* st, std::string* why) {
+  const auto t0 = std::chrono::steady_clock::now();
+  *cut_mm3 = 0.0;
+  st->triangles_in = static_cast<long long>(file.triangles.size());
+#ifdef TOPOPT_HAVE_MANIFOLD
+  using namespace local_weld;
+  constexpr double kMargin = 2.0;  // mm: the box past its members (nothing the weld changes lies nearer a box face)
+  constexpr double kReach = 0.5;   // mm: a face moved out at most this far, into a gap between vertex coordinates
+  // the members: each keep region (grown past kFuse and the joint's slab) and each Keep clear the cutter cuts
+  std::vector<Box> mb;
+  std::vector<int> mk;  // the keep region's index, or -1 (a Keep clear)
+  for (std::size_t i = 0; i < keeps.size(); ++i) mb.push_back(box_of(keep_region_solid(keeps[i], 0.11))), mk.push_back(static_cast<int>(i));
+  const bool cutting = cutter != nullptr && cutter->any;
+  if (cutting)
+    for (const ClearanceGeometry& g : clears) mb.push_back(box_of(clearance_solid(g, 0.01))), mk.push_back(-1);
+  if (mb.empty()) {
+    *out = file;
+    return true;
+  }
+  // the clusters: members within 2 (kMargin + kReach) of each other joined, then clusters whose boxes do
+  std::vector<int> cl(mb.size());
+  std::iota(cl.begin(), cl.end(), 0);
+  std::function<int(int)> root = [&](int x) { return cl[static_cast<std::size_t>(x)] == x ? x : cl[static_cast<std::size_t>(x)] = root(cl[static_cast<std::size_t>(x)]); };
+  for (bool merged = true; merged;) {
+    merged = false;
+    std::vector<Box> cb(mb.size());
+    std::vector<char> has(mb.size(), 0);
+    for (std::size_t i = 0; i < mb.size(); ++i) {
+      const int r = root(static_cast<int>(i));
+      cb[static_cast<std::size_t>(r)] = has[static_cast<std::size_t>(r)] ? join(cb[static_cast<std::size_t>(r)], mb[i]) : mb[i];
+      has[static_cast<std::size_t>(r)] = 1;
+    }
+    for (std::size_t i = 0; i < mb.size() && !merged; ++i)
+      for (std::size_t j = i + 1; j < mb.size() && !merged; ++j) {
+        if (!has[i] || !has[j] || root(static_cast<int>(i)) != static_cast<int>(i) || root(static_cast<int>(j)) != static_cast<int>(j)) continue;
+        if (overlap(grown(cb[i], kMargin + kReach), grown(cb[j], kMargin + kReach))) {
+          cl[j] = static_cast<int>(i);
+          merged = true;
+        }
+      }
+  }
+  std::vector<int> roots;
+  std::vector<Box> boxes;
+  std::vector<std::vector<KeepRegion>> ckeeps;
+  for (std::size_t i = 0; i < mb.size(); ++i) {
+    const int r = root(static_cast<int>(i));
+    auto it = std::find(roots.begin(), roots.end(), r);
+    std::size_t c = static_cast<std::size_t>(it - roots.begin());
+    if (it == roots.end()) roots.push_back(r), boxes.push_back(mb[i]), ckeeps.push_back({});
+    else boxes[c] = join(boxes[c], mb[i]);
+    if (mk[i] >= 0) ckeeps[c].push_back(keeps[static_cast<std::size_t>(mk[i])]);
+  }
+  st->clusters = static_cast<int>(boxes.size());
+  // THE NUDGE: the whole file's weld moved the design by keep_regions_exact's first nudge (1 um) whenever the job has a
+  // keep region; each keep cluster's piece is moved so inside it, and the rest, and a piece with Keep clears only, are
+  // moved here the same way (Manifold's sum in double, rounded to float), so the cut vertices meet exactly
+  const bool nudged = !keeps.empty();
+  const double nv[3] = {nudged ? kKeepNudge * kKeepNudges[0][0] : 0.0, nudged ? kKeepNudge * kKeepNudges[0][1] : 0.0,
+                        nudged ? kKeepNudge * kKeepNudges[0][2] : 0.0};
+  auto moved = [&](const Vec3& p) {
+    return Vec3{static_cast<float>(static_cast<double>(static_cast<float>(p.x)) + nv[0]),
+                static_cast<float>(static_cast<double>(static_cast<float>(p.y)) + nv[1]),
+                static_cast<float>(static_cast<double>(static_cast<float>(p.z)) + nv[2])};
+  };
+  auto moved_plane = [&](double c, int a) {
+    return static_cast<float>(static_cast<double>(static_cast<float>(c)) + nv[a]);
+  };
+  // the cut: each box's six planes, each moved into a gap, the whole file split along them
+  TriangleMesh M = file;
+  for (Box& b : boxes)
+    for (int a = 0; a < 3; ++a) {
+      b.lo[a] = plane_in_gap(M, a, b.lo[a] - kMargin, -1, kReach);
+      st->split_added += split_by_plane(M, a, b.lo[a]);
+      b.hi[a] = plane_in_gap(M, a, b.hi[a] + kMargin, 1, kReach);
+      st->split_added += split_by_plane(M, a, b.hi[a]);
+    }
+  auto inside = [&](const Vec3& p, const Box& b) {
+    return p.x >= b.lo[0] && p.x <= b.hi[0] && p.y >= b.lo[1] && p.y <= b.hi[1] && p.z >= b.lo[2] && p.z <= b.hi[2];
+  };
+  std::vector<int> owner(M.triangles.size(), -1);
+  for (std::size_t t = 0; t < M.triangles.size(); ++t)
+    for (std::size_t c = 0; c < boxes.size(); ++c) {
+      const auto& tr = M.triangles[t];
+      if (inside(M.vertices[static_cast<std::size_t>(tr[0])], boxes[c]) && inside(M.vertices[static_cast<std::size_t>(tr[1])], boxes[c]) &&
+          inside(M.vertices[static_cast<std::size_t>(tr[2])], boxes[c])) {
+        owner[t] = static_cast<int>(c);
+        break;
+      }
+    }
+  // each piece capped, welded, its caps off
+  std::vector<TriangleMesh> welded(boxes.size());
+  std::map<std::array<float, 3>, int> seam;  // a cut vertex as the file holds it -> M's vertex
+  std::vector<int> local(M.vertices.size(), -1);
+  for (std::size_t c = 0; c < boxes.size(); ++c) {
+    const Box& B = boxes[c];
+    TriangleMesh pm;
+    std::vector<int> glob;
+    for (std::size_t t = 0; t < M.triangles.size(); ++t) {
+      if (owner[t] != static_cast<int>(c)) continue;
+      std::array<int, 3> lt;
+      for (int k = 0; k < 3; ++k) {
+        const int g = M.triangles[t][static_cast<std::size_t>(k)];
+        int& l = local[static_cast<std::size_t>(g)];
+        if (l < 0) l = static_cast<int>(glob.size()), glob.push_back(g), pm.vertices.push_back(M.vertices[static_cast<std::size_t>(g)]);
+        lt[static_cast<std::size_t>(k)] = l;
+      }
+      pm.triangles.push_back(lt);
+    }
+    for (int g : glob) local[static_cast<std::size_t>(g)] = -1;
+    // its open edges: each on one face of the box
+    std::unordered_set<std::uint64_t> de;
+    auto key = [](int p, int q) { return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(p)) << 32) | static_cast<std::uint32_t>(q); };
+    for (const auto& t : pm.triangles)
+      for (int k = 0; k < 3; ++k) de.insert(key(t[static_cast<std::size_t>(k)], t[static_cast<std::size_t>((k + 1) % 3)]));
+    std::vector<std::pair<int, int>> face_edges[6];
+    bool any_open = false;
+    for (const auto& t : pm.triangles)
+      for (int k = 0; k < 3; ++k) {
+        const int p = t[static_cast<std::size_t>(k)], q = t[static_cast<std::size_t>((k + 1) % 3)];
+        if (de.count(key(q, p))) continue;
+        any_open = true;
+        int f = -1;
+        for (int a = 0; a < 3 && f < 0; ++a)
+          for (int h = 0; h < 2 && f < 0; ++h) {
+            const double cc = h ? B.hi[a] : B.lo[a];
+            if (coord(pm.vertices[static_cast<std::size_t>(p)], a) == cc && coord(pm.vertices[static_cast<std::size_t>(q)], a) == cc) f = 2 * a + h;
+          }
+        if (f < 0) {
+          *why = "a piece has an open edge inside its box";
+          return false;
+        }
+        face_edges[f].push_back({q, p});
+        seam.emplace(as_float(moved(pm.vertices[static_cast<std::size_t>(p)])), glob[static_cast<std::size_t>(p)]);
+        seam.emplace(as_float(moved(pm.vertices[static_cast<std::size_t>(q)])), glob[static_cast<std::size_t>(q)]);
+      }
+    int corner_id[8];
+    std::fill(corner_id, corner_id + 8, -1);
+    for (int f = 0; f < 6; ++f) {
+      const int a = f / 2;
+      const bool h = f % 2 == 1;
+      auto covered = [&]() {  // the face's centre inside the file (asked only of a face the file does not cross)
+        if (!any_open) {      // nothing crosses the box: its corner says for all six faces
+          return mesh_encloses(M, Vec3{B.lo[0], B.lo[1], B.lo[2]});
+        }
+        Vec3 p;
+        set_coord(p, a, h ? B.hi[a] : B.lo[a]);
+        set_coord(p, (a + 1) % 3, 0.5 * (B.lo[(a + 1) % 3] + B.hi[(a + 1) % 3]));
+        set_coord(p, (a + 2) % 3, 0.5 * (B.lo[(a + 2) % 3] + B.hi[(a + 2) % 3]));
+        return mesh_encloses(M, p);
+      };
+      if (!cap_face(pm, B, a, h, face_edges[f], covered, corner_id, why)) return false;
+    }
+    if (pm.triangles.empty()) continue;  // nothing of the file in this box, and the box in air
+    {
+      const WrittenAudit pa = audit_as_written(pm);
+      if (pa.non_manifold_edges || pa.boundary_edges || pa.non_manifold_vertices) {
+        *why = "a capped piece is not closed";
+        return false;
+      }
+      if (mesh_manifold(pm).Status() != manifold::Manifold::Error::NoError) {
+        *why = "a capped piece is not a manifold to Manifold";
+        return false;
+      }
+    }
+    st->welded_in += static_cast<long long>(pm.triangles.size());
+    st->biggest_piece = std::max<long long>(st->biggest_piece, static_cast<long long>(pm.triangles.size()));
+    TriangleMesh w = std::move(pm);
+    if (ckeeps[c].empty())  // no keep region here to move it: moved as the rest
+      for (Vec3& p : w.vertices) p = moved(p);
+    else
+      w = keep_regions_exact(w, part, ckeeps[c], min_piece_mm3, 0.0);
+    if (cutting) {
+      double cut = 0.0;
+      w = keep_clear_exact(w, *cutter, part, clears, keeps, min_piece_mm3, &cut, thin_mm);
+      *cut_mm3 += cut;
+    }
+    // the caps off: every triangle with its three corners on one face of the box (as float, as Manifold left them)
+    TriangleMesh kept;
+    kept.vertices = std::move(w.vertices);
+    for (const auto& t : w.triangles) {
+      bool cap = false;
+      for (int a = 0; a < 3 && !cap; ++a)
+        for (int h = 0; h < 2 && !cap; ++h) {
+          const float fc = moved_plane(h ? B.hi[a] : B.lo[a], a);
+          cap = static_cast<float>(coord(kept.vertices[static_cast<std::size_t>(t[0])], a)) == fc &&
+                static_cast<float>(coord(kept.vertices[static_cast<std::size_t>(t[1])], a)) == fc &&
+                static_cast<float>(coord(kept.vertices[static_cast<std::size_t>(t[2])], a)) == fc;
+        }
+      if (!cap) kept.triangles.push_back(t);
+    }
+    welded[c] = std::move(kept);
+  }
+  // the stitch: the rest (moved and rounded as above) and each welded piece, joined at the cut vertices
+  TriangleMesh& o = *out;
+  o = TriangleMesh{};
+  std::vector<int> oid(M.vertices.size(), -1);
+  for (std::size_t t = 0; t < M.triangles.size(); ++t) {
+    if (owner[t] >= 0) continue;
+    std::array<int, 3> nt;
+    for (int k = 0; k < 3; ++k) {
+      const int g = M.triangles[t][static_cast<std::size_t>(k)];
+      int& id = oid[static_cast<std::size_t>(g)];
+      if (id < 0) {
+        id = static_cast<int>(o.vertices.size());
+        o.vertices.push_back(moved(M.vertices[static_cast<std::size_t>(g)]));
+      }
+      nt[static_cast<std::size_t>(k)] = id;
+    }
+    o.triangles.push_back(nt);
+  }
+  std::vector<char> found(M.vertices.size(), 0);
+  long long seam_found = 0;
+  for (const TriangleMesh& w : welded) {
+    std::vector<int> wid(w.vertices.size(), -1);
+    std::vector<char> used(w.vertices.size(), 0);
+    for (const auto& t : w.triangles)
+      for (int k = 0; k < 3; ++k) used[static_cast<std::size_t>(t[static_cast<std::size_t>(k)])] = 1;
+    for (std::size_t v = 0; v < w.vertices.size(); ++v) {
+      if (!used[v]) continue;
+      const auto it = seam.find(as_float(w.vertices[v]));
+      if (it != seam.end() && oid[static_cast<std::size_t>(it->second)] >= 0) {
+        wid[v] = oid[static_cast<std::size_t>(it->second)];
+        if (!found[static_cast<std::size_t>(it->second)]) found[static_cast<std::size_t>(it->second)] = 1, ++seam_found;
+      } else {
+        wid[v] = static_cast<int>(o.vertices.size());
+        o.vertices.push_back(w.vertices[v]);
+      }
+    }
+    for (const auto& t : w.triangles)
+      o.triangles.push_back({wid[static_cast<std::size_t>(t[0])], wid[static_cast<std::size_t>(t[1])], wid[static_cast<std::size_t>(t[2])]});
+  }
+  if (seam_found < static_cast<long long>(seam.size())) {
+    char buf[160];
+    std::snprintf(buf, sizeof buf, "%lld of the %zu cut vertices came back from the weld", seam_found, seam.size());
+    *why = buf;
+    return false;
+  }
+  st->seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  return true;
+#else
+  (void)file, (void)part, (void)keeps, (void)cutter, (void)clears, (void)min_piece_mm3, (void)thin_mm, (void)out, (void)t0;
+  *why = "this build has no Manifold";
+  return false;
+#endif
+}
+
+// THE FINISH'S WELD of one meshed (thinned) file: near the keep regions (weld_near_keeps) when `local`, else, or when
+// that cannot be, the whole file as before (keep_regions_exact with the ONE BODY joint, keep_clear_exact); then welded
+// as written. `note` says which ran and why a local weld fell back; `cut_mm3` the Keep clears' cut.
+TriangleMesh finish_weld_file(TriangleMesh m, const TriangleMesh* part, const std::vector<KeepRegion>& keeps,
+                              const KeepClearCut* cutter, const std::vector<ClearanceGeometry>& clears,
+                              double min_piece_mm3, double join_thin_mm, double thin_mm, bool local, double* cut_mm3,
+                              std::string* note) {
+  *cut_mm3 = 0.0;
+  note->clear();
+  if (local && part != nullptr) {
+    LocalWeldStats ls;
+    std::string why;
+    TriangleMesh w;
+    double cut = 0.0;
+    if (weld_near_keeps(m, *part, keeps, cutter, clears, min_piece_mm3, thin_mm, &w, &cut, &ls, &why)) {
+      w = weld_as_written(w);
+      const WrittenAudit wa = audit_as_written(w);
+      const int bodies = audit_as_written(m).bodies;
+      if (!wa.non_manifold_edges && !wa.boundary_edges && !wa.non_manifold_vertices && wa.bodies <= std::max(1, bodies)) {
+        char buf[240];
+        std::snprintf(buf, sizeof buf, "welded near %d cluster(s): %lld of %lld triangles through the weld (the largest "
+                      "piece %lld), %lld added by the cuts; %.1f s", ls.clusters, ls.welded_in, ls.triangles_in,
+                      ls.biggest_piece, ls.split_added, ls.seconds);
+        *note = buf;
+        *cut_mm3 = cut;
+        return w;
+      }
+      char buf[200];
+      std::snprintf(buf, sizeof buf, "the stitched file has %d body(ies) (the file had %d), %d edge(s) on more than two "
+                    "triangles, %d open edge(s), %d point contact(s)", wa.bodies, bodies, wa.non_manifold_edges,
+                    wa.boundary_edges, wa.non_manifold_vertices);
+      why = buf;
+    }
+    *note = "the local weld fell back to the whole file (" + why + ")";
+    std::fprintf(stderr, "[finish] local weld: %s; the whole file welded as before\n", why.c_str());
+  }
+  if (part != nullptr && !keeps.empty()) m = keep_regions_exact(m, *part, keeps, min_piece_mm3, join_thin_mm);
+  if (part != nullptr && cutter != nullptr)
+    m = keep_clear_exact(m, *cutter, *part, clears, keeps, min_piece_mm3, cut_mm3, thin_mm);
+  return weld_as_written(m);
 }
 
 std::vector<ClearanceGeometry> lattice_keep_outs_from_job(const JobDescription& job,
@@ -10170,6 +10758,15 @@ TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job
   const std::vector<ClearanceGeometry> clears = lattice_keep_outs_from_job(job, model);
   return keep_clear_exact(file, make_keep_clear_cut(model.mesh, clears, job.keep_regions),
                           model.mesh, clears, job.keep_regions, min_piece_mm3, cut_mm3, thin_mm);
+}
+
+TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
+                                  const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears,
+                                  double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
+                                  std::string* note) {
+  const KeepClearCut cut = make_keep_clear_cut(part, clears, keeps);
+  double mm3 = 0.0;
+  return finish_weld_file(file, &part, keeps, &cut, clears, min_piece_mm3, join_thin_mm, thin_mm, local, &mm3, note);
 }
 
 // Map a job.json "loads" block onto the front-end-neutral ProductionLoadCase the
