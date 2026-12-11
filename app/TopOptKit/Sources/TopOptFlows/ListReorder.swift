@@ -5,6 +5,9 @@
 // The hold is half a second (the old rename hold's), then the row lifts and follows the finger; on release it lands among
 // its siblings (the rows of its own folder, or of the list) where the finger is. A hold with no drag moves nothing.
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 public enum ListReorder {
     /// The hold before a row lifts (the old rename hold's half second).
@@ -63,24 +66,92 @@ struct HoldToReorder<ID: Hashable>: ViewModifier {
             .offset(y: lift ?? 0)
             .shadow(color: .black.opacity(lift == nil ? 0 : 0.35), radius: lift == nil ? 0 : 10, y: 4)
             .zIndex(lift == nil ? 0 : 10)
-            .simultaneousGesture(
+            .modifier(HoldGesture(moved: moved, ended: ended, swiftUI: swiftUIHold))
+            .background(DSParts.publish(key + "-reorders"))   // the hosted tests' mark: this row moves (a hold is not synthesised)
+    }
+
+    /// The row lifted and dragged `dy` (nil: not lifted yet).
+    private func moved(_ dy: CGFloat) {
+        if liftedMids == nil { liftedMids = mids() }
+        lift = dy
+    }
+
+    /// Released after a drag of `dy` (nil: the hold never lifted it).
+    private func ended(_ dy: CGFloat?) {
+        let all = liftedMids ?? mids()
+        lift = nil; liftedMids = nil
+        guard let dy, abs(dy) > 4, let mine = all[id] else { return }
+        if case .before(let b) = ListReorder.landing(dragged: id, mids: all, fingerY: mine + dy, order: order()) { land(b) }
+    }
+
+    /// The SwiftUI hold (the Mac, and an iPad before iPadOS 18).
+    private var swiftUIHold: AnyGesture<Void> {
+        AnyGesture(
                 LongPressGesture(minimumDuration: ListReorder.holdSeconds)
                     .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(space)))
                     .onChanged { v in
                         guard case .second(true, let d) = v else { return }
-                        if liftedMids == nil { liftedMids = mids() }
-                        lift = d?.translation.height ?? 0
+                        moved(d?.translation.height ?? 0)
                     }
                     .onEnded { v in
-                        let all = liftedMids ?? mids()
-                        lift = nil; liftedMids = nil
-                        guard case .second(true, let d?) = v, abs(d.translation.height) > 4, let mine = all[id] else { return }
-                        if case .before(let b) = ListReorder.landing(dragged: id, mids: all, fingerY: mine + d.translation.height,
-                                                                     order: order()) { land(b) }
-                    })
-            .background(DSParts.publish(key + "-reorders"))   // the hosted tests' mark: this row moves (a hold is not synthesised)
+                        if case .second(true, let d?) = v { ended(d.translation.height) } else { ended(nil) }
+                    }
+                    .map { _ in () })
     }
 }
+
+/// ★ Release 30 (his 12-09 note on img 1: "there's no way to scroll back up. You should be able to freely scroll up and
+/// down"): the hold that moves a row must leave the list's scroll alone. On the iPad (iPadOS 18 and later) the hold is UIKit's
+/// own long press, which the scroll view's pan waits on natively: a finger that moves before the half second scrolls the list,
+/// either way; one that stays lifts the row. (SwiftUI's long press sequenced before a drag, on every row, took the list's pan:
+/// the list moved only through its "n more" cue, which scrolls down.)
+struct HoldGesture: ViewModifier {
+    let moved: (CGFloat) -> Void
+    let ended: (CGFloat?) -> Void
+    let swiftUI: AnyGesture<Void>
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 18.0, *) {
+            content.gesture(HoldRecognizer(seconds: ListReorder.holdSeconds, moved: moved, ended: ended))
+        } else {
+            content.simultaneousGesture(swiftUI)
+        }
+        #else
+        content.simultaneousGesture(swiftUI)
+        #endif
+    }
+}
+
+#if os(iOS)
+@available(iOS 18.0, *)
+struct HoldRecognizer: UIGestureRecognizerRepresentable {
+    let seconds: Double
+    let moved: (CGFloat) -> Void
+    let ended: (CGFloat?) -> Void
+
+    final class Start { var y: CGFloat? = nil }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Start { Start() }
+
+    func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
+        let g = UILongPressGestureRecognizer()
+        g.minimumPressDuration = seconds
+        g.cancelsTouchesInView = false
+        return g
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UILongPressGestureRecognizer, context: Context) {
+        let y = g.location(in: g.view?.window).y
+        switch g.state {
+        case .began: context.coordinator.y = y; moved(0)
+        case .changed: moved(y - (context.coordinator.y ?? y))
+        case .ended: ended(context.coordinator.y.map { y - $0 }); context.coordinator.y = nil
+        default: ended(nil); context.coordinator.y = nil
+        }
+    }
+}
+#endif
 
 /// The middles of a numbered list's rows (the DESIGN BOXES rows), in the list's own space.
 struct ReorderRowMidsKey: PreferenceKey {

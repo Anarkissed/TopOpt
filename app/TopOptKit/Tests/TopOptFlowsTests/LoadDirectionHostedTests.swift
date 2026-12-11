@@ -54,27 +54,29 @@ final class LoadDirectionHostedTests: XCTestCase {
             let fix = try h.probe("loadDirectionFix-\(top.uuidString)", "\(what): ★ Choose Push, beside 'Follows gravity'", minHit: 44)
             h.click(CGPoint(x: fix.midX, y: fix.midY))
             XCTAssertEqual(p.force.kind(for: top).loadDirection, .push, "\(what): ★ the fix makes it a Push")
-            // ★ Loads and lists §6 (his go 2026-11-30): made a Push, the aim pop-up opens — most of the screen, centred, with its
-            // handle, Other side and Done; Done brings him back with the arrow's gizmo
-            addTeardownBlock { @MainActor in AimPopups.shared.close(); AimPopups.shared.gizmo = nil }
+            // ★ Loads and lists §6 (his go 2026-11-30): made a Push, the wizard opens — most of the screen, centred, with its
+            // handles and Done. ★ Release 30 (his 12-09 notes): Left / Right / Top, one view at a time; Done brings him back. A
+            // Push he never turned or moved stays a Push into its face: no gizmo, no wizard button (they are an Aim load's).
+            addTeardownBlock { @MainActor in AimPopups.shared.close(); AimPopups.shared.view = .left }
             h.pump(1)
-            XCTAssertEqual(AimPopups.shared.open?.group, top, "\(what): ★ the aim pop-up opens")
-            let drawnBy = Date().addingTimeInterval(30)   // the side view is drawn off the main thread
+            XCTAssertEqual(AimPopups.shared.open?.group, top, "\(what): ★ the wizard opens")
+            let drawnBy = Date().addingTimeInterval(30)   // the view is drawn off the main thread
             while h.frames.all["aimHandle"] == nil, Date() < drawnBy { h.pump(0.5) }
             let card = try h.onScreen("aimPopup", "\(what): ★ the pop-up")
             XCTAssertGreaterThanOrEqual(card.width, h.size.width * 0.85, "\(what): ★ most of the screen")
             XCTAssertGreaterThanOrEqual(card.height, h.size.height * 0.85)
             XCTAssertEqual(card.midX, h.size.width / 2, accuracy: 2, "\(what): centred")
             XCTAssertEqual(card.midY, h.size.height / 2, accuracy: 2)
-            _ = try h.probe("aimHandle", "\(what): ★ the arrow's round handle in it", minHit: 44)
-            _ = try h.onScreen("aimCanvas", "\(what): ★ the part's side view")
-            try h.tap("aimOtherSide", "\(what): ★ Other side", settle: 1)
-            XCTAssertTrue(AimPopups.shared.otherSide, "\(what): ★ the other side")
+            _ = try h.probe("aimHandle", "\(what): ★ the arrow's turn handle in it", minHit: 44)
+            _ = try h.probe("aimMoveHandle", "\(what): ★ and its move ring", minHit: 44)
+            _ = try h.onScreen("aimCanvas", "\(what): ★ the part's flat view")
+            try h.tap("loadWizardView-right", "\(what): ★ Right", settle: 1)
+            XCTAssertEqual(AimPopups.shared.view, .right, "\(what): ★ the right view")
             try h.tap("aimDone", "\(what): ★ Done", settle: 1)
             XCTAssertNil(AimPopups.shared.open, "\(what): ★ closed")
-            XCTAssertEqual(AimPopups.shared.gizmo?.group, top, "\(what): ★ the arrow takes the gizmo")
-            _ = try h.onScreen("loadAimGizmoDone", "\(what): ★ the gizmo on the part, with its Done")
-            AimPopups.shared.gizmo = nil
+            XCTAssertNil(h.frames.all["loadAimGizmo"], "\(what): ★ a plain Push has no gizmo")
+            XCTAssertNil(h.frames.all["loadWizardButton-\(top.uuidString)"], "\(what): ★ nor a wizard button")
+            AimPopups.shared.view = .left
             h.pump(0.5)
             // Weight is a number field here too
             _ = try h.onScreen("numberField-loadWeight-\(top.uuidString)", "\(what): ★ Weight")
@@ -93,10 +95,10 @@ final class LoadDirectionHostedTests: XCTestCase {
             p.force.setFlipped(top, true)
             XCTAssertEqual(try jobForce(app, p, top).z, F, accuracy: 1e-3, "\(what): ★ Flipped")
             p.force.setFlipped(top, false)
-            // the handle is on the arrow's free end, a 44 pt target
-            let handle = try h.probe("aimHandle-\(top.uuidString)", "\(what): ★ the arrow's round handle", minHit: 44)
-            XCTAssertLessThanOrEqual(handle.width, 44.5, "\(what): ★ only the ring takes the touch — the model still orbits around it")
-            XCTAssertLessThanOrEqual(handle.height, 44.5)
+            // ★ release 30: the rotate handle is gone (his 12-09: "The rotation icon should not exist"); the arrow wears its tag
+            XCTAssertNil(h.frames.all["aimHandle-\(top.uuidString)"], "\(what): ★ no rotate handle")
+            let tag = try h.onScreen("loadTag-\(top.uuidString)", "\(what): ★ the arrow's lettered tag")
+            XCTAssertLessThanOrEqual(tag.width, LoadArrowLayout.tagSize + 0.5, "\(what): a small disc")
         }
     }
 

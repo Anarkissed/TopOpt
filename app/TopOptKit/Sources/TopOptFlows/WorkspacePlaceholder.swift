@@ -820,9 +820,6 @@ public struct WorkspacePlaceholder: View {
     /// ★ B3 (note 5): the load whose Direction waits for a tap on the part ("Pick on the part"), and the one showing Details
     @State private var aimPickGroup: UUID? = nil
     @State private var aimDetailsGroup: UUID? = nil
-    /// ★ B3 (note 5): the load whose arrow handle is being dragged, and whether its free end was the tail when the drag began
-    @State private var aimDragGroup: UUID? = nil
-    @State private var aimDragFromTail = true
     /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
     @ObservedObject private var aimPopups = AimPopups.shared
     /// ★ TO stage 5, section 7: the failure pop-up's "Show me" marks its place through the same shared spot as the print
@@ -3613,28 +3610,45 @@ public struct WorkspacePlaceholder: View {
 
             // ── MOVABLE (pill): each load group's weight pill at its arrow tail ──
             if let mesh = viewerMesh {
+                // ★ release 30: the arrows' tags stand in a column along each arrow — the pill may start beside that column
+                let arrowScreens = topologyViewUp && topoForcesShown && visible.groupPrimitives && !legendDrilledIn
+                    ? loadArrowScreens(proj) : []
                 for g in loadGroups where SelectionArrowRule.groupShows(g.id, selectedGroup: selection.activeGroupID) {
                     if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
                         let active = g.id == selection.activeGroupID
                         let anchor = CGPoint(x: arrow.tail.x, y: arrow.tail.y - (active ? 26 : 0))
                         // ★ 10-28: the ACTIVE pill carries its Gravity / Push / Pull row under it — the whole stack is kept clear
                         let size = active ? Self.loadPillActiveSize : Self.loadPillSize
+                        let tagXs = arrowScreens.filter { $0.load.group == g.id }.map(\.tag.x)
+                        var spots: [CGPoint] = []
+                        if let lo = tagXs.min(), let hi = tagXs.max() {
+                            let dx = size.width / 2 + LoadArrowLayout.touch / 2 + 8
+                            spots = [anchor, CGPoint(x: hi + dx, y: anchor.y), CGPoint(x: lo - dx, y: anchor.y)]
+                        }
                         elements.append(KeepOutElement(id: "load.\(g.id.uuidString)", anchor: anchor,
                                                        bounds: size, touch: size,
-                                                       priority: .pill, maxShift: Self.keepOutMaxShift))
+                                                       priority: .pill, candidates: spots, maxShift: Self.keepOutMaxShift))
                     }
                 }
             }
         }
 
-        // ── ★ B3 (note 5): the selected load's aim handle, at its arrow's free end — the pills keep clear of it ──
-        // ★ Loads and lists §5: each Push / Pull load's handle (the first keeps its key)
-        if let g = aimHandleGroup {
-            for l in project.loads(of: g) where l.kind != .gravity {
-                guard let arrow = loadArrowEnds(g, l, proj: proj) else { continue }
-                elements.append(KeepOutElement(id: "aimHandle.\(l.id)", anchor: aimHandlePoint(g, l, arrow),
-                                               bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
-                                               priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+        // ── ★ Release 30: the arrows' tags, and the picked one's wizard button and "+" — fixed; the pills keep clear of them ──
+        if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+            let screens = loadArrowScreens(proj)
+            let touch = CGSize(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
+            for s in screens {
+                elements.append(KeepOutElement(id: "loadTag.\(s.id)", anchor: s.tag, bounds: touch, touch: touch,
+                                               priority: .handle, maxShift: 0))
+            }
+            if let s = screens.first(where: \.picked), project.groupView.canEdit(s.load.group) {
+                let slots = loadButtonSlots(s, screens, size: proj.viewportSize)
+                if let w = slots.wizard {
+                    elements.append(KeepOutElement(id: "loadWizard.\(s.id)", anchor: w, bounds: touch, touch: touch,
+                                                   priority: .handle, maxShift: 0))
+                }
+                elements.append(KeepOutElement(id: "loadPlus.\(s.id)", anchor: slots.plus, bounds: touch, touch: touch,
+                                               priority: .handle, maxShift: 0))
             }
         }
 
@@ -14221,34 +14235,49 @@ public struct WorkspacePlaceholder: View {
         return (tail, tip)
     }
 
-    /// ★ §5: one load's 3D arrow (model frame).
+    /// ★ §5: one load's 3D arrow (model frame), as the view draws it (★ release 30: sized for the screen, cascaded).
     private func loadArrow3D(_ g: SelectionGroup, _ l: GroupLoad) -> LoadArrow3D? {
+        if let proj = projection, let s = loadArrowScreens(proj).first(where: { $0.id == l.id }) { return s.arrow }
         guard let mesh = viewerMesh, let anchor = project.loadAnchorModel(g), let a = project.loadArrowDirection(g, l) else { return nil }
-        let arrow = LoadArrow3D(anchor: anchor, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
-                                length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
-        return projection.map { onScreenLength(arrow, $0) } ?? arrow
+        return LoadArrow3D(anchor: anchor + l.activeOffset, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
+                           length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
     }
 
-    /// ★ §5: sized to the part, but never longer on screen than the flat arrow it replaces (zoomed in, its free end and its
-    /// handle stay by the faces, on the screen).
-    static let arrowMaxPoints: CGFloat = 74
-    private func onScreenLength(_ a: LoadArrow3D, _ proj: CameraProjection) -> LoadArrow3D {
-        guard let p0 = proj.project(settledWorld(a.anchor)),
-              let p1 = proj.project(settledWorld(a.anchor + a.direction * a.length)) else { return a }
-        let s = hypot(p1.x - p0.x, p1.y - p0.y)
-        guard s > Self.arrowMaxPoints else { return a }
-        var b = a
-        b.length = a.length * Float(Self.arrowMaxPoints / s)
-        return b
+    /// ★ Release 30 (his 12-09 notes: "The arrow should be a lot bigger and easier to see - there should also be
+    /// differentiators between different loads ... They shouldn't be covering each other"; his design 12-10): every shown load's
+    /// arrow on screen — a sixth of the view's height at any zoom, each pointing at its own true point; the picked one solid, the
+    /// others ghosts cascading behind it where they pile up; a lettered tag at each free end.
+    private func loadArrowScreens(_ proj: CameraProjection) -> [LoadArrowScreen] {
+        var items: [(load: GroupLoad, arrow: LoadArrow3D, letter: String, name: String)] = []
+        for g in loadGroups where !project.groupView.isHidden(g.id) {
+            let ls = project.loads(of: g)
+            for a in project.loadArrows3D([g]) {
+                let i = ls.firstIndex { $0.id == a.load.id } ?? 0
+                items.append((a.load, a.arrow, LoadArrowLayout.letter(groupName: g.name, loadIndex: i),
+                              g.name + (i > 0 ? " \u{00B7} " + ExtraLoadCopy.title(i) : "")))
+            }
+        }
+        return LoadArrowLayout.layout(items, picked: pickedLoadID, presented: aimPopups.presented,
+                                      viewHeight: proj.viewportSize.height,
+                                      bounds: CGRect(origin: .zero, size: proj.viewportSize)) { proj.project(settledWorld($0)) }
+    }
+
+    /// ★ Release 30: the picked load — the selected group's, the one he picked (its first, else).
+    private var pickedLoadID: String? {
+        guard let g = activeGroup, force.kind(for: g.id).isLoad else { return nil }
+        let ls = project.loads(of: g)
+        if let p = aimPopups.picked, ls.contains(where: { $0.id == p }) { return p }
+        return ls.first?.id
     }
 
     /// ★ Loads and lists §5 (his "make it 3D"): the shown loads' 3D arrows for the scene, lit and culled for the camera it is
-    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn.
+    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn. ★ Release 30: every load
+    /// group's (in the open scenario), the picked one solid, the rest ghosts.
     private var loadArrowFaces: (faces: [Float]?, key: Int) {
         guard !Self.controlFlatArrows, visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown,
               force.phase == .edit, let proj = projection else { return (nil, 0) }
-        let groups = loadGroups.filter { SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }
-        let arrows = project.loadArrows3D(groups).map { onScreenLength($0.arrow, proj) }
+        let screens = loadArrowScreens(proj)
+        let arrows = screens.map { s -> LoadArrow3D in var a = s.arrow; a.ghost = s.ghost; return a }
         guard let first = arrows.first, let p = proj.project(settledWorld(first.anchor)),
               let ray = proj.ray(throughViewPoint: p) else { return (nil, 0) }
         let toCamera = settleQuat.inverse.act(-ray.dir)
@@ -14349,17 +14378,12 @@ public struct WorkspacePlaceholder: View {
                     // ★ B3: the Forces view hides the weight pills (the pending chip stays — it is how a face gets a role)
                     // ★ B3 (note 5): the selected Push / Pull load's round handle, at its arrow's free end: drag it to aim
                     // ★ Loads and lists §5: one handle per Push / Pull load, at its 3D arrow's free end; a "+" beside the first adds a load
-                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup {   // ★ 11-22: Lattice's Topology view too
-                        ForEach(project.loads(of: g).filter { $0.kind != .gravity }) { l in
-                            if let arrow = loadArrowEnds(g, l, proj: proj) { aimHandle(g, l, arrow: arrow, proj: proj) }
-                        }
-                        if let first = project.loads(of: g).first, let a = loadArrow3D(g, first),
-                           let free = proj.project(settledWorld(a.freeEnd)) {
-                            addLoadOnArrow(g, at: free)
-                        }
+                    // ★ Release 30 (his 12-09 notes, his design 12-10): every load's arrow takes a touch (a tap picks it, a hold
+                    // lists a pile) and wears its lettered tag; the picked Aim load has its gizmo and its wizard button (the rotate
+                    // handle is gone); the picked load has its "+"; the hold list by the finger (★ 11-22: Lattice's Topology view too)
+                    if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+                        loadArrowControls(proj, size: geo.size)
                     }
-                    // ★ Loads and lists §6: after the aim pop-up's Done, the load's arrow wears the rotate-only gizmo
-                    loadAimGizmo(proj)
                     ForEach((!topologyViewUp || topoForcesShown ? loadGroups : []).filter {
                         SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }) { g in   // ★ his iPad 10-26 (2)(4)
                         if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
@@ -14382,6 +14406,9 @@ public struct WorkspacePlaceholder: View {
                             .position(center)
                             .withdrawn(withdrawn)
                         }
+                    }
+                    if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+                        loadHoldListOverlay(proj, size: geo.size)
                     }
                 }
             }
@@ -16038,7 +16065,7 @@ extension WorkspacePlaceholder {
                                // ★ a group under another scenario's folder: that scenario opens first (the 3D shows the open one)
                                if scenariosApply, force.hasScenarios, !force.showsInActiveScenario(id),
                                   let sc = force.scenarioList.first(where: { force.group(id, isIn: $0.id) }) { openScenario(sc.id) }
-                               if selection.activeGroupID == id { leaveGroupEditing() } else { selection.setActive(id) }
+                               if selection.activeGroupID == id { leaveGroupEditing() } else { selection.setActive(id); aimPopups.picked = nil }   // ★ release 30: its first load
                            },
                            askDelete: { topoDeleteAsk = $0 },
                            confirmDelete: { confirmTopologyTrash() },
@@ -16151,7 +16178,7 @@ extension WorkspacePlaceholder {
                 loadRows(g)   // ★ B3 (note 5): Kind, Weight, Direction
                 // ★ Loads and lists §7: each further load's own rows, and "Add a load"
                 ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id),
-                              aim: { openAim(g, load: $0) })   // ★ §6: its "Aim", and made Push or Pull
+                              aim: { openAim(g, load: $0, makeAim: $1) })   // ★ §6: its "Aim" (★ release 30: an Aim load at once)
             }
             // ★ his ask 2026-10-26 + his iPad 14:13: every face its own card, picked one at a time, with its own eye and trash
             VStack(spacing: PieceRowPick.spacing) {
@@ -16227,7 +16254,7 @@ extension WorkspacePlaceholder {
                     Button(choices[0]) { force.setAim(g.id, nil); aimPickGroup = nil }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { force.setAim(g.id, .axis(i)); aimPickGroup = nil } }
                     Button(LoadAimCopy.pick) { aimPickGroup = g.id; model.toast = LoadAimCopy.pickHint }
-                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil) }   // ★ Loads and lists §6: the aim pop-up
+                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil, makeAim: true) }   // ★ Loads and lists §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { force.aimIsFlipped(g.id) },
                                                                     set: { force.setFlipped(g.id, $0) }))
@@ -16283,56 +16310,156 @@ extension WorkspacePlaceholder {
         if d != .gravity, was == .gravity { openAim(g, load: nil) }
     }
 
-    /// ★ §6: the aim pop-up for one of the group's loads (nil: the first).
-    private func openAim(_ g: SelectionGroup, load: UUID?) {
-        guard let l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+    /// ★ §6: the load wizard for one of the group's loads (nil: the first). ★ Release 30: from the Direction menu's "Aim"
+    /// (`makeAim`) the load becomes an Aim load at once — its direction kept as its own — so its gizmo is there without the
+    /// wizard (his 12-09: "The gizmo should be present at all times").
+    private func openAim(_ g: SelectionGroup, load: UUID?, makeAim: Bool = false) {
+        guard var l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+        if makeAim, !l.isAim, let a = project.loadArrowDirection(g, l) {
+            project.setLoadAim(l, force: a.dir)
+            l = project.currentLoad(l) ?? l
+        }
+        if selection.activeGroupID != g.id { selection.setActive(g.id) }
         aimPopups.show(l)
     }
 
-    /// ★ Loads and lists §7: any of its loads a Push or a Pull.
-    private var aimHandleGroup: SelectionGroup? {
-        guard force.phase == .edit, let g = activeGroup, project.loads(of: g).contains(where: { $0.kind != .gravity }),
-              loadGroups.contains(where: { $0.id == g.id }), project.groupView.canEdit(g.id) else { return nil }
-        return g
-    }
-    static let aimHandleTouch = CGSize(width: 44, height: 44)
-    /// The load's free end on screen: its tail when the tip presses into the face, else its tip.
-    private func aimHandlePoint(_ g: SelectionGroup, _ l: GroupLoad, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
-        (loadArrow3D(g, l)?.tipAtAnchor ?? true) ? arrow.tail : arrow.tip
-    }
-    /// The published frame of a load's handle: the first load's keeps the group's key.
-    static func aimHandleKey(_ l: GroupLoad) -> String { "aimHandle-" + l.id }
+    static let loadOverlaySpace = "loadOverlays"
 
-    /// ★ Loads and lists §5 (his "the exact handle found on every other primitive for consistency"): the primitives' round
-    /// handle (`DragHandle`'s look, ⟲) at the 3D arrow's free end, a 44 pt target. A drag aims the arrow in the plane facing
-    /// the camera, stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
-    @ViewBuilder private func aimHandle(_ g: SelectionGroup, _ l: GroupLoad, arrow: (tail: CGPoint, tip: CGPoint),
-                                       proj: CameraProjection) -> some View {
-        let at = aimHandlePoint(g, l, arrow)
-        Image(systemName: "arrow.triangle.2.circlepath")
-            .font(.system(size: 16, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
-            .frame(width: DragHandle.size, height: DragHandle.size)
-            .background(Circle().fill(DS.Color.accent.color).overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 2)))
-            .dsShadow(DS.Shadow.panel)
-            .frame(width: Self.aimHandleTouch.width, height: Self.aimHandleTouch.height)
-            .contentShape(Circle())
-            .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.loadOverlaySpace))
-                .onChanged { v in
-                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = loadArrow3D(g, l)?.tipAtAnchor ?? true }
-                    aimLoad(g, l, finger: v.location, proj: proj)
+    // MARK: ★ Release 30: the arrows' controls (his 12-09 notes; his design 12-10; plan load-placement-plan.md §2–§3)
+
+    /// Every shown load's arrow takes a touch — a tap picks it, a hold on a pile lists the loads there — and wears its lettered
+    /// tag; the picked Aim load has its gizmo and its wizard button (beside the arrow, never on it, a gap all round); the picked
+    /// load has the "+" that adds a load; the hold list sits by the finger. The gizmo takes touches only on its handles, so a
+    /// ghost behind it is still tappable.
+    @ViewBuilder private func loadArrowControls(_ proj: CameraProjection, size: CGSize) -> some View {
+        let screens = loadArrowScreens(proj)
+        let picked = screens.first(where: \.picked)
+        let canEdit = picked.map { project.groupView.canEdit($0.load.group) } ?? false
+        ForEach(screens, id: \.id) { s in
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                .contentShape(LoadArrowTouchShape(a: s.anchorPt, b: s.freePt, tag: s.tag))
+                .gesture(SpatialTapGesture().onEnded { v in   // ★ the arrow nearest the finger (a pile's ghosts a finger apart)
+                    if !aimPopups.holdJustEnded { pickLoad((LoadArrowLayout.hits(v.location, in: screens).first ?? s).load) }
+                })
+                .simultaneousGesture(loadHoldGesture(s, screens))
+                .accessibilityHidden(true)   // its tag is the button
+                .position(x: size.width / 2, y: size.height / 2)
+        }
+        ForEach(screens, id: \.id) { s in   // ★ the tag: a 44 pt button that picks its load (a ghost's too), a hold lists the pile
+            Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
+                LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)
+                    .background(CornerPairStyle.publish(Self.loadTagKey(s.id)))
+                    .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .simultaneousGesture(loadHoldGesture(s, screens))
+            .accessibilityLabel("Pick \(s.groupName)")
+            .accessibilityIdentifier("load-tag-\(s.id)")
+            .animation(DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back
+            .position(s.tag)
+        }
+        loadAimGizmo(proj, picked)
+        if let s = picked, canEdit, let g = selection.groups.first(where: { $0.id == s.load.group }) {
+            let slots = loadButtonSlots(s, screens, size: size)
+            if let w = slots.wizard { loadWizardButton(s).position(w) }
+            addLoadOnArrow(g, at: slots.plus)
+        }
+    }
+
+    /// ★ The hold list by the finger — drawn over the pills (the last of the load overlays).
+    @ViewBuilder private func loadHoldListOverlay(_ proj: CameraProjection, size: CGSize) -> some View {
+        if let h = aimPopups.hold {
+            let screens = loadArrowScreens(proj)
+            let rows = h.ids.compactMap { id in screens.first { $0.id == id } }
+                .map { (id: $0.id, letter: $0.letter, title: $0.groupName, colour: $0.arrow.colour) }
+            let n = CGFloat(Swift.min(rows.count, LoadHoldList.shown))
+            LoadHoldList(rows: rows, index: h.index)
+                .position(x: Swift.min(h.at.x + 36 + LoadHoldList.width / 2, size.width - LoadHoldList.width / 2 - 8),
+                          y: Swift.min(Swift.max(h.at.y, n * LoadHoldList.rowHeight / 2 + 70), size.height - n * LoadHoldList.rowHeight / 2 - 70))
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
+    }
+
+    static func loadTagKey(_ id: String) -> String { "loadTag-" + id }
+
+    /// The picked arrow's wizard button (an Aim load's) and its "+", each in the first free slot round its free end.
+    private func loadButtonSlots(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], size: CGSize) -> (wizard: CGPoint?, plus: CGPoint) {
+        let bounds = CGRect(origin: .zero, size: size)
+        let t = LoadArrowLayout.tagSize, b = LoadArrowLayout.touch
+        var avoid = screens.filter { $0.id != s.id }.map { CGRect(x: $0.tag.x - t / 2, y: $0.tag.y - t / 2, width: t, height: t) }
+        var wizard: CGPoint? = nil
+        if s.load.isAim {
+            let w = LoadArrowLayout.buttonSlot(for: s, avoid: avoid, bounds: bounds)
+            avoid.append(CGRect(x: w.x - b / 2, y: w.y - b / 2, width: b, height: b).insetBy(dx: -4, dy: -4))
+            wizard = w
+        }
+        return (wizard, LoadArrowLayout.buttonSlot(for: s, avoid: avoid, bounds: bounds))
+    }
+
+    /// ★ His "a singular button to enter the load positioning wizard ... that does *not* cover the actual arrow and has a buffer
+    /// around it at all times - and has a unique icon": crosshairs, a 44 pt target.
+    private func loadWizardButton(_ s: LoadArrowScreen) -> some View {
+        Button { aimPopups.show(s.load) } label: {
+            Image(systemName: "scope").font(.system(size: 19, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(s.arrow.colour.color, lineWidth: 2)))
+                .dsShadow(DS.Shadow.panel)
+                .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.loadWizardButtonKey(s.id): geo.frame(in: .global)])
+        }.allowsHitTesting(false))
+        .accessibilityLabel("Place \(s.groupName)")
+        .accessibilityIdentifier("load-wizard-button-\(s.id)")
+    }
+
+    static func loadWizardButtonKey(_ id: String) -> String { "loadWizardButton-" + id }
+
+    /// A load picked (a ghost's tap, the hold list's release): its group selected, and it the picked one.
+    private func pickLoad(_ l: GroupLoad) {
+        if selection.activeGroupID != l.group { selection.setActive(l.group) }
+        aimPopups.picked = l.id
+    }
+
+    /// ★ His design (12-10): "Tap-and-hold on a pile shows a small scroll list of the loads there; slide, and release picks". The
+    /// load under the highlight is presented — lifted along its own line, solid — and settles back as the highlight moves on.
+    private func loadHoldGesture(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen]) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace)))
+            .onChanged { v in
+                guard case .second(true, let d) = v else { return }
+                if aimPopups.hold == nil {
+                    let at = d?.startLocation ?? s.tag
+                    let under = LoadArrowLayout.hits(at, in: screens).first ?? s
+                    let pile = LoadArrowLayout.pile(at: at, in: screens).map(\.id)
+                    let ids = pile.contains(under.id) ? pile : [under.id] + pile
+                    let start = ids.firstIndex(of: under.id) ?? 0
+                    withAnimation(DS.Motion.emphasized) { aimPopups.hold = .init(ids: ids, index: start, start: start, at: at) }
+                    ClearanceHaptics.grab()
                 }
-                .onEnded { _ in aimDragGroup = nil })
-            .background(GeometryReader { geo in
-                Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.aimHandleKey(l): geo.frame(in: .global)])
-            }.allowsHitTesting(false))
-            .accessibilityLabel("Aim \(g.name)")
-            .accessibilityIdentifier("aim-handle-" + l.id)
-            .position(at)   // last: the hit area and the published frame are the 44 pt ring's, never the stage's (orbit stays free)
+                guard var h = aimPopups.hold, let d else { return }
+                let i = Swift.max(0, Swift.min(h.ids.count - 1, h.start + Int((d.translation.height / LoadHoldList.rowHeight).rounded())))
+                if i != h.index {
+                    h.index = i
+                    withAnimation(DS.Motion.emphasized) { aimPopups.hold = h }
+                    ClearanceHaptics.detent()
+                }
+            }
+            .onEnded { _ in
+                if let id = aimPopups.presented, let l = screens.first(where: { $0.id == id })?.load { pickLoad(l) }
+                withAnimation(DS.Motion.emphasized) { aimPopups.endHold() }
+                ClearanceHaptics.release()
+            }
     }
 
-    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — beside the first load's free end.
-    private func addLoadOnArrow(_ g: SelectionGroup, at free: CGPoint) -> some View {
-        Button { force.addExtraLoad(g.id) } label: {
+    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — ★ release 30: in a free slot by the picked arrow's end; the
+    /// new load is picked and brought to the middle of the Selections list.
+    private func addLoadOnArrow(_ g: SelectionGroup, at p: CGPoint) -> some View {
+        Button { ExtraLoadRows.added(project, g.id) } label: {
             Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(g.color.color, lineWidth: 2)))
@@ -16344,32 +16471,18 @@ extension WorkspacePlaceholder {
         }.allowsHitTesting(false))
         .accessibilityLabel(ExtraLoadCopy.add)
         .accessibilityIdentifier("load-add-on-arrow-\(g.id.uuidString)")
-        .position(x: free.x + 48, y: free.y)
+        .position(p)
     }
 
-    /// ★ B3 (note 5): the handle under the finger → the load's aim (the force's world direction, back into the stored Push sense).
-    /// ★ §7: any of the group's loads.
-    func aimLoad(_ g: SelectionGroup, _ l: GroupLoad, finger: CGPoint, proj: CameraProjection) {
-        guard l.kind != .gravity, let now = project.currentLoad(l), let anchor = project.loadAnchorModel(g),
-              let nm = project.loadArrowNormal(g, aim: now.aim),
-              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(anchor), into: aimDragFromTail, projection: proj)
-        else { return }
-        var push = settleQuat.inverse.act(world)
-        if now.kind == .pull { push = -push }
-        if now.flipped { push = -push }
-        let aim = LoadAimMath.stepped(push, base: -nm)
-        if let id = now.load { force.setExtraAim(g.id, id, aim) } else { force.setAim(g.id, aim) }
-    }
-    static let loadOverlaySpace = "loadOverlays"
-
-    /// ★ Loads and lists §6: after the aim pop-up's Done, the load's 3D arrow wears the positioning gizmo — rotate only (his
-    /// "this time with the positioning gizmo"): its rotation ribbons turn the arrow about its anchor; a grab elsewhere orbits.
-    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection) -> some View {
+    /// ★ Release 30 (his 12-09: "The gizmo should be present at all times, allowing for movement at any point without going into
+    /// the wizard"; his answers 2–3, 12-10): the picked Aim load's gizmo, at its point — the primitives' gizmo (Keep clear's): its
+    /// arrows, squares and hub move the load (1 mm or 0.05 in notches), its ribbons turn it (15° notches). It takes touches only
+    /// on its handles, so what is behind it (a ghost, the part's orbit) still takes the rest.
+    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection, _ picked: LoadArrowScreen?) -> some View {
         #if canImport(MetalKit)
-        if let l = aimPopups.gizmo, let now = project.currentLoad(l), now.kind != .gravity, selection.activeGroupID == l.group,
-           let g = selection.groups.first(where: { $0.id == l.group }), let a = loadArrow3D(g, now),
-           let center = proj.project(settledWorld(a.anchor)) {
+        if let s = picked, s.load.isAim, project.groupView.canEdit(s.load.group) {
             let box = Self.gizmoBoxSize
+            let center = s.anchorPt
             ZStack(alignment: .topLeading) {
                 TransformGizmoMetalView(camera: cameraModel, settle: gizmoSettleMatrix, activeId: gizmoActiveId)
                     .frame(width: box, height: box)
@@ -16377,55 +16490,54 @@ extension WorkspacePlaceholder {
                     .position(center)
                 Color.clear
                     .frame(width: box, height: box)
-                    .contentShape(Rectangle())
-                    .gesture(loadAimGizmoGesture(proj, load: now, anchor: a.anchor, boxCenter: center, boxSize: box))
+                    .contentShape(GizmoHandleShape(rotation: gizmoRotation))
+                    .gesture(loadAimGizmoGesture(proj, load: s.load, anchor: s.arrow.anchor, boxCenter: center, boxSize: box))
+                    .background(CornerPairStyle.publish("loadAimGizmo"))
                     .position(center)
-                CornerPairStyle.small(AimPopupCopy.done, id: "load-aim-gizmo-done") { aimPopups.gizmo = nil }
-                    .background(CornerPairStyle.publish("loadAimGizmoDone"))
-                    .position(x: center.x, y: center.y - box / 2 - 4)
             }
-            .background(CornerPairStyle.publish("loadAimGizmo"))
         }
         #else
         EmptyView()
         #endif
     }
 
-    /// The gizmo's one gesture: a ribbon grabbed turns the load's direction about the ribbon's axis through its anchor; a grab
-    /// on anything else (rotate only) or on empty space orbits the camera.
+    /// The gizmo's one gesture: a ribbon turns the load's direction about the ribbon's axis through its point; an arrow, a
+    /// square or the hub moves the point — each in its notches, with a click on each.
     private func loadAimGizmoGesture(_ proj: CameraProjection, load l: GroupLoad, anchor: SIMD3<Float>,
                                      boxCenter: CGPoint, boxSize: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace))
             .onChanged { v in
-                if gizmoDrag == nil && !gizmoBoxOrbiting && gizmoBoxDragLast == nil {
+                if gizmoDrag == nil && gizmoBoxDragLast == nil {
+                    gizmoBoxDragLast = v.location
                     let local = CGPoint(x: v.startLocation.x - (boxCenter.x - boxSize / 2), y: v.startLocation.y - (boxCenter.y - boxSize / 2))
-                    if let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
-                       case .rotate = hit, let ray = modelRay(proj, at: v.location),
-                       let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
-                       let dir = project.loadArrowDirection(g, now)?.dir {
-                        gizmoActiveId = gizmoActiveIdValue(hit)
-                        gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
-                                                        startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
-                                                        grab: ray, viewDir: ray.dir)
-                        gizmoRotTickStep = 0
-                        ClearanceHaptics.grab()
-                    } else {
-                        gizmoBoxOrbiting = true
-                    }
-                    gizmoBoxDragLast = v.location
-                }
-                if gizmoBoxOrbiting {
-                    let last = gizmoBoxDragLast ?? v.startLocation
-                    cameraModel.orbit(dx: Float(v.location.x - last.x), dy: Float(v.location.y - last.y))
-                    gizmoBoxDragLast = v.location
-                    return
+                    guard let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
+                          let ray = modelRay(proj, at: v.startLocation),
+                          let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
+                          let dir = project.loadArrowDirection(g, now)?.dir else { return }
+                    gizmoActiveId = gizmoActiveIdValue(hit)
+                    gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
+                                                    startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
+                                                    grab: ray, viewDir: ray.dir)
+                    aimPopups.gizmoStartOffset = now.activeOffset
+                    aimPopups.gizmoLastNotch = nil
+                    gizmoRotTickStep = 0
+                    ClearanceHaptics.grab()
                 }
                 guard let drag = gizmoDrag, let ray = modelRay(proj, at: v.location), let now = project.currentLoad(l) else { return }
-                let out = drag.resolve(currentRay: ray)
-                project.setLoadAim(now, force: SIMD3<Float>(out.axis))
-                let deg = acos(min(1, abs(simd_dot(PrimitiveGizmo.unit(drag.startAxis), PrimitiveGizmo.unit(out.axis))))) * 180 / .pi
-                let step = Int(deg / 15)
-                if step != gizmoRotTickStep { if step > gizmoRotTickStep { ClearanceHaptics.detent() }; gizmoRotTickStep = step }
+                if drag.handle.isRotate {
+                    guard let t = LoadPlacementMath.notchedTurn(drag, currentRay: ray) else { return }
+                    project.setLoadAim(now, force: SIMD3<Float>(t.dir))
+                    let step = Int((t.deg / 15).rounded())
+                    if step != gizmoRotTickStep { ClearanceHaptics.detent(); gizmoRotTickStep = step }
+                } else {
+                    let o = LoadPlacementMath.notchedMove(drag, currentRay: ray, startOffset: aimPopups.gizmoStartOffset,
+                                                          unit: force.placeUnitShown)
+                    if o != aimPopups.gizmoLastNotch {
+                        if aimPopups.gizmoLastNotch != nil { ClearanceHaptics.detent() }
+                        aimPopups.gizmoLastNotch = o
+                        project.setLoadPoint(now, offset: o)
+                    }
+                }
             }
             .onEnded { _ in
                 let wasDragging = gizmoDrag != nil
@@ -16433,7 +16545,6 @@ extension WorkspacePlaceholder {
                 if wasDragging { ClearanceHaptics.release() }
             }
     }
-
 
     /// ★ B3 (note 5): "Pick on the part" — the tap's point aims the waiting load (from its centre toward the point). True: taken.
     private func takeAimPick(at point: SIMD3<Float>?) -> Bool {

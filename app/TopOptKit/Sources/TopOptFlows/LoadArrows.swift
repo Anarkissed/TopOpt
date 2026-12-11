@@ -17,15 +17,27 @@ public struct GroupLoad: Equatable, Sendable, Identifiable {
     public let kind: LoadDirection
     public let aim: LoadAim?
     public let flipped: Bool
+    /// ★ Release 30, load placement: its move from the middle of the faces (mm, model frame); nil = on the faces.
+    public var point: SIMD3<Float>? = nil
     public var id: String { group.uuidString + (load.map { "-" + $0.uuidString } ?? "") }
+    /// ★ Release 30 (his 12-09 notes): a load set to Aim — a Push or Pull with its own direction. Only these carry the gizmo,
+    /// the wizard button and a move off the faces; a load into (or away from) its face, or along an axis, is as before.
+    public var isAim: Bool {
+        guard kind != .gravity, case .vector? = aim else { return false }
+        return true
+    }
+    /// The move that acts: an Aim load's own, else none (a load switched back to its face acts on it again).
+    public var activeOffset: SIMD3<Float> { isAim ? (point ?? .zero) : .zero }
 }
 
 extension ProjectModel {
     /// A group's loads, the first one first (empty when it is not a load).
     public func loads(of g: SelectionGroup) -> [GroupLoad] {
         guard let k = force.kind(for: g.id).loadDirection else { return [] }
-        return [GroupLoad(group: g.id, load: nil, kind: k, aim: force.aim(for: g.id), flipped: force.aimIsFlipped(g.id))]
-            + force.extraLoads(g.id).map { GroupLoad(group: g.id, load: $0.id, kind: $0.direction, aim: $0.aim, flipped: $0.flipped) }
+        return [GroupLoad(group: g.id, load: nil, kind: k, aim: force.aim(for: g.id), flipped: force.aimIsFlipped(g.id),
+                          point: force.loadPoints?[g.id])]
+            + force.extraLoads(g.id).map { GroupLoad(group: g.id, load: $0.id, kind: $0.direction, aim: $0.aim, flipped: $0.flipped,
+                                                     point: $0.point) }
     }
 
     /// The middle of a group's faces (model frame): the mean of its faces' centres (a region's pieces included).
@@ -71,8 +83,9 @@ extension ProjectModel {
             guard let anchor = loadAnchorModel(g) else { continue }
             for l in loads(of: g) {
                 guard let a = loadArrowDirection(g, l) else { continue }
-                out.append((l, LoadArrow3D(anchor: anchor, direction: a.dir, tipAtAnchor: a.tipAtAnchor, length: length,
-                                           colour: force.tint(for: g))))
+                // ★ release 30: an Aim load's arrow stands where it acts (the middle of the faces plus his move)
+                out.append((l, LoadArrow3D(anchor: anchor + l.activeOffset, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
+                                           length: length, colour: force.tint(for: g))))
             }
         }
         return out
@@ -86,6 +99,12 @@ extension ProjectModel {
         if l.kind == .pull { push = -push }
         if l.flipped { push = -push }
         if let id = l.load { force.setExtraAim(l.group, id, .vector(push)) } else { force.setAim(l.group, .vector(push)) }
+    }
+
+    /// ★ Release 30: move a load off its faces — `offset` from their middle (mm, model frame); nil or zero puts it back on them.
+    public func setLoadPoint(_ l: GroupLoad, offset: SIMD3<Float>?) {
+        let p = offset.flatMap { simd_length($0) > 0 ? $0 : nil }
+        if let id = l.load { force.setExtraPoint(l.group, id, p) } else { force.setFirstLoadPoint(l.group, p) }
     }
 
     /// The load as it stands now (its aim may have changed since `l` was read).

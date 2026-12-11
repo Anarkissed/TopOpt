@@ -35,6 +35,7 @@
 // the trash's question (`ask`; Topology deletes "from every stage").
 
 import SwiftUI
+import Combine
 import TopOptDesign
 #if canImport(UIKit)
 import UIKit
@@ -386,6 +387,12 @@ public struct SelectionsList: View {
                         // named should be front and centre"): the keyboard shortens the list to its floor, so the row being
                         // renamed is brought to the list's middle as the rename starts, and again as the list shortens under it
                         .onReceive(renaming.$key) { key in keepRenameInView(key, reader) }
+                        // ★ release 30 (his 12-09, img 1: "When tapping on the "+" it should always centre the new load in the
+                        // Selections modal"): a row asked for (a new load's) and a new group's line come to the list's middle
+                        .onReceive(SelectionsScroll.shared.ask) { id in centre(id, reader) }
+                        .onChange(of: groups.map(\.id)) { ids in
+                            if let new = ids.last(where: { lineMids[$0] == nil }) { centre(Self.lineScrollID(new), reader) }
+                        }
                         .onChange(of: listHeight) { _ in keepRenameInView(renaming.key, reader) }
                     // a card under the panel's lowest lines never opens out of sight
                     .onChange(of: deleteAsk) { id in
@@ -525,6 +532,13 @@ public struct SelectionsList: View {
         DispatchQueue.main.async {
             guard RenameInPlace.shared.key == key else { return }
             withAnimation(.easeOut(duration: 0.2)) { reader.scrollTo(RenameInPlace.scrollID(key), anchor: .center) }
+        }
+    }
+
+    /// ★ Release 30: `id` brought to the middle of the rows' window, once it is drawn.
+    private func centre(_ id: String, _ reader: ScrollViewProxy) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+            withAnimation(.easeOut(duration: 0.25)) { reader.scrollTo(id, anchor: .center) }
         }
     }
 
@@ -1017,4 +1031,15 @@ struct SelectedRowLook: ViewModifier {
                 if on { Rectangle().fill((old ? oldBar : DS.Color.accent).color).frame(width: 3).padding(.vertical, 2) }
             }
     }
+}
+
+
+/// ★ Release 30 (his 12-09 note on img 1): a row to bring to the middle of the Selections list (Topology's and Lattice's: one
+/// component), once it is drawn — "+" asks for its new load's.
+@MainActor final class SelectionsScroll {
+    static let shared = SelectionsScroll()
+    let ask = PassthroughSubject<String, Never>()
+    /// The last row asked for (the hosted tests').
+    private(set) var last: String? = nil
+    func centre(_ id: String) { last = id; ask.send(id) }
 }

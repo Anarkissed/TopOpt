@@ -94,9 +94,11 @@ final class LoadArrow3DTests: XCTestCase {
         let ws = try String(contentsOf: u.appendingPathComponent("Sources/TopOptFlows/WorkspacePlaceholder.swift"), encoding: .utf8)
         XCTAssertTrue(ws.contains(".loadArrows(loadArrowFaces)"), "★ in the scene")
         XCTAssertTrue(ws.contains("guard Self.controlFlatArrows, let mesh = viewerMesh"), "★ the flat shafts: the red control only")
-        XCTAssertTrue(ws.contains("ForEach(project.loads(of: g).filter { $0.kind != .gravity }) { l in"), "★ a handle per load")
-        XCTAssertTrue(ws.contains(".frame(width: DragHandle.size, height: DragHandle.size)"), "★ the primitives' handle")
-        XCTAssertTrue(ws.contains("addLoadOnArrow(g, at: free)"), "★ the + by the arrow")
+        // ★ release 30 (his 12-09: "The rotation icon should not exist"): no round handle on the arrow; every load's arrow takes a
+        // touch and wears its tag, the picked Aim load its gizmo and wizard button, the picked load its "+"
+        XCTAssertFalse(ws.contains("aimHandle(g, l, arrow: arrow, proj: proj)"), "★ the rotate handle is gone")
+        XCTAssertTrue(ws.contains("LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)"), "★ a tag per load")
+        XCTAssertTrue(ws.contains("addLoadOnArrow(g, at: slots.plus)"), "★ the + by the arrow")
         let mv = try String(contentsOf: u.appendingPathComponent("Sources/TopOptFlows/MetalMeshView.swift"), encoding: .utf8)
         XCTAssertTrue(mv.contains("encodeVolume(enc: enc, mvp: uniforms.mvp, faceBuffer: loadArrowFaceBuffer"), "★ drawn depth-tested")
     }

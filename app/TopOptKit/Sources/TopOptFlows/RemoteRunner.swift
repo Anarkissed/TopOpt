@@ -994,6 +994,8 @@ final class RemoteRun: NSObject, URLSessionDataDelegate {
             // what it always did.
             if !g.faceIDs.isEmpty { e["face_ids"] = g.faceIDs }
             if !g.regionIDs.isEmpty { e["region_ids"] = g.regionIDs }
+            // ★ Release 30: a load moved off its faces (an Aim load's gizmo or wizard) — core's load at a point. Only then.
+            if let p = g.pointOffsetMM { e["point_offset_mm"] = [p.x, p.y, p.z] }
             return e
         }
         if !request.loadGroups.isEmpty {

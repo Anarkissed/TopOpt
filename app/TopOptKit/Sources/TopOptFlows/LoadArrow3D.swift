@@ -22,6 +22,12 @@ public struct LoadArrow3D: Equatable, Sendable {
     public var tipAtAnchor: Bool
     public var length: Float
     public var colour: RGBA
+    /// ★ Release 30 (his design, 12-10): an arrow that is not the picked one is a ghost — see-through, with a soft glow in its
+    /// group's colour, still pointing at its own spot.
+    public var ghost = false
+    /// How see-through a ghost is, and its glow's two shells (radius × , opacity).
+    public static let ghostOpacity: Float = 0.4
+    static let glowShells: [(scale: Float, opacity: Float)] = [(1.8, 0.10), (2.7, 0.05)]
 
     public init(anchor: SIMD3<Float>, direction: SIMD3<Float>, tipAtAnchor: Bool, length: Float, colour: RGBA) {
         self.anchor = anchor; self.direction = direction; self.tipAtAnchor = tipAtAnchor; self.length = length; self.colour = colour
@@ -35,14 +41,24 @@ public struct LoadArrow3D: Equatable, Sendable {
     /// The free end: the handle's place (the tail of a Push, the tip of a Pull).
     public var freeEnd: SIMD3<Float> { tipAtAnchor ? tail : tip }
 
-    public var shaftRadius: Float { length * 0.045 }
+    /// ★ Release 30 (his "a lot bigger and easier to see"): the length is set for the screen (`LoadArrowLayout`), the shaft thicker.
+    public var shaftRadius: Float { length * 0.06 }
     public var headLength: Float { length * 0.28 }
-    public var headRadius: Float { shaftRadius * 2.4 }
+    public var headRadius: Float { shaftRadius * 2.0 }
     static let sides = 20
 
     /// The arrow's triangles, every face looking at the camera (`toCamera`, unit, model frame), lit from it: 7 floats a
     /// vertex (x y z r g b a), the farther piece first. Empty for a zero direction.
     public func faces(toCamera: SIMD3<Float>) -> [Float] {
+        guard ghost else { return solid(toCamera: toCamera, scale: 1, flat: nil) }
+        var out: [Float] = []
+        for g in Self.glowShells { out += solid(toCamera: toCamera, scale: g.scale, flat: g.opacity) }   // the glow, behind
+        return out + solid(toCamera: toCamera, scale: 1, flat: nil, opacity: Self.ghostOpacity)
+    }
+
+    /// The shaft and cone, `scale` times as thick: lit and solid (or see-through by `opacity`), or one flat see-through colour
+    /// (`flat`: a glow shell). Premultiplied, as the volume pass blends.
+    private func solid(toCamera: SIMD3<Float>, scale: Float, flat: Float?, opacity: Float = 1) -> [Float] {
         let l = simd_length(direction)
         guard l > 1e-6, length > 0 else { return [] }
         let d = direction / l
@@ -51,9 +67,11 @@ public struct LoadArrow3D: Equatable, Sendable {
         let base = SIMD3<Float>(Float(colour.r), Float(colour.g), Float(colour.b))
         let neck = tip - d * headLength
         var shaft: [Float] = [], head: [Float] = []
+        let shaftRadius = self.shaftRadius * scale, headRadius = self.headRadius * scale
         func lit(_ n: SIMD3<Float>) -> SIMD4<Float> {
+            if let a = flat { return SIMD4<Float>(base * a, a) }
             let k = 0.38 + 0.62 * max(0, simd_dot(n, cam))
-            return SIMD4<Float>(base * k, 1)
+            return SIMD4<Float>(base * k * opacity, opacity)
         }
         func tri(_ out: inout [Float], _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ n: SIMD3<Float>) {
             guard simd_dot(n, cam) > 0 else { return }   // the faces that look away are not drawn (no depth write)
@@ -89,8 +107,8 @@ public struct LoadArrow3D: Equatable, Sendable {
         return (u, simd_cross(d, u))
     }
 
-    /// Every arrow's faces, in one buffer.
+    /// Every arrow's faces, in one buffer: the ghosts first, so the solid ones paint over them.
     public static func faces(_ arrows: [LoadArrow3D], toCamera: SIMD3<Float>) -> [Float] {
-        arrows.flatMap { $0.faces(toCamera: toCamera) }
+        (arrows.filter(\.ghost) + arrows.filter { !$0.ghost }).flatMap { $0.faces(toCamera: toCamera) }
     }
 }
