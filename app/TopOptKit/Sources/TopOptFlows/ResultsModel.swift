@@ -3040,7 +3040,10 @@ public final class ResultsModel: ObservableObject {
                 orientationSummary: orientationSummary(tiltDegrees: tilt, supportCm3: cm3,
                                                        supportLabel: supportLabel,
                                                        remote: !hasScalars),
-                layerShear: LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
+                // ★ #362 (12-11): an interlayer margin of exactly 0 is UNSTATED — core's is (knockdown × yield) / tension, both
+                // checked > 0, so it is never 0 (no tension is infinite); 0 is only a reader's default. Unknown ("n/a", no
+                // check), never "Layers may split"; every stated number classifies as before.
+                layerShear: v.interlayerMargin == 0 ? .unknown : LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
                 maxStressMPa: v.maxStressMPa,
                 // ★ release 26 (his 11-29, "one number"): core's margin_effective when the run carried it; else today's
                 // raw x knockdown (a lattice print file passes knockdown 1 and shows core's governing margin instead)

@@ -246,6 +246,32 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertEqual(tab.worstCaseMargin, 1.8, accuracy: 1e-9, "★ not 1.8 × the infill knockdown")
     }
 
+    /// ★ #362 (12-11): an interlayer margin of 0 is unstated — unknown ("n/a", no layer check), never "Layers may split". A
+    /// stated number, a low one included, classifies exactly as before.
+    @MainActor func testAnUnstatedInterlayerMarginIsUnknownAndAStatedOneIsUnchanged() {
+        func tab(_ interlayer: Double, knockdown: Double = 1) -> ResultVariantVM {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 1.8, accepted: true, v3Passes: true,
+                                    interlayerMargin: interlayer, meshVertices: tri, meshIndices: [0, 1, 2])
+            return ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: knockdown)[0]
+        }
+        func titles(_ t: ResultVariantVM) -> [String] {
+            ResultsChecks.checks(tab: t, margin: nil, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0,
+                                 bridged: false).map(\.title)
+        }
+        XCTAssertEqual(tab(3.0).layerShear, .low)
+        XCTAssertEqual(tab(1.5).layerShear, .moderate)
+        XCTAssertEqual(tab(0.4).layerShear, .high, "★ a stated low number: unchanged")
+        XCTAssertEqual(tab(.infinity).layerShear, .low)
+        XCTAssertTrue(titles(tab(0.4)).contains("Layers may split"))
+        let none = tab(0)
+        XCTAssertEqual(none.layerShear, .unknown)
+        XCTAssertEqual(none.layerShear.label, "n/a")
+        XCTAssertFalse(titles(none).contains("Layers may split"), "★ no made-up layer warning")
+        XCTAssertFalse(titles(none).contains("Layers won’t split"), "★ and no made-up pass")
+        XCTAssertEqual(tab(0, knockdown: 0.2).layerShear, .unknown)
+    }
+
     /// The results row: a stated margin with its tick; none stated reads "n/a" with no tick (never "0.0× ✓").
     @MainActor func testTheRowSaysNAWithNoTickWhenNoMarginIsStated() {
         func row(_ margin: Double) -> ResultsVersionRow {
