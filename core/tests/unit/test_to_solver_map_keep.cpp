@@ -16,7 +16,11 @@
 //   * the same sequence with a new keeper gives the same bytes (the same job twice);
 //   * another set of fixed nodes (another kept-DOF set): the kept map is not used, and the solve is today's;
 //   * with the switch forced (tests only): the solve still switches as today, the keeper keeps its halved map,
-//     and the next solve on it is today's, byte for byte.
+//     and the next solve on it is today's, byte for byte;
+//   * CARVE MEMORY B2 (MgMapAsideScope): while the scope lives, a solve outside the keeper's own scope (a probe's)
+//     drops the idle kept map before it builds its own, and is today's solve; inside the keeper's scope nothing is
+//     set aside; the next round then builds a fresh map and gives today's solve, byte for byte; with the scope gone
+//     a solve outside leaves the kept map alone.
 
 #include "topopt/fea.hpp"
 #include "topopt/voxel.hpp"
@@ -34,6 +38,7 @@ using topopt::CgInfo;
 using topopt::DirichletBC;
 using topopt::FeaSolution;
 using topopt::MgMapKeeper;
+using topopt::MgMapAsideScope;
 using topopt::MgMapKeepScope;
 using topopt::NodalLoad;
 using topopt::VoxelGrid;
@@ -317,6 +322,37 @@ int main() {
           "the next solve runs on the kept halved map and switches as today");
     CHECK(same_bytes(uk, fresh2), "... and is today's solve, byte for byte");
     topopt::fea_detail::mg_reset_tuning();
+  }
+
+  // (7) CARVE MEMORY B2: the kept map set aside while another solver runs.
+  {
+    MgMapKeeper keeper;
+    FeaSolution r1, probe, r2, probe2;
+    CgInfo c1, cp, c2, cp2;
+    {
+      const MgMapAsideScope aside(&keeper);
+      {
+        MgMapKeepScope scope(&keeper, false);
+        r1 = solve(g, E1, bcs, la, &c1);
+        CgInfo cin;
+        (void)solve(g, E1, bcs, lb, &cin);  // inside the keeper's scope: the second load case, nothing set aside
+        CHECK(cin.mg_map_kept && keeper.counts().set_aside == 0, "aside: inside the keeper's scope nothing is set aside");
+      }
+      CHECK(keeper.has_map(), "aside: the keeper holds the round's map");
+      probe = solve(g, E1, bcs, lb, &cp);  // a probe's solve, outside the keeper's scope
+      CHECK(!keeper.has_map() && keeper.counts().set_aside == 1, "aside: a solve outside the scope sets the map aside");
+      CHECK(!cp.mg_map_kept && same_bytes(probe, t1b), "aside: ... and is today's solve, byte for byte");
+      {
+        MgMapKeepScope scope(&keeper, true);
+        r2 = solve(g, E2, bcs, la, &c2);
+        CHECK(!c2.mg_map_kept && scope.built() == 1, "aside: the next round builds a fresh map");
+      }
+      CHECK(same_bytes(r1, t1a) && same_bytes(r2, t2) && c2.iterations == i2.iterations,
+            "aside: every round's solve is today's, byte for byte");
+    }
+    CHECK(keeper.has_map(), "aside: the keeper holds the next round's map");
+    probe2 = solve(g, E2, bcs, lb, &cp2);  // the aside scope has ended: the kept map stays
+    CHECK(keeper.has_map() && keeper.counts().set_aside == 1, "aside: with the scope gone nothing is set aside");
   }
 
   std::printf("test_to_solver_map_keep: %d checks, %d failures\n", g_checks, g_failures);

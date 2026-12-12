@@ -697,8 +697,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
 
   // ── the basis ─────────────────────────────────────────────────────────────
-  const PlsmCsr Psi = plsm_build_A(nx, ny, nz, L, basis, threads);
-  const PlsmCsr PsiT = plsm_transpose(Psi, threads);
+  // CARVE MEMORY (brief_carve_memory B1): the table worked out when needed, not stored twice (plsm_basis.hpp
+  // PlsmPsiTable): every product and every sum as the two stored tables gave them, so the same bytes.
+  const PlsmPsiTable psi_table(nx, ny, nz, L, basis, threads);
+  const PlsmPsiView Psi = psi_table.A();
+  const PlsmPsiView PsiT = psi_table.At();
   std::vector<double> psi_sum(n, 0.0);
   {
     const std::vector<double> ones(L.count(), 1.0);
@@ -1285,8 +1288,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  "moved more than %.3f of a cube (%.3f mm) since it was built, and every %d rounds\n",
                  plsm.map_move_cubes, plsm.map_move_cubes * h, plsm.map_every);
   }
+  // CARVE MEMORY (brief_carve_memory B2; fea.hpp MgMapAsideScope): while the step runs, a solve outside the state
+  // solves (the margin probe's, a frame's own estimate) sets the idle kept map aside before it builds its own solver,
+  // so the two never sit side by side; the next round builds a fresh map, the kept one byte for byte.
+  std::optional<MgMapAsideScope> map_aside;
+  if (map_keeper) map_aside.emplace(map_keeper.get());
   std::vector<double> map_occ;
   int map_it = 0, map_moved = 0, map_every_n = 0, map_fresh = 0, map_rounds = 0, map_built_rounds = 0;
+  int map_after_aside = 0, map_aside_seen = 0;
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1518,11 +1527,15 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       break;
     }
     if (map_keeper) {  // stage 7 step 10b: a map built this round is now the kept one; this round's shape is its
+      const int aside_now = map_keeper->counts().set_aside;
+      const bool was_aside = aside_now > map_aside_seen;
+      map_aside_seen = aside_now;
       if (map_scope->built() > 0) {
         map_occ = occ;
         map_it = it;
         ++map_built_rounds;
-        if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
+        if (map_why == nullptr && was_aside) ++map_after_aside;  // B2: set aside for another solver since
+        else if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
         else if (map_why[0] == 'm') ++map_moved;
         else if (map_why[0] == 'e') ++map_every_n;
       }
@@ -2522,16 +2535,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     const MgMapKeeper::Counts mc = map_keeper->counts();
     std::fprintf(stderr,
                  "[map] step vf %.4g: %d rounds, %d on a fresh coarse map (the first round, %d as the shape "
-                 "moved, %d every %d rounds, %d as the kept map could not serve); state solves: %d on a kept "
+                 "moved, %d every %d rounds, %d after it was set aside for another solver (%d times in all), %d as "
+                 "the kept map could not serve); state solves: %d on a kept "
                  "map (%d made again for new stiffness, %.0f cubes changed and %.0f of %d level-1 columns summed "
                  "again each on average; %.0f ms a solve), %d built one (%.0f ms a solve); kept maps that did not "
                  "carry their solve (made again) %d; not usable %d\n",
                  options.volume_fraction, map_rounds, map_built_rounds, map_moved, map_every_n, plsm.map_every,
-                 map_fresh, mc.kept, mc.updated,
+                 map_after_aside, mc.set_aside, map_fresh, mc.kept, mc.updated,
                  mc.updated > 0 ? static_cast<double>(mc.elements_updated) / mc.updated : 0.0,
                  mc.updated > 0 ? static_cast<double>(mc.columns_updated) / mc.updated : 0.0, mc.columns,
                  mc.kept > 0 ? mc.ms_kept / mc.kept : 0.0, mc.built, mc.built > 0 ? mc.ms_built / mc.built : 0.0,
                  mc.redone, mc.unusable);
+    map_aside.reset();  // before the keeper it points at
     map_keeper.reset();
   }
 
