@@ -279,6 +279,23 @@ struct PlsmFracCache {
   PlsmPsiSums psis;                     // ncell * k^3, SUM_i psi_i at the sample (B3: an index, worked out once)
   std::size_t psis_lattice = 0;         // the lattice psis was worked out on (its knot count; 0: not yet)
   int psis_basis = -1;
+  // ── CARVE MEMORY (brief_carve_memory B3, part 3): phi at the samples KEPT ONLY NEAR THE SURFACE. Set
+  // band_only before the first build (the plain level-set run; remove only keeps every sample: its limit is a
+  // copy of them). A cell is kept when some sample lies within `band` of 0; for the others only bounds on their
+  // samples are kept. Every read either PROVES from the bounds that each sample of a far cell is beyond the
+  // mollifier (so each term is exactly 1, or exactly 0, as the full loop gives it) or MAKES THE CELL'S SAMPLES
+  // AGAIN, exactly: the build's own sum from the build's coefficients, then every in-place shift since, by the
+  // same expression. So every fraction, band value, sensitivity and statistic is the same bytes.
+  bool band_only = false;
+  double band = 0.0;
+  std::vector<std::int64_t> near_at;    // per slot: its first sample in phis, or -1 (far: not kept)
+  std::vector<double> lo, hi;           // per slot (far cells): bounds on its samples as they stand now
+  std::vector<double> alpha0;           // the build's coefficients (what a far cell is made again from)
+  PlsmKnotLattice L0;
+  PlsmBasisKind basis0 = PlsmBasisKind::BSpline3;
+  int nx0 = 0, ny0 = 0;
+  std::vector<double> shifts;           // the in-place shifts since the build, in order
+  double psi_min = 0.0, psi_max = 0.0;  // the least and the greatest SUM psi
   // ── the statistics, COUNTED rather than bounded
   std::size_t n_boundary = 0;           // cells with MIXED sample signs
   std::size_t n_full = 0, n_empty = 0;  // all samples in / all out
@@ -312,6 +329,69 @@ void plsm_frac_parallel(std::size_t n, int threads, F&& body) {
   for (auto& th : pool) th.join();
 }
 
+// B3 part 3: the samples of cell s made again, exactly (plsm_frac_build's own sum on the build's coefficients,
+// then each in-place shift since, by plsm_frac_shift's own expression), into out[0 .. k^3).
+inline void plsm_frac_cell_again(const PlsmFracCache& C, std::size_t s, double* out) {
+  const std::size_t v = static_cast<std::size_t>(C.cell[s]);
+  const int nx = C.nx0, ny = C.ny0, k = C.k, kk = C.per_cell();
+  const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+  const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+  const int kz = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+  const double inv = 1.0 / static_cast<double>(k);
+  thread_local std::vector<int> idx;
+  thread_local std::vector<double> w;
+  int o = 0;
+  for (int r = 0; r < k; ++r) {
+    const double z = kz + (r + 0.5) * inv - 0.5;
+    for (int q = 0; q < k; ++q) {
+      const double y = j + (q + 0.5) * inv - 0.5;
+      for (int p = 0; p < k; ++p, ++o) {
+        const double x = i + (p + 0.5) * inv - 0.5;
+        idx.clear();
+        w.clear();
+        plsm_support_of(C.L0, C.basis0, x, y, z, idx, w);
+        double sp = 0.0;
+        for (std::size_t m = 0; m < idx.size(); ++m) sp += C.alpha0[static_cast<std::size_t>(idx[m])] * w[m];
+        out[o] = sp;
+      }
+    }
+  }
+  const std::size_t g = s * static_cast<std::size_t>(kk);
+  for (double offset : C.shifts)
+    for (int m = 0; m < kk; ++m) out[m] += offset * C.psis[g + static_cast<std::size_t>(m)];
+}
+
+// The samples of cell s as the reads see them: kept, or made again (into this thread's scratch, valid until the
+// thread's next call).
+inline const double* plsm_frac_cell(const PlsmFracCache& C, std::size_t s) {
+  if (C.near_at.empty()) return &C.phis[s * static_cast<std::size_t>(C.per_cell())];
+  const std::int64_t a = C.near_at[s];
+  if (a >= 0) return &C.phis[static_cast<std::size_t>(a)];
+  thread_local std::vector<double> tmp;
+  tmp.resize(static_cast<std::size_t>(C.per_cell()));
+  plsm_frac_cell_again(C, s, tmp.data());
+  return tmp.data();
+}
+
+// A far cell's samples at a rigid offset, as the reads compute them (phi + offset * psi): every one is at least
+// lo_b and at most hi_b. The slack covers the rounding of the sum (it is far wider than a few units in the last
+// place); a bound that cannot decide sends the read to the made-again samples.
+inline bool plsm_frac_is_far(const PlsmFracCache& C, std::size_t s) {
+  return !C.near_at.empty() && C.near_at[s] < 0;
+}
+inline void plsm_frac_far_bounds(const PlsmFracCache& C, std::size_t s, double offset, double& lo_b,
+                                 double& hi_b) {
+  double mlo = 0.0, mhi = 0.0;
+  if (offset != 0.0) {
+    const double a = offset * C.psi_min, b = offset * C.psi_max;
+    mlo = std::min(a, b);
+    mhi = std::max(a, b);
+  }
+  const double slack = 1e-12 * (std::fabs(C.lo[s]) + std::fabs(C.hi[s]) + std::fabs(mlo) + std::fabs(mhi)) + 1e-300;
+  lo_b = C.lo[s] + mlo - slack;
+  hi_b = C.hi[s] + mhi + slack;
+}
+
 // ── the build ───────────────────────────────────────────────────────────────
 //
 // `sample` marks the cells that need it — the ACTIVE ones. Everything else is
@@ -334,7 +414,14 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
         C.cell.push_back(static_cast<int>(v));
       }
     C.ncell = C.cell.size();
-    C.phis.assign(C.ncell * static_cast<std::size_t>(C.per_cell()), 0.0);
+    if (C.band_only) {
+      std::vector<double>().swap(C.phis);
+      C.near_at.assign(C.ncell, -1);
+      C.lo.assign(C.ncell, 0.0);
+      C.hi.assign(C.ncell, 0.0);
+    } else {
+      C.phis.assign(C.ncell * static_cast<std::size_t>(C.per_cell()), 0.0);
+    }
     C.psis.clear();
     C.psis_lattice = 0;
   }
@@ -423,6 +510,74 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
     C.psis.n = C.ncell * static_cast<std::size_t>(kk);
     C.psis_lattice = L.count();
     C.psis_basis = static_cast<int>(basis);
+    C.psi_min = C.psi_max = 0.0;
+    for (std::size_t o = 0; o < C.psis.n; ++o) {
+      const double ps = C.psis[o];
+      if (o == 0 || ps < C.psi_min) C.psi_min = ps;
+      if (o == 0 || ps > C.psi_max) C.psi_max = ps;
+    }
+  }
+
+  if (C.band_only) {
+    // B3 part 3: every cell's samples made as below, into a scratch; a cell with a sample within `band` of 0 is
+    // kept (in slot order: each thread's cells are one run of slots, and the runs are joined in thread order),
+    // the others leave their bounds. The statistics count every sample as below.
+    C.alpha0 = alpha;
+    C.L0 = L;
+    C.basis0 = basis;
+    C.nx0 = nx;
+    C.ny0 = ny;
+    C.shifts.clear();
+    const int tn = std::max(1, threads);
+    const int tused = (tn == 1 || C.ncell < 1024) ? 1 : tn;
+    std::vector<std::vector<double>> keep(static_cast<std::size_t>(tused));
+    std::vector<std::size_t> nb(static_cast<std::size_t>(tused), 0), nf(nb), ne(nb);
+    plsm_frac_parallel(C.ncell, tused, [&](std::size_t s, int tid) {
+      thread_local std::vector<double> tmp;
+      tmp.resize(static_cast<std::size_t>(kk));
+      plsm_frac_cell_again(C, s, tmp.data());  // no shifts yet: the build's own sum
+      double lo = tmp[0], hi = tmp[0];
+      int in = 0;
+      for (int m = 0; m < kk; ++m) {
+        lo = std::min(lo, tmp[static_cast<std::size_t>(m)]);
+        hi = std::max(hi, tmp[static_cast<std::size_t>(m)]);
+        in += tmp[static_cast<std::size_t>(m)] < 0.0 ? 1 : 0;
+      }
+      if (in == 0) ++ne[static_cast<std::size_t>(tid)];
+      else if (in == kk) ++nf[static_cast<std::size_t>(tid)];
+      else ++nb[static_cast<std::size_t>(tid)];
+      C.lo[s] = lo;
+      C.hi[s] = hi;
+      if (lo < C.band && hi > -C.band) {
+        auto& kp = keep[static_cast<std::size_t>(tid)];
+        C.near_at[s] = static_cast<std::int64_t>(kp.size());  // within the thread's run; moved below
+        kp.insert(kp.end(), tmp.begin(), tmp.end());
+      } else {
+        C.near_at[s] = -1;
+      }
+    });
+    std::size_t total = 0;
+    std::vector<std::size_t> base(static_cast<std::size_t>(tused), 0);
+    for (int t = 0; t < tused; ++t) {
+      base[static_cast<std::size_t>(t)] = total;
+      total += keep[static_cast<std::size_t>(t)].size();
+    }
+    C.phis.resize(total);
+    for (int t = 0; t < tused; ++t)
+      std::copy(keep[static_cast<std::size_t>(t)].begin(), keep[static_cast<std::size_t>(t)].end(),
+                C.phis.begin() + static_cast<std::ptrdiff_t>(base[static_cast<std::size_t>(t)]));
+    // which thread made slot s: plsm_frac_parallel's own runs
+    const std::size_t chunk = (C.ncell + static_cast<std::size_t>(tused) - 1) / static_cast<std::size_t>(tused);
+    for (std::size_t s = 0; s < C.ncell; ++s)
+      if (C.near_at[s] >= 0)
+        C.near_at[s] += static_cast<std::int64_t>(base[tused == 1 ? 0 : s / chunk]);
+    C.n_boundary = C.n_full = C.n_empty = 0;
+    for (int t = 0; t < tused; ++t) {
+      C.n_boundary += nb[static_cast<std::size_t>(t)];
+      C.n_full += nf[static_cast<std::size_t>(t)];
+      C.n_empty += ne[static_cast<std::size_t>(t)];
+    }
+    return;
   }
 
   plsm_frac_parallel(C.ncell, threads, [&](std::size_t s, int) {
@@ -469,6 +624,22 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
 // lattice. Applying it here costs one pass and saves a rebuild.
 inline void plsm_frac_shift(PlsmFracCache& C, double offset) {
   if (offset == 0.0) return;
+  if (C.band_only) {  // B3 part 3: the kept cells in place; the far cells' bounds moved, and the shift recorded
+    const int kk = C.per_cell();
+    for (std::size_t s = 0; s < C.ncell; ++s) {
+      if (C.near_at[s] >= 0) {
+        const std::size_t a = static_cast<std::size_t>(C.near_at[s]), g = s * static_cast<std::size_t>(kk);
+        for (int m = 0; m < kk; ++m) C.phis[a + static_cast<std::size_t>(m)] += offset * C.psis[g + static_cast<std::size_t>(m)];
+      } else {
+        double lb, hb;
+        plsm_frac_far_bounds(C, s, offset, lb, hb);
+        C.lo[s] = lb;
+        C.hi[s] = hb;
+      }
+    }
+    C.shifts.push_back(offset);
+    return;
+  }
   for (std::size_t o = 0; o < C.phis.size(); ++o)
     C.phis[o] += offset * C.psis[o];
 }
@@ -484,12 +655,19 @@ inline double plsm_frac_of(const PlsmFracCache& C, std::size_t v,
   if (s < 0) return -1.0;
   const int kk = C.per_cell();
   const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+  if (plsm_frac_is_far(C, static_cast<std::size_t>(s))) {  // B3 part 3: every sample in, or every one out
+    double lb, hb;
+    plsm_frac_far_bounds(C, static_cast<std::size_t>(s), offset, lb, hb);
+    if (hb < 0.0) return static_cast<double>(kk) / static_cast<double>(kk);
+    if (lb >= 0.0) return 0.0 / static_cast<double>(kk);
+  }
+  const double* ph = plsm_frac_cell(C, static_cast<std::size_t>(s));
   int in = 0;
   if (offset == 0.0) {
-    for (int m = 0; m < kk; ++m) in += C.phis[o + m] < 0.0 ? 1 : 0;
+    for (int m = 0; m < kk; ++m) in += ph[m] < 0.0 ? 1 : 0;
   } else {
     for (int m = 0; m < kk; ++m)
-      in += (C.phis[o + m] + offset * C.psis[o + m]) < 0.0 ? 1 : 0;
+      in += (ph[m] + offset * C.psis[o + m]) < 0.0 ? 1 : 0;
   }
   return static_cast<double>(in) / static_cast<double>(kk);
 }
@@ -507,12 +685,19 @@ inline double plsm_frac_of_soft(const PlsmFracCache& C, std::size_t v, double ep
   if (s < 0) return -1.0;
   const int kk = C.per_cell();
   const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+  if (plsm_frac_is_far(C, static_cast<std::size_t>(s))) {  // B3 part 3: every term exactly 1, or exactly 0
+    double lb, hb;
+    plsm_frac_far_bounds(C, static_cast<std::size_t>(s), offset, lb, hb);
+    if (hb <= -eps) return static_cast<double>(kk) / static_cast<double>(kk);
+    if (lb >= eps) return 0.0 / static_cast<double>(kk);
+  }
+  const double* ph = plsm_frac_cell(C, static_cast<std::size_t>(s));
   double acc = 0.0;
   if (offset == 0.0) {
-    for (int m = 0; m < kk; ++m) acc += plsm_frac_soft_step(C.phis[o + m], eps);
+    for (int m = 0; m < kk; ++m) acc += plsm_frac_soft_step(ph[m], eps);
   } else {
     for (int m = 0; m < kk; ++m)
-      acc += plsm_frac_soft_step(C.phis[o + m] + offset * C.psis[o + m], eps);
+      acc += plsm_frac_soft_step(ph[m] + offset * C.psis[o + m], eps);
   }
   return acc / static_cast<double>(kk);
 }
@@ -532,9 +717,17 @@ inline void plsm_frac_band(const PlsmFracCache& C,
   plsm_frac_parallel(C.ncell, threads, [&](std::size_t s, int) {
     const std::size_t v = static_cast<std::size_t>(C.cell[s]);
     const double eps = plsm_frac_eps(gradscale[v], h, C.k, eps_mult);
-    const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+    if (plsm_frac_is_far(C, s)) {  // B3 part 3: every term exactly 0
+      double lb, hb;
+      plsm_frac_far_bounds(C, s, 0.0, lb, hb);
+      if (lb >= eps || hb <= -eps) {
+        dfrac[v] = 0.0 / static_cast<double>(kk);
+        return;
+      }
+    }
+    const double* ph = plsm_frac_cell(C, s);
     double acc = 0.0;
-    for (int m = 0; m < kk; ++m) acc += plsm_frac_delta_q(C.phis[o + m], eps);
+    for (int m = 0; m < kk; ++m) acc += plsm_frac_delta_q(ph[m], eps);
     dfrac[v] = acc / static_cast<double>(kk);
   });
 }
@@ -585,11 +778,17 @@ inline void plsm_frac_scatter(const PlsmFracCache& C, int nx, int ny, int nz,
     const double a = wA[v], b = wB[v];
     if (a == 0.0 && b == 0.0) return;
     const double eps = plsm_frac_eps(gradscale[v], h, C.k, eps_mult);
-    const std::size_t o = static_cast<std::size_t>(s) * static_cast<std::size_t>(kk);
+    // B3 part 3: a far cell with every sample beyond the mollifier adds nothing (the rejection below, proved).
+    if (plsm_frac_is_far(C, s)) {
+      double lb, hb;
+      plsm_frac_far_bounds(C, s, 0.0, lb, hb);
+      if (lb >= eps || hb <= -eps) return;
+    }
+    const double* ph = plsm_frac_cell(C, s);
     // Cheap rejection: no sample of this cell is within the mollifier.
     bool any = false;
     for (int mm = 0; mm < kk && !any; ++mm)
-      any = std::fabs(C.phis[o + mm]) < eps;
+      any = std::fabs(ph[mm]) < eps;
     if (!any) return;
 
     const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
@@ -601,13 +800,13 @@ inline void plsm_frac_scatter(const PlsmFracCache& C, int nx, int ny, int nz,
     std::vector<double>& gb = accB[static_cast<std::size_t>(tid)];
     std::vector<int> idx;
     std::vector<double> ww;
-    std::size_t oo = o;
+    std::size_t oo = 0;
     for (int r = 0; r < C.k; ++r) {
       const double z = kz + (r + 0.5) * inv - 0.5;
       for (int q2 = 0; q2 < C.k; ++q2) {
         const double y = j + (q2 + 0.5) * inv - 0.5;
         for (int p = 0; p < C.k; ++p, ++oo) {
-          const double dq = plsm_frac_delta_q(C.phis[oo], eps);
+          const double dq = plsm_frac_delta_q(ph[oo], eps);
           if (dq == 0.0) continue;
           const double x = i + (p + 0.5) * inv - 0.5;
           idx.clear();

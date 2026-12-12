@@ -1358,6 +1358,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // state solve is about to run on — not a rebuild that could differ.
     if (frac) {
       const double t_fb = steady_s();
+      if (fcache.k == 0) {  // CARVE MEMORY (B3 part 3), the first build: the plain run keeps phi near the surface
+        fcache.band_only = !ro_on;  // remove only keeps every sample (its limit is a copy of them)
+        fcache.band = 3.0 * h;
+      }
       plsm_frac_build(nx, ny, nz, L, basis, alpha, sample, fk, threads, fcache);
       out.frac_sample_wall_s += steady_s() - t_fb;
       refresh_frac_gradscale();

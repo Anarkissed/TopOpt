@@ -309,3 +309,9 @@ add_test(NAME plsm_psi_table COMMAND test_plsm_psi_table)
 add_executable(test_plsm_psis_index tests/unit/test_plsm_psis_index.cpp)
 target_link_libraries(test_plsm_psis_index PRIVATE topopt)
 add_test(NAME plsm_psis_index COMMAND test_plsm_psis_index)
+
+# Carve memory, fix 3 (part 3): phi at the sub-cell samples kept only near the surface (plsm_frac.hpp band_only)
+# gives every fraction, band value, scatter, shift and statistic of the full cache, byte for byte. Pure C++/std.
+add_executable(test_plsm_frac_band tests/unit/test_plsm_frac_band.cpp)
+target_link_libraries(test_plsm_frac_band PRIVATE topopt)
+add_test(NAME plsm_frac_band COMMAND test_plsm_frac_band)
