@@ -635,17 +635,12 @@ public struct LoadGizmoMetrics: Equatable, Sendable {
     public static let full = LoadGizmoMetrics(k: 1)
 
     // drawn, scaled with the page (pt)
-    /// The arrowheads' middles, out from the point; an arrowhead's length and half width.
+    /// The arrowheads' middles (round buttons), out from the point.
     public var headCentre: CGFloat { 112 * k }
-    public var head: CGFloat { 28 * k }
-    public var headHalf: CGFloat { 12 * k }
-    public var tip: CGFloat { headCentre + head / 2 }
     /// The ring's band, and the dot in the middle.
     public var ringOuter: CGFloat { 54 * k }
     public var ringInner: CGFloat { 40 * k }
     public var dot: CGFloat { 13 * k }
-    /// A line's stroke.
-    public var line: CGFloat { 2.5 * k }
 
     // touch, a finger at least (pt)
     /// The dot's target (radius) and each arrowhead's.
@@ -656,7 +651,7 @@ public struct LoadGizmoMetrics: Equatable, Sendable {
     /// The ring's band: from the dot's edge out to the arrowheads' targets.
     public var ringHit: ClosedRange<CGFloat> { dotHit ... (radius - headHit) }
     /// How far the gizmo's drawing and its targets reach round the point.
-    public var outer: CGFloat { Swift.max(tip, radius + headHit) }
+    public var outer: CGFloat { radius + headHit }
     /// What the gizmo and its numbers need round the point, kept inside the view.
     public var reach: CGFloat { outer + 8 * k }
 
@@ -669,9 +664,6 @@ public struct LoadGizmoMetrics: Equatable, Sendable {
 
 public enum LoadGizmoMath {
     /// ★ The 13-inch iPad's sizes (`LoadGizmoMetrics.full`); a smaller screen's are `LoadGizmoMetrics(screen:)`.
-    public static var tip: CGFloat { LoadGizmoMetrics.full.tip }
-    public static var head: CGFloat { LoadGizmoMetrics.full.head }
-    public static var headHalf: CGFloat { LoadGizmoMetrics.full.headHalf }
     public static var ringOuter: CGFloat { LoadGizmoMetrics.full.ringOuter }
     public static var ringInner: CGFloat { LoadGizmoMetrics.full.ringInner }
     public static var dot: CGFloat { LoadGizmoMetrics.full.dot }
@@ -735,7 +727,7 @@ public enum LoadGizmoMath {
     /// its start, and its sweep — the angle shown, turned the screen's way (−angle).
     /// ★ His 9b: each load's angle is measured from its own resting direction, and a Pull's round end (its tip) rests straight out
     /// from the faces as a Push's (its tail) does — so the arc starts on the leg for both, and an untouched Pull's is empty (0°).
-    public static func protractor(base b: CGPoint, point p: CGPoint, reference r: SIMD2<Float>, tipAtPoint: Bool)
+    public static func protractor(base b: CGPoint, point p: CGPoint, reference r: SIMD2<Float>)
         -> (radius: CGFloat, start: CGFloat, sweep: CGFloat) {
         let start = atan2(-CGFloat(r.y), CGFloat(r.x))
         let end = atan2(p.y - b.y, p.x - b.x)
@@ -825,9 +817,11 @@ public enum LoadGizmoMath {
 
     /// The gizmo as a label keeps out of it: its ring, and its two arms out to the arrowheads (a label is wider than it is tall).
     public static func keepOut(gizmoAt p: CGPoint, metrics m: LoadGizmoMetrics = .full) -> (points: [(CGPoint, CGFloat)], lines: [(CGPoint, CGPoint, CGFloat)]) {
-        let a = m.outer + 6
-        return ([(p, m.ringHit.upperBound + 8)],
-                [(CGPoint(x: p.x - a, y: p.y), CGPoint(x: p.x + a, y: p.y), 30), (CGPoint(x: p.x, y: p.y - a), CGPoint(x: p.x, y: p.y + a), 42)])
+        // ★ (the independent review of 06487648, B2) a label's room scales with the page as the label does (the 13-inch iPad's
+        // ring room times k, never into the ring's touch band); the arms reach the arrowheads' touch targets
+        let a = m.outer + 6, k = m.k
+        return ([(p, Swift.max((LoadGizmoMetrics.full.ringHit.upperBound + 8) * k, m.ringHit.upperBound + 4))],
+                [(CGPoint(x: p.x - a, y: p.y), CGPoint(x: p.x + a, y: p.y), 30 * k), (CGPoint(x: p.x, y: p.y - a), CGPoint(x: p.x, y: p.y + a), 42 * k)])
     }
 }
 

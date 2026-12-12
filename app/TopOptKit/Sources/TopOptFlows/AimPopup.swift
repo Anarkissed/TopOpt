@@ -406,10 +406,10 @@ struct AimPopupLayer: View {
                                    tipInset: geo.tipAtPoint ? 19 * m.k : Self.knob(m) / 2 + 2 * m.k, m: m)
                 }
                 .allowsHitTesting(false)
-                if hypot(cornerAt.x - freeAt.x, cornerAt.y - freeAt.y) > 24, tri.upLeg > 0.05 {
+                if Self.legShown(freeAt, cornerAt, length: tri.upLeg, metrics: m) {
                     legLabel(tri.upLeg, key: "up", m: m).position(marks.up)
                 }
-                if hypot(facesAt.x - cornerAt.x, facesAt.y - cornerAt.y) > 24, tri.acrossLeg > 0.05 {
+                if Self.legShown(cornerAt, facesAt, length: tri.acrossLeg, metrics: m) {
                     legLabel(tri.acrossLeg, key: "across", m: m).position(marks.across)
                 }
                 ringHandle(g, l, geo: geo, side: d.side, fit: fit, point: p2, m: m).position(at)
@@ -440,9 +440,9 @@ struct AimPopupLayer: View {
                 angleMark(g, l, geo: geo, side: d.side, m: m).position(marks.angle)
                 if let a = moveAxis {
                     let spec = moveSpec(a, geo: geo, side: d.side)
-                    moveField(g, l, a, spec: spec, side: d.side)
+                    moveField(g, l, a, spec: spec, side: d.side, m: m)
                         .position(Self.fieldSpot(a, point: at, base: freeAt, angle: marks.angle, angleBox: placed.angleBox,
-                                                 box: Self.fieldBox(spec.text, unit: spec.unit), size: size, metrics: m))
+                                                 box: Self.fieldBox(spec.text, unit: spec.unit, k: m.k), size: size, metrics: m))
                 }
                 if moving {   // the live numbers while a move is under way, beside the up and the right arrowheads
                     let read = LoadGizmoMath.readout(offset: geo.offset, side: d.side, unit: unit)
@@ -507,8 +507,8 @@ struct AimPopupLayer: View {
         let ref = LoadWizardMath.reference(straightIn: straightIn, side: side)
         let tri = LoadBlueprint(base: free2, faces: a2, reference: ref)
         let cornerAt = fit.pt(tri.corner)
-        let arc = LoadGizmoMath.protractor(base: freeAt, point: at, reference: ref, tipAtPoint: tipAtPoint)
-        let angleBox = Self.angleBox(angle)
+        let arc = LoadGizmoMath.protractor(base: freeAt, point: at, reference: ref)
+        let angleBox = Self.angleBox(angle, k: m.k)
         let marks = Self.marks(point: at, base: freeAt, corner: cornerAt, faces: facesAt, arc: arc, angleBox: angleBox, size: size,
                                metrics: m)
         return Placed(fit: fit, tri: tri, at: at, freeAt: freeAt, facesAt: facesAt, cornerAt: cornerAt, arc: arc, angleBox: angleBox,
@@ -517,14 +517,23 @@ struct AimPopupLayer: View {
 
     /// ★ (The independent review of round 3, finding 4) A number box as it opens in place, from its number and unit (pt): a
     /// little over its drawn size, never under — NumberField's face (the number at 14 pt, the unit at 12 pt, the ↕, 9 pt each
-    /// side, 74 pt at least) in its 44 pt target, on its 3 pt backing.
-    static func fieldBox(_ number: String, unit: String) -> CGSize {
+    /// side, 74 pt at least) in its 44 pt target, on its 3 pt backing. ★ (The review of 06487648, B1) The face and its backing
+    /// the 13-inch iPad's scaled by the page's `k`, as the card's own numbers are (small type sets a little wider than its share
+    /// — its optical size — so a little is kept for that); its target still 44 pt tall.
+    static func fieldBox(_ number: String, unit: String, k: CGFloat) -> CGSize {
         let face = 18 + 9 * CGFloat(number.count) + (unit.isEmpty ? 0 : 4 + 11 * CGFloat(unit.count)) + 4 + 8
-        return CGSize(width: max(NumberField.Size.setting.minWidth, face) + 6, height: NumberField.target + 6)
+        return CGSize(width: max(NumberField.Size.setting.minWidth, face) * k + 6 + 8 * (1 - k), height: NumberField.target + 6)
+    }
+
+    /// A leg's length shows while the leg reads on the screen: 24 pt on the 13-inch iPad, scaled with the page (★ B2).
+    static func legShown(_ a: CGPoint, _ z: CGPoint, length: Float, metrics m: LoadGizmoMetrics) -> Bool {
+        hypot(z.x - a.x, z.y - a.y) > 24 * m.k && length > 0.05
     }
 
     /// The angle by the arc as a box: its open number's, which is wider than the angle it opens from, in its place.
-    static func angleBox(_ deg: Float) -> CGSize { fieldBox(FlexNumberSpec.format(Double(deg.rounded()), decimals: 0), unit: "\u{00B0}") }
+    static func angleBox(_ deg: Float, k: CGFloat) -> CGSize {
+        fieldBox(FlexNumberSpec.format(Double(deg.rounded()), decimals: 0), unit: "\u{00B0}", k: k)
+    }
 
     /// The placing view's touch targets a label or a number box keeps clear of: the gizmo's, and the arrow's round end.
     static func targets(point p: CGPoint, base b: CGPoint, metrics m: LoadGizmoMetrics = .full) -> LoadGizmoMath.Targets {
@@ -545,12 +554,17 @@ struct AimPopupLayer: View {
     /// screen: zoomed out round the same middle where it would read longer; zoomed in on the gizmo and the arrow where it would
     /// read shorter (the faces' middle then kept in sight as far as it can be).
     static let fitPad: CGFloat = 48
+    /// The room the view keeps round the arrow's round end (pt): the angle's way from it and its box.
+    static let endRoom: CGFloat = LoadGizmoMetrics.angleFromEnd + 50
     static func viewFit(_ focus: (lo: SIMD2<Float>, hi: SIMD2<Float>), point p2: SIMD2<Float>, arrow back: SIMD2<Float>, size: CGSize,
                         metrics m: LoadGizmoMetrics = .full) -> Fit {
         let end = p2 + back
         func room(_ s: Float) -> [SIMD2<Float>] {
-            let g = Float(m.reach) / s
-            return [end, p2 + SIMD2(g, 0), p2 - SIMD2(g, 0), p2 + SIMD2(0, g), p2 - SIMD2(0, g)]
+            // ★ (the independent review of 06487648, B3) the round end's room too: the angle beside it (75 pt off, his 9f) stays
+            // in the view however far the load is moved
+            let g = Float(m.reach) / s, e = Float(Self.endRoom) / s
+            return [end, end + SIMD2(e, 0), end - SIMD2(e, 0), end + SIMD2(0, e), end - SIMD2(0, e),
+                    p2 + SIMD2(g, 0), p2 - SIMD2(g, 0), p2 + SIMD2(0, g), p2 - SIMD2(0, g)]
         }
         let pad = fitPad * m.k
         var fit = Fit(box: LoadWizardMath.frame(part: focus, points: [end], margin: 0), size: size, pad: m.reach)
@@ -906,13 +920,16 @@ struct AimPopupLayer: View {
     static func marks(point p: CGPoint, base b: CGPoint, corner c: CGPoint, faces f: CGPoint,
                       arc: (radius: CGFloat, start: CGFloat, sweep: CGFloat), angleBox: CGSize, size: CGSize,
                       metrics m: LoadGizmoMetrics = .full) -> Marks {
+        // ★ (the independent review of 06487648, B2) every distance a label keeps is the 13-inch iPad's scaled by the page's `k`
+        // (his screen rule: the same ratios, no reflow) — only what guards a touch target stays a finger's
+        let k = m.k
         let g = LoadGizmoMath.keepOut(gizmoAt: p, metrics: m), handle = (b, CGFloat(44))
         // the arrow, the triangle's slant and legs: a label never sits on a line
-        let lines = g.lines + [(b, p, CGFloat(26)), (b, f, 20), (b, c, 20), (c, f, 16)]
-        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 40, dy: 24)
+        let lines = g.lines + [(b, p, 26 * k), (b, f, 20 * k), (b, c, 20 * k), (c, f, 16 * k)]
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 40 * k, dy: 24 * k)
         func held(_ q: CGPoint) -> CGPoint { CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY)) }
         // the angle's box wholly inside the view
-        let boxIn = CGRect(origin: .zero, size: size).insetBy(dx: angleBox.width / 2 + 4, dy: angleBox.height / 2 + 4)
+        let boxIn = CGRect(origin: .zero, size: size).insetBy(dx: angleBox.width / 2 + 4 * k, dy: angleBox.height / 2 + 4 * k)
         func inside(_ q: CGPoint) -> CGPoint {
             guard !boxIn.isNull, !boxIn.isEmpty else { return q }
             return CGPoint(x: min(max(q.x, boxIn.minX), boxIn.maxX), y: min(max(q.y, boxIn.minY), boxIn.maxY))
@@ -932,10 +949,10 @@ struct AimPopupLayer: View {
         for dt: CGFloat in [0.45, -0.45] { byEnd += ways.map { beside($0 + dt, d0) } }
         // those wholly in the view first (a spot held in at the view's edge comes nearer the round end), then the rest held in
         var spots = byEnd.filter { boxIn.isNull || boxIn.isEmpty || boxIn.contains($0) } + byEnd.map(inside)
-        spots += ways.map { inside(beside($0, d0 + 30)) } + [inside(beside(toPoint + .pi, d0 + 30))]
-        for k: CGFloat in [0.25, 0.45] {   // crowded: beside the arrow near the round end
+        spots += ways.map { inside(beside($0, d0 + 30 * k)) } + [inside(beside(toPoint + .pi, d0 + 30 * k))]
+        for u: CGFloat in [0.25, 0.45] {   // crowded: beside the arrow near the round end
             for t in ways {
-                let q = CGPoint(x: b.x + (p.x - b.x) * k, y: b.y + (p.y - b.y) * k), d = LoadGizmoMath.half(angleBox, along: t) + 16
+                let q = CGPoint(x: b.x + (p.x - b.x) * u, y: b.y + (p.y - b.y) * u), d = LoadGizmoMath.half(angleBox, along: t) + 16 * k
                 spots.append(inside(CGPoint(x: q.x + cos(t) * d, y: q.y + sin(t) * d)))
             }
         }
@@ -960,17 +977,19 @@ struct AimPopupLayer: View {
             }
             // a short leg by the gizmo: past its ends, on its line; then in the gizmo's corners between its arms, just out of
             // its ring's reach — the corner nearest the leg first
-            let u = CGVector(dx: (z.x - a.x) / l, dy: (z.y - a.y) / l), e: CGFloat = 52
+            let u = CGVector(dx: (z.x - a.x) / l, dy: (z.y - a.y) / l), e = 52 * k
             let past = [held(CGPoint(x: a.x - u.dx * e, y: a.y - u.dy * e)), held(CGPoint(x: z.x + u.dx * e, y: z.y + u.dy * e))]
-            let mid = CGPoint(x: (a.x + z.x) / 2, y: (a.y + z.y) / 2), rq = m.ringHit.upperBound + 9
+            // (the 13-inch iPad's corner scaled with the page; never in the ring's touch band)
+            let rq = max((LoadGizmoMetrics.full.ringHit.upperBound + 9) * k, m.ringHit.upperBound + 5)
+            let mid = CGPoint(x: (a.x + z.x) / 2, y: (a.y + z.y) / 2)
             let corners = [CGFloat(1), 3, 5, 7].map { CGPoint(x: p.x + cos($0 * .pi / 4) * rq, y: p.y + sin($0 * .pi / 4) * rq) }
                 .sorted { hypot($0.x - mid.x, $0.y - mid.y) < hypot($1.x - mid.x, $1.y - mid.y) }.map(held)
             return along + past + corners
         }
-        let legKeep = g.points + [handle, (angle, CGFloat(56))]
-        let up = LoadGizmoMath.spot(beside(b, c, away: f, gap: 40), keepOut: legKeep, lines: lines.filter { !($0.0 == b && $0.1 == c) })
-        let across = LoadGizmoMath.spot(beside(c, f, away: CGPoint(x: 2 * c.x - b.x, y: 2 * c.y - b.y), gap: 18),
-                                        keepOut: legKeep + [(up, CGFloat(56))], lines: lines.filter { !($0.0 == c && $0.1 == f) })
+        let legKeep = g.points + [handle, (angle, 56 * k)]
+        let up = LoadGizmoMath.spot(beside(b, c, away: f, gap: 40 * k), keepOut: legKeep, lines: lines.filter { !($0.0 == b && $0.1 == c) })
+        let across = LoadGizmoMath.spot(beside(c, f, away: CGPoint(x: 2 * c.x - b.x, y: 2 * c.y - b.y), gap: 18 * k),
+                                        keepOut: legKeep + [(up, 56 * k)], lines: lines.filter { !($0.0 == c && $0.1 == f) })
         return Marks(angle: angle, up: up, across: across)
     }
 
@@ -983,7 +1002,7 @@ struct AimPopupLayer: View {
         let w = box.width, h = box.height, m = LoadGizmoMath.self
         let hd = CGPoint(x: p.x + a.screen.dx * mm.radius, y: p.y + a.screen.dy * mm.radius)
         let n = CGVector(dx: -a.screen.dy, dy: a.screen.dx)
-        let inner = CGRect(origin: .zero, size: size).insetBy(dx: w / 2 + 6, dy: h / 2 + 6)
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: w / 2 + 6 * mm.k, dy: h / 2 + 6 * mm.k)
         func held(_ q: CGPoint) -> CGPoint {
             guard !inner.isNull, !inner.isEmpty else { return q }
             return CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY))
@@ -993,7 +1012,7 @@ struct AimPopupLayer: View {
             CGPoint(x: hd.x + a.screen.dx * out + n.dx * side, y: hd.y + a.screen.dy * out + n.dy * side)
         }
         let along = a.isAcross ? w / 2 : h / 2, across = a.isAcross ? h / 2 : w / 2
-        let gap = m.targetGap + 4, edge: CGFloat = 30   // the box's near edge off the line
+        let gap = m.targetGap + 4, edge = 30 * mm.k   // the box's near edge off the line (★ B2: scaled with the page)
         let band = mm.ringHit.upperBound + gap
         let out = max(0, (band * band - edge * edge).squareRoot() - (mm.radius - along))
         let beside = [from(out, across + edge), from(out, -(across + edge))]
@@ -1002,17 +1021,19 @@ struct AimPopupLayer: View {
         var targets = Self.targets(point: p, base: b, metrics: mm)
         targets.boxes.append(CGRect(x: angle.x - angleBox.width / 2, y: angle.y - angleBox.height / 2,
                                     width: angleBox.width, height: angleBox.height))
-        return m.spot(spots, size: box, clear: targets, keepOut: [], lines: [(b, p, h / 2 + 8)])
+        return m.spot(spots, size: box, clear: targets, keepOut: [], lines: [(b, p, h / 2 + 8 * mm.k)])
     }
 
-    /// A live number's place: beside its arrowhead, clear of the arrow and its round end.
+    /// A live number's place: beside its arrowhead, clear of the arrow and its round end. ★ (The review of 06487648, B2) Its
+    /// distances the 13-inch iPad's scaled by the page's `k` — one factor, as every other label's.
     static func numberSpot(_ a: LoadGizmoAxis, point p: CGPoint, base b: CGPoint, size: CGSize, metrics m: LoadGizmoMetrics = .full) -> CGPoint {
+        let k = m.k
         let hd = CGPoint(x: p.x + a.screen.dx * m.radius, y: p.y + a.screen.dy * m.radius)
-        let n = CGVector(dx: -a.screen.dy, dy: a.screen.dx), d: CGFloat = (a.isAcross ? 34 : 68) * max(m.k, 0.8)
-        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 50, dy: 16)
+        let n = CGVector(dx: -a.screen.dy, dy: a.screen.dx), d: CGFloat = (a.isAcross ? 34 : 68) * k
+        let inner = CGRect(origin: .zero, size: size).insetBy(dx: 50 * k, dy: 16 * k)
         func held(_ q: CGPoint) -> CGPoint { CGPoint(x: min(max(q.x, inner.minX), inner.maxX), y: min(max(q.y, inner.minY), inner.maxY)) }
         return LoadGizmoMath.spot([CGPoint(x: hd.x + n.dx * d, y: hd.y + n.dy * d), CGPoint(x: hd.x - n.dx * d, y: hd.y - n.dy * d)].map(held),
-                                  keepOut: [(b, 70)], lines: [(b, p, 30)])
+                                  keepOut: [(b, 70 * k)], lines: [(b, p, 30 * k)])
     }
 
     /// A number in the unit shown (never "−0").
@@ -1088,7 +1109,7 @@ struct AimPopupLayer: View {
         if popups.gizmoField == .angle {
             inlineField(g, l, .angle, title: "Angle",
                         spec: FlexNumberSpec(value: Double(geo.angle.rounded()), unit: "\u{00B0}", step: 15, range: -180 ... 180, decimals: 0),
-                        side: side)
+                        side: side, m: m)
         } else {
             Button { openField(.angle) } label: {
                 Self.chip("\(Int(geo.angle.rounded()))\u{00B0}", tappable: true, m: m)
@@ -1103,8 +1124,9 @@ struct AimPopupLayer: View {
 
     /// ★ Round 3 (his "you don't need a new modal for the "up" number. Just add a number next to the arrow when it is tapped"): an
     /// arrowhead's number, in place beside it — how far the load sits that way from the middle of its faces.
-    private func moveField(_ g: SelectionGroup, _ l: GroupLoad, _ a: LoadGizmoAxis, spec: FlexNumberSpec, side: AimSide) -> some View {
-        inlineField(g, l, .move(a), title: a.title, spec: spec, side: side)
+    private func moveField(_ g: SelectionGroup, _ l: GroupLoad, _ a: LoadGizmoAxis, spec: FlexNumberSpec, side: AimSide,
+                           m: LoadGizmoMetrics) -> some View {
+        inlineField(g, l, .move(a), title: a.title, spec: spec, side: side, m: m)
     }
 
     /// The arrowhead's number: how far the load sits that way, in the unit shown, within ± four times the part's radius.
@@ -1115,15 +1137,17 @@ struct AimPopupLayer: View {
                               step: Double(unit.notchMM) / unit.scaleToMM, range: -span ... span, decimals: unit.decimals)
     }
 
-    /// The app's number box, open at once, on a solid backing (no card, no title over it).
+    /// The app's number box, open at once, on a solid backing (no card, no title over it). ★ (The review of 06487648, B1) The
+    /// box and its backing scaled with the page, as the card's own numbers; its target stays 44 pt.
     private func inlineField(_ g: SelectionGroup, _ l: GroupLoad, _ f: LoadGizmoField, title: String, spec: FlexNumberSpec,
-                             side: AimSide) -> some View {
+                             side: AimSide, m: LoadGizmoMetrics) -> some View {
         NumberField(key: "loadGizmo-\(f.key)", title: title, spec: spec, allowsNegative: true,
                     open: Binding(get: { popups.gizmoField == f },
                                   set: { if !$0, popups.gizmoField == f { popups.gizmoField = nil } }),
+                    scale: m.k,
                     onCommit: { v in commitField(g, l, f, v, side: side) })
-            .padding(3)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Self.solid))
+            .padding(3 * m.k)
+            .background(RoundedRectangle(cornerRadius: 12 * m.k).fill(Self.solid))
             .dsShadow(DS.Shadow.panel)
             .background(CornerPairStyle.publish("loadGizmoInline-\(f.key)"))
     }
@@ -1238,26 +1262,6 @@ struct LoadGizmoRingShape: Shape {
         for r in [metrics.ringHit.upperBound, metrics.ringHit.lowerBound] {
             p.addEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
         }
-        return p
-    }
-}
-
-/// ★ Round 3: an arrowhead of the gizmo, in its 44 pt target (centred on the target, `radius` from the load's point): its middle
-/// `headCentre` from the point.
-struct LoadGizmoHeadShape: Shape {
-    var way: CGVector
-    var metrics: LoadGizmoMetrics = .full
-    func path(in rect: CGRect) -> Path {
-        let m = metrics
-        let c = CGPoint(x: rect.midX, y: rect.midY)
-        let o = m.headCentre - m.radius
-        let t = o + m.head / 2, b = o - m.head / 2, h = m.headHalf
-        let px = -way.dy, py = way.dx
-        var p = Path()
-        p.move(to: CGPoint(x: c.x + way.dx * t, y: c.y + way.dy * t))
-        p.addLine(to: CGPoint(x: c.x + way.dx * b + px * h, y: c.y + way.dy * b + py * h))
-        p.addLine(to: CGPoint(x: c.x + way.dx * b - px * h, y: c.y + way.dy * b - py * h))
-        p.closeSubpath()
         return p
     }
 }

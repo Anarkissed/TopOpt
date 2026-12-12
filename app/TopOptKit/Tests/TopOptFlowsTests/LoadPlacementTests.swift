@@ -302,7 +302,8 @@ final class LoadPlacementTests: XCTestCase {
             XCTAssertEqual(LoadGizmoMath.handle(at: CGPoint(x: 300 + cos(t) * r, y: 300 + sin(t) * r), centre: g0), .ring, "★ the ring at \(t)")
         }
         for a in LoadGizmoAxis.allCases {
-            let tipAt = CGPoint(x: 300 + a.screen.dx * (LoadGizmoMath.tip - 4), y: 300 + a.screen.dy * (LoadGizmoMath.tip - 4))
+            let edge = LoadGizmoMetrics.full.headCentre + AimPopupLayer.button(.full) - 4   // the drawn button's outer edge
+            let tipAt = CGPoint(x: 300 + a.screen.dx * edge, y: 300 + a.screen.dy * edge)
             XCTAssertEqual(LoadGizmoMath.handle(at: tipAt, centre: g0), .arrow(a), "★ \(a.title)'s arrowhead")
         }
         XCTAssertNil(LoadGizmoMath.handle(at: CGPoint(x: 300 + 90, y: 300 + 90), centre: g0), "between the arrows: nothing (a ghost behind takes it)")
@@ -333,8 +334,9 @@ final class LoadPlacementTests: XCTestCase {
         for (name, screen) in Self.screens {
             let m = LoadGizmoMetrics(screen: screen), short = min(screen.width, screen.height)
             XCTAssertLessThanOrEqual(m.k, 1, "\(name): never bigger")
-            for (what, a, b) in [("tip", m.tip, full.tip), ("ring", m.ringOuter, full.ringOuter), ("dot", m.dot, full.dot),
-                                 ("head", m.head, full.head), ("line", m.line, full.line), ("arrow", m.arrowMost, full.arrowMost)] {
+            for (what, a, b) in [("arrowheads' middles", m.headCentre, full.headCentre), ("ring", m.ringOuter, full.ringOuter),
+                                 ("dot", m.dot, full.dot), ("arrowhead's button", AimPopupLayer.button(m), AimPopupLayer.button(full)),
+                                 ("arrow", m.arrowMost, full.arrowMost)] {
                 XCTAssertEqual(a / short, b / LoadGizmoMetrics.referenceSide, accuracy: 1e-9, "★ \(name): the \(what) keeps its share of the screen")
             }
             XCTAssertGreaterThanOrEqual(2 * m.dotHit, 44, "★ \(name): the dot, a finger")
@@ -342,9 +344,10 @@ final class LoadPlacementTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(m.ringHit.upperBound - m.ringHit.lowerBound, 44, "★ \(name): the ring, a finger deep")
             XCTAssertLessThanOrEqual(m.ringHit.upperBound, m.radius - m.headHit + 1e-9, "★ \(name): the ring's band and the arrowheads apart")
             XCTAssertGreaterThanOrEqual(m.ringHit.lowerBound, m.dotHit - 1e-9, "\(name): the dot and the ring apart")
-            XCTAssertGreaterThanOrEqual(m.headCentre - m.head / 2, m.radius - m.headHit - 1e-9, "★ \(name): the arrowhead drawn inside its target")
-            XCTAssertLessThanOrEqual(m.headCentre + m.head / 2, m.radius + m.headHit + 1e-9)
-            XCTAssertLessThanOrEqual(m.headHalf, m.headHit)
+            // ★ (the review of 06487648, N2) the Dial's arrowhead as drawn — a round button `button` across, its middle `headCentre`
+            // out — wholly inside its 44 pt target (`headHit` round the target's centre, `radius` out)
+            XCTAssertLessThanOrEqual(abs(m.headCentre - m.radius) + AimPopupLayer.button(m), m.headHit + 1e-9,
+                                     "★ \(name): the arrowhead's button drawn inside its target")
             XCTAssertTrue(m.ringHit.contains(m.ringOuter) && m.ringHit.contains(m.ringInner), "★ \(name): the ring drawn in its band")
             XCTAssertLessThanOrEqual(m.dot, m.dotHit, "\(name): the dot drawn in its target")
             // the arrow is long enough that its round end (a finger's target) clears the arrowheads' even pointing straight along one
@@ -369,7 +372,7 @@ final class LoadPlacementTests: XCTestCase {
                 XCTAssertEqual(shown, deg, accuracy: 1e-3, "★ \(deg)° (\(push ? "push" : "pull")) reads \(deg)°")
                 let p2 = SIMD2<Float>(10, 12), d2 = side.project(d)
                 let free2 = p2 + (push ? -d2 : d2) * 20   // the round end: a Push's tail, a Pull's tip
-                let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r, tipAtPoint: push)
+                let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r)
                 XCTAssertEqual(abs(a.sweep) * 180 / .pi, abs(CGFloat(shown)), accuracy: 1e-3, "★ \(deg)° (\(push ? "push" : "pull")): the arc spans it")
                 if abs(deg) > 1, abs(deg) < 179 { XCTAssertEqual(a.sweep * 180 / .pi, -CGFloat(shown), accuracy: 1e-3, "turned the screen's way") }
                 XCTAssertEqual(a.radius, CGFloat(20 * fit.scale), accuracy: 1e-3, "★ out to the arrow's other end")
@@ -380,7 +383,7 @@ final class LoadPlacementTests: XCTestCase {
         // the 30° of his drawing: the arc leaves straight down from the round end (the upright leg)
         let d30 = LoadWizardMath.direction(angle: 30, current: straight, straightIn: straight, side: side)
         let p2 = SIMD2<Float>(10, 12), free2 = p2 - side.project(d30) * 20
-        let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r, tipAtPoint: true)
+        let a = LoadGizmoMath.protractor(base: fit.pt(free2), point: fit.pt(p2), reference: r)
         XCTAssertEqual(a.start, .pi / 2, accuracy: 1e-5, "★ from the upright leg (straight down the screen)")
         // ★ his 9b: an untouched Pull (straight out of its faces) reads 0°, not 180°, and its arc is empty; its arc starts on the
         // leg as a Push's does
@@ -388,7 +391,7 @@ final class LoadPlacementTests: XCTestCase {
         XCTAssertEqual(LoadWizardMath.angle(out, straightIn: AimPopupLayer.rest(straightIn: straight, tipAtPoint: false), side: side), 0,
                        accuracy: 1e-4, "★ an untouched Pull: 0°")
         let pullEnd = p2 + side.project(out) * 20   // its round end: its tip, straight out
-        let pa = LoadGizmoMath.protractor(base: fit.pt(pullEnd), point: fit.pt(p2), reference: r, tipAtPoint: false)
+        let pa = LoadGizmoMath.protractor(base: fit.pt(pullEnd), point: fit.pt(p2), reference: r)
         XCTAssertEqual(pa.sweep, 0, accuracy: 1e-5, "★ no arc")
         XCTAssertEqual(pa.start, .pi / 2, accuracy: 1e-5, "★ on the leg")
         // the round end's drag, the ring and the typed angle share that zero: the round end dragged 37° off rest clicks to 30°
@@ -461,6 +464,104 @@ final class LoadPlacementTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// ★ (The independent review of 06487648, B3) His 9f with the load moved far off its faces — 1 to 4 of the part's radii (its
+    /// move's limit), every way: the view keeps room round the round end as it does round the gizmo, so the angle still sits
+    /// beside the round end, about 75 pt from it, never round the gizmo; never on a touch target, wholly in the view. Every 15°
+    /// (and the review's −48° and 130°), Push and Pull, on the 13″, the 11″ and the mini, both ways up.
+    func testTheAngleStaysBesideTheRoundEndMovedFarOff() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let centre = SIMD3<Float>(0, 0, 20)
+        let r: Float = 71, L = LoadArrow3D.length(forRadius: r)   // his pad's
+        var moves: [SIMD3<Float>] = [99 * side.right + 199 * side.up, -71 * side.right + 114 * side.up]   // the review's two
+        let ways: [(Float, Float)] = [(0, 1), (1, 1), (-1, 1), (1, 0), (-1, 0), (1, -1), (-1, -1), (0, -1)]
+        for n: Float in [1, 2, 3, 4] {
+            for (x, y) in ways { moves.append(n * r * simd_normalize(x * side.right + y * side.up)) }
+        }
+        var degs = Array(stride(from: Float(-180), through: 180, by: 15)); degs += [-48, 130]
+        var checked = 0, far: [String] = []
+        for (name, screen) in Self.screens {
+            let m = LoadGizmoMetrics(screen: screen), size = Self.wizardCanvas(screen)
+            let view = CGRect(origin: .zero, size: size).insetBy(dx: -0.5, dy: -0.5)
+            for deg in degs {
+                for push in [true, false] {
+                    let rest = AimPopupLayer.rest(straightIn: straight, tipAtPoint: push)
+                    let dir = LoadWizardMath.direction(angle: deg, current: rest, straightIn: rest, side: side)
+                    for o in moves {
+                        // the part's nearest point: on its top face, under the load as far as the face goes
+                        let across = min(max(simd_dot(o, side.right), -r), r)
+                        let pl = AimPopupLayer.placed(side: side, point: centre + o, centre: centre, dir: dir, tipAtPoint: push,
+                                                      straightIn: straight, near: centre + across * side.right, angle: deg,
+                                                      arrowLength: L, size: size, metrics: m)
+                        let a = pl.marks.angle, ab = pl.angleBox
+                        let what = "\(name), \(Int(deg))° \(push ? "push" : "pull"), moved \(o)"
+                        let d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y)
+                        if abs(d - LoadGizmoMetrics.angleFromEnd) > 6 { far.append("\(what): \(Int(d)) pt") }
+                        XCTAssertGreaterThanOrEqual(AimPopupLayer.targets(point: pl.at, base: pl.freeAt, metrics: m).clearance(a, ab),
+                                                    LoadGizmoMath.targetGap, "★ \(what): never on a touch target")
+                        XCTAssertTrue(view.contains(CGRect(x: a.x - ab.width / 2, y: a.y - ab.height / 2, width: ab.width, height: ab.height)),
+                                      "★ \(what): the angle in the view")
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 6 * 27 * 2 * 34)
+        XCTAssertTrue(far.isEmpty, "★ beside the round end, about 75 pt from it — \(far.count) not: \(far.prefix(8))")
+    }
+
+    /// ★ (The independent review of 06487648, B2) His screen rule ("a smaller screen is the larger screen scaled evenly; no
+    /// reflow"): every label's distances are the 13-inch iPad's scaled with the page, so each sits on the same side of its line
+    /// on the 13″, the 11″ and the mini — the angle beside the arrow, each leg's length beside its leg — and as far off its leg
+    /// in the page's own measure. Straight in, 15°, his 30° load moved off its faces, −30° and 45°, Push and Pull, each way up.
+    func testTheLabelsKeepTheirSidesOnEverySize() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let centre = SIMD3<Float>(0, 0, 20)
+        let L = LoadArrow3D.length(forRadius: 71)
+        func cross(_ a: CGPoint, _ z: CGPoint, _ q: CGPoint) -> CGFloat { (z.x - a.x) * (q.y - a.y) - (z.y - a.y) * (q.x - a.x) }
+        /// The side of the line `a`→`z` that `q` is on, and how far off it, in the 13-inch iPad's points.
+        func off(_ a: CGPoint, _ z: CGPoint, _ q: CGPoint, k: CGFloat) -> (side: Bool, by: CGFloat) {
+            let c = cross(a, z, q), l = max(hypot(z.x - a.x, z.y - a.y), 1e-6)
+            return (c > 0, abs(c) / l / k)
+        }
+        var checked = 0
+        for landscape in [true, false] {
+            let sizes = Self.screens.filter { ($0.1.width > $0.1.height) == landscape }
+            XCTAssertEqual(sizes.count, 3)
+            for (deg, o) in [(Float(0), SIMD3<Float>.zero), (15, .zero), (30, 12 * side.up + 10 * side.right), (-30, .zero), (45, .zero)] {
+                for push in [true, false] {
+                    let rest = AimPopupLayer.rest(straightIn: straight, tipAtPoint: push)
+                    let dir = LoadWizardMath.direction(angle: deg, current: rest, straightIn: rest, side: side)
+                    var first: [String: (side: Bool, by: CGFloat)] = [:]
+                    for (name, screen) in sizes {
+                        let m = LoadGizmoMetrics(screen: screen), size = Self.wizardCanvas(screen)
+                        let pl = AimPopupLayer.placed(side: side, point: centre + o, centre: centre, dir: dir, tipAtPoint: push,
+                                                      straightIn: straight, near: centre + o - side.up * simd_dot(o, side.up), angle: deg,
+                                                      arrowLength: L, size: size, metrics: m)
+                        var labels = ["the angle": off(pl.freeAt, pl.at, pl.marks.angle, k: m.k)]
+                        if AimPopupLayer.legShown(pl.freeAt, pl.cornerAt, length: pl.tri.upLeg, metrics: m) {
+                            labels["the upright leg's length"] = off(pl.freeAt, pl.cornerAt, pl.marks.up, k: m.k)
+                        }
+                        if AimPopupLayer.legShown(pl.cornerAt, pl.facesAt, length: pl.tri.acrossLeg, metrics: m) {
+                            labels["the faces' leg's length"] = off(pl.cornerAt, pl.facesAt, pl.marks.across, k: m.k)
+                        }
+                        let what = "\(name), \(Int(deg))° \(push ? "push" : "pull")"
+                        for (label, now) in labels {
+                            guard let was = first[label] else { first[label] = now; continue }
+                            XCTAssertEqual(now.side, was.side, "★ \(what): \(label) on the other side of its line from the 13″'s")
+                            if label != "the angle" {   // (the angle keeps his 75 pt on every iPad: H1)
+                                XCTAssertEqual(now.by, was.by, accuracy: 2, "★ \(what): \(label) as far off its leg as on the 13″, scaled")
+                            }
+                            checked += 1
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertGreaterThan(checked, 40)
     }
 
     /// ★ Round 3 (his his-triangle-dashed-arc.png): the triangle at the arrow's round end (its base) — the upright leg from the
@@ -585,7 +686,7 @@ final class LoadPlacementTests: XCTestCase {
                         XCTAssertTrue(view.contains(angleRect), "★ \(what): the angle in the view (\(angleRect), \(size))")
                         for axis in LoadGizmoAxis.allCases {
                             let v = LoadGizmoMath.along(axis, offset: o, side: side, unit: .millimetres)
-                            let box = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm")
+                            let box = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm", k: m.k)
                             let at = AimPopupLayer.fieldSpot(axis, point: pl.at, base: pl.freeAt, angle: a, angleBox: ab, box: box, size: size,
                                                              metrics: m)
                             var all = targets

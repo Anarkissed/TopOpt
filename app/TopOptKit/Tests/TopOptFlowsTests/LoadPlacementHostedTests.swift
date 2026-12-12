@@ -116,6 +116,7 @@ final class LoadPlacementHostedTests: XCTestCase {
     /// moved off them, the angle by the arc and each arrowhead's number opened in place keep clear of the gizmo's touch targets,
     /// the round end's and the angle's, and are no bigger than the room kept for them.
     func testTheAngleAndTheBoxesOnThePage() throws {
+        var at13: [String: CGSize] = [:]   // each number box as drawn on the 13-inch iPad
         for screen in [AppBuildHost.landscape13, AppBuildHost.landscape11, CGSize(width: 744, height: 1133)] {
             let (h, p, top) = try page(screen)
             p.force.setDirection(top, .push)
@@ -166,7 +167,7 @@ final class LoadPlacementHostedTests: XCTestCase {
                 let targets = LoadGizmoMath.Targets(discs: discs)
                 XCTAssertGreaterThanOrEqual(targets.clearance(CGPoint(x: angle.midX, y: angle.midY), angle.size), 0,
                                             "★ \(what): the angle \(angle) on a touch target")
-                let room = AimPopupLayer.angleBox(Float(deg))
+                let room = AimPopupLayer.angleBox(Float(deg), k: k)
                 XCTAssertLessThanOrEqual(angle.width, room.width + 0.5, "\(what): the angle within its room")
                 XCTAssertLessThanOrEqual(angle.height, room.height + 0.5)
                 for a in LoadGizmoAxis.allCases {
@@ -179,9 +180,22 @@ final class LoadPlacementHostedTests: XCTestCase {
                                                 "★ \(what): the \(a.title) number \(box) on a touch target")
                     let l = try XCTUnwrap(p.loads(of: tg).first)
                     let v = LoadGizmoMath.along(a, offset: l.activeOffset, side: side, unit: .millimetres)
-                    let kept = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm")
+                    let kept = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm", k: k)
                     XCTAssertLessThanOrEqual(box.width, kept.width + 0.5, "\(what): the \(a.title) number within its room")
                     XCTAssertLessThanOrEqual(box.height, kept.height + 0.5)
+                    // ★ (the review of 06487648, B1) the box as drawn is the 13-inch iPad's scaled by the page's k — its number
+                    // never bigger, the same ratios — and its target still a finger tall
+                    let face = try XCTUnwrap(h.frames.all["numberFieldBox-loadGizmo-\(a.rawValue)"], "\(what): the \(a.title) box's face")
+                    XCTAssertEqual(face.height, NumberField.height * k, accuracy: 0.5, "★ \(what): the \(a.title) box \(k) of its 13″ height")
+                    let id = "\(state) \(a.rawValue)"
+                    if let w = at13[id] {   // (small type sets a little wider than its share, its optical size: within 4 %)
+                        XCTAssertEqual(face.width, w.width * k, accuracy: max(1.5, 0.04 * w.width * k),
+                                       "★ \(what): the \(a.title) box \(k) of its 13″ width")
+                    } else {
+                        at13[id] = face.size
+                    }
+                    let target = try XCTUnwrap(h.frames.all["numberField-loadGizmo-\(a.rawValue)"], "\(what): the \(a.title) box's target")
+                    XCTAssertGreaterThanOrEqual(target.height, 44 - 0.5, "★ \(what): the \(a.title) box a finger tall")
                     AimPopups.shared.gizmoField = nil
                     h.pump(0.3)
                 }
@@ -354,10 +368,11 @@ final class LoadPlacementHostedTests: XCTestCase {
 
     /// ★ The redesign (his 12-12: "re-make this but professionally"; his pick, the Dial): the placing view, dark — straight in, and
     /// his 30° load with its Left number open — at 11″ and 13″ landscape (the even scaling: the whole card the same ratios). Opt-in:
-    /// LOADPLACE_FINAL=<dir>; each picture is the whole card (`aimPopup`), as <dir>/<11in|13in>-<scene>.png.
+    /// LOADPLACE_FINAL=<dir>; each picture is the whole card (`aimPopup`), as <dir>/<11in|13in|mini>-<scene>.png (the mini
+    /// landscape too, to set beside the others: the review of 06487648, B2).
     func testFinalPictures() throws {
         guard let dir = ProcessInfo.processInfo.environment["LOADPLACE_FINAL"] else { throw XCTSkip("opt-in: LOADPLACE_FINAL") }
-        for (name, size) in [("11in", AppBuildHost.landscape11), ("13in", AppBuildHost.landscape13)] {
+        for (name, size) in [("11in", AppBuildHost.landscape11), ("13in", AppBuildHost.landscape13), ("mini", CGSize(width: 1133, height: 744))] {
             let (h, p, top) = try page(size)
             p.force.setDirection(top, .push)
             let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
