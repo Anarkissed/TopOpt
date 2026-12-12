@@ -259,10 +259,12 @@ struct AppPopupLayer: View {
                             .background(CornerPairStyle.publish("appPopupWhy"))
                     }
                 }
-                Text(p.text).dsStyle(DS.TypeScale.body).foregroundStyle(DS.Color.textSecondary.color)
-                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .accessibilityIdentifier("app-popup-text")
+                if !p.text.isEmpty {   // ★ #362 12-12: a title-only error (the carve's plain sentence) leaves no empty line
+                    Text(p.text).dsStyle(DS.TypeScale.body).foregroundStyle(DS.Color.textSecondary.color)
+                        .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .accessibilityIdentifier("app-popup-text")
+                }
                 HStack(spacing: DS.Space.s) {
                     if popups.stacked, let a = popups.action {   // ★ his 11-22: the choices and a dismiss, stacked
                         VStack(spacing: DS.Space.s) {
