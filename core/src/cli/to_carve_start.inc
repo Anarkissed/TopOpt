@@ -26,11 +26,12 @@
 //   to carry the loads to the anchors through the design space. When a kept region joins an anchor and a load
 //   into ONE piece (the shelf bracket: both plates kept, the screw holes and the loaded top in one L), no route
 //   was laid at all, so the start was only the kept part swollen: a bare L with no brace, under the pass mark
-//   before its first step (0.75x and 0.79x on 12-10). Such a piece is now split, for the routes only, into its
-//   anchor side and its load side: each of its cubes goes to the side whose anchor or load cube is nearer,
-//   measured through the piece (a tie goes to the anchors), and the network reaches each side through open
-//   space as it reaches every other piece (feeding on open cubes only, never on the start spot). A part whose
-//   pieces hold anchors or loads but never both is made exactly as before (same bytes).
+//   before its first step (0.46x to 0.80x at 40 N), so every Generative Design random start stopped at once.
+//   Such a piece now gets a BRACE: one more route, through open space, from its load end (a load cube among the
+//   10 % farthest from its anchors, through the piece) to its anchor end (an anchor cube among the 10 % farthest
+//   from its loads), through a random waypoint on the seed's terrain; it swells and melts like every route. The
+//   ends and the waypoint are drawn on the seed's own brace stream, so a part whose pieces never hold both
+//   anchors and loads is made exactly as before (same bytes).
 //   MADE IN MILLIMETRES (the reviewer, 12-08: "a random start is made in millimetres from its seed and then
 //   put on the grid"): the whole start is made once on THE START GRID -- the job's own setup at
 //   kCarveStartGrid (64, the Fast grid), whatever grid the job itself runs on -- as a distance field in
@@ -591,7 +592,7 @@ struct CarveRng {
     return std::sqrt(-2.0 * std::log(u1)) * std::cos(6.283185307179586 * u2);
   }
 };
-enum : std::uint64_t { kStreamSpot = 1, kStreamTerrain = 2, kStreamOrder = 3, kStreamSwell = 4 };
+enum : std::uint64_t { kStreamSpot = 1, kStreamTerrain = 2, kStreamOrder = 3, kStreamSwell = 4, kStreamBrace = 5 };
 
 // White noise on the grid, smoothed by a Gaussian of `sigma` cubes (scipy's gaussian_filter: truncate 4,
 // mirror edges), then to zero mean and unit spread.
@@ -1068,42 +1069,8 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
       }
     }
   }
-  // THE LOAD PATH RULE (see the file's head): a piece holding both anchor and load cubes becomes two, its anchor
-  // side then its load side, in its own place in the list; a piece that holds one kind or neither is unchanged.
-  std::vector<char> is_side;
-  int n_split = 0;
-  {
-    const std::vector<VoxelTag>& tg = S.g->tags;
-    std::vector<std::vector<std::size_t>> out;
-    for (auto& pc : pieces) {
-      std::vector<std::pair<std::size_t, double>> sa, sl;
-      for (std::size_t v : pc) {
-        if (tg[v] == VoxelTag::Fixture) sa.push_back({v, 0.0});
-        else if (tg[v] == VoxelTag::Load) sl.push_back({v, 0.0});
-      }
-      if (sa.empty() || sl.empty()) {
-        out.push_back(std::move(pc));
-        is_side.push_back(0);
-        continue;
-      }
-      std::vector<char> inpc(S.n, 0);
-      for (std::size_t v : pc) inpc[v] = 1;
-      std::vector<double> da, dl;
-      carve_dijkstra(S, inpc, nullptr, sa, inf, nullptr, da, nullptr);
-      carve_dijkstra(S, inpc, nullptr, sl, inf, nullptr, dl, nullptr);
-      std::vector<std::size_t> pa, pl;
-      for (std::size_t v : pc) (da[v] <= dl[v] ? pa : pl).push_back(v);
-      out.push_back(std::move(pa));
-      out.push_back(std::move(pl));
-      is_side.push_back(1);
-      is_side.push_back(1);
-      ++n_split;
-    }
-    pieces = std::move(out);
-  }
   const int NQ = static_cast<int>(pieces.size());
-  // Each piece is fed on from the route cubes touching it (face, edge or corner); a side of a split piece from
-  // open cubes only (the start spot, a kept cube, never feeds it: a route of no length would join nothing).
+  // Each piece is fed on from the route cubes touching it (face, edge or corner).
   std::vector<std::vector<std::size_t>> pcs(NQ);
   std::vector<int> piece_of(S.n, -1);
   for (int q = 0; q < NQ; ++q)
@@ -1119,7 +1086,7 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
             const int a = i + di, b = j + dj, c = k + dk;
             if (a < 0 || b < 0 || c < 0 || a >= S.nx || b >= S.ny || c >= S.nz) continue;
             const std::size_t w = S.at(a, b, c);
-            if (Pf[w] && piece_of[w] != q && !(is_side[q] && S.kept[w])) mark[w] = 1;
+            if (Pf[w] && piece_of[w] != q) mark[w] = 1;
           }
     }
     for (std::size_t v = 0; v < S.n; ++v)
@@ -1217,6 +1184,112 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
       if (touch) reached[zq] = 1;
     }
   }
+  // THE LOAD PATH RULE (see the file's head): every face-joined piece that holds both anchor and load cubes gets a
+  // BRACE, a route through open space from its load end to its anchor end. The load end: a load cube among the 10 %
+  // of the piece's load cubes farthest from its anchors, measured through the piece; the anchor end: an anchor cube
+  // among the 10 % farthest from its loads (each drawn on this seed's own brace stream). Each end is joined to the
+  // open cube nearest it that touches the piece; the brace runs from the one to the other through a random
+  // waypoint in the box they span (widened by a quarter of its size and one cube) on the seed's terrain, spurs cut,
+  // as every route is. A piece holding one kind or neither gets none, and its start is made exactly as before.
+  int n_brace = 0;
+  double brace_mm = 0.0;
+  {
+    const std::vector<VoxelTag>& tg = S.g->tags;
+    CarveRng rb(static_cast<std::uint64_t>(seed), kStreamBrace);
+    std::vector<char> open(S.n, 0);
+    for (std::size_t v = 0; v < S.n; ++v) open[v] = S.P[v] && !S.kept[v];
+    for (const auto& pc : pieces) {
+      std::vector<std::pair<std::size_t, double>> sa, sl;
+      for (std::size_t v : pc) {
+        if (tg[v] == VoxelTag::Fixture) sa.push_back({v, 0.0});
+        else if (tg[v] == VoxelTag::Load) sl.push_back({v, 0.0});
+      }
+      if (sa.empty() || sl.empty()) continue;
+      std::vector<char> inpc(S.n, 0);
+      for (std::size_t v : pc) inpc[v] = 1;
+      std::vector<double> da, dl;
+      carve_dijkstra(S, inpc, nullptr, sa, inf, nullptr, da, nullptr);
+      carve_dijkstra(S, inpc, nullptr, sl, inf, nullptr, dl, nullptr);
+      // An end: a random cube among the 10 % of `ends` farthest by `dist` (numpy's linear quantile, as the spots).
+      auto far_end = [&](const std::vector<std::pair<std::size_t, double>>& ends, const std::vector<double>& dist) {
+        std::vector<double> srt;
+        for (const auto& e : ends)
+          if (std::isfinite(dist[e.first])) srt.push_back(dist[e.first]);
+        if (srt.empty()) return ends.front().first;
+        std::sort(srt.begin(), srt.end());
+        const double pos = 0.9 * static_cast<double>(srt.size() - 1);
+        const std::size_t lo = static_cast<std::size_t>(std::floor(pos));
+        const std::size_t hi = std::min(lo + 1, srt.size() - 1);
+        const double thr = srt[lo] + (pos - static_cast<double>(lo)) * (srt[hi] - srt[lo]);
+        std::vector<std::size_t> cand;
+        for (const auto& e : ends)
+          if (std::isfinite(dist[e.first]) && dist[e.first] >= thr) cand.push_back(e.first);
+        return cand[rb.below(cand.size())];
+      };
+      const std::size_t eL = far_end(sl, da), eA = far_end(sa, dl);
+      // The open cube nearest an end (by distance in mm) that touches the piece (face, edge or corner).
+      auto touch_open = [&](std::size_t e) -> std::int64_t {
+        const Vec3 c = S.cen(e);
+        std::int64_t best = -1;
+        double bd = inf;
+        for (std::size_t v : pc) {
+          int i, j, k;
+          S.ijk(v, i, j, k);
+          for (int dk = -1; dk <= 1; ++dk)
+            for (int dj = -1; dj <= 1; ++dj)
+              for (int di = -1; di <= 1; ++di) {
+                const int x = i + di, y = j + dj, z = k + dk;
+                if (x < 0 || y < 0 || z < 0 || x >= S.nx || y >= S.ny || z >= S.nz) continue;
+                const std::size_t w = S.at(x, y, z);
+                if (!open[w]) continue;
+                const Vec3 p = S.cen(w);
+                const double dd = (p.x - c.x) * (p.x - c.x) + (p.y - c.y) * (p.y - c.y) + (p.z - c.z) * (p.z - c.z);
+                if (dd < bd || (dd == bd && static_cast<std::int64_t>(w) < best)) { bd = dd; best = static_cast<std::int64_t>(w); }
+              }
+        }
+        return best;
+      };
+      const std::int64_t tL = touch_open(eL), tA = touch_open(eA);
+      if (tL < 0 || tA < 0) continue;
+      const std::size_t uL = static_cast<std::size_t>(tL), uA = static_cast<std::size_t>(tA);
+      std::vector<double> dL;
+      std::vector<std::int64_t> pL;
+      carve_dijkstra(S, open, &cost, {{uL, 0.0}}, inf, nullptr, dL, &pL);
+      if (!std::isfinite(dL[uA])) continue;  // the two ends do not meet through open space
+      const Vec3 a = S.cen(uL), c = S.cen(uA);
+      Vec3 lo{std::min(a.x, c.x), std::min(a.y, c.y), std::min(a.z, c.z)};
+      Vec3 hi{std::max(a.x, c.x), std::max(a.y, c.y), std::max(a.z, c.z)};
+      const Vec3 pad{kWiden * (hi.x - lo.x) + h, kWiden * (hi.y - lo.y) + h, kWiden * (hi.z - lo.z) + h};
+      std::vector<std::size_t> inbox;
+      for (std::size_t v = 0; v < S.n; ++v) {
+        if (!open[v] || !std::isfinite(dL[v])) continue;
+        const Vec3 p = S.cen(v);
+        if (p.x >= lo.x - pad.x && p.x <= hi.x + pad.x && p.y >= lo.y - pad.y && p.y <= hi.y + pad.y &&
+            p.z >= lo.z - pad.z && p.z <= hi.z + pad.z)
+          inbox.push_back(v);
+      }
+      const std::size_t wp = inbox[rb.below(inbox.size())];
+      std::vector<char> ns(S.n, 0);
+      for (std::int64_t u = static_cast<std::int64_t>(wp); u >= 0; u = pL[static_cast<std::size_t>(u)]) ns[u] = 1;
+      {
+        std::vector<char> stop(S.n, 0);
+        stop[uA] = 1;
+        const std::int64_t t = carve_dijkstra(S, open, &cost, {{wp, 0.0}}, inf, &stop, d, &pr);
+        if (t < 0) continue;
+        for (std::int64_t u = t; u >= 0; u = pr[static_cast<std::size_t>(u)]) ns[u] = 1;
+      }
+      std::vector<char> stop(S.n, 0);
+      stop[uA] = 1;
+      const std::int64_t t = carve_dijkstra(S, ns, &cost, {{uL, 0.0}}, inf, &stop, d, &pr);
+      if (t < 0) continue;
+      std::vector<std::size_t> seg;
+      for (std::int64_t u = t; u >= 0; u = pr[static_cast<std::size_t>(u)]) seg.push_back(static_cast<std::size_t>(u));
+      for (std::size_t v : seg) route_cubes[v] = 1;
+      brace_mm += static_cast<double>(seg.size()) * h;
+      routes.push_back(seg);
+      ++n_brace;
+    }
+  }
   std::size_t n_route = 0;
   for (char x : route_cubes) n_route += x ? 1 : 0;
   // 3. THICKEN (Wb): every kept part and every route is a drop; each drop cube swells by the seeded smooth
@@ -1296,18 +1369,22 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
                 pass_melt ? "true" : "false", st.steps_asked, st.steps_done, st.stopped.c_str(),
                 (st.share_after - st.share_before) / st.share_before, dropped, carve_one_body(S, B) ? "true" : "false", secs);
   out.json = b;
-  if (n_split > 0) out.json += ", \"pieces_split_anchor_load\": " + std::to_string(n_split);
+  if (n_brace > 0) {
+    char bb[96];
+    std::snprintf(bb, sizeof(bb), ", \"braces\": %d, \"brace_mm\": %.1f", n_brace, brace_mm);
+    out.json += bb;
+  }
   std::fprintf(stderr,
                "[carve] start: random seed %d (Wb) on the start grid: starts at (%.1f, %.1f, %.1f) mm on kept part %d; "
                "%zu routes (%.0f mm) to %d pieces (%d unreached by a route); swell %.1f-%.1f cubes on the drops; "
                "settle %d of %d steps (%s); %.1f s\n",
                seed, sp.x, sp.y, sp.z, S.part[s0], routes.size(), static_cast<double>(n_route) * h, NQ, unreached,
                sw_min, sw_max, st.steps_done, st.steps_asked, st.stopped.c_str(), secs);
-  if (n_split > 0)
+  if (n_brace > 0)
     std::fprintf(stderr,
-                 "[carve] start: the load path rule: %d kept piece(s) held both anchors and loads, so each was split, "
-                 "for the routes only, into its anchor side and its load side (both counted in the pieces above)\n",
-                 n_split);
+                 "[carve] start: the load path rule: %d brace(s) (%.0f mm, counted in the routes above), each through "
+                 "open space from the load end of a kept piece holding both anchors and loads to its anchor end\n",
+                 n_brace, brace_mm);
   out.f = std::move(f);
   return out;
 }
