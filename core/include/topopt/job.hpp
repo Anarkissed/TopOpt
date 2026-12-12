@@ -1852,5 +1852,9 @@ TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& 
 // The whole-file weld's memory check (run_job.cpp, 12-11): throws a JobError, one plain sentence for the app's centred
 // pop-up, when `triangles` at about 0.94 KB each need more than `available_mb`; no check when it is unknown (<= 0).
 void check_whole_weld_memory(long long triangles, double available_mb);
+// The memory the check reads (12-12, TOSolver's review): the smaller of the host's free memory and the app's own room
+// (on the iPad, os_proc_available_memory; -1 elsewhere); either unknown (<= 0) is left out; both unknown: -1.
+double weld_memory_available_mb(double host_mb, double app_mb);
+double app_memory_available_mb();
 
 }  // namespace topopt

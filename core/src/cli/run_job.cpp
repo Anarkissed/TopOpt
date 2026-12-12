@@ -100,6 +100,12 @@
 #ifdef TOPOPT_HAVE_3MF
 #include "topopt/threemf.hpp"
 #endif
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#include <os/proc.h>  // os_proc_available_memory: the app's own room before iOS stops it (TOSolver's review 12-12)
+#endif
+#endif
 
 namespace topopt {
 namespace {
@@ -1763,7 +1769,8 @@ TriangleMesh finish_weld_file(TriangleMesh m, const TriangleMesh* part, const st
   }
   // the whole file through Manifold: refused in one plain sentence when it will not fit the memory free now
   if (part != nullptr && (!keeps.empty() || cutter != nullptr))
-    check_whole_weld_memory(static_cast<long long>(m.triangles.size()), process_memory().available_mb);
+    check_whole_weld_memory(static_cast<long long>(m.triangles.size()),
+                            weld_memory_available_mb(process_memory().available_mb, app_memory_available_mb()));
   if (part != nullptr && !keeps.empty()) m = keep_regions_exact(m, *part, keeps, min_piece_mm3, join_thin_mm);
   if (part != nullptr && cutter != nullptr)
     m = keep_clear_exact(m, *cutter, *part, clears, keeps, min_piece_mm3, cut_mm3, thin_mm);
@@ -10962,6 +10969,21 @@ TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job
 // in (the plan's estimate). When that is more than the memory free now (process_memory: free + inactive + speculative
 // pages), the finish stops with one plain sentence, a JobError the app shows as a centred pop-up, instead of running
 // the machine out of memory. Free memory unknown (<= 0): no check.
+// ON THE iPAD (TOSolver's review 12-12): the engine runs inside the app (step 18), and iOS stops an app at its own
+// limit, usually well under the host's free memory. So there the check reads the SMALLER of the host's figure and the
+// app's own room (os_proc_available_memory, which already nets out the app's footprint); the Mac reads the host's.
+double app_memory_available_mb() {
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+  const std::size_t room = os_proc_available_memory();
+  if (room > 0) return static_cast<double>(room) / (1024.0 * 1024.0);
+#endif
+  return -1.0;  // no per-app limit known (the Mac, or iOS not saying)
+}
+double weld_memory_available_mb(double host_mb, double app_mb) {
+  if (host_mb > 0.0 && app_mb > 0.0) return std::min(host_mb, app_mb);
+  if (app_mb > 0.0) return app_mb;
+  return host_mb > 0.0 ? host_mb : -1.0;
+}
 constexpr double kWholeWeldBytesPerTriangle = 0.94 * 1024.0;
 void check_whole_weld_memory(long long triangles, double available_mb) {
   if (!(available_mb > 0.0)) return;

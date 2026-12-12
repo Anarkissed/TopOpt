@@ -156,6 +156,19 @@ int main() {
       quiet = false;
     }
     CHECK(quiet, "§4 nothing said when it fits, or when the memory free is unknown");
+    // §4b the iPad (TOSolver's review 12-12): the host says 8 GB free, the app's own room is 1.5 GB. The check reads the
+    // smaller, so 2 million triangles (about 1.8 GB) stop with the sentence instead of the app being stopped by iOS.
+    CHECK(weld_memory_available_mb(8192.0, 1536.0) == 1536.0 && weld_memory_available_mb(8192.0, -1.0) == 8192.0 &&
+              weld_memory_available_mb(-1.0, 1536.0) == 1536.0 && weld_memory_available_mb(-1.0, -1.0) < 0.0,
+          "§4b the smaller of the host's and the app's room; either unknown left out");
+    std::string msg_ipad;
+    try {
+      check_whole_weld_memory(2'000'000, weld_memory_available_mb(8192.0, 1536.0));
+    } catch (const JobError& e) {
+      msg_ipad = e.what();
+    }
+    CHECK(!msg_ipad.empty(), "§4b the app's smaller room refuses where the host's alone would let it run");
+    CHECK(app_memory_available_mb() < 0.0 || app_memory_available_mb() > 0.0, "§4b the app's room reads (-1 on the Mac)");
   }
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures == 0 ? 0 : 1;
