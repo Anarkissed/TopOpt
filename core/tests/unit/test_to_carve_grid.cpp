@@ -229,9 +229,11 @@ int main() {
     fs::remove_all(runs);
     auto run = [&](const std::string& id, const std::string& role, int res) {
       fs::create_directories(runs / id / "start0");
+      // a step's record as a run writes it, with the keys the finish reads (its target and rounds: step 14's design.bin)
       std::ofstream(runs / id / "start0" / "carve.json")
           << "{\"role\": \"" << role << "\", \"resolution_used\": " << res
-          << ", \"rungs\": [{\"rung\": 5, \"printed_grams\": 139.3, \"check_margin\": 17.5, \"stl\": \"rung5.stl\"}]}\n";
+          << ", \"rungs\": [{\"rung\": 5, \"target\": 0.5, \"iterations\": 40, \"printed_grams\": 139.3, "
+             "\"check_margin\": 17.5, \"stl\": \"rung5.stl\"}]}\n";
     };
     run("F", "final", 64);
     run("Q", "preview", 64);
