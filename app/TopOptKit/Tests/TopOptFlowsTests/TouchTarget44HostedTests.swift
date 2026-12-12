@@ -68,8 +68,9 @@ final class TouchTarget44HostedTests: XCTestCase {
         }
         // A target under 44 pt is held to one case only: BOXED IN, its short axis between two neighbours whose touch areas it
         // meets on both sides (it took all of each gap the split allows; more would overlap). Those are a page's own fix,
-        // held for him, and named here so a new one fails: Settings › Units' middle segment (kg │ lb │ N, 1 pt apart).
-        let heldBoxedIn: Set<String> = ["segment-lb"]
+        // held for him, and named here so a new one fails. ★ His 12-12 (10a): none — Settings › Units' segments (kg │ lb │ N)
+        // are drawn wider, so "lb" takes a full 44 pt tap.
+        let heldBoxedIn: Set<String> = []
         var boxedIn: Set<String> = []
         // (a target its scroll body cuts is partly scrolled out: a scroll brings it whole; one under a pop-up or drawer does
         // not count while it is covered)

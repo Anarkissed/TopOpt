@@ -15753,7 +15753,8 @@ extension WorkspacePlaceholder {
         case .units:
             // ★ T3 (U9): [kg │ lb │ N] (★ B5, Q12 Units (a): N, display only)
             SegmentedGlass(WeightUnit.allCases.map { .init($0, $0.label) },
-                           selection: Binding(get: { force.unit }, set: { force.unit = $0 }), small: true)
+                           selection: Binding(get: { force.unit }, set: { force.unit = $0 }), small: true,
+                           fingerWide: true)   // ★ his 12-12 (10a): "lb" takes a full 44 pt tap
                 .background(CornerPairStyle.publish("settingsUnits"))
                 .accessibilityIdentifier("topology-setup-units")
         case .protectSkin:
