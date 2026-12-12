@@ -25,11 +25,17 @@ public struct SegmentedGlass<Value: Hashable>: View {
     /// A setting row's small segments (the approved mockup's `.seg.sm`, 2026-11-02): 28 pt, 12 pt type, as wide as their
     /// words; each still takes a 44 pt tall tap.
     private let small: Bool
+    /// ★ His 12-12 (touch areas, 10a): small segments drawn at least `fingerWidth` wide, so with the split 2 pt gaps between
+    /// them every segment, the middle one too, takes a full 44 pt wide tap (Settings › Units: kg │ lb │ N).
+    private let fingerWide: Bool
+    /// 44 pt less the 2 pt gap between two small segments (each takes half of it).
+    public static var fingerWidth: CGFloat { DSTouch.minimum - 2 }
 
-    public init(_ segments: [Segment], selection: Binding<Value>, small: Bool = false) {
+    public init(_ segments: [Segment], selection: Binding<Value>, small: Bool = false, fingerWide: Bool = false) {
         self.segments = segments
         self._selection = selection
         self.small = small
+        self.fingerWide = fingerWide
     }
 
     public var body: some View {
@@ -84,6 +90,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
                 .fixedSize()
                 .foregroundStyle(isOn ? DS.Color.textPrimary.color : DS.Color.textSecondary.color)
                 .padding(.horizontal, 10)
+                .frame(minWidth: fingerWide ? Self.fingerWidth : nil)
                 .frame(height: 28)
                 .background {
                     if isOn {
