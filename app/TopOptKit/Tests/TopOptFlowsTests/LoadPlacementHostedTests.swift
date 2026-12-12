@@ -110,6 +110,75 @@ final class LoadPlacementHostedTests: XCTestCase {
         }
     }
 
+    /// ★ (The independent review of round 3, findings 1 and 4) On the page, on the 13″, the 11″ and the iPad mini: the placing
+    /// view's canvas is the one LoadPlacementTests sweeps; for a load just made Aim (straight in, on its faces) and his 30° load
+    /// moved off them, the angle by the arc and each arrowhead's number opened in place keep clear of the gizmo's touch targets,
+    /// the round end's and the angle's, and are no bigger than the room kept for them.
+    func testTheAngleAndTheBoxesOnThePage() throws {
+        for screen in [AppBuildHost.landscape13, AppBuildHost.landscape11, CGSize(width: 744, height: 1133)] {
+            let (h, p, top) = try page(screen)
+            p.force.setDirection(top, .push)
+            let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
+            let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))
+            let side = LoadWizardView.left.side(up: -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1)))
+            func set(_ deg: Float, _ offset: SIMD3<Float>?) throws {
+                p.force.setAim(top, .vector(LoadWizardMath.direction(angle: deg, current: -n, straightIn: -n, side: side)))
+                p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: offset)
+            }
+            try set(0, nil)
+            p.selection.setActive(top)
+            AimPopups.shared.picked = top.uuidString
+            AimPopups.shared.view = .left
+            AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
+            let by = Date().addingTimeInterval(30)
+            while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
+            h.pump(1)
+            let canvas = try h.onScreen("aimCanvas", "\(screen): the placing view")
+            let sized = LoadPlacementTests.wizardCanvas(screen)
+            XCTAssertEqual(canvas.width, sized.width, accuracy: 1.5, "\(screen): ★ the canvas LoadPlacementTests sweeps")
+            XCTAssertEqual(canvas.height, sized.height, accuracy: 1.5, "\(screen): ★ the canvas LoadPlacementTests sweeps")
+            for (state, deg, offset) in [("straight in", Float(0), SIMD3<Float>?.none), ("his 30°", 30, 12 * side.up + 10 * side.right)] {
+                try set(deg, offset)
+                h.pump(1.2)
+                let what = "\(screen), \(state)"
+                // the touch targets, as drawn: the ring's band (with the dot) and each arrowhead, discs; the round end's
+                let ring = try h.onScreen("loadGizmoRing", what)
+                var discs: [(CGPoint, CGFloat)] = [(CGPoint(x: ring.midX, y: ring.midY), ring.width / 2)]
+                for a in LoadGizmoAxis.allCases {
+                    let f = try h.probe("loadGizmo-\(a.rawValue)", "\(what): \(a.title)", minHit: 44)
+                    discs.append((CGPoint(x: f.midX, y: f.midY), f.width / 2))
+                }
+                let end = try h.probe("aimHandle", "\(what): the round end", minHit: 44)
+                discs.append((CGPoint(x: end.midX, y: end.midY), end.width / 2))
+                let angle = try h.probe("loadGizmoProtractor", "\(what): the angle", minHit: 44)
+                let targets = LoadGizmoMath.Targets(discs: discs)
+                XCTAssertGreaterThanOrEqual(targets.clearance(CGPoint(x: angle.midX, y: angle.midY), angle.size), 0,
+                                            "★ \(what): the angle \(angle) on a touch target")
+                let room = AimPopupLayer.angleBox(Float(deg))
+                XCTAssertLessThanOrEqual(angle.width, room.width + 0.5, "\(what): the angle within its room")
+                XCTAssertLessThanOrEqual(angle.height, room.height + 0.5)
+                for a in LoadGizmoAxis.allCases {
+                    AimPopups.shared.gizmoField = .move(a)
+                    h.pump(0.6)
+                    let box = try h.onScreen("loadGizmoInline-\(a.rawValue)", "\(what): ★ the \(a.title) number, in place")
+                    var all = targets
+                    all.boxes.append(angle)
+                    XCTAssertGreaterThanOrEqual(all.clearance(CGPoint(x: box.midX, y: box.midY), box.size), 0,
+                                                "★ \(what): the \(a.title) number \(box) on a touch target")
+                    let l = try XCTUnwrap(p.loads(of: tg).first)
+                    let v = LoadGizmoMath.along(a, offset: l.activeOffset, side: side, unit: .millimetres)
+                    let kept = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm")
+                    XCTAssertLessThanOrEqual(box.width, kept.width + 0.5, "\(what): the \(a.title) number within its room")
+                    XCTAssertLessThanOrEqual(box.height, kept.height + 0.5)
+                    AimPopups.shared.gizmoField = nil
+                    h.pump(0.3)
+                }
+            }
+            AimPopups.shared.close()
+            h.pump(0.5)
+        }
+    }
+
     /// ★ A ghost is tappable: its free end picks it (and its group). ★ Round 3 (his 12-11): no tag on a ghost — only the picked
     /// load's; a hold shows only a slim bar beside the pile, and the shaft under its thumb lifts.
     func testAGhostsTagPicksIt() throws {
@@ -228,8 +297,52 @@ final class LoadPlacementHostedTests: XCTestCase {
         AimPopups.shared.hold = nil
     }
 
-    /// The page as he sees it: the part by the page's own renderer at the page's size, the page's chrome over it.
-    private func shot(_ h: AppBuildHost, _ dir: String, _ name: String) throws {
+    /// ★ The independent review of round 3 (findings 1 and 4): the placing view at 11″, dark — the angle by the arc and the
+    /// Left / Right numbers opened in place, against the gizmo's handles. Opt-in: LOADPLACE_PICS11=<dir>; each picture is the
+    /// placing view's canvas.
+    func testPicturesAt11() throws {
+        guard let dir = ProcessInfo.processInfo.environment["LOADPLACE_PICS11"] else { throw XCTSkip("opt-in: LOADPLACE_PICS11") }
+        let (h, p, top) = try page(AppBuildHost.landscape11)
+        p.force.setDirection(top, .push)
+        let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
+        let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))
+        let side = LoadWizardView.left.side(up: -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1)))
+        func set(_ deg: Float, _ offset: SIMD3<Float>?) throws {
+            p.force.setAim(top, .vector(LoadWizardMath.direction(angle: deg, current: -n, straightIn: -n, side: side)))
+            p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: offset)
+        }
+        try set(0, nil)
+        p.selection.setActive(top)
+        AimPopups.shared.picked = top.uuidString
+        AimPopups.shared.view = .left
+        AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
+        let by = Date().addingTimeInterval(30)
+        while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
+        h.pump(1.5)
+        let canvas = try h.onScreen("aimCanvas", "the placing view")
+        // (1) a load just made Aim: straight in, on its faces
+        try shot(h, dir, "1-straight-in.png", crop: canvas)
+        // (2) its Right number, open in place
+        AimPopups.shared.gizmoField = .move(.right)
+        h.pump(1)
+        try shot(h, dir, "2-straight-in-right-number.png", crop: canvas)
+        AimPopups.shared.gizmoField = nil
+        // (3) turned 15°
+        try set(15, nil)
+        h.pump(1.5)
+        try shot(h, dir, "3-turned-15.png", crop: canvas)
+        // (4) his 30° load, 12 mm up and 10 mm across, its Left number open in place
+        try set(30, 12 * side.up + 10 * side.right)
+        h.pump(1.5)
+        AimPopups.shared.gizmoField = .move(.left)
+        h.pump(1)
+        try shot(h, dir, "4-30-left-number.png", crop: canvas)
+        AimPopups.shared.gizmoField = nil
+    }
+
+    /// The page as he sees it: the part by the page's own renderer at the page's size, the page's chrome over it; `crop`, a part
+    /// of the page only (pt).
+    private func shot(_ h: AppBuildHost, _ dir: String, _ name: String, crop: CGRect? = nil) throws {
         func renderer(_ v: NSView) -> MeshRenderer? {
             if let m = v as? MTKView, let r = m.delegate as? MeshRenderer { return r }
             for s in v.subviews { if let r = renderer(s) { return r } }
@@ -260,7 +373,11 @@ final class LoadPlacementHostedTests: XCTestCase {
         }
         let octx = try XCTUnwrap(CGContext(data: &out, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: cs,
                                            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
-        let img = try XCTUnwrap(octx.makeImage())
+        var img = try XCTUnwrap(octx.makeImage())
+        if let crop {
+            let k = CGFloat(W) / h.size.width
+            img = try XCTUnwrap(img.cropping(to: CGRect(x: crop.minX * k, y: crop.minY * k, width: crop.width * k, height: crop.height * k)))
+        }
         try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(URL(fileURLWithPath: dir).appendingPathComponent(name) as CFURL,
                                                                  "public.png" as CFString, 1, nil))

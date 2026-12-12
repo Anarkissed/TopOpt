@@ -365,6 +365,22 @@ public enum LoadArrowLayout {
         return fallback ?? CGPoint(x: s.tag.x + u.dx * (tagSize + gap + touch), y: s.tag.y + u.dy * (tagSize + gap + touch))
     }
 
+    /// The picked arrow's wizard button (an Aim load's) and its "+", each in the first free slot round its free end. ★ (The
+    /// independent review of round 3, finding 5) clear of every other arrow's free end by its whole touch target, a finger
+    /// square, and the gap — a ghost's end is an unmarked 44 pt target, not its 26 pt disc.
+    public static func buttonSlots(for s: LoadArrowScreen, in screens: [LoadArrowScreen], bounds: CGRect) -> (wizard: CGPoint?, plus: CGPoint) {
+        var avoid = screens.filter { $0.id != s.id }.map {
+            CGRect(x: $0.tag.x - touch / 2, y: $0.tag.y - touch / 2, width: touch, height: touch).insetBy(dx: -gap, dy: -gap)
+        }
+        var wizard: CGPoint? = nil
+        if s.load.isAim {
+            let w = buttonSlot(for: s, avoid: avoid, bounds: bounds)
+            avoid.append(CGRect(x: w.x - touch / 2, y: w.y - touch / 2, width: touch, height: touch).insetBy(dx: -4, dy: -4))
+            wizard = w
+        }
+        return (wizard, buttonSlot(for: s, avoid: avoid, bounds: bounds))
+    }
+
     // MARK: the plane geometry
 
     static func segmentDistance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
@@ -513,6 +529,31 @@ struct LoadHoldBar: View {
         .background(CornerPairStyle.publish("loadHoldBar"))
         .accessibilityElement(children: .ignore)
         .accessibilityIdentifier("load-hold-bar")
+    }
+}
+
+/// ★ (The independent review of round 3, finding 6) A hold whose gesture is cancelled — the system takes the touch, or its
+/// arrow's view goes — never reaches its end, so its bar, its lifted shaft and the "+" waiting for it would stay. The hold's own
+/// press state (`holding`, a `@GestureState`: SwiftUI resets it on a cancel as on the end) lets it go once the end has had its
+/// turn (a release picks first); so does the view of a load in the pile going away.
+struct LoadHoldGuard<G: Gesture>: ViewModifier {
+    let id: String
+    let gesture: (GestureState<Bool>) -> G
+    @GestureState private var holding = false
+
+    init(id: String, gesture: @escaping (GestureState<Bool>) -> G) { self.id = id; self.gesture = gesture }
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(gesture($holding))
+            .onChange(of: holding) { on in
+                guard !on else { return }
+                DispatchQueue.main.async { if AimPopups.shared.hold != nil { AimPopups.shared.endHold() } }
+            }
+            .onDisappear {
+                let id = id
+                DispatchQueue.main.async { if AimPopups.shared.hold?.ids.contains(id) == true { AimPopups.shared.endHold() } }
+            }
     }
 }
 
@@ -680,6 +721,67 @@ public enum LoadGizmoMath {
         }
         if let first = candidates.first(where: { room($0) >= 0 }) { return first }
         return candidates.max { room($0) < room($1) } ?? .zero
+    }
+
+    // MARK: ★ The touch targets a label or a number box keeps clear of (the independent review of round 3, findings 1 and 4)
+
+    /// The gizmo's touch targets as discs (pt): the dot and the ring's band as one, out to the band's outer edge; each
+    /// arrowhead's.
+    public static func targets(gizmoAt p: CGPoint) -> [(CGPoint, CGFloat)] {
+        [(p, ringHit.upperBound)] + LoadGizmoAxis.allCases.map { a in
+            (CGPoint(x: p.x + a.screen.dx * radius, y: p.y + a.screen.dy * radius), headHit)
+        }
+    }
+
+    /// How far a box (`size`, centred at `q`) keeps clear of a disc; below zero they overlap.
+    public static func clearance(_ q: CGPoint, _ size: CGSize, disc c: CGPoint, _ r: CGFloat) -> CGFloat {
+        let dx = Swift.max(abs(c.x - q.x) - size.width / 2, 0), dy = Swift.max(abs(c.y - q.y) - size.height / 2, 0)
+        return hypot(dx, dy) - r
+    }
+
+    /// How far a box (`size`, centred at `q`) keeps clear of another box; below zero they overlap.
+    public static func clearance(_ q: CGPoint, _ size: CGSize, box b: CGRect) -> CGFloat {
+        let gx = Swift.max(b.minX - (q.x + size.width / 2), (q.x - size.width / 2) - b.maxX)
+        let gy = Swift.max(b.minY - (q.y + size.height / 2), (q.y - size.height / 2) - b.maxY)
+        return gx > 0 && gy > 0 ? hypot(gx, gy) : Swift.max(gx, gy)
+    }
+
+    /// Touch targets (pt): discs and boxes.
+    public struct Targets {
+        public var discs: [(CGPoint, CGFloat)]
+        public var boxes: [CGRect]
+        public init(discs: [(CGPoint, CGFloat)] = [], boxes: [CGRect] = []) { self.discs = discs; self.boxes = boxes }
+        /// How far a box (`size`, centred at `q`) keeps clear of all of them; below zero it overlaps one.
+        public func clearance(_ q: CGPoint, _ size: CGSize) -> CGFloat {
+            var r = CGFloat.infinity
+            for (c, k) in discs { r = Swift.min(r, LoadGizmoMath.clearance(q, size, disc: c, k)) }
+            for b in boxes { r = Swift.min(r, LoadGizmoMath.clearance(q, size, box: b)) }
+            return r
+        }
+    }
+
+    /// The gap a label or a number box keeps from a touch target (pt).
+    public static let targetGap: CGFloat = 4
+
+    /// Of `candidates`, a box of `size` never on a touch target while any candidate is clear of them all (by `targetGap`); of
+    /// those, the first clear of `keepOut` and `lines` too, else the one with the most room from them. No candidate clear of the
+    /// targets: the one furthest from them.
+    public static func spot(_ candidates: [CGPoint], size: CGSize, clear targets: Targets, keepOut: [(CGPoint, CGFloat)],
+                            lines: [(CGPoint, CGPoint, CGFloat)]) -> CGPoint {
+        let clear = candidates.filter { targets.clearance($0, size) >= targetGap }
+        guard !clear.isEmpty else { return candidates.max { targets.clearance($0, size) < targets.clearance($1, size) } ?? .zero }
+        return spot(clear, keepOut: keepOut, lines: lines)
+    }
+
+    /// A box's half extent along the screen direction `t` (radians).
+    static func half(_ size: CGSize, along t: CGFloat) -> CGFloat { abs(cos(t)) * size.width / 2 + abs(sin(t)) * size.height / 2 }
+
+    /// The last candidates for a box of `size`: round the gizmo at `p`, just out of its arrowheads' reach (16 ways).
+    static func roundTheGizmo(_ p: CGPoint, size: CGSize) -> [CGPoint] {
+        (0..<16).map { i in
+            let t = CGFloat(i) * .pi / 8, r = tip + 6 + targetGap + half(size, along: t)
+            return CGPoint(x: p.x + cos(t) * r, y: p.y + sin(t) * r)
+        }
     }
 
     /// The gizmo as a label keeps out of it: its ring, and its two arms out to the arrowheads (a label is wider than it is tall).

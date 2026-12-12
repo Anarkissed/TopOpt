@@ -16343,7 +16343,7 @@ extension WorkspacePlaceholder {
                 .gesture(SpatialTapGesture().onEnded { v in   // ★ the arrow nearest the finger (a pile's ghosts a finger apart)
                     if !aimPopups.holdJustEnded { pickLoad((LoadArrowLayout.hits(v.location, in: screens).first ?? s).load) }
                 })
-                .simultaneousGesture(loadHoldGesture(s, screens))
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
                 .accessibilityHidden(true)   // its tag is the button
                 .position(x: size.width / 2, y: size.height / 2)
         }
@@ -16356,7 +16356,7 @@ extension WorkspacePlaceholder {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(loadHoldGesture(s, screens))
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
                 .accessibilityLabel("Pick \(s.groupName)")
                 .accessibilityIdentifier("load-tag-\(s.id)")
                 .position(s.tag)
@@ -16365,11 +16365,11 @@ extension WorkspacePlaceholder {
                     Color.clear.frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch).contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .simultaneousGesture(loadHoldGesture(s, screens))
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
                 .background(CornerPairStyle.publish(Self.loadGhostEndKey(s.id)))
                 .accessibilityLabel("Pick \(s.groupName)")
                 .accessibilityIdentifier("load-ghost-\(s.id)")
-                .animation(DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back
+                .animation(reduceMotion ? nil : DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back (snapped with Reduce Motion)
                 .position(s.tag)
             }
         }
@@ -16402,16 +16402,7 @@ extension WorkspacePlaceholder {
 
     /// The picked arrow's wizard button (an Aim load's) and its "+", each in the first free slot round its free end.
     private func loadButtonSlots(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], size: CGSize) -> (wizard: CGPoint?, plus: CGPoint) {
-        let bounds = CGRect(origin: .zero, size: size)
-        let t = LoadArrowLayout.tagSize, b = LoadArrowLayout.touch
-        var avoid = screens.filter { $0.id != s.id }.map { CGRect(x: $0.tag.x - t / 2, y: $0.tag.y - t / 2, width: t, height: t) }
-        var wizard: CGPoint? = nil
-        if s.load.isAim {
-            let w = LoadArrowLayout.buttonSlot(for: s, avoid: avoid, bounds: bounds)
-            avoid.append(CGRect(x: w.x - b / 2, y: w.y - b / 2, width: b, height: b).insetBy(dx: -4, dy: -4))
-            wizard = w
-        }
-        return (wizard, LoadArrowLayout.buttonSlot(for: s, avoid: avoid, bounds: bounds))
+        LoadArrowLayout.buttonSlots(for: s, in: screens, bounds: CGRect(origin: .zero, size: size))
     }
 
     /// ★ His "a singular button to enter the load positioning wizard ... that does *not* cover the actual arrow and has a buffer
@@ -16443,9 +16434,12 @@ extension WorkspacePlaceholder {
     /// ★ His design (12-10): "Tap-and-hold on a pile ... slide, and release picks"; ★ round 3 (his 12-11): a slim bar beside the
     /// pile, up the bar up the cascade. The load under the thumb is presented — lifted along its own line, solid — and settles
     /// back as the thumb moves on.
-    private func loadHoldGesture(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen]) -> some Gesture {
+    /// ★ (The independent review of round 3, finding 6) `holding`: on while the hold is on — SwiftUI resets it on a cancel as on
+    /// the end, so `LoadHoldGuard` lets a cancelled hold go.
+    private func loadHoldGesture(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], holding: GestureState<Bool>) -> some Gesture {
         LongPressGesture(minimumDuration: 0.4)
             .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace)))
+            .updating(holding) { v, on, _ in if case .second(true, _) = v { on = true } }
             .onChanged { v in
                 guard case .second(true, let d) = v else { return }
                 if aimPopups.hold == nil {
@@ -16454,20 +16448,20 @@ extension WorkspacePlaceholder {
                     let pile = LoadArrowLayout.pile(at: at, in: screens).map(\.id)
                     let ids = pile.contains(under.id) ? pile : [under.id] + pile
                     let start = ids.firstIndex(of: under.id) ?? 0
-                    withAnimation(DS.Motion.emphasized) { aimPopups.hold = .init(ids: ids, index: start, start: start, at: at) }
+                    withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.hold = .init(ids: ids, index: start, start: start, at: at) }
                     ClearanceHaptics.grab()
                 }
                 guard var h = aimPopups.hold, let d else { return }
                 let i = LoadHoldBar.index(start: h.start, translation: d.translation.height, count: h.ids.count)
                 if i != h.index {
                     h.index = i
-                    withAnimation(DS.Motion.emphasized) { aimPopups.hold = h }
+                    withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.hold = h }
                     ClearanceHaptics.detent()
                 }
             }
             .onEnded { _ in
                 if let id = aimPopups.presented, let l = screens.first(where: { $0.id == id })?.load { pickLoad(l) }
-                withAnimation(DS.Motion.emphasized) { aimPopups.endHold() }
+                withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.endHold() }
                 ClearanceHaptics.release()
             }
     }

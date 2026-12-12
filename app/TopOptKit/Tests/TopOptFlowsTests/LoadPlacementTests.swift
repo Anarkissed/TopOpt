@@ -417,6 +417,102 @@ final class LoadPlacementTests: XCTestCase {
         _ = c
     }
 
+    /// The placing view's canvas (pt) on a screen: the card 0.9 of it, less its padding, its two rows above and the fields
+    /// column beside (LoadPlacementHostedTests checks this against the page).
+    static func wizardCanvas(_ screen: CGSize) -> CGSize {
+        let pad = 2 * DS.Space.xl, rows = 2 * (44 + 4) + 2 * DS.Space.m
+        return CGSize(width: screen.width * AimPopupLayer.share - pad - AimPopupLayer.fieldsWidth - DS.Space.m,
+                      height: screen.height * AimPopupLayer.share - pad - rows)
+    }
+
+    /// The iPads: 13″, 11″ and the mini, each both ways up (pt).
+    static let screens: [(String, CGSize)] = [("13 landscape", CGSize(width: 1376, height: 1032)), ("13 portrait", CGSize(width: 1032, height: 1376)),
+                                              ("11 landscape", CGSize(width: 1180, height: 820)), ("11 portrait", CGSize(width: 820, height: 1180)),
+                                              ("mini landscape", CGSize(width: 1133, height: 744)), ("mini portrait", CGSize(width: 744, height: 1133))]
+
+    /// ★ (The independent review of round 3, findings 1 and 4; its missing test (a)) In the placing view, the angle by the arc
+    /// and each arrowhead's number box opened in place keep clear of every touch target there — the gizmo's dot and ring's band,
+    /// its four arrowheads, the arrow's round end, and, for a box, the angle — and lie wholly in the view: every 15° from −180°
+    /// to 180°, Push and Pull, on the load's faces and moved off them, on the 13″, the 11″ and the iPad mini, both ways up.
+    func testTheAngleAndTheBoxesClearTheTouchTargets() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let centre = SIMD3<Float>(0, 0, 20)
+        let offsets: [SIMD3<Float>] = [.zero, 12 * side.up + 10 * side.right, 3 * side.up, -18 * side.right, 40 * side.up - 25 * side.right,
+                                       70 * side.up + 35 * side.right]
+        let arrowLength = LoadArrow3D.length(forRadius: 71)   // his pad's
+        var checked = 0
+        for (name, screen) in Self.screens {
+            let size = Self.wizardCanvas(screen)
+            let view = CGRect(origin: .zero, size: size).insetBy(dx: -0.5, dy: -0.5)
+            for deg in stride(from: Float(-180), through: 180, by: 15) {
+                let dir = LoadWizardMath.direction(angle: deg, current: straight, straightIn: straight, side: side)
+                for push in [true, false] {
+                    for o in offsets {
+                        let near = centre + o - side.up * simd_dot(o, side.up)   // the faces under it (a broad top face)
+                        let shown = LoadWizardMath.angle(dir, straightIn: straight, side: side)
+                        let pl = AimPopupLayer.placed(side: side, point: centre + o, centre: centre, dir: dir, tipAtPoint: push,
+                                                      straightIn: straight, near: near, angle: shown, arrowLength: arrowLength, size: size)
+                        let what = "\(name), \(Int(deg))° \(push ? "push" : "pull"), moved \(o)"
+                        let targets = AimPopupLayer.targets(point: pl.at, base: pl.freeAt)
+                        let a = pl.marks.angle, ab = pl.angleBox
+                        XCTAssertGreaterThanOrEqual(ab.height, 44, "the angle's box: a finger tall")
+                        XCTAssertGreaterThanOrEqual(targets.clearance(a, ab), 0, "★ \(what): the angle on a touch target")
+                        let angleRect = CGRect(x: a.x - ab.width / 2, y: a.y - ab.height / 2, width: ab.width, height: ab.height)
+                        XCTAssertTrue(view.contains(angleRect), "★ \(what): the angle in the view (\(angleRect), \(size))")
+                        for axis in LoadGizmoAxis.allCases {
+                            let v = LoadGizmoMath.along(axis, offset: o, side: side, unit: .millimetres)
+                            let box = AimPopupLayer.fieldBox(FlexNumberSpec.format(v, decimals: 1), unit: "mm")
+                            let at = AimPopupLayer.fieldSpot(axis, point: pl.at, base: pl.freeAt, angle: a, angleBox: ab, box: box, size: size)
+                            var all = targets
+                            all.boxes.append(angleRect)
+                            XCTAssertGreaterThanOrEqual(all.clearance(at, box), 0, "★ \(what): the \(axis.title) box on a touch target")
+                            XCTAssertTrue(view.contains(CGRect(x: at.x - box.width / 2, y: at.y - box.height / 2, width: box.width, height: box.height)),
+                                          "★ \(what): the \(axis.title) box in the view")
+                            checked += 1
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 6 * 25 * 2 * 6 * 4)
+        // the clearance itself: a box and a disc, a box and a box
+        XCTAssertEqual(LoadGizmoMath.clearance(CGPoint(x: 100, y: 0), CGSize(width: 40, height: 20), disc: .zero, 66), 14, accuracy: 1e-9)
+        XCTAssertEqual(LoadGizmoMath.clearance(CGPoint(x: 30, y: 40), CGSize(width: 20, height: 20), disc: .zero, 10), hypot(20, 30) - 10, accuracy: 1e-9)
+        XCTAssertLessThan(LoadGizmoMath.clearance(CGPoint(x: 70, y: 0), CGSize(width: 20, height: 20), disc: .zero, 66), 0, "overlapping")
+        XCTAssertEqual(LoadGizmoMath.clearance(CGPoint(x: 50, y: 0), CGSize(width: 20, height: 20), box: CGRect(x: 0, y: -10, width: 20, height: 20)), 20,
+                       accuracy: 1e-9)
+        XCTAssertLessThan(LoadGizmoMath.clearance(CGPoint(x: 25, y: 0), CGSize(width: 20, height: 20), box: CGRect(x: 0, y: -10, width: 20, height: 20)), 0)
+    }
+
+    /// ★ (The independent review of round 3, finding 5) The picked load's "+" and wizard button keep clear of every other load's
+    /// free end by its whole touch target (a finger) and the gap — not only its drawn disc — at 8 camera angles.
+    func testTheButtonsClearTheGhostsTouchTargets() throws {
+        let p = project()
+        let g = load(p, [0], .push)
+        p.force.setAim(g, .vector(simd_normalize(SIMD3(0.3, 0.2, -1))))
+        for _ in 0..<3 { let e = try XCTUnwrap(p.force.addExtraLoad(g)); p.force.setExtraDirection(g, e, .push) }
+        let bounds = CGRect(origin: .zero, size: size)
+        let t = LoadArrowLayout.touch
+        for k in 0..<8 {
+            let proj = camera(az: Float(k) * .pi / 4, el: 0.45)
+            let all = screens(p, picked: g.uuidString, proj)
+            let s = try XCTUnwrap(all.first { $0.picked })
+            XCTAssertTrue(s.load.isAim)
+            let slots = LoadArrowLayout.buttonSlots(for: s, in: all, bounds: bounds)
+            let buttons = [try XCTUnwrap(slots.wizard, "★ an Aim load: its wizard button"), slots.plus]
+                .map { CGRect(x: $0.x - t / 2, y: $0.y - t / 2, width: t, height: t) }
+            XCTAssertFalse(buttons[0].intersects(buttons[1]), "angle \(k * 45)°: the two buttons apart")
+            for ghost in all where ghost.id != s.id {
+                let target = CGRect(x: ghost.tag.x - t / 2, y: ghost.tag.y - t / 2, width: t, height: t)
+                for b in buttons {
+                    XCTAssertFalse(b.intersects(target.insetBy(dx: -LoadArrowLayout.gap + 0.01, dy: -LoadArrowLayout.gap + 0.01)),
+                                   "★ angle \(k * 45)°: a button on a ghost's 44 pt target (or within the gap)")
+                }
+            }
+        }
+    }
+
     func testTheFieldsAndTheDragAgree() throws {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
         let straight = SIMD3<Float>(0, 0, -1)
