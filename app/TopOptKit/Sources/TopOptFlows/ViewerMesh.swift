@@ -102,6 +102,98 @@ public enum MeshGeometry {
         return out
     }
 
+    /// ★ THE CREASE ANGLE (release 30, the shading streaks round screw holes). A smooth normal averaged over two faces that meet
+    /// at a sharp edge — a hole's wall and the flat face it is cut into, at 90° — leans halfway between them, so the flat face
+    /// darkens toward the edge in long streaks and the wall brightens: the "shading streaks" round every screw hole. Faces that
+    /// meet at more than this split their normals there (each side keeps its own); flat and curved areas, whose neighbouring
+    /// faces turn by far less, stay smooth.
+    public static let creaseDegrees: Float = 40
+
+    /// Per-corner normals with a crease angle: one unit normal per triangle CORNER (`3 * 3 * triangleCount` floats, in triangle
+    /// order — `flatShaded`'s layout). A corner's normal is the area-weighted sum of the face normals of the triangles round its
+    /// vertex that meet its own triangle's face within `creaseDegrees`; so where faces meet at more than that, the vertex has a
+    /// normal for each side (it is split), and elsewhere every corner of a vertex agrees (it stays smooth). A degenerate or
+    /// out-of-range triangle's corners get its face normal, `(0,0,1)` when it has none.
+    public static func creasedCornerNormals(vertices: [Float], indices: [Int32], creaseDegrees: Float = MeshGeometry.creaseDegrees) -> [Float] {
+        let vertexCount = vertices.count / 3
+        let triCount = indices.count / 3
+        func position(_ idx: Int32) -> SIMD3<Float> {
+            let b = Int(idx) * 3
+            return SIMD3<Float>(vertices[b], vertices[b + 1], vertices[b + 2])
+        }
+        func valid(_ i: Int32) -> Bool { i >= 0 && Int(i) < vertexCount }
+        // each triangle's area-weighted normal and its unit normal
+        var weighted = [SIMD3<Float>](repeating: .zero, count: triCount)
+        var unit = [SIMD3<Float>](repeating: .zero, count: triCount)
+        // the triangles round each vertex
+        var start = [Int](repeating: 0, count: vertexCount + 1)
+        for t in 0..<triCount {
+            let i0 = indices[3 * t], i1 = indices[3 * t + 1], i2 = indices[3 * t + 2]
+            guard valid(i0), valid(i1), valid(i2) else { continue }
+            let n = simd_cross(position(i1) - position(i0), position(i2) - position(i0))   // ‖·‖ == 2 × area
+            weighted[t] = n
+            let l = simd_length(n)
+            unit[t] = l > 1e-12 ? n / l : .zero
+            for k in 0..<3 { start[Int(indices[3 * t + k]) + 1] += 1 }
+        }
+        for v in 0..<vertexCount { start[v + 1] += start[v] }
+        var fill = start
+        var round = [Int](repeating: 0, count: start[vertexCount])
+        for t in 0..<triCount {
+            let i0 = indices[3 * t], i1 = indices[3 * t + 1], i2 = indices[3 * t + 2]
+            guard valid(i0), valid(i1), valid(i2) else { continue }
+            for k in 0..<3 { let v = Int(indices[3 * t + k]); round[fill[v]] = t; fill[v] += 1 }
+        }
+        let cosLimit = cos(creaseDegrees * .pi / 180)
+        var out = [Float](repeating: 0, count: triCount * 9)
+        for t in 0..<triCount {
+            let own = unit[t]
+            for k in 0..<3 {
+                var n = SIMD3<Float>.zero
+                let i = indices[3 * t + k]
+                if valid(i), simd_length_squared(own) > 0 {
+                    let v = Int(i)
+                    for j in start[v]..<start[v + 1] {
+                        let o = round[j]
+                        if simd_dot(unit[o], own) >= cosLimit { n += weighted[o] }
+                    }
+                }
+                let l = simd_length(n)
+                let u = l > 1e-12 ? n / l : (simd_length_squared(own) > 0 ? own : SIMD3<Float>(0, 0, 1))
+                out[9 * t + 3 * k] = u.x; out[9 * t + 3 * k + 1] = u.y; out[9 * t + 3 * k + 2] = u.z
+            }
+        }
+        return out
+    }
+
+    /// The mesh with its vertices split along creases (`creaseDegrees`): each vertex once for every different normal its
+    /// corners carry — a cube's 8 corners become 24, each with its face's normal; a smooth sphere's stay as they are — and the
+    /// triangles pointed at them. Positions are copied, never moved.
+    public static func creased(vertices: [Float], indices: [Int32], creaseDegrees: Float = MeshGeometry.creaseDegrees)
+        -> (positions: [Float], normals: [Float], indices: [Int32]) {
+        let corner = creasedCornerNormals(vertices: vertices, indices: indices, creaseDegrees: creaseDegrees)
+        let vertexCount = vertices.count / 3
+        struct Key: Hashable { let v: Int32; let x: Int32, y: Int32, z: Int32 }
+        var map: [Key: Int32] = [:]
+        var pos: [Float] = [], nor: [Float] = [], idx: [Int32] = []
+        idx.reserveCapacity(indices.count)
+        for c in 0..<(indices.count / 3 * 3) {
+            let i = indices[c]
+            guard i >= 0, Int(i) < vertexCount else { idx.append(-1); continue }
+            let n = SIMD3<Float>(corner[3 * c], corner[3 * c + 1], corner[3 * c + 2])
+            let q = (n * 1e4).rounded(.toNearestOrAwayFromZero)
+            let key = Key(v: i, x: Int32(q.x), y: Int32(q.y), z: Int32(q.z))
+            if let j = map[key] { idx.append(j); continue }
+            let j = Int32(pos.count / 3)
+            map[key] = j
+            let b = Int(i) * 3
+            pos += [vertices[b], vertices[b + 1], vertices[b + 2]]
+            nor += [n.x, n.y, n.z]
+            idx.append(j)
+        }
+        return (pos, nor, idx)
+    }
+
     /// The closest point on triangle `abc` to `p` (Ericson, *Real-Time Collision
     /// Detection* §5.1.5 — the barycentric Voronoi-region test). Handles the vertex,
     /// edge and interior cases; pure, so the gravity widget's magnetic base-attach
@@ -207,29 +299,25 @@ public enum MeshGeometry {
     /// It changes the VIEW only: the surface geometry, mass, and exported STL/3MF
     /// are unchanged (the exporter uses the core mesh, not these normals), and the
     /// silhouette still shows the true voxel stepping.
-    public static func flatShadedSmooth(vertices: [Float], indices: [Int32]) -> FlatMesh {
+    ///
+    /// ★ Release 30 (the shading streaks round screw holes): the normals carry a crease angle (`creasedCornerNormals`): where
+    /// faces meet at more than `creaseDegrees` — a hole's wall and the face it is cut into — each side keeps its own normal, so
+    /// the flat face no longer darkens in streaks toward the hole; flat and curved areas stay smooth. `creaseDegrees` 180 is the
+    /// old shading (every face round a vertex averaged).
+    public static func flatShadedSmooth(vertices: [Float], indices: [Int32], creaseDegrees: Float = MeshGeometry.creaseDegrees) -> FlatMesh {
         let vertexCount = vertices.count / 3
-        let smooth = vertexNormals(vertices: vertices, indices: indices)  // 3 per shared vertex
+        let corner = creasedCornerNormals(vertices: vertices, indices: indices, creaseDegrees: creaseDegrees)  // 3 per corner
         var pos = [Float]()
-        var nor = [Float]()
         pos.reserveCapacity(indices.count * 3)
-        nor.reserveCapacity(indices.count * 3)
         var t = 0
         while t + 2 < indices.count {
             for k in 0..<3 {
-                let idx = indices[t + k]
-                let p = position(idx, in: vertices, vertexCount: vertexCount)
+                let p = position(indices[t + k], in: vertices, vertexCount: vertexCount)
                 pos.append(p.x); pos.append(p.y); pos.append(p.z)
-                if idx >= 0, Int(idx) < vertexCount {
-                    let b = Int(idx) * 3
-                    nor.append(smooth[b]); nor.append(smooth[b + 1]); nor.append(smooth[b + 2])
-                } else {
-                    nor.append(0); nor.append(0); nor.append(1)
-                }
             }
             t += 3
         }
-        return FlatMesh(positions: pos, normals: nor)
+        return FlatMesh(positions: pos, normals: Array(corner.prefix(pos.count)))
     }
 }
 
@@ -415,7 +503,8 @@ public struct ViewerMesh {
     public init(vertices: [Float], indices: [Int32], faceIDs: [Int32],
                 faceGeometry: [StepFaceGeometry] = [],
                 pseudoFaces: Bool = false,
-                smoothShaded: Bool = false) {
+                smoothShaded: Bool = false,
+                creaseDegrees: Float = MeshGeometry.creaseDegrees) {
         self.positions = vertices
         self.normals = MeshGeometry.vertexNormals(vertices: vertices, indices: indices)
         self.indices = indices.map { UInt32(bitPattern: $0) }
@@ -424,7 +513,7 @@ public struct ViewerMesh {
         self.pseudoFaces = pseudoFaces
         self.bounds = MeshGeometry.bounds(vertices: vertices)
         self.flat = smoothShaded
-            ? MeshGeometry.flatShadedSmooth(vertices: vertices, indices: indices)
+            ? MeshGeometry.flatShadedSmooth(vertices: vertices, indices: indices, creaseDegrees: creaseDegrees)
             : MeshGeometry.flatShaded(vertices: vertices, indices: indices)
         self.signature = ViewerMeshSignature(vertices: vertices, indices: indices)
     }
