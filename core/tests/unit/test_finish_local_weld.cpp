@@ -7,7 +7,9 @@
 //   §1 the local weld runs (two clusters, no fall back), and its file is clean and one body;
 //   §2 it is the whole-file weld's shape: the same volume within 1e-6, every vertex of each within 1e-4 mm of the
 //      other's surface;
-//   §3 a cluster whose box holds no surface and lies in the air: nothing welded there, the same file.
+//   §3 a cluster whose box holds no surface and lies in the air: nothing welded there, the same file;
+//   §4 the whole-file weld's memory check (check_whole_weld_memory): one plain sentence, a JobError, when the file
+//      will not fit the memory free; nothing when it will, or when the memory free is unknown.
 
 #include "topopt/fine_finish.hpp"
 #include "topopt/finish.hpp"
@@ -134,6 +136,26 @@ int main() {
     std::printf("§3 %s; %d body(ies), volume %.6f\n", n3.c_str(), a3.bodies, volume(l3));
     CHECK(n3.find("welded near 3 cluster(s)") == 0, "§3 three clusters, no fall back");
     CHECK(a3.bodies == 1 && std::fabs(volume(l3) - vl) <= 1e-6 * vl, "§3 the empty cluster changes nothing");
+  }
+  // §4 the whole-file weld's memory check: 10 million triangles (about 9 GB) against 1 GB free
+  {
+    std::string msg;
+    try {
+      check_whole_weld_memory(10'000'000, 1024.0);
+    } catch (const JobError& e) {
+      msg = e.what();
+    }
+    std::printf("§4 the memory check says: %s\n", msg.c_str());
+    CHECK(!msg.empty() && msg.find("free memory") != std::string::npos && msg.find('\n') == std::string::npos,
+          "§4 too big for the memory free: one plain sentence, a JobError");
+    bool quiet = true;
+    try {
+      check_whole_weld_memory(1'000'000, 1024.0);   // about 0.9 GB: fits
+      check_whole_weld_memory(10'000'000, -1.0);    // the memory free unknown: no check
+    } catch (const JobError&) {
+      quiet = false;
+    }
+    CHECK(quiet, "§4 nothing said when it fits, or when the memory free is unknown");
   }
   std::printf("%d/%d checks passed\n", g_checks - g_failures, g_checks);
   return g_failures == 0 ? 0 : 1;

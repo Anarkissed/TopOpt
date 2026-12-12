@@ -1849,4 +1849,8 @@ TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& 
                                   double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
                                   std::string* note);
 
+// The whole-file weld's memory check (run_job.cpp, 12-11): throws a JobError, one plain sentence for the app's centred
+// pop-up, when `triangles` at about 0.94 KB each need more than `available_mb`; no check when it is unknown (<= 0).
+void check_whole_weld_memory(long long triangles, double available_mb);
+
 }  // namespace topopt

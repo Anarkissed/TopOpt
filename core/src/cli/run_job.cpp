@@ -1761,6 +1761,9 @@ TriangleMesh finish_weld_file(TriangleMesh m, const TriangleMesh* part, const st
     *note = "the local weld fell back to the whole file (" + why + ")";
     std::fprintf(stderr, "[finish] local weld: %s; the whole file welded as before\n", why.c_str());
   }
+  // the whole file through Manifold: refused in one plain sentence when it will not fit the memory free now
+  if (part != nullptr && (!keeps.empty() || cutter != nullptr))
+    check_whole_weld_memory(static_cast<long long>(m.triangles.size()), process_memory().available_mb);
   if (part != nullptr && !keeps.empty()) m = keep_regions_exact(m, *part, keeps, min_piece_mm3, join_thin_mm);
   if (part != nullptr && cutter != nullptr)
     m = keep_clear_exact(m, *cutter, *part, clears, keeps, min_piece_mm3, cut_mm3, thin_mm);
@@ -10952,6 +10955,24 @@ TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job
   const std::vector<ClearanceGeometry> clears = lattice_keep_outs_from_job(job, model);
   return keep_clear_exact(file, make_keep_clear_cut(model.mesh, clears, job.keep_regions),
                           model.mesh, clears, job.keep_regions, min_piece_mm3, cut_mm3, thin_mm);
+}
+
+// THE WHOLE-FILE WELD CHECKS MEMORY FIRST (12-11, the reviewer's binding addition to plan-weld.md). The local weld's
+// fallback (and the TEST ONLY --finish-whole-weld) puts the whole file through Manifold, about 0.94 KB a triangle going
+// in (the plan's estimate). When that is more than the memory free now (process_memory: free + inactive + speculative
+// pages), the finish stops with one plain sentence, a JobError the app shows as a centred pop-up, instead of running
+// the machine out of memory. Free memory unknown (<= 0): no check.
+constexpr double kWholeWeldBytesPerTriangle = 0.94 * 1024.0;
+void check_whole_weld_memory(long long triangles, double available_mb) {
+  if (!(available_mb > 0.0)) return;
+  const double need_mb = kWholeWeldBytesPerTriangle * static_cast<double>(triangles) / (1024.0 * 1024.0);
+  if (need_mb <= available_mb) return;
+  std::fprintf(stderr, "[finish] weld: the whole file (%lld triangles) needs about %.0f MB, %.0f MB free: stopped\n",
+               triangles, need_mb, available_mb);
+  char buf[240];
+  std::snprintf(buf, sizeof buf, "Finishing this design needs about %.1f GB of free memory and %.1f GB is free now; "
+                "close other apps and finish it again.", need_mb / 1024.0, available_mb / 1024.0);
+  throw JobError(buf);
 }
 
 TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
