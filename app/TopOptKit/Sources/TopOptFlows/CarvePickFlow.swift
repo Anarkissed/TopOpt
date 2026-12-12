@@ -456,7 +456,7 @@ extension CarveAutoPick {
     /// "Try another start" (Generative Design): the path's own job, as a new run of one start, one seed above the highest.
     public static func anotherStart(path job: [String: Any], run: String, seed: Int) throws -> [String: Any] {
         guard (job["mode"] as? String) == "carve_path", CarveFinishJobs.process(job) == "generative_design" else {
-            throw TopOptError(message: "only a Generative Design path tries another start")
+            throw TopOptError(message: "only a Generative Design carve tries another start")
         }
         guard CarveFrameStore.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
         var j = job

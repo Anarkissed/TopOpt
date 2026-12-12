@@ -621,7 +621,7 @@ public enum CarveResultsWords {
     public static let previousFrame = "Previous frame"
     public static let nextFrame = "Next frame"
     public static let pick = "Pick this shape"
-    public static let backToPath = "Back to the path"
+    public static let backToCarve = "Back to the carve"   // ★ his 12-12 ruling: never "path" on screen
     /// ★ his 12-11 words, while a picked shape is finished.
     public static let finishingCarve = "Finishing carve"
     /// ★ his 12-11 words: the Results page's "^" menu item for a picked carve shape.
@@ -629,12 +629,12 @@ public enum CarveResultsWords {
     public static func start(_ n: Int) -> String { "Start \(n)" }
     public static func mirrorNumber(_ n: Int) -> String { "Mirror \(n)" }
 
-    /// The frame's name: the start, a step's end, a round within a step, the path's end.
+    /// The frame's name: the start, a step's end, a round within a step, the carve's end.
     public static func title(_ f: CarveTimelineFrame, of t: CarveTimelineTrack) -> String {
         if f.index == t.frames.first?.index, f.step == 0, !f.isStepEnd, t.frames.count > 1 {
             return "The start, before any carving"
         }
-        if f.index == t.frames.last?.index, t.ended { return "The end of the path" }
+        if f.index == t.frames.last?.index, t.ended { return "The end of the carve" }   // ★ his 12-12 ruling
         if f.isStepEnd { return "The end of step \(f.step + 1)" }
         return "Step \(f.step + 1), round \(f.round)"
     }

@@ -207,6 +207,11 @@ final class CarvePickHostedTests: XCTestCase {
         _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page, its Details")
         _ = try h.onScreen("resultsSendToLattice", "★ Send to Lattice")
         XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ his rule: the shape is picked, so Send to Lattice is live")
+        // ★ the reviewer's ruling (12-11): the finish check's margin X (carve.json, 10.27 here) → Results shows X, exactly
+        let shownVariant = try XCTUnwrap(p.run.outcome?.variants.first, "the picked shape's result")
+        XCTAssertEqual(shownVariant.marginEffective, HostedFinishRunner.checkMargin, "★ the check's margin, unchanged")
+        XCTAssertEqual(ShownMargin.of(shownVariant, infillPercent: p.printParams.infillPercent), HostedFinishRunner.checkMargin,
+                       "★ Results shows EXACTLY the finish check's margin (no tolerance)")
         h.pump(4)
         try shot(h, "3_picked_shape_on_the_results_page.png")
         if h.frames.all["resultsDetailsButton"] != nil {
@@ -217,9 +222,9 @@ final class CarvePickHostedTests: XCTestCase {
         // ★ his 12-11 words ("Place it in the '^' menu"): the way back to the path
         if h.frames.all["resultsDetailsClose"] != nil { try h.tap("resultsDetailsClose", "Close Details", settle: 1) }
         try h.tap("resultsSplitMore", "★ Results' ⌃", settle: 1.2)
-        _ = try h.onScreen("results-split-carve-path", "★ Back to the path, in the ⌃ menu")
+        _ = try h.onScreen("results-split-carve-path", "★ Re-select Carved Shape, in the ⌃ menu")
         try shot(h, "8_back_to_the_path_in_the_menu.png")
-        try h.tap("results-split-carve-path", "Back to the path", settle: 1)
+        try h.tap("results-split-carve-path", "Re-select Carved Shape", settle: 1)
         h.pump(2)
         _ = try h.onScreen("carveResultsScreen", "★ the path again")
         _ = try h.onScreen("carveResultsBar", "★ its timeline bar, ready to pick again")
@@ -327,6 +332,8 @@ final class CarvePickHostedTests: XCTestCase {
 /// The stand-in engine for the path; a pick's finish writes the motor mount's finished file (or a frame's shape) with
 /// the check the real finish gave it (10.3×, 130.7 g printed).
 final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
+    /// The finish check's margin this stand-in writes into carve.json (X); Results must show exactly X.
+    static let checkMargin = 10.27
     let path = BridgeCarveRunner(bridge: StandInCarveBridge(total: 6))
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
@@ -339,7 +346,7 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
         try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: [
             "mode": "carve_finish", "passes": true, "reason": "",
-            "check": ["margin": 10.27, "printed_grams": 130.7],
+            "check": ["margin": Self.checkMargin, "printed_grams": 130.7],
             "parts": [["part": 1, "present": true, "joined": true]], "finish": [:] as [String: Any]
         ] as [String: Any]).write(to: store.carveJSONURL(s))
         if let u = CarvePickHostedTests.env("CARVE_FINISHED_STL") {

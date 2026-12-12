@@ -86,10 +86,10 @@ public enum CarveFinishJobs {
 
     static func base(_ job: [String: Any], mode: String, run: String) throws -> [String: Any] {
         guard (job["mode"] as? String) == "carve_path" else {
-            throw TopOptError(message: "a pick's jobs are built from its path's job")
+            throw TopOptError(message: "a pick's jobs are built from its carve's job")
         }
         guard CarveFrameStore.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
-        guard let r = chosenResolution(job) else { throw TopOptError(message: "the path's job names no grid") }
+        guard let r = chosenResolution(job) else { throw TopOptError(message: "the carve's job names no grid") }
         var j = job
         j["mode"] = mode
         j["resolution"] = r

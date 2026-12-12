@@ -4463,11 +4463,15 @@ public struct WorkspacePlaceholder: View {
             }).value
             guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
             let margin = (r.margin ?? 0) / (knockdown > 0 ? knockdown : 1)
-            project.run.restoreOutcome(OptimizeOutcome(variants: [
-                OptimizeVariant(requestedVolumeFraction: made.share, achievedVolumeFraction: made.share, massGrams: r.grams ?? 0,
-                                supportVolumeVoxels: 0, meshTriangleCount: made.mesh.indices.count / 3, worstCaseMargin: margin,
-                                accepted: true, v3Passes: r.passes, meshVertices: made.mesh.vertices, meshIndices: made.mesh.indices)
-            ], stoppedOnMargin: false, cancelled: false, acceptedCount: 1))
+            var picked = OptimizeVariant(requestedVolumeFraction: made.share, achievedVolumeFraction: made.share,
+                                         massGrams: r.grams ?? 0, supportVolumeVoxels: 0,
+                                         meshTriangleCount: made.mesh.indices.count / 3, worstCaseMargin: margin, accepted: true,
+                                         v3Passes: r.passes, meshVertices: made.mesh.vertices, meshIndices: made.mesh.indices)
+            // ★ the reviewer's ruling (12-11): Results shows EXACTLY the finish check's margin (carve.json), never one worked
+            // back through the infill knockdown (ShownMargin reads this first)
+            picked.marginEffective = r.margin
+            project.run.restoreOutcome(OptimizeOutcome(variants: [picked], stoppedOnMargin: false, cancelled: false,
+                                                       acceptedCount: 1))
             carvePickOnResults = flow.id
         }
     }
