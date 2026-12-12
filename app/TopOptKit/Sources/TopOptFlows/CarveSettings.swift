@@ -153,14 +153,9 @@ public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
     /// The soft floor the run uses: Topology Optimization only, and only when this build's engine runs it.
     public var softFloorRuns: Bool { softFloor && process == .topologyOptimization && Self.softFloorInThisBuild }
 
-    /// The Quality row's time line (his 12-09: the time estimate doubles with Soft floor on). nil: Fast, as measured.
-    public func timeEstimate(_ q: RunQuality) -> String? {
-        guard softFloorRuns else { return q.timeEstimate }
-        switch q {
-        case .fast: return "About 2\u{00D7} longer (estimate)"
-        case .balanced, .fine: return "About 8\u{2013}20\u{00D7} longer (estimate)"
-        }
-    }
+    /// The Quality row's time line. ★ His 12-12 "agreed": the same with Soft floor on or off (no doubling). nil: Fast, as
+    /// measured.
+    public func timeEstimate(_ q: RunQuality) -> String? { q.timeEstimate }
 
     enum CodingKeys: String, CodingKey {
         case process, starts, memberSize, roundTubes, fullCheck, exactShape, softFloor, roundedEdges

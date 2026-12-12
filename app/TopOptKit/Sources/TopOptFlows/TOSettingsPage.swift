@@ -75,7 +75,7 @@ public enum TOSettingsHelp {
             grey: "Keeps plastic off box walls",
             info: "For Topology Optimization. On: during the run, plastic close to the design box's faces costs more, so "
                 + "the shape grows away from the walls instead of spreading along them. Your kept parts still reach the "
-                + "walls they sit on. It can take about twice as long, and the time estimate doubles with it on."),
+                + "walls they sit on."),
         .roundedEdges: .init(
             grey: "Curves where it meets box",
             info: "Once you pick a shape, it is rounded with a curve wherever it lies flat against the design box. Floor "

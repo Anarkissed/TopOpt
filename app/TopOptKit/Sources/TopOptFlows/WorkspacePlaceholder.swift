@@ -16112,7 +16112,7 @@ extension WorkspacePlaceholder {
 
     /// ★ Stage 7 step 16 (his fork 6 pick b): Balanced and Fine's time, as an estimate, under the Quality row.
     private var qualityEstimateLine: some View {
-        let words = project.carve.timeEstimate(project.quality) ?? ""   // ★ step 18: doubles with Soft floor on
+        let words = project.carve.timeEstimate(project.quality) ?? ""   // ★ his 12-12: the same with Soft floor on
         return Text(words).font(.system(size: 11.5)).foregroundStyle(DS.Color.textTertiary.color)
             .lineLimit(1)
             .said(words)

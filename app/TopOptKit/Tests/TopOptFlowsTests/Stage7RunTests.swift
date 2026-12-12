@@ -739,7 +739,9 @@ final class Stage7SetupFollowUpTests: XCTestCase {
         XCTAssertEqual(TopologySetupRow.roundedEdges.title, "Rounded edges")
         XCTAssertEqual(TOSettingsHelp.entry(.softFloor)?.grey, "Keeps plastic off box walls")
         XCTAssertEqual(TOSettingsHelp.entry(.roundedEdges)?.grey, "Curves where it meets box")
-        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("about twice as long") == true, "★ its (i) says it")
+        XCTAssertFalse(TOSettingsHelp.entry(.softFloor)?.info.contains("twice as long") ?? true,
+                       "★ his 12-12 \"agreed\": its (i) no longer gives a time")
+        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("Your kept parts still reach the walls they sit on.") == true)
         XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.hasSuffix(TOSettingsHelp.softFloorComing) == true,
                       "★ while the engine refuses it, its (i) says when it comes")
         XCTAssertEqual(RoundedEdges.allCases.map(\.title), ["Floor only", "Every wall", "Off"])
@@ -762,18 +764,21 @@ final class Stage7SetupFollowUpTests: XCTestCase {
         }
     }
 
-    /// The time estimate doubles with Soft floor on (once its engine runs it); Off, today's words.
-    func testTheTimeEstimateDoublesWithSoftFloorOn() {
-        var s = CarveSettings(softFloor: true)
-        XCTAssertNil(s.timeEstimate(.fast), "the engine refuses it in this build: Fast as measured")
-        CarveSettings.softFloorInThisBuild = true
-        XCTAssertEqual(s.timeEstimate(.fast), "About 2\u{00D7} longer (estimate)", "★ doubles")
-        XCTAssertEqual(s.timeEstimate(.balanced), "About 8\u{2013}20\u{00D7} longer (estimate)", "★ 4-10× doubled")
-        for q in RunQuality.allCases { XCTAssertLessThanOrEqual(LatticeCaptions.words(s.timeEstimate(q) ?? ""), 5) }
-        s.process = .generativeDesign
-        XCTAssertNil(s.timeEstimate(.fast), "Generative Design has no soft floor")
-        s = CarveSettings()
-        XCTAssertEqual(s.timeEstimate(.balanced), RunQuality.balanced.timeEstimate, "Off: today's words")
+    /// ★ His 12-12 "agreed": the time estimate is the same with Soft floor on or off, in either process.
+    func testTheTimeEstimateIsTheSameWithSoftFloorOn() {
+        for inBuild in [false, true] {
+            CarveSettings.softFloorInThisBuild = inBuild
+            for process in [DesignProcess.topologyOptimization, .generativeDesign] {
+                for on in [false, true] {
+                    var s = CarveSettings(softFloor: on)
+                    s.process = process
+                    for q in RunQuality.allCases {
+                        XCTAssertEqual(s.timeEstimate(q), q.timeEstimate, "\(q) \(process) soft floor \(on) build \(inBuild)")
+                    }
+                }
+            }
+        }
+        XCTAssertNil(CarveSettings(softFloor: true).timeEstimate(.fast), "Fast, as measured")
     }
 
     /// ★ A project never vanishes: old carve blocks (no softFloor / roundedEdges), an unknown value, and an old file with no
