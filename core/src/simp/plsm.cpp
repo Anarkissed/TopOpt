@@ -1251,18 +1251,19 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   const bool settle_net = settle_on && plsm.settle_span > 1;
   // ★ THE CALM SURFACE WITH THE CAREFUL STEP END (stage 7, the sample study of 12-12, the coordinator's (4)):
   // with the calm term on, plastic moves (not remove only) and the per-round settle stop (settled10), the
-  // re-fit is left out. The calm term bends phi across the skin between re-fits; each re-fit puts the
-  // slope back to one, which changes every skin cube's fill (occ reads phi with a fixed width), and the
-  // next rounds bend it again: the bracket's careful step read 0.045-0.14 of a cube every round against
-  // the 0.0237 line and ran to the 300-round cap, with a re-fit every 5 rounds and every 10 alike; the
-  // re-fit reported moving the skin 3.7 mm rms (0.45 mm without the calm term). With no re-fit the
-  // same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
+  // re-fit is left out. The calm term reads phi across the skin (phi / |grad phi| over a band of 3 cubes),
+  // and between re-fits it bends phi's slope there; each re-fit puts the slope back to one, the calm push
+  // changes, and the skin moves again. On the bracket's careful step the skin itself (the cubes changing
+  // side of 0.5) moved 0.05-0.12 of a cube every round, most in the round after each re-fit, against the
+  // 0.0237 line, and the step ran to the 300-round cap (a re-fit every 10 rounds or half the move limit
+  // alike; the re-fit reported moving the skin 3.7 mm rms, 0.45 mm without the calm term). With no re-fit
+  // the same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
   // only: the re-fit runs as written (the same bytes).
   const bool calm_no_refit = calm_on && settle_on && !settle_net && !ro_on;
   if (calm_no_refit)
     std::fprintf(stderr,
-                 "[calm] the careful step end: no re-fit while the calm surface is on (the re-fit's "
-                 "reset of phi's slope across the skin would read as a skin move every round)\n");
+                 "[calm] the careful step end: no re-fit while the calm surface is on (each re-fit changes the "
+                 "calm term's push, and the skin would move again every few rounds)\n");
   std::deque<std::vector<float>> settle_net_ring;
   if (settle_net)
     std::fprintf(stderr,
