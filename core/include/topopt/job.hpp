@@ -1840,4 +1840,21 @@ TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job
                              const StepModel& model, double min_piece_mm3,
                              double* cut_mm3 = nullptr, double thin_mm = 0.0);
 
+// TEST ONLY (12-11, plan-weld.md): THE FINISH'S WELD of `file` against his `part`, `keeps` and Keep `clears` (the
+// cutter made as a run makes it): near the keep regions only when `local` (run_job.cpp weld_near_keeps; it falls back
+// to the whole file when the stitched file is not clean), else the whole file as every finish before it; then welded
+// as written. `note` says which ran.
+TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
+                                  const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears,
+                                  double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
+                                  std::string* note);
+
+// The whole-file weld's memory check (run_job.cpp, 12-11): throws a JobError, one plain sentence for the app's centred
+// pop-up, when `triangles` at about 0.94 KB each need more than `available_mb`; no check when it is unknown (<= 0).
+void check_whole_weld_memory(long long triangles, double available_mb);
+// The memory the check reads (12-12, TOSolver's review): the smaller of the host's free memory and the app's own room
+// (on the iPad, os_proc_available_memory; -1 elsewhere); either unknown (<= 0) is left out; both unknown: -1.
+double weld_memory_available_mb(double host_mb, double app_mb);
+double app_memory_available_mb();
+
 }  // namespace topopt

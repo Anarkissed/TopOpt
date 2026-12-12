@@ -135,6 +135,7 @@ add_library(topopt
   src/mesh/lattice_union_volume.cpp
   src/mesh/lattice_volume_check.cpp
   src/mesh/mesh_simplify.cpp
+  src/mesh/mesh_thin.cpp
   src/mesh/lattice_dc.cpp
   src/mesh/lattice_boundary.cpp
   src/mesh/stepped_plan.cpp
@@ -493,6 +494,11 @@ add_test(NAME lattice_volume_check COMMAND test_lattice_volume_check)
 add_executable(test_mesh_simplify tests/unit/test_mesh_simplify.cpp)
 target_link_libraries(test_mesh_simplify PRIVATE topopt)
 add_test(NAME mesh_simplify COMMAND test_mesh_simplify)
+
+# The finish's thin mesh (12-11, plan-weld.md step 1): bounded quadric edge collapse in fixed tiles.
+add_executable(test_finish_thin tests/unit/test_finish_thin.cpp)
+target_link_libraries(test_finish_thin PRIVATE topopt)
+add_test(NAME finish_thin COMMAND test_finish_thin)
 
 # The sample coupon (ruling 2026-11-02, the addition).
 add_executable(test_lattice_coupon tests/unit/test_lattice_coupon.cpp)
@@ -2921,6 +2927,10 @@ if(OpenCASCADE_FOUND AND Eigen3_FOUND)
       target_compile_definitions(test_finish_run PRIVATE TOPOPT_HAVE_3MF)
     endif()
     add_test(NAME finish_run COMMAND test_finish_run)
+    # The finish's local weld (12-11, plan-weld.md step 3): near the keep regions, the whole-file weld's shape.
+    add_executable(test_finish_local_weld tests/unit/test_finish_local_weld.cpp)
+    target_link_libraries(test_finish_local_weld PRIVATE topopt manifold::manifold)
+    add_test(NAME finish_local_weld COMMAND test_finish_local_weld)
   endif()
 
   # ★ THE DEPTH TIE + THE PAD, COUNTED APART (task 2026-08-12-lattice-page-

@@ -635,7 +635,9 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     si.shell_mm = outer + (o.wall_loops - 1) * o.wall_line_width_mm;
   }
   if (o.infill_percent > 0.0 && o.infill_percent <= 100.0) si.infill = o.infill_percent / 100.0;
-  const fine::Space S = fine::make_space(raw, std::move(si));
+  // THE FINISH'S MEMORY DIET (12-11): S is not const so that a map is given back once its last reader is done (the
+  // passes read S through a const reference and never a map given back; each drop below names its readers)
+  fine::Space S = fine::make_space(raw, std::move(si));
   const fine::Grid& Gf = S.G;
   std::fprintf(stderr,
                "[finish] fine grid %d x %d x %d at %.3f mm (a quarter of the %.3f mm cube); exact zone: %d bolt Keep "
@@ -666,49 +668,81 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
     p1 = fine::tube_reskin(S, p0, &r);
     reps.push_back({"tubes", r});
     // the wall cut reads the re-skin's FILE back (its exact distance), as the Python's chain read tube_reskin's file
-    p1 = fine::mesh_sdf(fine::mesh_tets(p1, Gf), Gf);
+    const TriangleMesh t1 = fine::mesh_tets(p1, Gf);
+    fine::Field().swap(p1);  // the diet: the mesh holds it now
+    p1 = fine::mesh_sdf(t1, Gf);
   }
   auto stage_file = [&](const char* name, const fine::Field& f) {  // TEST ONLY (--keep-stages)
     if (ask.keep_stages) write_stl_file(join_path(out_dir, std::string("stage_") + name + ".stl"), fine::mesh_tets(f, Gf));
   };
   stage_file("rejoined", p0);
   if (ask.tubes) stage_file("tubes", p1);
+  if (ask.tubes) fine::Field().swap(p0);  // the diet: with the re-skin on, its file is the wall cut's input; p0 is not read again
   const fine::Field& in_cut = ask.tubes ? p1 : p0;
   // 4 L1 and the exact wall cut; 5 Rounded edges. The last pass is the one run again to match the grams.
-  const fine::WallCut wall(S, in_cut);
+  auto wall = std::make_unique<const fine::WallCut>(S, in_cut);
+  std::vector<char>().swap(S.Nf);  // the diet: the forbidden cubes are read by the wall cut's let-in only (its constructor)
   const bool round = ask.round_box != "off" && S.in.has_box;
   const double R = S.in.has_box ? fine::round_box_mm(S.in.box) : 0.0;
   json += ", \"round_mm\": " + json_num(round ? R : 0.0) + "}";
   std::unique_ptr<fine::RoundBox> rbox;
   fine::Field p2;
   auto last_pass = [&](double factor, fine::PassReport* r) -> fine::Field {
-    if (!round) return wall.run(factor, r);
+    if (!round) return wall->run(factor, r);
     return rbox->run(factor, r);
   };
   if (round) {
     fine::PassReport r;
-    p2 = wall.run(1.0, &r);
+    p2 = wall->run(1.0, &r);
     reps.push_back({"wall_cut", r});
     stage_file("wall_cut", p2);
+    // the diet: the wall cut is not run again (Rounded edges is the last pass): its maps, its input and the exact
+    // shapes (read by the wall cut's run only; Rounded edges reads the zone, the box, the kept cubes) given back
+    wall.reset();
+    fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(S.phiX);
     // Rounded edges read the wall cut's FILE back (its exact distance), as the Python's test (a) read the finished
     // file: the pull and the round offset a true distance, so a thin skin does not open
-    p2 = fine::mesh_sdf(fine::mesh_tets(p2, Gf), Gf);
+    {
+      const TriangleMesh t2 = fine::mesh_tets(p2, Gf);
+      fine::Field().swap(p2);  // the diet: the mesh holds it now
+      p2 = fine::mesh_sdf(t2, Gf);
+    }
     rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
   }
   // E1's chain: his keep regions as drawn, his Keep clears cut exactly, welded as written; not clean -> the fine grid
   std::shared_ptr<const KeepClearCut> cut_once;
   const RunFinish fin = make_run_finish(job, o, &model, G, &cut_once);
-  auto weld = [&](const fine::Field& phi, std::string* note) {
-    TriangleMesh m = fine::mesh_tets(phi, Gf);
+  auto weld = [&](TriangleMesh m, std::string* note) {  // m: the pass's map meshed (fine::mesh_tets)
     const double vox = h * h * h;
-    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
-    if (fin.part != nullptr && !job.keep_regions.empty())
-      m = keep_regions_exact(m, *fin.part, job.keep_regions, vox, h / fine::kUp);
+    // THE THIN MESH (his 12-11 decisions "Let's do both. Weld locally and a thin mesh", "Gentle"; plan-weld.md): the
+    // file thinned first, within 0.007 mm (RMS to its planes) and 0.035 mm both ways, so the weld holds a quarter of
+    // it or less. TEST ONLY --finish-no-thin keeps the file as meshed.
+    // THE WELD'S ZONE AS MESHED (run_job.cpp WeldZone): within 0.11 mm (kFuse, the joint's slab) plus 0.2 mm and two
+    // fine cells of the surfaces his keep regions and Keep clears cut along, the file is not thinned, so the weld's
+    // booleans cut the same triangles as before (a thinned surface under his part's kFuse lip moved it 0.05 mm on the
+    // motor mount).
+    if (!ask.no_thin) {
+      ThinStats ts;
+      ThinOptions to;
+      const WeldZone zone = weld_zone(job.keep_regions, fin.keep_clears,
+                                      fin.keep_clear_cut != nullptr && fin.keep_clear_cut->any, 0.31 + 2.0 * Gf.s);
+      if (!zone.prims.empty()) to.fixed = [&zone](const Vec3& p) { return zone.near(p); };
+      m = thin_mesh(std::move(m), to, &ts);
+      std::fprintf(stderr, "[finish] thin mesh: %lld -> %lld triangles (%.1f %%) in %d tile(s), %lld locked, %lld kept near "
+                   "the keep regions and Keep clears, %lld crease points; the furthest moved vertex %.4f mm from the old "
+                   "surface, the furthest old point %.4f mm from the new; %.1f s\n",
+                   ts.triangles_in, ts.triangles_out, ts.triangles_in > 0 ? 100.0 * ts.triangles_out / ts.triangles_in : 0.0,
+                   ts.tiles, ts.locked, ts.fixed, ts.crease_points, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
+    }
+    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped.
+    // THE LOCAL WELD (12-11, plan-weld.md): only near the keep regions and Keep clears (weld_near_keeps), the whole
+    // file as before when the stitched file is not clean or has more bodies (said on stderr). TEST ONLY
+    // --finish-whole-weld welds the whole file.
     double cut = 0.0;
-    if (fin.part != nullptr && fin.keep_clear_cut != nullptr)
-      m = keep_clear_exact(m, *fin.keep_clear_cut, *fin.part, fin.keep_clears, job.keep_regions, vox, &cut,
-                           fin.ctx.min_thickness_mm);
-    m = weld_as_written(m);
+    std::string how;
+    m = finish_weld_file(std::move(m), fin.part, job.keep_regions, fin.keep_clear_cut.get(), fin.keep_clears, vox,
+                         h / fine::kUp, fin.ctx.min_thickness_mm, !ask.whole_weld, &cut, &how);
+    if (!how.empty()) std::fprintf(stderr, "[finish] weld: %s\n", how.c_str());
     const WrittenAudit w = audit_as_written(m);
     char buf[320];
     if (w.non_manifold_edges || w.non_manifold_vertices || w.boundary_edges) {
@@ -728,7 +762,7 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // 8 the grams: the last pass at factor 1, then aimed at the check's miss (at most three passes)
   const std::string fin_stl = join_path(out_dir, "finished.stl"), chk_dir = join_path(out_dir, "finished_check");
   double f_prev = 0.0, g_prev = 0.0, factor = 1.0;
-  fine::Field phi;
+  std::vector<double> cf;  // the finished shape's coarse fill (below), taken from each pass's map before it is meshed
   fine::PassReport last_r;
   std::string weld_note;
   CarveCheck chk;
@@ -737,8 +771,18 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   int pass_n = 0;
   for (; pass_n < 3; ++pass_n) {
     last_r = fine::PassReport{};
-    phi = last_pass(factor, &last_r);
-    file = weld(phi, &weld_note);
+    // THE FINISH'S MEMORY DIET (12-11): the pass's map is read twice, by its coarse fill and by the mesher; it is given
+    // back before the weld and the check (neither reads it). So are Rounded edges' own maps (ext, phiR, wround: 12 bytes
+    // a fine cell), made again from the same inputs, the same numbers, if the grams want another pass
+    TriangleMesh m0;
+    {
+      if (round && !rbox) rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
+      const fine::Field phi = last_pass(factor, &last_r);
+      cf = fine::coarse_fill(phi, Gf);
+      m0 = fine::mesh_tets(phi, Gf);
+    }
+    if (round) rbox.reset();
+    file = weld(std::move(m0), &weld_note);
     write_stl_file(fin_stl, file);
     std::filesystem::remove_all(chk_dir, ec);
     {
@@ -776,6 +820,11 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   }
   if (pass_n == 3) pass_n = 2;
   reps.push_back({round ? "rounded_edges" : "wall_cut", last_r});
+  // the diet: no fine map is read after the passes (the file, its check and design.bin read the file)
+  wall.reset(), rbox.reset();
+  fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(p2);
+  fine::Field().swap(S.dk), fine::Field().swap(S.phiZ), fine::Field().swap(S.phiX), fine::Field().swap(S.phiDB);
+  std::vector<char>().swap(S.K);
   // 7 the file check on every kept part
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
@@ -799,7 +848,6 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   const bool passes = reason.empty();
   // the coarse fill of the finished shape (the app's own drawing of it, and a later run's start)
   {
-    const std::vector<double> cf = fine::coarse_fill(phi, Gf);
     const std::string fp = join_path(out_dir, "finished.fill.f64");
     std::ofstream(fp, std::ios::binary).write(reinterpret_cast<const char*>(cf.data()), static_cast<std::streamsize>(cf.size() * sizeof(double)));
     char side[256];

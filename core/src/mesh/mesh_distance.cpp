@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 
 namespace topopt {
 namespace {
@@ -102,8 +103,8 @@ static void closest_on_triangle(const Vec3& p, const Vec3& a, const Vec3& b,
   region = 6;
 }
 
-MeshDistance::MeshDistance(const TriangleMesh& mesh, double cell_mm)
-    : mesh_(&mesh), tri_count_(mesh.triangles.size()) {
+MeshDistance::MeshDistance(const TriangleMesh& mesh, double cell_mm, bool unsigned_only)
+    : mesh_(&mesh), tri_count_(mesh.triangles.size()), unsigned_only_(unsigned_only) {
   if (tri_count_ == 0) return;
 
   // ── bounding box + a cell size. The default is the mean triangle bounding
@@ -190,6 +191,10 @@ MeshDistance::MeshDistance(const TriangleMesh& mesh, double cell_mm)
         for (long i = l[0]; i <= h[0]; ++i)
           cell_tris_[fill[cell_index(i, j, k)]++] = static_cast<std::uint32_t>(ti);
   }
+
+  // The finish's shared instance (unsigned only) stops here: the pseudonormals and the stamps are the signed
+  // query's and the plain queries' (THE FINISH'S MEMORY DIET, 12-11).
+  if (unsigned_only_) return;
 
   // ── pseudonormals. Face normals are UNNORMALISED area-weighted normals; only
   // their direction is ever read, and the sums below are the standard
@@ -294,13 +299,14 @@ MeshDistance::MeshDistance(const TriangleMesh& mesh, double cell_mm)
 }
 
 void MeshDistance::gather_cell(long cx, long cy, long cz, const Vec3& p,
-                               Closest& best) const {
+                               Closest& best, std::uint32_t* stamp,
+                               std::uint32_t query) const {
   if (cx < 0 || cy < 0 || cz < 0 || cx >= nx_ || cy >= ny_ || cz >= nz_) return;
   const std::size_t e = static_cast<std::size_t>((cz * ny_ + cy) * nx_ + cx);
   for (std::uint32_t s = cell_start_[e]; s < cell_start_[e + 1]; ++s) {
     const std::uint32_t ti = cell_tris_[s];
-    if (stamp_[ti] == query_) continue;
-    stamp_[ti] = query_;
+    if (stamp[ti] == query) continue;
+    stamp[ti] = query;
     const auto& t = mesh_->triangles[ti];
     Vec3 q;
     int region = 6;
@@ -320,12 +326,13 @@ void MeshDistance::gather_cell(long cx, long cy, long cz, const Vec3& p,
   }
 }
 
-MeshDistance::Closest MeshDistance::closest(const Vec3& p) const {
+MeshDistance::Closest MeshDistance::closest(const Vec3& p, std::uint32_t* stamp,
+                                            std::uint32_t& query) const {
   Closest best;
   best.dist2 = std::numeric_limits<double>::infinity();
-  if (++query_ == 0) {  // stamp wrap: clear once, then continue
-    std::fill(stamp_.begin(), stamp_.end(), 0);
-    query_ = 1;
+  if (++query == 0) {  // stamp wrap: clear once, then continue
+    std::fill(stamp, stamp + tri_count_, 0);
+    query = 1;
   }
   auto clampi = [](long v, long n) { return v < 0 ? 0 : (v >= n ? n - 1 : v); };
   const long ci = clampi(static_cast<long>(std::floor((p.x - lo_.x) / cell_)), nx_);
@@ -334,24 +341,24 @@ MeshDistance::Closest MeshDistance::closest(const Vec3& p) const {
   const long max_shell = std::max({nx_, ny_, nz_});
   for (long s = 0; s <= max_shell; ++s) {
     if (s == 0) {
-      gather_cell(ci, cj, ck, p, best);
+      gather_cell(ci, cj, ck, p, best, stamp, query);
     } else {
       // The Chebyshev shell SURFACE only: two full k-faces, then the four side
       // bands of each intermediate k-slab (the same enumeration
       // LatticeBoundary::voxel_distance uses over voxel cubes).
       for (long j = cj - s; j <= cj + s; ++j)
         for (long i = ci - s; i <= ci + s; ++i) {
-          gather_cell(i, j, ck - s, p, best);
-          gather_cell(i, j, ck + s, p, best);
+          gather_cell(i, j, ck - s, p, best, stamp, query);
+          gather_cell(i, j, ck + s, p, best, stamp, query);
         }
       for (long k = ck - s + 1; k <= ck + s - 1; ++k) {
         for (long i = ci - s; i <= ci + s; ++i) {
-          gather_cell(i, cj - s, k, p, best);
-          gather_cell(i, cj + s, k, p, best);
+          gather_cell(i, cj - s, k, p, best, stamp, query);
+          gather_cell(i, cj + s, k, p, best, stamp, query);
         }
         for (long j = cj - s + 1; j <= cj + s - 1; ++j) {
-          gather_cell(ci - s, j, k, p, best);
-          gather_cell(ci + s, j, k, p, best);
+          gather_cell(ci - s, j, k, p, best, stamp, query);
+          gather_cell(ci + s, j, k, p, best, stamp, query);
         }
       }
     }
@@ -385,14 +392,32 @@ MeshDistance::Closest MeshDistance::closest(const Vec3& p) const {
   return best;
 }
 
+void MeshDistance::need_own_stamps() const {
+  if (unsigned_only_)
+    throw std::logic_error("MeshDistance: built unsigned_only (shared): query it with a thread's own Stamps");
+}
+
+MeshDistance::Stamps MeshDistance::stamps() const {
+  Stamps st;
+  st.visit.assign(tri_count_, 0);
+  return st;
+}
+
+double MeshDistance::unsigned_distance(const Vec3& p, Stamps& st) const {
+  if (tri_count_ == 0) return 0.0;
+  return std::sqrt(closest(p, st.visit.data(), st.query).dist2);
+}
+
 double MeshDistance::unsigned_distance(const Vec3& p) const {
   if (tri_count_ == 0) return 0.0;
-  return std::sqrt(closest(p).dist2);
+  need_own_stamps();
+  return std::sqrt(closest(p, stamp_.data(), query_).dist2);
 }
 
 double MeshDistance::signed_distance(const Vec3& p) const {
   if (tri_count_ == 0) return 0.0;
-  const Closest c = closest(p);
+  need_own_stamps();
+  const Closest c = closest(p, stamp_.data(), query_);
   const double d = std::sqrt(c.dist2);
   if (c.tri < 0) return 0.0;
   const auto& t = mesh_->triangles[static_cast<std::size_t>(c.tri)];
