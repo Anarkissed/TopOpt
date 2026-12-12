@@ -159,6 +159,7 @@ struct NumberPadField: ViewModifier {
                               onDone: { presented = false },
                               onText: onText)
                         .presentationCompactAdaptationPopover()
+                        .dsTouchSpace()   // his 12-11: a popover's own touch space (TouchTarget.swift)
                 }
                 .onChange(of: presented) { open in
                     if open { typed = nil; NumberPadProbe.lastOpen = (padEdge, anchor, windowWidth) } else { closed() }

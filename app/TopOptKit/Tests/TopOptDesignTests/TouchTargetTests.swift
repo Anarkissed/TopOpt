@@ -1,6 +1,7 @@
 // TouchTargetTests — the 44 pt rule's split (his ruling 12-11, TouchTarget.swift), headless: every target reaches 44 × 44
-// where the room allows, two neighbours split the gap between them and never overlap, the free side takes what the
-// crowded side cannot, and a target drawn inside another is not its neighbour.
+// where the room allows, two neighbours split the gap between them and never overlap (one that never grows leaves the
+// whole gap to the other), the free side takes what the crowded side cannot, a target drawn inside another is not its
+// neighbour, and a panel's "N more" cue never reaches into the row its fold cuts (only the row's shown part counts).
 
 import XCTest
 import SwiftUI
@@ -24,9 +25,10 @@ final class TouchTargetTests: XCTestCase {
     }
 
     func testAloneGrowsEvenlyToFortyFour() {
-        let g = DSTouch.alone(CGSize(width: 28, height: 20))
-        XCTAssertEqual(g, DSTouchGrowth(top: 12, left: 8, bottom: 12, right: 8))
-        XCTAssertEqual(DSTouch.alone(CGSize(width: 64, height: 48)), .zero, "a control already 44 or more never grows")
+        XCTAssertEqual(DSTouch.resolve(["one": CGRect(x: 0, y: 0, width: 28, height: 20)])["one"],
+                       DSTouchGrowth(top: 12, left: 8, bottom: 12, right: 8))
+        XCTAssertEqual(DSTouch.resolve(["one": CGRect(x: 0, y: 0, width: 64, height: 48)])["one"], .zero,
+                       "a control already 44 or more never grows")
         let r = touch(["one": CGRect(x: 100, y: 100, width: 51, height: 31)])["one"]!
         XCTAssertEqual(r, CGRect(x: 100, y: 93.5, width: 51, height: 44), "a 51 × 31 switch: 6.5 pt above and below")
     }
@@ -69,6 +71,31 @@ final class TouchTargetTests: XCTestCase {
         let t = touch(["a": a, "b": b])
         assertFinger(t["a"]!, "a"); assertFinger(t["b"]!, "b")
         assertApart(t["a"]!, t["b"]!, "corner to corner")
+    }
+
+    func testANeighbourThatNeverGrowsLeavesTheWholeGap() {
+        // a 30 pt chip 6 pt left of a 44 pt button: the chip may take all 6 (the button never grows toward it)
+        let chip = CGRect(x: 100, y: 100, width: 30, height: 44), button = CGRect(x: 136, y: 100, width: 44, height: 44)
+        let t = touch(["chip": chip, "button": button])
+        XCTAssertEqual(t["chip"]!.maxX, 136, accuracy: 0.02, "the whole gap, up to the button's edge")
+        XCTAssertEqual(t["button"], button, "the button keeps its own frame")
+        assertFinger(t["chip"]!, "the chip"); assertApart(t["chip"]!, t["button"]!, "chip and button")
+    }
+
+    func testAPanelsMoreCueNeverReachesIntoTheRowItsFoldCuts() {
+        // B2 (the review's numbers): a 348 pt panel, 48 pt rows, the fold cutting a row so v pt of it shows; the cue (28 pt)
+        // sits on the fold. Only what the body shows counts: the row above, the cut row's shown part, the cue.
+        let fold: CGFloat = 300
+        for v: CGFloat in [12, 20, 30, 40] {
+            let above = CGRect(x: 0, y: fold - v - 48, width: 348, height: 48)
+            let cut = CGRect(x: 0, y: fold - v, width: 348, height: v)
+            let cue = CGRect(x: 0, y: fold, width: 348, height: 28)
+            let t = touch(["above": above, "cut": cut, "cue": cue])
+            XCTAssertEqual(t["cue"]!.minY, fold, accuracy: 0.02, "v \(v): the cue never reaches up into the cut row")
+            XCTAssertEqual(t["cue"]!.maxY, fold + 44, accuracy: 0.02, "v \(v): it takes its 16 pt below")
+            assertApart(t["cut"]!, t["cue"]!, "v \(v): the cut row and the cue")
+            assertApart(t["above"]!, t["cut"]!, "v \(v): the row above and the cut row")
+        }
     }
 
     func testPartlyOverlappingDrawingsNeverGrowTowardEachOther() {

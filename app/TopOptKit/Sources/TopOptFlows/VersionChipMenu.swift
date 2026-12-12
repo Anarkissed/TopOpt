@@ -82,6 +82,7 @@ struct VersionChipMenu: View {
             .strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .dsShadow(DS.Shadow.panel)
+        .dsTouchCover(1)   // his 12-11: what the drawer covers takes no touch area while it is up (TouchTarget.swift)
         .background(DSParts.publish(Self.key + "Drawer"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Self.key + "-drawer")

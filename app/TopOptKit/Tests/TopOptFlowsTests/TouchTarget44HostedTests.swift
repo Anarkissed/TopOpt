@@ -6,10 +6,13 @@
 // reports each target's final touch rect (DSTouchAreaKey, only while DSTouch.recording) and the test reads those:
 //   1. every shared target on the page reaches 44 × 44 and holds what it draws (or is boxed in by its neighbours: named);
 //   2. no two touch areas overlap (a target drawn inside another — a row's eye in its row — is the inner one's, as before);
-//   3. a real click in the grown margin is the control's own, and two neighbours split their gap (a small segmented control
-//      and a switch, at the same 11″ size);
+//   3. a real click in the grown margin is the control's own, and two neighbours split their gap (a small segmented control,
+//      a switch and a setting's menu, at the same 11″ size);
 //   4. the page draws the same pixels with the touch areas as without them (the before and after pictures; with
 //      APP_BUILD_SHOT_DIR set, both are written, and a third with the touch areas drawn over the page).
+// It sees the targets the shared parts wrap (DSTouchTarget); the page's own controls report nothing yet (the builder's TODO
+// list). Two more cases from the independent review: a presented sheet splits its gaps in its own space (B1), and a panel's
+// "N more" cue never takes the taps of the row its fold cuts (B2).
 #if canImport(AppKit) && canImport(MetalKit)
 import XCTest
 import SwiftUI
@@ -68,7 +71,9 @@ final class TouchTarget44HostedTests: XCTestCase {
         // held for him, and named here so a new one fails: Settings › Units' middle segment (kg │ lb │ N, 1 pt apart).
         let heldBoxedIn: Set<String> = ["segment-lb"]
         var boxedIn: Set<String> = []
-        for a in all {
+        // (a target its scroll body cuts is partly scrolled out: a scroll brings it whole; one under a pop-up or drawer does
+        // not count while it is covered)
+        for a in all where !a.cut && !a.covered {
             let near = all.filter { $0 != a && $0.drawn.insetBy(dx: -DSTouch.minimum, dy: -DSTouch.minimum).intersects(a.drawn) }
             let what = "'\(a.name)' drawn \(a.drawn.integral), touch \(a.touch), beside \(near.map { "\($0.name) \($0.drawn.integral)" })"
             XCTAssertTrue(a.touch.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "★ \(what): its touch area drops some of it")
@@ -124,7 +129,7 @@ final class TouchTarget44HostedTests: XCTestCase {
         }
 
         // 3: a real click in the grown margin is the control's own; two neighbours split their gap
-        final class Picked { var unit = "kg"; var on = false }
+        final class Picked { var unit = "kg"; var on = false; var mode = "On" }
         let picked = Picked()
         struct Probe: View {
             let picked: Picked
@@ -135,6 +140,11 @@ final class TouchTarget44HostedTests: XCTestCase {
                     SegmentedGlass([.init("kg", "kg"), .init("lb", "lb")],
                                    selection: Binding(get: { unit }, set: { unit = $0; picked.unit = $0 }), small: true)
                     GlassToggle(isOn: on) { on.toggle(); picked.on = on }
+                    SettingRow(key: "probeMenu", id: "probeMenu", label: "Mode", value: picked.mode) {
+                        Button("On") { picked.mode = "On" }
+                        Button("Off") { picked.mode = "Off" }
+                    }
+                    .fixedSize()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(DS.Color.background.color)
@@ -163,8 +173,128 @@ final class TouchTarget44HostedTests: XCTestCase {
         XCTAssertLessThan(sw.drawn.height, 44, "premise: the switch is drawn under 44 pt tall")
         ph.click(CGPoint(x: sw.drawn.midX, y: sw.drawn.minY - 6), settle: 0.4)
         XCTAssertTrue(picked.on, "★ a tap 6 pt above the switch is not its own (touch \(sw.touch), drawn \(sw.drawn))")
+        // a setting's menu (a Menu, not a Button), 4 pt left of what it draws: its own menu opens, and its pick lands
+        let menu = try XCTUnwrap(probeAreas.all.values.first { $0.name == "probeMenu" }, "the setting's menu reports")
+        XCTAssertLessThan(menu.drawn.width, 44, "premise: the menu's value is drawn under 44 pt wide")
+        XCTAssertGreaterThanOrEqual(menu.drawn.minX - menu.touch.minX, 4.5, "premise: its touch area reaches 4 pt left of it")
+        let offered = menuOffered(ph, at: CGPoint(x: menu.drawn.minX - 4, y: menu.drawn.midY), pick: "Off")
+        XCTAssertEqual(offered, ["On", "Off"], "★ a tap 4 pt left of the menu does not open it (touch \(menu.touch), drawn \(menu.drawn))")
+        XCTAssertEqual(picked.mode, "Off", "the menu's pick lands")
         for a in probeAreas.all.values {
             XCTAssertGreaterThanOrEqual(min(a.touch.width, a.touch.height), DSTouch.minimum - 0.5, "★ '\(a.name)': \(a.touch.size)")
+        }
+    }
+
+    /// A real click at `p` that opens a native menu: its titles, and `pick` chosen while it tracks (AppBuildHost.pickFromMenu's
+    /// way). Empty when no menu opened.
+    private func menuOffered(_ h: AppBuildHost, at p: CGPoint, pick: String) -> [String] {
+        var offered: [String] = []
+        let obs = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+            guard let m = n.object as? NSMenu else { return }
+            RunLoop.main.perform(inModes: [.eventTracking, .default, .modalPanel]) {
+                offered = m.items.map(\.title)
+                m.cancelTracking()
+                if let i = m.items.firstIndex(where: { $0.title == pick }) { m.performActionForItem(at: i) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(obs) }
+        h.click(p, settle: 2)
+        return offered
+    }
+
+    // MARK: B1 — a presented sheet splits its gaps in its own space; with no space, no growth
+
+    /// Library › Settings, as its sheet presents it (LibraryViews: `AppSettingsView(…).dsTouchSpace()`): Units, kg │ lb │ N,
+    /// 2 pt apart. Without the root's space a target used to grow evenly on its own, so kg's area ran 4.5 pt into lb's.
+    func testTheLibrarySettingsSheetSplitsItsUnitsAndNothingGrowsWithoutASpace() throws {
+        DSTouch.recording = true
+        defer { DSTouch.recording = false }
+        let suite = "TouchTarget44HostedTests-\(UUID().uuidString)"
+        defer { UserDefaults().removePersistentDomain(forName: suite) }
+        let d = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let settings = AppSettings(defaults: d)
+        func sheet() -> some View {
+            ZStack {
+                DS.Color.background.color.ignoresSafeArea()
+                AppSettingsView(settings: settings, projection: ViewProjection(defaults: d), compute: ComputeLocationModel(defaults: d),
+                                storage: {}, done: {})
+                    .frame(width: 600)
+            }
+        }
+        // no space: nothing grows, so nothing can overlap
+        let bare = Areas()
+        let hb = AppBuildHost(sheet().onPreferenceChange(DSTouchAreaKey.self) { bare.all = $0 }, size: AppBuildHost.landscape11, test: self)
+        hb.pump(1.5)
+        XCTAssertFalse(bare.all.isEmpty, "premise: the sheet's shared targets report")
+        for a in bare.all.values {
+            XCTAssertEqual(a.touch, a.drawn, "★ '\(a.name)' grew with no space above it")
+        }
+        // its own space, as presented
+        let areas = Areas()
+        let h = AppBuildHost(sheet().dsTouchSpace().onPreferenceChange(DSTouchAreaKey.self) { areas.all = $0 },
+                             size: AppBuildHost.landscape11, test: self)
+        h.pump(1.5)
+        let units = WeightUnit.allCases.map(\.label)
+        let segs = try units.map { u in try XCTUnwrap(areas.all.values.first { $0.name == "segment-\(u)" }, "the \(u) segment reports") }
+            .sorted { $0.drawn.minX < $1.drawn.minX }
+        XCTAssertEqual(segs.count, 3, "premise: kg │ lb │ N")
+        for (i, a) in segs.enumerated() {
+            for b in segs[(i + 1)...] {
+                XCTAssertFalse(a.touch.insetBy(dx: 0.25, dy: 0.25).intersects(b.touch.insetBy(dx: 0.25, dy: 0.25)),
+                               "★ '\(a.name)' \(a.touch) and '\(b.name)' \(b.touch) overlap in the sheet")
+            }
+        }
+        // real clicks half a point inside each drawn edge pick the segment drawn there
+        func pick(_ x: CGFloat, _ a: DSTouchArea, _ what: String) {
+            h.click(CGPoint(x: x, y: a.drawn.midY), settle: 0.4)
+            XCTAssertEqual(settings.units.label, String(a.name.dropFirst("segment-".count)), "★ \(what) picks another segment")
+        }
+        pick(segs[1].drawn.minX + 0.5, segs[1], "lb's left edge")
+        pick(segs[0].drawn.maxX - 0.5, segs[0], "kg's right edge")
+        pick(segs[1].drawn.maxX - 0.5, segs[1], "lb's right edge")
+        pick(segs[2].drawn.minX + 0.5, segs[2], "N's left edge")
+        pick(segs[0].drawn.minX + 0.5, segs[0], "kg's left edge")
+    }
+
+    // MARK: B2 — the "N more" cue and the row its fold cuts
+
+    /// A DSPanel of 48 pt rows whose fold cuts a row so v pt of it show (v = 12, 20, 30): the cue never reaches up into that
+    /// row, no two areas overlap, and a click on the row's shown part (1 pt above the fold, and its middle) is the row's.
+    func testAPanelsMoreCueNeverTakesTheTapsOfTheRowItsFoldCuts() throws {
+        DSTouch.recording = true
+        defer { DSTouch.recording = false }
+        final class Taps { var n: [Int: Int] = [:] }
+        for v: CGFloat in [12, 20, 30] {
+            let taps = Taps()
+            let areas = Areas()
+            // (a panel with no footer: its body is maxHeight − 48 (header) − 28 (cue); two whole rows, then v pt of the third)
+            let panel = DSPanel(key: "probePanel", title: "Probe", maxHeight: 76 + 2 * DSParts.rowHeight + v, open: .constant(true)) {
+                ForEach(0..<6, id: \.self) { i in
+                    DSRow(.group, key: "probeRow\(i)", name: "Row \(i)", tap: { taps.n[i, default: 0] += 1 })
+                }
+            }
+            let h = host(VStack { panel; Spacer() }.padding(40).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(DS.Color.background.color), areas)
+            h.pump(1.2)
+            let cut = try XCTUnwrap(areas.all.values.first { $0.name == "probeRow2" }, "v \(v): the cut row reports its shown part")
+            let cue = try XCTUnwrap(areas.all.values.first { $0.name == "probePanelMore" }, "v \(v): the cue reports")
+            XCTAssertTrue(cut.cut, "v \(v): premise: the fold cuts row 2")
+            XCTAssertEqual(cut.drawn.height, v, accuracy: 0.6, "v \(v): premise: \(v) pt of it show")
+            let fold = cut.drawn.maxY
+            XCTAssertEqual(cue.drawn.minY, fold, accuracy: 0.6, "v \(v): premise: the cue sits on the fold")
+            XCTAssertNil(areas.all.values.first { $0.name == "probeRow4" }, "v \(v): a row scrolled out reports nothing")
+            XCTAssertGreaterThanOrEqual(cue.touch.minY, fold - 0.5, "★ v \(v): the cue reaches up into the cut row (\(cue.touch))")
+            let all = Array(areas.all.values)
+            for (i, a) in all.enumerated() {
+                for b in all[(i + 1)...] {
+                    XCTAssertFalse(a.touch.insetBy(dx: 0.5, dy: 0.5).intersects(b.touch.insetBy(dx: 0.5, dy: 0.5)),
+                                   "★ v \(v): '\(a.name)' \(a.touch) and '\(b.name)' \(b.touch) overlap")
+                }
+            }
+            h.click(CGPoint(x: cut.drawn.midX, y: fold - 1), settle: 0.5)
+            XCTAssertEqual(taps.n[2], 1, "★ v \(v): a click 1 pt above the fold is not the cut row's (taps \(taps.n))")
+            h.click(CGPoint(x: cut.drawn.midX, y: fold - v / 2), settle: 0.5)
+            XCTAssertEqual(taps.n[2], 2, "★ v \(v): a click on the middle of its shown part is not the cut row's (taps \(taps.n))")
         }
     }
 }

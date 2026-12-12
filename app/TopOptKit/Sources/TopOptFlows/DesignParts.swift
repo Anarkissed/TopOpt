@@ -157,6 +157,7 @@ public struct DSPanel<Content: View, Footer: View>: View {
                             })
                         }
                         .frame(height: bodyHeight)   // as tall as its rows, never past the panel's max
+                        .dsTouchClip()   // his 12-11: a row's touch area counts only the part the body shows (TouchTarget.swift)
                         .coordinateSpace(name: DSParts.bodySpace)
                         .onPreferenceChange(DSPanelRowsKey.self) { rows = $0 }
                         .background(GeometryReader { g in

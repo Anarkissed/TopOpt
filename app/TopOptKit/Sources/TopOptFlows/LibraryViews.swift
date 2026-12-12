@@ -462,6 +462,7 @@ struct LibraryHomeView: View {
         .sheet(isPresented: $settingsOpen, onDismiss: { AppSettings.shared.applyAccent() }) {
             AppSettingsView(settings: AppSettings.shared, projection: ViewProjection.shared, compute: compute,
                             storage: { settingsOpen = false; go(.storage) }, done: { settingsOpen = false })
+                .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
         }
         .confirmationDialog("Ungroup the Library?", isPresented: $confirmUngroup, titleVisibility: .visible) {
             Button("Ungroup", role: .destructive, action: ungroup)
@@ -749,6 +750,7 @@ struct ProjectFolderView: View {
         .overlay { if exportOpen, let project { exportSheet(project) } }
         .sheet(isPresented: Binding(get: { !library.exportedFiles.isEmpty }, set: { if !$0 { library.exportedFiles = [] } })) {
             ShareSheet(items: library.exportedFiles)
+                .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
         }
         .alert("Rename project", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))

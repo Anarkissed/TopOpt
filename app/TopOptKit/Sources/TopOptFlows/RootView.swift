@@ -264,6 +264,7 @@ public struct RootView: View {
                 .background(CornerPairStyle.publish("sheet"))   // ★ B2 (U17): the lane keeps its notifications off the sheet
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11: what a sheet covers takes no touch area while it is up (TouchTarget.swift)
     }
 
     private var importOverlay: some View {
@@ -276,6 +277,7 @@ public struct RootView: View {
             GlassSheet { ImportSheet(model: model) }
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11 (TouchTarget.swift)
         .animation(DS.Motion.sheetIn, value: model.importSheetPresented)
     }
 
@@ -297,6 +299,7 @@ struct PrintParamsOverlay: View {
                 .background(CornerPairStyle.publish("sheet"))   // ★ B2 (U17): the lane keeps its notifications off the sheet
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11 (TouchTarget.swift)
         .animation(DS.Motion.sheetIn, value: model.printParamsSheetPresented)
     }
 }

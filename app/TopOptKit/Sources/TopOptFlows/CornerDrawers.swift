@@ -143,6 +143,7 @@ public struct CornerMoreDrawer: View {
             }
             .frame(maxHeight: Swift.max(DSParts.target, maxHeight))
             .fixedSize(horizontal: false, vertical: true)
+            .dsTouchClip()   // his 12-11: a row's touch area counts only the part the drawer shows (TouchTarget.swift)
             .onAppear { DispatchQueue.main.async { reader.scrollTo(Self.footID(key), anchor: .bottom) } }
         }
         .frame(width: width)
@@ -151,6 +152,7 @@ public struct CornerMoreDrawer: View {
             .strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .dsShadow(DS.Shadow.panel)
+        .dsTouchCover(1)   // his 12-11: what the drawer covers takes no touch area while it is up (TouchTarget.swift)
         .background(DSParts.publish(key + "Drawer"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(key + "-drawer")
@@ -251,9 +253,18 @@ public struct CornerMoreDrawer: View {
 
 /// A ⌃ drawer row's press: the row lights faintly while the finger is down (the menu's highlight).
 struct CornerMoreRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
+    func makeBody(configuration: Configuration) -> some View { CornerMoreRowFace(configuration: configuration) }
+}
+
+/// The row as drawn: its pressed fill covers the row only, never the touch area round it (his 12-11, TouchTarget.swift).
+private struct CornerMoreRowFace: View {
+    let configuration: ButtonStyleConfiguration
+    @Environment(\.dsTouchPad) private var pad
+
+    var body: some View {
         configuration.label
-            .background(configuration.isPressed ? DS.Color.fillSelected.color : Color.clear)
+            .background((configuration.isPressed ? DS.Color.fillSelected.color : Color.clear)
+                .padding(EdgeInsets(top: pad.top, leading: pad.left, bottom: pad.bottom, trailing: pad.right)))
     }
 }
 
