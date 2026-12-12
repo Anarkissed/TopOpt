@@ -492,6 +492,7 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .wholePathAlongside,
                                               runner: BridgeCarveRunner(bridge: bridge), store: fs)
         Step18Fixtures.waitUntil(10) { run.frameCount >= 3 }
+        XCTAssertEqual(run.bar?.exact, .wholePathAlongside, "★ before any final, while it runs: the project's saved Exact shape")
         run.cancel()
         Step18Fixtures.waitUntil(10) { run.phase != .running }
         XCTAssertEqual(run.phase, .cancelled, "★ cancelled")
@@ -501,7 +502,8 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         XCTAssertEqual(run.frameCount, kept, "the bar holds them all")
         XCTAssertEqual(run.statusLine, CarveRunWords.cancelled)
         XCTAssertTrue(CarveResumeRecords.all().isEmpty, "a cancelled run is never picked up")
-        XCTAssertEqual(run.bar?.exact, .wholePathAlongside, "★ before any final: the project's saved Exact shape")
+        XCTAssertEqual(run.bar?.exact, .pickedStepOnly,
+                       "★ #362's round 5: it ended with no final, so a pick redoes the step (never a bar waiting for none)")
     }
 
     /// iOS stopped the app mid-run: the next open picks it up from its last step end, says so in a centred pop-up, and the

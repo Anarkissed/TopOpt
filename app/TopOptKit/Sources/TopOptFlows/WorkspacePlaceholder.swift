@@ -2565,7 +2565,7 @@ public struct WorkspacePlaceholder: View {
             closedCarveRun = nil
             let cr = CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
                                                  runner: CarveRunFlow.runner(remote: remote), store: store)
-            cr.thenLattice = thenLattice   // ★ step 21: kept with the run, so it carries on after iOS's stop too
+            cr.startsThenLattice(thenLattice)   // ★ step 21: kept with the run (and its hand-off, #362's round 5) from the start
         }
         guard remote == nil, CarveDevice.availableGB != nil else { begin(); return }
         // This iPad: the memory check before Run. The Quality list's figure for this part and Quality when it has one;

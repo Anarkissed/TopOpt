@@ -153,8 +153,23 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// or when the run is done and no final ever started (#362's round 4, B6: never a bar waiting for a final that is not).
     public var runExact: ExactShape {
         if pickedStepOnly { return .pickedStepOnly }
-        if projectExact == .wholePathAlongside, finalRun == nil, phase == .done { return .pickedStepOnly }
+        if projectExact == .wholePathAlongside, finalRun == nil, runEnded { return .pickedStepOnly }
         return projectExact
+    }
+
+    /// ★ #362's round 5: the run has ended for good: done, cancelled or failed ("stopped" carries on).
+    public var runEnded: Bool {
+        switch phase {
+        case .done, .cancelled, .failed: return true
+        case .running, .stopped: return false
+        }
+    }
+
+    /// ★ #362's round 5: "Optimize, then Lattice" is kept with the run from its start (app.json), so an app closed before
+    /// the run's end still hands its shape on when the version opens again; a run that ends without a shape clears it.
+    func startsThenLattice(_ on: Bool) {
+        thenLattice = on
+        if on { handOffPending = true }
     }
 
     private func saveAppRecord() {
@@ -255,6 +270,10 @@ public final class CarveRun: ObservableObject, Identifiable {
             } else {
                 phase = .failed("The run stopped early.")
             }
+        }
+        switch end.state {   // ★ #362's round 5: a run that ends without its shapes hands nothing on
+        case .cancelled, .failed, .none: handOffPending = false
+        case .done, .stopped: break
         }
         reload(runsChanged: true)
         if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice

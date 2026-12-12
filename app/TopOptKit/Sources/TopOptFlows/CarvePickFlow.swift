@@ -382,20 +382,14 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     /// next lightest (at most three). Returns the passing result, or nil after saying "No shape passes" in a centred
     /// pop-up (nothing failing is ever sent on). A Close or a technical stop ends it there: no verdict is said for
     /// shapes it never checked (a technical stop says so in its own pop-up).
-    /// `finalEnded`: the final carve has ended (#362, 12-12), so a frame it never reached will never be ready: no wait for
-    /// it (the hand-off ends with "No shape passes", said once, instead of waiting and finishing again on every open).
+    /// `finalEnded`: the final carve has ended (#362, 12-12), so a frame it never reached will never be ready: it is redone
+    /// as a manual pick does (round 5), never waited for.
     public func autoPick(_ bar: CarveTimelineBarModel, tracks: [CarveTimelineTrack],
                          finalEnded: Bool = false) async -> CarveFinishedResult? {
         working = true
         defer { working = false }
         var notReady = 0   // "Whole path alongside": candidates whose careful frame is not in yet
-        var candidates = CarveAutoPick.passing(tracks)
-        if finalEnded, bar.process == .topologyOptimization, bar.exact == .wholePathAlongside {
-            // ★ #362's round 4 (B5): what the ended final never reached is dropped BEFORE the tries, so they go to shapes
-            // that can be finished (never "No shape passes" while a reachable one passes)
-            candidates = candidates.filter { bar.finalFrame(for: $0.frame) != nil }
-        }
-        for c in candidates.prefix(CarveAutoPick.tries) {
+        for c in CarveAutoPick.passing(tracks).prefix(CarveAutoPick.tries) {
             let plan: CarvePickPlan
             switch (bar.process, bar.exact) {
             case (.generativeDesign, _):
@@ -404,11 +398,16 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 plan = .redoThenFinish(pick: CarveFrameRef(c.track.start, c.frame))
             case (.topologyOptimization, .wholePathAlongside):
                 // never finished from the preview: only a frame whose careful frame is in
-                guard let f = bar.finalFrame(for: c.frame) else {
-                    if !finalEnded { notReady += 1 }   // never ready once the final carve has ended
+                if let f = bar.finalFrame(for: c.frame) {
+                    plan = .finish(CarveFrameRef(f.track.start, f.frame))
+                } else if finalEnded {
+                    // ★ #362's round 5 (B7): the ended final never reached it: redone, as a manual pick does (his rule: the
+                    // LIGHTEST passing shape, never skipped for a heavier one)
+                    plan = .redoThenFinish(pick: CarveFrameRef(c.track.start, c.frame))
+                } else {
+                    notReady += 1   // the final is still going: it may reach it
                     continue
                 }
-                plan = .finish(CarveFrameRef(f.track.start, f.frame))
             }
             picked = CarvePickedFrame(start: c.track.start, index: c.frame.index, numbers: CarveTimelineWords.numbers(c.frame))
             onTrying?()
@@ -498,7 +497,7 @@ extension CarveRun {
         guard !isRunning, let bar, let sel = selected, let runner,
               let plan = CarvePickPlan.of(bar, selected: sel, showFinal: showFinal,
                                           finalEnded: Self.finalEnded(bar, finalRun: finalRun, store: store,
-                                                                      runDone: phase == .done)) else { return }
+                                                                      runEnded: runEnded)) else { return }
         if plan == .waitForFinal {
             AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
             return
@@ -564,7 +563,7 @@ extension CarveRun {
             return
         }
         let tracks = starts.isEmpty ? [bar.path] : starts.compactMap { CarveTimelineTrack.load($0, from: store) }
-        let finalEnded = Self.finalEnded(bar, finalRun: finalRun, store: store, runDone: phase == .done)
+        let finalEnded = Self.finalEnded(bar, finalRun: finalRun, store: store, runEnded: runEnded)
         let flow = newPickFlow(runner)
         autoFlow?.cancel()
         autoFlow = flow
@@ -587,13 +586,14 @@ extension CarveRun {
         }
     }
 
-    /// #362 (12-12): the final carve ("Final carve alongside") will bring no more frames: its path ended, or its run is
-    /// done, failed or cancelled ("stopped" carries on, so it has not ended), or (round 4, B6) the run is done and no
-    /// final ever started.
+    /// #362 (12-12): the final carve ("Final carve alongside") will bring no more frames: this run has ended (round 5, B8:
+    /// a run ends only after the worker followed its final to its end; and a run with no final, round 4), its path ended,
+    /// or its own run is done, failed or cancelled ("stopped" carries on, so it has not ended).
     static func finalEnded(_ bar: CarveTimelineBarModel?, finalRun: String?, store: CarveFrameStore,
-                           runDone: Bool = false) -> Bool {
+                           runEnded: Bool = false) -> Bool {
+        if runEnded { return true }
         if bar?.carefulPath?.ended == true { return true }
-        guard let f = finalRun else { return runDone }
+        guard let f = finalRun else { return false }
         guard let state = CarvePickFlow.record(store, run: f)?["state"] as? String else { return false }
         return ["done", "failed", "cancelled"].contains(state)
     }
