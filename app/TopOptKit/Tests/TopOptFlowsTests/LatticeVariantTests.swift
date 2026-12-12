@@ -256,8 +256,10 @@ final class LatticeVariantTests: XCTestCase {
                             encoding: .utf8)
         // ★ ruling 4 (2026-09-30): the stage asks the gate itself — one definition, one home
         XCTAssertTrue(ws.contains("if let why = latticeStageRefusal { return why }"))
+        // ★ RE-PINNED (step 22, his 12-11): on a sent shape the stage asks the variant job's gate (the same one home's words)
         XCTAssertTrue(ws.contains("private var latticeStageRefusal: String? {\n"
-                                  + "        LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,"))
+                                  + "        if sentShapeUp { return project.variantLatticeJobRefusal() }   // ★ his 12-11\n"
+                                  + "        return LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,"))
         XCTAssertFalse(ws.contains("return \"nothing set to lattice\""), "one home for the words")
         // every variant document is gated: the one builder refuses, the run and Check sizes say why
         XCTAssertTrue(ws.contains("guard LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,")

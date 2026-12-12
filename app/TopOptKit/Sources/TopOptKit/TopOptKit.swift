@@ -858,6 +858,26 @@ public struct OptimizeOutcome {
                         solvedBy: solvedBy,
                         growthLadder: growthLadder, reportJSON: reportJSON)   // Flexible (PR #362) H56e: redesign to strengthen (overnight plan 2026-10-25) — withLatticeReport keeps it
     }
+
+    /// ★ #362 (12-11): a copy whose lattice report is marked as the Lattice stage's run on a sent shape
+    /// (`LatticeReport.onSentShape`). `withLatticeReport` never overwrites a report already present, so the mark is set
+    /// here. Unchanged when the outcome carries no lattice report.
+    public func latticeReportMarkedOnSentShape() -> OptimizeOutcome {
+        guard let r = latticeReport else { return self }
+        return OptimizeOutcome(variants: variants, stoppedOnMargin: stoppedOnMargin,
+                               cancelled: cancelled, acceptedCount: acceptedCount,
+                               voxelVolumeMM3: voxelVolumeMM3,
+                               gridNx: gridNx, gridNy: gridNy, gridNz: gridNz,
+                               gridOrigin: gridOrigin, spacing: spacing,
+                               computedRemotely: computedRemotely,
+                               appliedClearances: appliedClearances,
+                               appliedFaceProtections: appliedFaceProtections,
+                               timing: timing,
+                               latticeReport: r.markedOnSentShape(),
+                               buildOrientationJSON: buildOrientationJSON,
+                               solvedBy: solvedBy,
+                               growthLadder: growthLadder, reportJSON: reportJSON)
+    }
 }
 
 /// The lattice a RUN carried (handoff 2026-07-29-lattice-mode-ui): the settings echo
@@ -1037,7 +1057,9 @@ public struct LatticeReport: Equatable, Sendable {
                 variantRegionsWithoutShape: [String] = [],
                 variantLegacyFaceWallsLeftOut: Int = 0,
                 planLaid: PlanLaid? = nil,
-                finishLines: [String] = []) {
+                finishLines: [String] = [],
+                onSentShape: Bool = false) {
+        self.onSentShape = onSentShape
         self.planLaid = planLaid
         self.finishLines = finishLines
         self.regionCellsJSON = regionCellsJSON
@@ -1058,6 +1080,18 @@ public struct LatticeReport: Equatable, Sendable {
     /// ★ B7 slice 2 (the reviewer 11-08 21:32Z, ruling 3 (a)): the lattice receipt's FINISH facts, in plain words, for
     /// Results — until slice 3 draws them in 3D. Empty when the receipt says none of them.
     public let finishLines: [String]
+    /// ★ his 12-11: the same report, marked as the Lattice stage's run on a sent shape.
+    public func markedOnSentShape() -> LatticeReport {
+        LatticeReport(topologyID: topologyID, cellMM: cellMM, generateRelativeDensity: generateRelativeDensity,
+                      minRelativeDensity: minRelativeDensity, maxRelativeDensity: maxRelativeDensity, regionScoped: regionScoped,
+                      emittedRegions: emittedRegions, generated: generated, strut: strut, regionCellsJSON: regionCellsJSON,
+                      variantFacesWithoutShape: variantFacesWithoutShape, variantRegionsWithoutShape: variantRegionsWithoutShape,
+                      variantLegacyFaceWallsLeftOut: variantLegacyFaceWallsLeftOut, planLaid: planLaid, finishLines: finishLines,
+                      onSentShape: true)
+    }
+    /// ★ #362 (12-11): the Lattice stage's run on a shape sent from Topology's Results (Send to Lattice): its result belongs
+    /// to the Lattice stage (`LatticeSavedResult.opensInLattice`). false on every other lattice result.
+    public let onSentShape: Bool
 
     /// Read them out of a lattice receipt (`variant_XXX_lattice.report.json`):
     /// - `grading.shape_band.solid_where_unprintable` + `solid_box_mm` [min x, y, z, max x, y, z] (ruling 2);

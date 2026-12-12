@@ -9,6 +9,7 @@ import XCTest
 import simd
 @testable import TopOptFlows
 @testable import TopOptKit
+import TopOptDesign
 
 final class SendToLatticeTests: XCTestCase {
 
@@ -274,6 +275,168 @@ final class SendToLatticeTests: XCTestCase {
 
     /// ★ #362 (12-11): a Library tile whose result states no margin reads unknown ("n/a", the words' existing mark), never
     /// "Strong enough"; a stated pass and a stated fail read as today; a Flexible version's tile is left exactly as it is.
+    /// ★ #362 (12-11): the Checks header says "All good" only with the strength stated and nothing to look at; with none stated
+    /// it reads the existing unknown "n/a"; a row to look at reads as today.
+    @MainActor func testTheChecksHeaderSaysAllGoodOnlyWithAStatedStrength() {
+        let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                meshTriangleCount: 1, worstCaseMargin: 0, accepted: true, v3Passes: true,
+                                interlayerMargin: 0, meshVertices: tri, meshIndices: [0, 1, 2])
+        let tab = ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0]
+        // the picture-7 result: no margin, no answer, no struts
+        let none = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertFalse(ResultsChecks.strengthStated(margin: 0, answer: nil, struts: nil))
+        XCTAssertFalse(ResultsChecks.strengthStated(margin: nil, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false, layerStated: true).text, "n/a", "★ unknown strength: never All good")
+        XCTAssertEqual(ResultsChecks.header(none, strengthStated: false, layerStated: true).tint, DS.Color.textSecondary)
+        // a stated pass
+        let pass = ResultsChecks.checks(tab: tab, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertTrue(ResultsChecks.strengthStated(margin: 2, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true, layerStated: true).text, "All good", "★ a stated pass: as today")
+        XCTAssertEqual(ResultsChecks.header(pass, strengthStated: true, layerStated: true).tint, DS.Color.okGreen)
+        // a stated fail, and a warning with nothing stated: how many to look at, as today
+        let fail = ResultsChecks.checks(tab: tab, margin: 1.2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        XCTAssertTrue(ResultsChecks.strengthStated(margin: 1.2, answer: nil, struts: nil))
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true, layerStated: true).text, "1 to look at")
+        XCTAssertEqual(ResultsChecks.header(fail, strengthStated: true, layerStated: true).tint, DS.Color.warning)
+        let thin = ResultsChecks.checks(tab: tab, margin: 0, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 2, bridged: false)
+        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: false, layerStated: true).text, "1 to look at")
+    }
+
+    /// ★ #362 (12-11): "All good" means every row is stated and passes — an unknown layer check also reads "n/a"; a Flexible
+    /// version keeps today's header (the tile's own Flexible test).
+    @MainActor func testAnUnknownLayerCheckAlsoBlocksAllGoodAndFlexibleKeepsItsHeader() {
+        func tab(_ interlayer: Double) -> ResultVariantVM {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 2, accepted: true, v3Passes: true,
+                                    interlayerMargin: interlayer, meshVertices: tri, meshIndices: [0, 1, 2])
+            return ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0]
+        }
+        func checks(_ t: ResultVariantVM) -> [ResultsCheck] {
+            ResultsChecks.checks(tab: t, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 0, bridged: false)
+        }
+        let both = tab(3), noLayer = tab(0)
+        XCTAssertEqual(ResultsChecks.header(checks(both), strengthStated: true, layerStated: both.layerShear != .unknown).text,
+                       "All good", "★ strength and layers stated, both pass")
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: true, layerStated: noLayer.layerShear != .unknown).text,
+                       "n/a", "★ strength stated, the layer check unknown: never All good")
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: false, layerStated: false).text, "n/a")
+        // Flexible: as today, whatever is unstated — by the tile's own test
+        var flex = LatticeSettings()
+        flex.flexible = .newSetup()
+        XCTAssertTrue(LibraryTileWords.isFlexible(flex))
+        XCTAssertFalse(LibraryTileWords.isFlexible(LatticeSettings()))
+        XCTAssertFalse(LibraryTileWords.isFlexible(nil))
+        XCTAssertEqual(ResultsChecks.header(checks(noLayer), strengthStated: false, layerStated: false,
+                                            flexible: LibraryTileWords.isFlexible(flex)).text, "All good", "★ Flexible: unchanged")
+        XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: LibraryTileWords.isFlexible(flex)),
+                       nil, "the tile's Flexible words, by the same test")
+        // a warning reads as today, Flexible or not
+        let thin = ResultsChecks.checks(tab: noLayer, margin: 2, required: 1.5, safetyMargin: nil, scenarios: [], thinJoints: 1, bridged: false)
+        XCTAssertEqual(ResultsChecks.header(thin, strengthStated: true, layerStated: false, flexible: true).text, "1 to look at")
+    }
+
+    /// ★ #362 (12-11): the Mac's report.json — core writes the interlayer key always, null only for its infinite margin (no
+    /// tension across the layers): a null reads infinite (stated, layers won't split); a missing key reads 0 (unstated).
+    @MainActor func testTheMacReportsNullInterlayerIsInfiniteAndAMissingOneUnstated() throws {
+        let present = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"in_plane": 4, "interlayer": null, "worst_case": 4}"#.utf8)) as? [String: Any])
+        let missing = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"in_plane": 4, "worst_case": 4}"#.utf8)) as? [String: Any])
+        let number = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(#"{"interlayer": 2.5}"#.utf8)) as? [String: Any])
+        XCTAssertEqual(RemoteRun.interlayerMargin(present), .infinity, "★ present null: core's infinity")
+        XCTAssertEqual(RemoteRun.interlayerMargin(missing), 0, "★ missing: unstated")
+        XCTAssertEqual(RemoteRun.interlayerMargin(nil), 0, "no margin block: unstated")
+        XCTAssertEqual(RemoteRun.interlayerMargin(number), 2.5)
+        func layer(_ m: Double) -> LayerShear {
+            let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                    meshTriangleCount: 1, worstCaseMargin: 4, accepted: true, v3Passes: true,
+                                    interlayerMargin: m, meshVertices: tri, meshIndices: [0, 1, 2])
+            return ResultsModel.buildTabs([v], voxelVolumeMM3: 1, knockdown: 1)[0].layerShear
+        }
+        XCTAssertEqual(layer(RemoteRun.interlayerMargin(present)), .low, "★ stated: Layers won't split")
+        XCTAssertEqual(layer(RemoteRun.interlayerMargin(missing)), .unknown)
+    }
+
+    /// ★ #362 (12-11): the print file's strength block — a PRESENT null `margin_interlayer` is core's infinity (stated, layers
+    /// won't split); a MISSING key is unstated; the strut block's own field is not read here.
+    @MainActor func testThePrintFilesNullInterlayerIsInfiniteAndAMissingOneUnstated() {
+        let present = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0, "margin_interlayer": NSNull(),
+                                                  "strut": ["margin_interlayer": NSNull()]])
+        let missing = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0])
+        let number = LatticeFileStrength(block: ["accepted": true, "margin_worst_case": 2.0, "margin_interlayer": 1.5])
+        XCTAssertEqual(present.marginInterlayer, .infinity, "★ present null: core's infinity")
+        XCTAssertEqual(missing.marginInterlayer, 0, "★ missing: unstated")
+        XCTAssertEqual(number.marginInterlayer, 1.5)
+        XCTAssertEqual(LayerShear.classify(interlayerMargin: present.marginInterlayer), .low, "★ Layers won't split")
+        XCTAssertEqual(LayerShear.statedMargin(["interlayer": NSNull()], key: "interlayer"), RemoteRun.interlayerMargin(["interlayer": NSNull()]),
+                       "the Mac's reader and the print file's are one rule")
+    }
+
+    /// ★ #362 (12-11): the "Strong enough" chip uses the tile's rule — an "n/a" result is not in it; stated passes, Flexible
+    /// results and a load on bare vines filter as before; a stated fail stays out.
+    func testTheStrongEnoughChipKeepsOnlyWhatTheTileCallsStated() {
+        let na = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5, marginWords: "n/a")
+        let pass = ResultSummary(massGrams: 11, worstCaseMargin: 2, accepted: true, achievedVolumeFraction: 0.5)
+        let fail = ResultSummary(massGrams: 11, worstCaseMargin: 1.1, accepted: false, achievedVolumeFraction: 0.5)
+        let flexible = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5)
+        let vines = ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5,
+                                  marginWords: OrganicBareVines.title)
+        XCTAssertFalse(LibraryTileWords.strongEnough(na), "★ n/a is not in the chip")
+        XCTAssertTrue(LibraryTileWords.strongEnough(pass), "★ a stated pass stays")
+        XCTAssertFalse(LibraryTileWords.strongEnough(fail))
+        XCTAssertTrue(LibraryTileWords.strongEnough(flexible), "Flexible: as today")
+        XCTAssertTrue(LibraryTileWords.strongEnough(vines), "bare vines: as today (accepted)")
+        // the words the chip reads are the tile's own
+        XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), na.marginWords)
+    }
+
+    /// ★ #362 (12-11): a summary kept from before the tile rule (no rule number, the old "Strong enough" words) is worked out again
+    /// on the next read; his stars stay.
+    @MainActor func testAnOldCachedSummaryIsWorkedOutAgainUnderTheNewRule() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("s2l-rule-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        let store = ProjectStore(rootDir: root.appendingPathComponent("store", isDirectory: true))
+        let src = root.appendingPathComponent("import", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        let model = src.appendingPathComponent("Bracket.stl")
+        try ParityLibraryShots.boxSTL(SIMD3(60, 30, 20)).write(to: model, atomically: true, encoding: .utf8)
+        let snap = ProjectSnapshot(id: UUID(), name: "Bracket", material: "PA12", process: .fdm, modelFileName: "model.stl",
+                                   originalFileName: "Bracket.stl", savedAt: Date(timeIntervalSince1970: 100),
+                                   selection: SelectionModel(), force: ForceModel(), quality: .fast, optimized: true)
+        try store.save(snap, modelSource: model)
+        let v = OptimizeVariant(requestedVolumeFraction: 0.5, achievedVolumeFraction: 0.5, massGrams: 11, supportVolumeVoxels: 0,
+                                meshTriangleCount: 1, worstCaseMargin: 0, accepted: true, v3Passes: true,
+                                meshVertices: [0, 0, 0, 1, 0, 0, 0, 1, 0], meshIndices: [0, 1, 2])
+        let o = OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: 1, computedRemotely: true)
+        try store.saveResults(try OutcomeCodec.encode(OutcomeCodec.dto(from: o)), id: snap.id)
+        let library = LibraryModel(store: store)
+        library.refresh()
+        _ = library.proposal()
+        try library.group(projectName: "Test project", partIDs: nil)
+        library.setStars(4, folder: snap.id, result: 0)
+        // the index as an older app left it: the old words (none: "Strong enough"), no rule number
+        var index = try XCTUnwrap(store.loadLibrary())
+        let p = try XCTUnwrap(index.parts.firstIndex { $0.versions.contains { $0.folderID == snap.id } })
+        let i = try XCTUnwrap(index.parts[p].versions.firstIndex { $0.folderID == snap.id })
+        index.parts[p].versions[i].summary = [ResultSummary(massGrams: 11, worstCaseMargin: 0, accepted: true, achievedVolumeFraction: 0.5)]
+        index.parts[p].versions[i].summaryRule = nil
+        try store.saveLibrary(index)
+        XCTAssertFalse(String(decoding: try Data(contentsOf: store.libraryURL), as: UTF8.self).contains("summaryRule"),
+                       "premise: an older file has no rule number (nil is left out)")
+        let again = LibraryModel(store: store)
+        again.refresh()
+        XCTAssertEqual(again.version(snap.id)?.summary?.first.map(LibraryStyle.verdictSymbol)?.label, "Strong enough",
+                       "premise: the old words")
+        XCTAssertTrue(LibraryTileWords.isStale(try XCTUnwrap(again.version(snap.id))))
+        let done = expectation(description: "summaries")
+        again.loadSummaries { done.fulfill() }
+        wait(for: [done], timeout: 20)
+        let s = try XCTUnwrap(again.version(snap.id)?.summary?.first)
+        XCTAssertEqual(s.marginWords, "n/a", "★ worked out again under today's rule")
+        XCTAssertEqual(LibraryStyle.verdictSymbol(s).label, "n/a")
+        XCTAssertEqual(again.version(snap.id)?.summaryRule, LibraryTileWords.rule)
+        XCTAssertEqual(again.version(snap.id)?.mark(for: 0).stars, 4, "★ his stars stay")
+        XCTAssertFalse(LibraryTileWords.isStale(try XCTUnwrap(again.version(snap.id))), "read once, not every time")
+    }
+
     @MainActor func testTheLibraryTileReadsUnknownOnlyWhenNothingIsStated() {
         XCTAssertEqual(LibraryTileWords.words(bareVines: nil, shownMargin: 0, accepted: true, flexible: false), "n/a", "★ unknown")
         XCTAssertNil(LibraryTileWords.words(bareVines: nil, shownMargin: 1.8, accepted: true, flexible: false), "a stated pass: today's")
@@ -335,7 +498,7 @@ final class SendToLatticeTests: XCTestCase {
     func testTheOneFunctionGoesThroughTheExistingPath() throws {
         let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
         let start = try XCTUnwrap(ws.range(of: "    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],"))
-        let body = String(ws[start.lowerBound...].prefix(4000))   // sendToLattice and its openSentShape
+        let body = String(ws[start.lowerBound...].prefix(6000))   // sendToLattice, its openSentShape and showOnStage
         XCTAssertTrue(body.contains("let gate = VariantEntry.lattice(facts)"), "★ the existing entry gate")
         XCTAssertTrue(body.contains("AppPopups.shared.show(SendToLatticeCopy.title"), "★ a centred pop-up when it can't go")
         XCTAssertTrue(body.contains("goToStage(.lattice)"), "★ the Lattice stage")
@@ -343,10 +506,61 @@ final class SendToLatticeTests: XCTestCase {
         XCTAssertTrue(body.contains("model.saveAndStartNewVersion()"), "★ the version chip's own new version")
         XCTAssertTrue(body.contains("faceIDs: [], faceGeometry: []"), "★ the shape has no faces to tap")
         XCTAssertTrue(body.contains("latticeVariantContext = held.context"), "★ the existing variant page's context")
-        XCTAssertTrue(body.contains("showLatticePage = true"))
+        XCTAssertFalse(body.contains("showLatticePage = true"), "★ his 12-11: the stage itself, never the old page")
+        XCTAssertTrue(body.contains("project.sentShape = SendToLatticeShape("), "★ the shape kept on the version")
         XCTAssertTrue(ws.contains("            if latticeStageModeNeeded {\n"), "★ the splash's own first-visit rule, unchanged")
         XCTAssertTrue(ws.contains("if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }"),
-                      "★ a Structural / Aesthetic pick opens the page on the sent shape")
+                      "★ a Structural / Aesthetic pick opens the stage on the sent shape")
         XCTAssertEqual(ws.components(separatedBy: "func sendToLattice(").count - 1, 1, "★ ONE function")
+    }
+
+    /// ★ his 12-11 (the R30 stopgap): an imported part's preview is untouched — the new engine's trigger is today's with only
+    /// "not on a sent shape" added, and the old bake lays in the part's own mesh unless a shape is sent.
+    func testTheImportedPartsPreviewIsUntouchedByTheStopgap() throws {
+        let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
+        XCTAssertTrue(ws.contains("""
+            appSettings.newEngineTest && stage == .lattice && !showLatticePage && !sentShapeUp && !flexibleMain.owns(project, stage)
+                        && project.importedFile != nil && LatticeLayoutPreview.draws(project.lattice)
+            """), "★ the new engine's trigger: e46f224d's, with `!sentShapeUp` only")
+        XCTAssertTrue(ws.contains("guard let mesh = sentShapeUp ? latticeVariantMesh : viewerMesh else { return }"),
+                      "★ the old bake: the part's own mesh unless a shape is sent")
+        XCTAssertTrue(ws.contains("stage == .lattice && !showLatticePage && project.sentShape != nil && latticeVariantContext != nil"),
+                      "★ a sent shape only: the stage, a shape kept on the version, and it drawn")
+    }
+
+    /// ★ his 12-11: the sent shape is an optional field of the version, left out of its file when there is none, and not a
+    /// setting (a version with one and without one have the same settings: the splash's pick makes no new version).
+    func testTheSentShapeIsLeftOutWhenEmptyAndIsNoSetting() throws {
+        func snap(_ s: SendToLatticeShape?) -> ProjectSnapshot {
+            ProjectSnapshot(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!, name: "P", material: "PLA", process: .fdm,
+                            modelFileName: "model.stl", originalFileName: "p.stl", savedAt: Date(timeIntervalSince1970: 100),
+                            selection: SelectionModel(), force: ForceModel(), quality: .fast, optimized: false, sentShape: s)
+        }
+        let none = try JSONEncoder().encode(snap(nil))
+        XCTAssertFalse(String(decoding: none, as: UTF8.self).contains("sentShape"), "★ left out when empty")
+        let sent = SendToLatticeShape(variantIndex: 1, fingerprint: 0xABC)
+        let with = try JSONEncoder().encode(snap(sent))
+        XCTAssertEqual(try JSONDecoder().decode(ProjectSnapshot.self, from: with).sentShape, sent, "★ kept and read back")
+        XCTAssertNil(try JSONDecoder().decode(ProjectSnapshot.self, from: none).sentShape)
+        XCTAssertTrue(VersionSettings.same(snap(nil), snap(sent)), "★ not a setting")
+    }
+
+    /// ★ his 12-11: a lattice made on a sent shape is the Lattice stage's (it keeps that through the results file); every
+    /// other result opens where it did.
+    func testALatticeOnASentShapeOpensInLatticeAndKeepsItThroughTheFile() throws {
+        let report = LatticeReport(topologyID: "octet", cellMM: 7, generateRelativeDensity: 0.3, minRelativeDensity: 0.05,
+                                   maxRelativeDensity: 0.9, regionScoped: true)
+        let plain = Self.remoteOutcome().withLatticeReport(report)
+        XCTAssertFalse(LatticeSavedResult.opensInLattice(plain), "★ the old page's re-lattice: as before (Topology's)")
+        XCTAssertFalse(LatticeSavedResult.opensInLattice(Self.remoteOutcome()), "★ a Topology result: Topology")
+        let marked = Self.remoteOutcome().withLatticeReport(report.markedOnSentShape())
+        XCTAssertTrue(LatticeSavedResult.opensInLattice(marked), "★ on a sent shape: the Lattice stage")
+        let back = try OutcomeCodec.decode(try OutcomeCodec.encode(OutcomeCodec.dto(from: marked)))
+        XCTAssertEqual(back.latticeReport?.onSentShape, true, "★ through the results file")
+        let plainBack = try OutcomeCodec.decode(try OutcomeCodec.encode(OutcomeCodec.dto(from: plain)))
+        XCTAssertEqual(plainBack.latticeReport?.onSentShape, false)
+        XCTAssertFalse(String(decoding: try OutcomeCodec.encode(OutcomeCodec.dto(from: plain)), as: UTF8.self).contains("onSentShape"),
+                       "★ left out of every other result's file")
+        XCTAssertTrue(RunRequest(modelPath: "m.step", material: "PLA", materialsPath: "", rulesPath: "", resolution: 32, projectName: "P").onSentShapeRun().onSentShape)
     }
 }

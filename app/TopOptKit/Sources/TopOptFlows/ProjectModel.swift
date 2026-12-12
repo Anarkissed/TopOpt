@@ -205,6 +205,9 @@ public final class ProjectModel: ObservableObject {
     /// Only this version's own count (`VersionNotesSeen.version` == `id`): after a move to the next version (`becomeVersion`),
     /// or in a copied file, nothing is seen yet. Not published: never a redraw, never an undo step.
     public var notesSeen: VersionNotesSeen?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (`ProjectSnapshot.sentShape`); nil: the
+    /// stage works on the part as imported.
+    @Published public var sentShape: SendToLatticeShape?
 
     /// The note `key` was seen on this version.
     public func hasSeenNote(_ key: String) -> Bool { notesSeen?.contains(key, in: id) ?? false }
@@ -447,6 +450,7 @@ public final class ProjectModel: ObservableObject {
         self.faceRegions = snapshot.faceRegions ?? FaceRegionModel()
         self.latticePageManual = snapshot.latticePageManual ?? false   // ★ 11-10 (img08)
         self.notesSeen = snapshot.notesSeen   // ★ release 29 (12-09 B): the notes seen (this version's own count only)
+        self.sentShape = snapshot.sentShape   // ★ #362: the shape the Lattice stage works on
         self.newModel = snapshot.newModel   // ★ Upload new version (decision 12): a group that found no face stays until he picks
         self.buildOrientation.plateUp = snapshot.plateUp   // ★ notes27: the face he chose for the bed, kept with the project
         if let lost = snapshot.newModel?.lostGroups, !lost.isEmpty { self.selection.keepWhenEmpty(Set(lost)) }
@@ -4336,7 +4340,8 @@ public final class ProjectModel: ObservableObject {
                                // ★ stage 7 step 16: written only when a row differs from his defaults
                                carve: carve == CarveSettings() ? nil : carve,
                                // ★ stage 7 step 18: the setup its carve runs were made with (nil until one starts)
-                               carveSetup: carveSetup)
+                               carveSetup: carveSetup,
+                               sentShape: sentShape)   // ★ #362: nil (never written) unless a shape was sent
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

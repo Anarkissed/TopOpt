@@ -273,6 +273,11 @@ public struct RunRequest: Equatable, Sendable {
     /// The same request, asking a different question of core. A COPY rather than
     /// an in-place edit, so a request already handed to a runner cannot change
     /// mode underneath it.
+    /// ★ #362 (12-11): the Lattice stage's run on a shape Send to Lattice sent — its result is the Lattice stage's (`RunModel`
+    /// sets Topology's aside as a print file's run does). false on every other run.
+    public var onSentShape = false
+    public func onSentShapeRun() -> RunRequest { var copy = self; copy.onSentShape = true; return copy }
+
     public func withJobMode(_ mode: String) -> RunRequest {
         var copy = self
         copy.jobMode = mode
@@ -970,7 +975,7 @@ public final class RunModel: ObservableObject {
     /// stream in (progressive results), then replaced by the authoritative final
     /// outcome when the run resolves. `@Published` so the results screen grows live.
     @Published public private(set) var outcome: OptimizeOutcome? {
-        didSet { outcomeIsPrintFile = LatticeSavedResult.isPrintFile(outcome) }   // ★ notes25: read once, not on every look
+        didSet { outcomeIsPrintFile = LatticeSavedResult.opensInLattice(outcome) }   // ★ #362: the Lattice stage's (a sent shape's too)   // ★ notes25: read once, not on every look
     }
 
     /// ★ notes25 (his iPad notes 11-23, Img 4/5: "The results tab should ONLY be in the Lattice stage so that I can ALSO run TO
@@ -981,7 +986,7 @@ public final class RunModel: ObservableObject {
     /// pair; a run that produced nothing puts them back exactly as they were. `outcome` stays the LAST run's (results.plist);
     /// this one is saved beside it (ProjectStore.otherResultsURL).
     @Published public private(set) var otherOutcome: OptimizeOutcome? {
-        didSet { otherIsPrintFile = LatticeSavedResult.isPrintFile(otherOutcome) }
+        didSet { otherIsPrintFile = LatticeSavedResult.opensInLattice(otherOutcome) }   // ★ #362
     }
     /// `outcome` is a print file's (the Lattice stage's), read once as it is set.
     public private(set) var outcomeIsPrintFile = false
@@ -1420,7 +1425,7 @@ public final class RunModel: ObservableObject {
         canKeepWaiting = false
         waitingForFlexible = false   // ★ notes29
         // ★ notes25: the other stage's result steps aside (never retired by this run); this run's own stage's comes forward
-        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode)
+        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode || request.onSentShape)   // ★ #362
         // AJ1: HOLD the finished run's variants rather than dropping them. `outcome`
         // still has to be cleared (streamed variants append to it), but a run that
         // ends up producing nothing puts these back — see `preservedOutcome`.
@@ -1774,8 +1779,10 @@ public final class RunModel: ObservableObject {
         // both build outcomes that do not know where they ran).
         let machine = SolvingMachine.dispatched(remote: remote, workerName: dispatchedWorkerName)
         func stamp(_ o: OptimizeOutcome) -> OptimizeOutcome {
-            o.withTiming(o.timing ?? (remote ? nil : localTiming))
+            let s = o.withTiming(o.timing ?? (remote ? nil : localTiming))
              .withSolvedBy(machine.recordedName)
+            // ★ his 12-11: the Lattice stage's run on a sent shape — its result is the Lattice stage's
+            return request.onSentShape ? s.latticeReportMarkedOnSentShape() : s
         }
         switch result {
         case .success(let o):

@@ -908,7 +908,7 @@ struct PartFolderView: View {
         case .all: break
         case .top: done = done.filter { $0.marks.contains { $0.stars >= 4 } }
         case .print: done = done.filter { $0.marks.contains(where: \.printThis) }
-        case .strong: done = done.filter { $0.summary?.contains(where: \.accepted) == true }
+        case .strong: done = done.filter { $0.summary?.contains(where: LibraryTileWords.strongEnough) == true }   // ★ #362: the tile's rule
         }
         // ★ a version whose every result is hidden goes (one still reading its results stays)
         if rejected != .shown { done = done.filter { v in v.summary == nil ? rejected == .hidden : !shown(v).isEmpty } }
