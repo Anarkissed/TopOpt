@@ -828,24 +828,38 @@ CarveJobResult carve_finish_job(const JobDescription& job, const std::string& jo
   // 7 the file check on every kept part
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
-  std::string reason;
+  // The reason on screen (carve_words.hpp, his words 12-12), joined as sentences: the strength ("Holds 1.6x; it needs
+  // 2.0x", or "Its strength check stopped early"), then "Loses a part", then "Print file has open edges". The
+  // technical text (each kept part, the check's own words) goes to stderr only (`reason_log`, below).
+  std::string reason_log;
+  std::vector<std::string> said;
   for (const FinishPart& p : fc.parts) {
     if (p.joined) continue;
     char buf[320];
-    std::snprintf(buf, sizeof buf, "%sa %s (kept part %d, %zu cubes, at %.1f, %.1f, %.1f mm) is %s the file", reason.empty() ? "" : "; ",
+    std::snprintf(buf, sizeof buf, "%sa %s (kept part %d, %zu cubes, at %.1f, %.1f, %.1f mm) is %s the file", reason_log.empty() ? "" : "; ",
                   finish_kind_words(p.kind), p.id, p.cubes, p.centre.x, p.centre.y, p.centre.z,
                   p.present ? "apart from the body in" : "missing from");
-    reason += buf;
+    reason_log += buf;
   }
-  if (!chk.refused.empty()) reason += std::string(reason.empty() ? "" : "; ") + chk.refused;
-  else if (chk.margin < pass_mark) {
+  const bool loses = !reason_log.empty();
+  if (!chk.refused.empty()) {
+    reason_log += std::string(reason_log.empty() ? "" : "; ") + chk.refused;
+    said.push_back(kCarveCheckStoppedEarly);
+  } else if (chk.margin < pass_mark) {
     char buf[160];
-    std::snprintf(buf, sizeof buf, "%sthe check reads %.2fx, under the job's safety margin %.2fx", reason.empty() ? "" : "; ",
+    std::snprintf(buf, sizeof buf, "%sthe check reads %.2fx, under the job's safety margin %.2fx", reason_log.empty() ? "" : "; ",
                   chk.margin, pass_mark);
-    reason += buf;
+    reason_log += buf;
+    said.push_back(carve_holds_needs(chk.margin, pass_mark));
   }
-  if (!clean) reason += std::string(reason.empty() ? "" : "; ") + "the file is not one clean solid";
+  if (loses) said.push_back(kCarveLosesAPart);
+  if (!clean) {
+    reason_log += std::string(reason_log.empty() ? "" : "; ") + "the file is not one clean solid";
+    said.push_back(kCarveOpenEdges);
+  }
+  const std::string reason = carve_join_reasons(said);
   const bool passes = reason.empty();
+  if (!passes) std::fprintf(stderr, "[finish] does not pass: %s (on screen: \"%s\")\n", reason_log.c_str(), reason.c_str());
   // the coarse fill of the finished shape (the app's own drawing of it, and a later run's start)
   {
     const std::string fp = join_path(out_dir, "finished.fill.f64");
