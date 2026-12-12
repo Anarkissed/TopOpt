@@ -611,15 +611,17 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // and a load (the shelf bracket: both plates kept), no route joins them through the design space and the start
   // is the kept part swollen, with no brace (0.46x to 0.80x at 40 N, under the pass mark before any step); and any
   // random start whose own check is under the pass mark cannot be helped by removing plastic. Such a start SETTLES
-  // first: its first step runs as Topology Optimization (plastic moves, to that step's weight) with the careful
-  // step end (settled10), so the start meets its loads before it is judged; remove only holds from that step's end
-  // on. Every other start, and every main blob, runs exactly as before (same bytes).
+  // first: its first step runs as Topology Optimization (plastic moves, to that step's weight) with the preview's
+  // step end (net10: the net move over 10 counted rounds, so a surface that keeps jolting back and forth, as the
+  // calm surface's re-fits do, still ends; settled10 ran such a step to its 300-round cap), so the start meets its
+  // loads before it is judged; remove only holds from that step's end on. Every other start, and every main blob,
+  // runs exactly as before (same bytes).
   const bool settle_first = opt.remove_only && !redo && opt.start_seed >= 1 &&
                             (start_one_part_holds_both || !(start_margin >= pass_mark));
   if (settle_first)
     std::fprintf(stderr,
                  "[carve] the settle: this random start %s, so its first step runs as Topology Optimization (plastic "
-                 "moves; step end settled10) and remove only holds from that step's end on\n",
+                 "moves; step end net10) and remove only holds from that step's end on\n",
                  start_one_part_holds_both ? "has a kept part holding both an anchor and a load (no route joins them)"
                                            : "is under the pass mark before its first step");
   if (opt.remove_only && opt.start_seed >= 1)
@@ -884,13 +886,15 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const double rule_cubes = o.plsm.settle_cubes;
     const int rule_rounds = o.plsm.settle_rounds, rule_span = o.plsm.settle_span, rule_cap = o.plsm.max_iterations;
     if (settling) {
-      o.plsm.settle_cubes = opt.settle_cubes;
-      o.plsm.settle_rounds = opt.settle_rounds;
-      o.plsm.settle_span = PlsmOptions{}.settle_span;
+      // net10, as carve_step_end sets it for the preview: under 10 x settle_cubes of the shape 10 counted rounds
+      // earlier, once
+      o.plsm.settle_cubes = opt.settle_cubes * 10.0;
+      o.plsm.settle_rounds = 1;
+      o.plsm.settle_span = 10;
       o.plsm.max_iterations = opt.settle_cap;
-      std::fprintf(stderr, "[carve] the settle: step %zu as Topology Optimization, ending once the skin moves under "
-                           "%.4f of a cube per iteration for %d iterations in a row (at most %d)\n",
-                   rs, opt.settle_cubes, opt.settle_rounds, opt.settle_cap);
+      std::fprintf(stderr, "[carve] the settle: step %zu as Topology Optimization, ending once the shape is within "
+                           "%.4f of a cube of the shape 10 counted iterations earlier (net10; at most %d)\n",
+                   rs, opt.settle_cubes * 10.0, opt.settle_cap);
     }
     MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
     if (settling) {
