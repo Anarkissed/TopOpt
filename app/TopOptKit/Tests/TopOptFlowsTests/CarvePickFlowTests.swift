@@ -342,6 +342,14 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(CarvePickWords.failedText(""), "Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x"), "Holds 1.7x; it needs 2.0x. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText(CarvePickWords.losesAPart), "Loses a part. Try the step before it.")
+        // ★ #362 12-12: the engine joins two or more reasons as sentences; each approved one shows, anything else is left out
+        XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x. Loses a part"),
+                       "Holds 1.7x; it needs 2.0x. Loses a part. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x. Loses a part. Print file has open edges."),
+                       "Holds 1.7x; it needs 2.0x. Loses a part. Print file has open edges. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Loses a part. the check read no material (the file was refused)"),
+                       "Loses a part. Try the step before it.", "an unapproved sentence is left out")
+        XCTAssertEqual(CarvePickWords.failedText("the solver stopped. carve: cannot write /x/y"), "Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Its strength check stopped early"),
                        "Its strength check stopped early. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Print file has open edges"), "Print file has open edges. Try the step before it.")

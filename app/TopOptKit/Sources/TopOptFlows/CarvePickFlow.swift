@@ -140,11 +140,19 @@ public enum CarvePickWords {
     }
 
     /// His approved reasons: "Holds 1.7x; it needs 2.0x", "Its strength check stopped early", "Loses a part", "Print file
-    /// has open edges". Nil for anything else.
+    /// has open edges". ★ #362 12-12: the engine joins two or more as sentences ("Holds 1.7x; it needs 2.0x. Loses a
+    /// part"): each approved one is shown, in its order; anything else is left out. Nil when none is approved.
     static func shownReason(_ reason: String) -> String? {
-        if [losesAPart, "Its strength check stopped early", "Print file has open edges"].contains(reason) { return reason }
+        let known = reason.components(separatedBy: ". ")
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines)) }
+            .filter(approved)
+        return known.isEmpty ? nil : known.joined(separator: ". ")
+    }
+
+    private static func approved(_ reason: String) -> Bool {
+        if [losesAPart, "Its strength check stopped early", "Print file has open edges"].contains(reason) { return true }
         let holds = #"^Holds [0-9]+(\.[0-9]+)?x; it needs [0-9]+(\.[0-9]+)?x$"#
-        return reason.range(of: holds, options: .regularExpression) != nil ? reason : nil
+        return reason.range(of: holds, options: .regularExpression) != nil
     }
     public static let nonePassTitle = "No shape passes"
     public static let nonePassText = "None of the shapes so far passes the Safety margin, so nothing was sent to Lattice."
