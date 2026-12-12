@@ -40,9 +40,9 @@ public enum CarveRunWords {
         version.isEmpty ? "Round \(round)" : "\(version) \u{00B7} Round \(round)"
     }
     // ── the centred pop-ups ──
-    public static let pickedStepOnlyTitle = "Picked step only"
-    public static let pickedStepOnlyText = "Not enough memory to run the final carve alongside the preview, so the shape "
-        + "you pick gets its final carve afterwards."
+    public static let pickedStepOnlyTitle = "On demand"   // ★ his 12-12 rename (was "Picked step only")
+    public static let pickedStepOnlyText = "Not enough memory to run Live, so the shape you pick gets its final carve "
+        + "afterwards."
     public static let pickUpTitle = "Picking up where it stopped"
     public static let pickUpText = "iOS paused the run. It carries on from its last finished step."
     public static let memoryTitle = "Needs more memory"

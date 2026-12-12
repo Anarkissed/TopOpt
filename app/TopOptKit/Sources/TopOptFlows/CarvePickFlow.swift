@@ -131,7 +131,7 @@ public enum CarveAutoPick {
 public enum CarvePickWords {
     // ★ Every word here goes to him first (none is shown before his OK).
     public static let waitTitle = "Not ready yet"
-    public static let waitText = "Its exact shape is still on its way. Pick it when its part of the bar turns blue."
+    public static let waitText = "Its final shape is still on its way. Pick it when its part of the bar turns blue."
     public static let failedTitle = "This shape does not pass"
     /// ★ His 12-12 decision (TOSolver's entry 5, A): the pop-up shows the reason only in one of his four approved forms;
     /// anything else from the engine (a raw number, a code) goes to the log only (#362's review N4).
@@ -271,7 +271,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     private func matchedFrame(ofRedo redoRun: String, start: Int) throws -> CarveFrameRef? {
         guard let rec = store.record(CarveRunStart(run: redoRun, seed: start)),
               let m = CarveFinishJobs.matched(redoRecord: rec, redoRun: redoRun, start: start) else {
-            throw TopOptError(message: "The exact shape did not come back (no matched frame in \(redoRun)'s record).")
+            throw TopOptError(message: "The final shape did not come back (no matched frame in \(redoRun)'s record).")
         }
         guard m.passes else {
             phase = .failed(m.reason)

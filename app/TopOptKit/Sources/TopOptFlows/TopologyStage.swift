@@ -215,7 +215,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .memberSize: return "Member size"   // ★ stage 7 (his fork 4 b)
         case .roundTubes: return "Round tube members"   // ★ stage 7 (his fork 10 a: Off)
         case .fullCheck: return "Full strength check"   // ★ stage 7 (was fork 8)
-        case .exactShape: return "Exact shape"   // ★ stage 7 (was fork 11): Topology Optimization only
+        case .exactShape: return "Final shape"   // ★ his 12-12 rename (was "Exact shape"); Topology Optimization only
         case .softFloor: return "Soft floor"   // ★ stage 7 (his 12-09 yes): Topology Optimization only
         case .roundedEdges: return "Rounded edges"   // ★ stage 7 (his 12-08): the Finish section
         case .safetyMargin: return "Safety margin"   // ★ TO Settings page (his 11-30): it left the Selections footer

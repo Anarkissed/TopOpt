@@ -780,7 +780,7 @@ final class CarvePickFlowTests: XCTestCase {
         let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .wholePathAlongside, store: store)
         XCTAssertEqual(run.runExact, .wholePathAlongside, "running, a final may still start")
         run.notePickedStepOnly()
-        XCTAssertEqual(run.runExact, .pickedStepOnly, "★ the note: Picked step only")
+        XCTAssertEqual(run.runExact, .pickedStepOnly, "★ the note: On demand")
         XCTAssertTrue(store.appRecord(run: "run-path").pickedStepOnly, "★ kept with the run (app.json)")
         let reopened = CarveRun(job: run.job, versionLabel: "v1", projectExact: .wholePathAlongside, store: store)
         XCTAssertEqual(reopened.runExact, .pickedStepOnly, "★ a relaunch keeps it")

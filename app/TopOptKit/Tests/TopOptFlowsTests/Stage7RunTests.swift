@@ -230,13 +230,17 @@ final class Stage7RunWordsTests: XCTestCase {
     /// Exact shape's (i), in his words.
     func testTheCarveIsNeverAPathOnScreen() throws {
         XCTAssertEqual(CarveRunWords.done, "Carve finished")
-        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
-        XCTAssertEqual(CarveRunWords.pickedStepOnlyTitle, "Picked step only", "the title stays")
-        XCTAssertEqual(CarveRunWords.pickedStepOnlyText, "Not enough memory to run the final carve alongside the preview, so "
-                       + "the shape you pick gets its final carve afterwards.")
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["On demand", "Live"], "★ his 12-12 rename")
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyTitle, "On demand", "★ his 12-12 rename")
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyText, "Not enough memory to run Live, so the shape you pick gets its final "
+                       + "carve afterwards.")
         let info = try XCTUnwrap(TOSettingsHelp.entry(.exactShape)?.info)
-        XCTAssertTrue(info.contains("Final carve alongside:"), info)
-        XCTAssertTrue(info.contains("Final carve alongside: the final carve runs beside the preview"), "★ his 12-12 words")
+        XCTAssertEqual(info, "For Topology Optimization. On demand: you watch a quick preview, and only the shape you pick is "
+                       + "made Final, usually in about 6 minutes, up to about an hour. Live: every step is made Final while it "
+                       + "runs, so any shape is ready the moment you pick it. Uses about twice the memory (about 4 GB), and "
+                       + "only on a Mac.", "★ his 12-12 words, word for word")
+        XCTAssertEqual(TOSettingsHelp.entry(.exactShape)?.grey, "When steps get finished")
+        XCTAssertEqual(TopologySetupRow.exactShape.title, "Final shape")
         let said = [CarveRunWords.done, CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText, info,
                     CarveRunWords.newVersionTitle("v2"), CarveRunWords.newVersionText(old: "v1", new: "v2")]
             + ExactShape.allCases.map(\.title)
@@ -319,7 +323,7 @@ final class Stage7RunJobTests: XCTestCase {
                               fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
         let j = try job(s, .balanced, margin: 2.0)
         let c = try XCTUnwrap(j["carve"] as? [String: Any])
-        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Final carve alongside")
+        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Live (the saved key stays)")
         XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
         XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
         XCTAssertEqual(j["resolution"] as? Int, 96, "★ Balanced's grid")

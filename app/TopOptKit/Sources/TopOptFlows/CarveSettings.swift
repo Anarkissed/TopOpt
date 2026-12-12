@@ -82,8 +82,8 @@ public enum ExactShape: String, Codable, CaseIterable, Equatable, Hashable, Send
 
     public var title: String {
         switch self {
-        case .pickedStepOnly: return "Picked step only"
-        case .wholePathAlongside: return "Final carve alongside"
+        case .pickedStepOnly: return "On demand"   // ★ his 12-12 rename (was "Picked step only"); the saved key stays
+        case .wholePathAlongside: return "Live"    // ★ his 12-12 rename (was "Final carve alongside")
         }
     }
 }

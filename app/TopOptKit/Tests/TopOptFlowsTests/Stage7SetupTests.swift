@@ -32,7 +32,7 @@ final class Stage7SetupTests: XCTestCase {
         .memberSize: "Thicker or finer members",
         .roundTubes: "Redraw bars as tubes",
         .fullCheck: "When the full check runs",
-        .exactShape: "How the exact shape comes",
+        .exactShape: "When steps get finished",
         // ★ step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor, and the Finish section's Rounded edges
         .softFloor: "Keeps plastic off box walls",
         .roundedEdges: "Curves where it meets box",
@@ -42,7 +42,7 @@ final class Stage7SetupTests: XCTestCase {
     func testTheRowsAreThePlansTableWordForWord() {
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                        "Full strength check", "Final shape", "Soft floor", "Round tube members", "Rounded edges"],
                        "★ the plan's table, in its order; ★ step 16 follow-ups: Soft floor ends the main list, and the Finish "
                            + "section holds Round tube members (moved into it) and Rounded edges")
         XCTAssertEqual(TopologySetupRow.finishRows, [.roundTubes, .roundedEdges], "★ the Finish section's rows")
@@ -65,7 +65,7 @@ final class Stage7SetupTests: XCTestCase {
         XCTAssertEqual(MemberSize.allCases.map(\.title), ["Bold", "Fine"])
         XCTAssertEqual(MemberSize.allCases.map(\.mm), [8, 4], "Bold 8 mm, Fine 4 mm")
         XCTAssertEqual(StrengthCheckFrames.allCases.map(\.title), ["Step ends", "Every frame"])
-        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["On demand", "Live"])
         XCTAssertEqual(ExactShape.allCases.map(\.rawValue), ["pick", "alongside"], "the plan's carve.exact values")
         let d = CarveSettings()
         XCTAssertEqual(d.process, .topologyOptimization)
@@ -159,7 +159,7 @@ final class Stage7SetupTests: XCTestCase {
                                                        exactShape: .wholePathAlongside))
         XCTAssertEqual(VersionChanges.between(snap(min: nil), fine).map(\.text),
                        ["Starts to try 3 → 5", "Member size: Fine", "Round tube members on", "Full strength check: Every frame",
-                        "Exact shape: Final carve alongside"], "★ each stage 7 row by its name")
+                        "Final shape: Live"], "★ each stage 7 row by its name")
     }
 
     /// Step 17's grep (plan: "A grep finds no 'Minimize plastic' or 'Redesign to strengthen' left in a new flow"): the words
@@ -360,7 +360,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertFalse(said.words.contains("Plastic"), "★ no Plastic row")
         XCTAssertFalse(said.words.contains("Generative"), "★ no Generative row")
         for words in ["Topology Optimization \u{2502} Generative Design", "Bold \u{2502} Fine", "Off \u{2502} On",
-                      "Step ends \u{2502} Every frame", "Picked step only \u{2502} Final carve alongside"] {
+                      "Step ends \u{2502} Every frame", "On demand \u{2502} Live"] {
             XCTAssertTrue(said.words.contains(words), "★ the choices, word for word: \(words)")
         }
         XCTAssertTrue(said.words.contains("Process: Topology Optimization"), "★ Topology Optimization is chosen")
@@ -369,7 +369,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertEqual(p.carve.memberSize, .fine, "★ Member size: Fine")
         XCTAssertTrue(p.carve.roundTubes, "★ Round tube members: On")
         XCTAssertEqual(p.carve.fullCheck, .everyFrame, "★ Full strength check: Every frame")
-        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Exact shape: Final carve alongside")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Final shape: Live")
         // Generative Design: Starts to try comes, Exact shape goes
         try tapLast(h, .process)
         h.pump(0.5)
@@ -399,8 +399,9 @@ final class Stage7SetupHostedTests: XCTestCase {
         h.pump(0.5)
         h.scrollIntoSetup("toSettingsRow-exactShape")
         _ = try h.onScreen("toSettingsRow-exactShape", "★ Exact shape's row")
-        XCTAssertTrue(said.words.contains("Exact shape: Picked step only"), "★ it shows Picked step only: \(said.words)")
-        XCTAssertFalse(said.words.contains { $0.contains("Final carve alongside") }, "★ Final carve alongside is hidden")
+        XCTAssertTrue(said.words.contains("Final shape: On demand"), "★ it shows On demand: \(said.words)")
+        XCTAssertFalse(said.words.contains { $0 == "Live" || $0.contains("\u{2502} Live") || $0.hasSuffix(": Live") },
+                       "★ Live is hidden: \(said.words)")
         XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "showing it changes nothing saved: a Mac still offers his pick")
     }
 
