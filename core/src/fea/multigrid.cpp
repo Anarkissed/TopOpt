@@ -1346,13 +1346,54 @@ struct MfHierarchy {
 // (sorted), each coarse DOF's elements (in element order), and each element's Galerkin block S = W^T Ke W in its
 // sorted coarse order: one block per colour for the generic cubes (all 24 coarse DOFs kept, every fine DOF kept:
 // the same W for every cube of a colour, as the build's colour cache), each other cube its own.
+// CARVE MEMORY (brief_carve_memory B4): the other cubes' blocks are no longer kept (4,608 bytes each, one for every
+// cube at the edge of the solid or at an anchor): mf_a1_update works out the few it reads, exactly as here.
 struct A1Parts {
   std::vector<int> e_off, e_cds;  // element e's coarse DOFs: e_cds[e_off[e] .. e_off[e+1])
   std::vector<int> c_off, c_el;   // coarse DOF j's elements: c_el[c_off[j] .. c_off[j+1]), rising
   std::vector<long long> s_at;    // element e's block: s_color + s_at[e] (generic, s_at < 0: -1 - colour * 576) or
-                                  // s_own + s_at[e]
-  std::vector<double> s_color, s_own;
+                                  // kA1Own (its own block, worked out when read: a1_own_block)
+  std::vector<double> s_color;
 };
+constexpr long long kA1Own = 1;
+
+// CARVE MEMORY (B4): a non-generic element's Galerkin block S = W^T Ke W in its sorted coarse order (cds, mloc), made
+// exactly as mg_a1_parts made it: W's rows are P0's rows for the element's kept fine DOFs (one entry each, so W holds
+// P0's own values), then the same two sums in the same order. `active`: global DOF -> kept DOF, or -1.
+void a1_own_block(const MatfreeReduced& m, const SpMat& P0, const std::vector<int>& active, const MfElem& el,
+                  const int* cds, int mloc, std::vector<double>& W, std::vector<double>& KW, std::vector<double>& S) {
+  constexpr int kDof = Hex8Stiffness::kDof;
+  const int* Po = P0.outerIndexPtr();
+  const int* Pi = P0.innerIndexPtr();
+  const double* Pv = P0.valuePtr();
+  W.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
+  KW.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
+  S.assign(static_cast<std::size_t>(mloc) * mloc, 0.0);
+  for (int r = 0; r < kDof; ++r) {
+    const int kg = active[static_cast<std::size_t>(el.edof[r])];
+    if (kg < 0) continue;
+    for (int idx = 0; idx < mloc; ++idx) {  // P0(kg, cds[idx]): column cds[idx], its rows rising
+      const int c = cds[idx];
+      const int* lo = Pi + Po[c];
+      const int* hi = Pi + Po[c + 1];
+      const int* at = std::lower_bound(lo, hi, kg);
+      if (at != hi && *at == kg) W[static_cast<std::size_t>(r) * mloc + idx] += Pv[at - Pi];
+    }
+  }
+  for (int r = 0; r < kDof; ++r)
+    for (int cl = 0; cl < mloc; ++cl) {
+      double sum = 0.0;
+      for (int c = 0; c < kDof; ++c) sum += m.Ke(r, c) * W[static_cast<std::size_t>(c) * mloc + cl];
+      KW[static_cast<std::size_t>(r) * mloc + cl] = sum;
+    }
+  for (int cl = 0; cl < mloc; ++cl)
+    for (int dl = 0; dl < mloc; ++dl) {
+      double sum = 0.0;
+      for (int r = 0; r < kDof; ++r)
+        sum += W[static_cast<std::size_t>(r) * mloc + cl] * KW[static_cast<std::size_t>(r) * mloc + dl];
+      S[static_cast<std::size_t>(cl) * mloc + dl] = sum;
+    }
+}
 
 struct MgMapKeeper::Impl {
   MfHierarchy H;                // the halved map; its coarse stiffness is that of `factors`
@@ -3115,7 +3156,8 @@ bool mg_a1_parts(const MatfreeReduced& m, const SpMat& P0, A1Parts& out) {
     P.e_off[static_cast<std::size_t>(e) + 1] = static_cast<int>(P.e_cds.size());
     const bool generic = all_kept && mloc == kDof;
     if (generic) P.s_at[static_cast<std::size_t>(e)] = -1 - static_cast<long long>(color) * kDof * kDof;
-    if (mloc == 0 || (generic && color_done[static_cast<std::size_t>(color)])) continue;
+    else if (mloc > 0) P.s_at[static_cast<std::size_t>(e)] = kA1Own;  // B4: worked out when read (a1_own_block)
+    if (mloc == 0 || !generic || color_done[static_cast<std::size_t>(color)]) continue;
     W.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
     KW.assign(static_cast<std::size_t>(kDof) * mloc, 0.0);
     S.assign(static_cast<std::size_t>(mloc) * mloc, 0.0);
@@ -3139,13 +3181,8 @@ bool mg_a1_parts(const MatfreeReduced& m, const SpMat& P0, A1Parts& out) {
           sum += W[static_cast<std::size_t>(r) * mloc + cl] * KW[static_cast<std::size_t>(r) * mloc + dl];
         S[static_cast<std::size_t>(cl) * mloc + dl] = sum;
       }
-    if (generic) {
-      std::copy(S.begin(), S.end(), P.s_color.begin() + static_cast<std::ptrdiff_t>(color) * kDof * kDof);
-      color_done[static_cast<std::size_t>(color)] = 1;
-    } else {
-      P.s_at[static_cast<std::size_t>(e)] = static_cast<long long>(P.s_own.size());
-      P.s_own.insert(P.s_own.end(), S.begin(), S.end());
-    }
+    std::copy(S.begin(), S.end(), P.s_color.begin() + static_cast<std::ptrdiff_t>(color) * kDof * kDof);
+    color_done[static_cast<std::size_t>(color)] = 1;
   }
   P.c_off.assign(static_cast<std::size_t>(nc) + 1, 0);
   for (int c : P.e_cds) ++P.c_off[static_cast<std::size_t>(c) + 1];
@@ -3166,8 +3203,8 @@ bool mg_a1_parts(const MatfreeReduced& m, const SpMat& P0, A1Parts& out) {
 // their elements in element order, the same terms. Every entry is then the build's, byte for byte, and so is every
 // level below (mf_refresh_levels makes them as the build does): the solve is the one a fresh map gives. Returns the
 // elements whose factor changed, or -1 (the caller builds afresh) if an entry is not in A1's pattern.
-int mf_a1_update(const MatfreeReduced& m, const A1Parts& P, std::vector<double>& factors, SpMat& A1,
-                 long long* columns) {
+int mf_a1_update(const MatfreeReduced& m, const A1Parts& P, const SpMat& P0, std::vector<double>& factors,
+                 SpMat& A1, long long* columns) {
   constexpr int kDof = Hex8Stiffness::kDof;
   const int nel = static_cast<int>(m.elems.size());
   if (static_cast<int>(factors.size()) != nel || static_cast<int>(P.s_at.size()) != nel) return -1;
@@ -3187,6 +3224,10 @@ int mf_a1_update(const MatfreeReduced& m, const A1Parts& P, std::vector<double>&
   const int* Ai = A1.innerIndexPtr();
   double* Av = A1.valuePtr();
   std::vector<int> rowpos(static_cast<std::size_t>(nc), -1);
+  // B4: the own blocks of the elements these columns read, each worked out once for this update (a1_own_block).
+  std::vector<int> active;
+  std::vector<long long> own_at;
+  std::vector<double> own, W, KW, Sb;
   for (int j = 0; j < nc; ++j) {
     if (!col[static_cast<std::size_t>(j)]) continue;
     for (int k = Ao[j]; k < Ao[j + 1]; ++k) {
@@ -3200,7 +3241,19 @@ int mf_a1_update(const MatfreeReduced& m, const A1Parts& P, std::vector<double>&
       const int mloc = P.e_off[static_cast<std::size_t>(e) + 1] - b;
       const int* cds = &P.e_cds[static_cast<std::size_t>(b)];
       const long long sa = P.s_at[static_cast<std::size_t>(e)];
-      const double* S = sa < 0 ? &P.s_color[static_cast<std::size_t>(-1 - sa)] : &P.s_own[static_cast<std::size_t>(sa)];
+      if (sa >= 0 && (own_at.empty() || own_at[static_cast<std::size_t>(e)] < 0)) {
+        if (active.empty()) {
+          active.assign(static_cast<std::size_t>(m.ndof), -1);
+          for (int kg = 0; kg < m.ng; ++kg)
+            active[static_cast<std::size_t>(m.kept_global[static_cast<std::size_t>(kg)])] = kg;
+          own_at.assign(static_cast<std::size_t>(nel), -1);
+        }
+        a1_own_block(m, P0, active, m.elems[static_cast<std::size_t>(e)], cds, mloc, W, KW, Sb);
+        own_at[static_cast<std::size_t>(e)] = static_cast<long long>(own.size());
+        own.insert(own.end(), Sb.begin(), Sb.end());
+      }
+      const double* S = sa < 0 ? &P.s_color[static_cast<std::size_t>(-1 - sa)]
+                               : &own[static_cast<std::size_t>(own_at[static_cast<std::size_t>(e)])];
       const int dl = static_cast<int>(std::lower_bound(cds, cds + mloc, j) - cds);
       for (int cl = 0; cl < mloc; ++cl) {
         const double v = f * S[static_cast<std::size_t>(cl) * mloc + dl];
@@ -3266,7 +3319,7 @@ bool mg_keep_take(MgMapKeepScope& s, const MatfreeReduced& m, int nnx, int nny, 
   H = std::move(k.H);
   k.have = false;  // the map is this solve's now; its put (or a drop) settles the keeper
   long long cols = 0;
-  const int changed = H.coarse.empty() ? -1 : mf_a1_update(m, k.parts, k.factors, H.coarse[0].A, &cols);
+  const int changed = H.coarse.empty() ? -1 : mf_a1_update(m, k.parts, H.P0, k.factors, H.coarse[0].A, &cols);
   if (changed < 0 || (changed > 0 && !mf_refresh_levels(H))) {
     H = MfHierarchy{};
     k.drop();
