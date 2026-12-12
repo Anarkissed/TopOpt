@@ -50,14 +50,17 @@ struct AppInfoButton: View {
     static let target: CGFloat = 44
 
     var body: some View {
-        Button {
-            if let tap { tap() } else { AppPopups.shared.help(title, text, action: action, extra: extra?()) }
-        } label: {
-            AppInfoGlyph(lit: lit)
-                .frame(width: Self.target, height: Self.target)
-                .contentShape(Rectangle())
+        DSTouchTarget(id ?? "info") { pad in   // his 12-11: the shared 44 pt touch area (TouchTarget.swift)
+            Button {
+                if let tap { tap() } else { AppPopups.shared.help(title, text, action: action, extra: extra?()) }
+            } label: {
+                AppInfoGlyph(lit: lit)
+                    .frame(width: Self.target, height: Self.target)
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(label ?? "About \(title)")
         .modifier(AppInfoID(id: id))
     }

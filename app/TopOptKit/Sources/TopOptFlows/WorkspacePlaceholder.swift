@@ -11586,6 +11586,7 @@ public struct WorkspacePlaceholder: View {
                     }
                 }
                 .padding(DS.Space.ml)
+                .dsTouchSpace()   // his 12-11: a popover's own touch space (TouchTarget.swift)
             }
             }
             VStack(alignment: .leading, spacing: 3) {

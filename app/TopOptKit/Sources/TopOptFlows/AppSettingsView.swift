@@ -232,6 +232,7 @@ struct AppSettingsView: View {
             .sheet(isPresented: $strengthOpen) {
                 StrengthCheckPage(settings: strength) { strengthOpen = false }
                     .frame(minWidth: 700, minHeight: 640)
+                    .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
             }
     }
 

@@ -39,17 +39,20 @@ struct SettingRow<MenuItems: View>: View {
             Text(label).dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                 .foregroundStyle(DS.Color.textPrimary.color)
                 .lineLimit(1)
-            Menu { menu() } label: {
-                HStack(spacing: 4) {
-                    Text(value).dsStyle(DS.TypeScale.caption).fontWeight(.semibold).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+            DSTouchTarget(key) { pad in   // his 12-11: 44 pt wide too, gaps split (TouchTarget.swift)
+                Menu { menu() } label: {
+                    HStack(spacing: 4) {
+                        Text(value).dsStyle(DS.TypeScale.caption).fontWeight(.semibold).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                    }
+                    .foregroundStyle(DS.Color.accent.color)
+                    .frame(minHeight: 44)   // the touch rule: a 44 pt target
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
                 }
-                .foregroundStyle(DS.Color.accent.color)
-                .frame(minHeight: 44)   // the touch rule: a 44 pt target
-                .contentShape(Rectangle())
+                .menuIndicator(.hidden)
+                .menuStyle(.button).buttonStyle(.plain)   // no platform chrome round the label: the row stays 44 (U3)
             }
-            .menuIndicator(.hidden)
-            .menuStyle(.button).buttonStyle(.plain)   // no platform chrome round the label: the row stays 44 (U3)
             .fixedSize()
             .background(NumberPad.published(key))
             .accessibilityIdentifier(id)

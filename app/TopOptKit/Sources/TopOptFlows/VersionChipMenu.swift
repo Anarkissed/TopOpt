@@ -82,27 +82,31 @@ struct VersionChipMenu: View {
             .strokeBorder(DS.Color.strokePanel.color, lineWidth: 1))
         .clipShape(RoundedRectangle(cornerRadius: DS.Radius.panel, style: .continuous))
         .dsShadow(DS.Shadow.panel)
+        .dsTouchCover(1)   // his 12-11: what the drawer covers takes no touch area while it is up (TouchTarget.swift)
         .background(DSParts.publish(Self.key + "Drawer"))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(Self.key + "-drawer")
     }
 
     private func row(_ title: String, line: String?, id: String, enabled: Bool, _ run: @escaping () -> Void) -> some View {
-        Button(action: run) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 15))
-                    .foregroundStyle((enabled ? DS.Color.textPrimary : DS.Color.textTertiary).color)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let line {
-                    Text(line).font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
+        DSTouchTarget(id) { pad in   // his 12-11: a menu row's 44 pt touch area (TouchTarget.swift)
+            Button(action: run) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 15))
+                        .foregroundStyle((enabled ? DS.Color.textPrimary : DS.Color.textTertiary).color)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let line {
+                        Text(line).font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .padding(.horizontal, 16).padding(.vertical, 7)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .dsTouchPadding(pad)
             }
-            .padding(.horizontal, 16).padding(.vertical, 7)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(CornerMoreRowStyle())
         }
-        .buttonStyle(CornerMoreRowStyle())
         .disabled(!enabled)
         .background(DSParts.publish(id))
         .accessibilityIdentifier(id)

@@ -36,31 +36,34 @@ public struct GlassToggle: View {
     }
 
     public var body: some View {
-        Button(action: action) {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule()
-                    // The glass itself, always present — the accent is layered
-                    // OVER it when on, so the material never changes and the two
-                    // states are the same surface at two tints.
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(isOn
-                                            ? DS.Color.accent.opacity(0.85).color
-                                            : DS.Color.background.opacity(0.35).color))
-                    .overlay(Capsule().strokeBorder(
-                        (isOn ? DS.Color.accent.opacity(0.65)
-                              : DS.Color.strokeSubtle).color, lineWidth: 1))
-                    .frame(width: Self.trackWidth, height: Self.trackHeight)
+        DSTouchTarget("glassToggle") { pad in   // his 12-11: the 31 pt track takes a 44 pt touch (TouchTarget.swift)
+            Button(action: action) {
+                ZStack(alignment: isOn ? .trailing : .leading) {
+                    Capsule()
+                        // The glass itself, always present — the accent is layered
+                        // OVER it when on, so the material never changes and the two
+                        // states are the same surface at two tints.
+                        .fill(.ultraThinMaterial)
+                        .overlay(Capsule().fill(isOn
+                                                ? DS.Color.accent.opacity(0.85).color
+                                                : DS.Color.background.opacity(0.35).color))
+                        .overlay(Capsule().strokeBorder(
+                            (isOn ? DS.Color.accent.opacity(0.65)
+                                  : DS.Color.strokeSubtle).color, lineWidth: 1))
+                        .frame(width: Self.trackWidth, height: Self.trackHeight)
 
-                Circle()
-                    .fill(Color.white)
-                    .frame(width: Self.knob, height: Self.knob)
-                    .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
-                    .padding(.horizontal, 2)
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: Self.knob, height: Self.knob)
+                        .shadow(color: .black.opacity(0.35), radius: 2, y: 1)
+                        .padding(.horizontal, 2)
+                }
+                .frame(width: Self.trackWidth, height: Self.trackHeight)
+                .animation(DS.Motion.emphasized, value: isOn)
+                .dsTouchPadding(pad)
             }
-            .frame(width: Self.trackWidth, height: Self.trackHeight)
-            .animation(DS.Motion.emphasized, value: isOn)
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? [.isButton, .isSelected] : .isButton)
     }
 }
