@@ -59,6 +59,8 @@ public struct WorkspacePlaceholder: View {
     /// ★ The Quality list's memory figures on this iPad: the part's own grid per Quality (#362 12-12), worked out off the
     /// main thread once per part, design box or settings change.
     @ObservedObject private var qualityMemory = CarveQualityMemory.shared
+    /// The memory check before Run is working the job out off the main thread: a second tap waits for it.
+    @State private var carveMemoryChecking = false
     /// The lattice viewer proxy (handoff 2026-07-28): shades the part surface by local
     /// lattice DENSITY instead of rendering the ~316k-triangle-and-up lattice mesh the
     /// device cannot hold. Off by default; when on, feeds the density tints into the
@@ -2490,7 +2492,8 @@ public struct WorkspacePlaceholder: View {
     /// is worked out (a Mac, a remote run, no part).
     private var qualityMemoryKey: String? {
         guard !compute.wantsRemote, CarveDevice.availableGB != nil, let file = project.importedFile else { return nil }
-        return "\(file.path)|\(String(describing: project.designBox))|\(String(describing: project.carve))"
+        return "\(file.path)|\(project.quality.rawValue)|\(String(describing: project.designBox))|"
+            + String(describing: project.carve)
     }
 
     /// ★ #362 12-12: the Quality list's figures for this part, off the main thread (CarveQualityMemory).
@@ -2522,18 +2525,37 @@ public struct WorkspacePlaceholder: View {
                               resolution: (jobDict["resolution"] as? Int) ?? request.resolution,
                               materialsPath: request.materialsPath, rulesPath: request.rulesPath)
         let remote = compute.activeRemote
-        if remote == nil, let free = CarveDevice.availableGB {   // this iPad: the memory check before Run
-            let need = CarveRunFlow.memoryNeedGB(job, store: store)
-            guard CarveDevice.fits(needGB: need, availableGB: free) else {
-                AppPopups.shared.show(CarveRunWords.memoryTitle, CarveRunWords.memoryText(needGB: need, freeGB: free))
-                return
-            }
+        let begin = {
+            project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
+            model.persistCurrentProject()
+            closedCarveRun = nil
+            CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
+                                        runner: CarveRunFlow.runner(remote: remote), store: store)
         }
-        project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
-        model.persistCurrentProject()
-        closedCarveRun = nil
-        CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
-                                    runner: CarveRunFlow.runner(remote: remote), store: store)
+        guard remote == nil, CarveDevice.availableGB != nil else { begin(); return }
+        // This iPad: the memory check before Run. The Quality list's figure for this part and Quality when it has one;
+        // else the job is worked out off the main thread (the bridge imports the part; #362 12-12).
+        if let key = qualityMemoryKey, let need = qualityMemory.figure(key: key, quality: project.quality) {
+            if carveMemoryFits(need) { begin() }
+            return
+        }
+        guard !carveMemoryChecking else { return }
+        carveMemoryChecking = true
+        Task { @MainActor in
+            let need = await CarveRunFlow.memoryNeedGBOffMain(job)
+            carveMemoryChecking = false
+            if carveMemoryFits(need) { begin() }
+        }
+    }
+
+    /// Whether a run of `needGB` fits this iPad's room now (os_proc_available_memory); when not, his memory pop-up.
+    private func carveMemoryFits(_ needGB: Double) -> Bool {
+        guard let free = CarveDevice.availableGB else { return true }
+        guard CarveDevice.fits(needGB: needGB, availableGB: free) else {
+            AppPopups.shared.show(CarveRunWords.memoryTitle, CarveRunWords.memoryText(needGB: needGB, freeGB: free))
+            return false
+        }
+        return true
     }
 
     /// ★ STAGE 7 STEP 18 (plan section C): the true-loads report's "Raise the margin and run" — the Setup page opens with the

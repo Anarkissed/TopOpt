@@ -421,12 +421,18 @@ public enum CarveRunFlow {
     }
 
     /// About how much memory the run needs on this device: the bridge's own estimate of the job (its own grid), else the
-    /// engine's rule on a cube-shaped grid at the job's resolution.
-    public static func memoryNeedGB(_ job: CarveRunJob, store: CarveFrameStore,
-                                    bridge: CarveBridge = CarveBridges.current) -> Double {
-        if bridge.landed, let args = try? BridgeCarveRunner.stage(job, store: store),
-           let gb = bridge.memoryEstimateGB(jobPath: args.jobPath) { return gb }
+    /// engine's rule on a cube-shaped grid at the job's resolution. The job is written to a scratch folder, never to the
+    /// version's carve-jobs (a refused Run leaves nothing behind). The bridge imports the part: call it off the main
+    /// thread (`memoryNeedGBOffMain`).
+    public static func memoryNeedGB(_ job: CarveRunJob, bridge: CarveBridge = CarveBridges.current) -> Double {
+        if bridge.landed, let gb = CarveQualityMemory.scratchEstimate(jobData: job.jobJSON, modelPath: job.modelPath,
+                                                                      bridge: bridge) { return gb }
         return CarveDevice.estimateGB(resolution: job.resolution)
+    }
+
+    /// `memoryNeedGB` off the main thread (#362 12-12: seconds on a big STEP part).
+    public static func memoryNeedGBOffMain(_ job: CarveRunJob, bridge: CarveBridge = CarveBridges.current) async -> Double {
+        await Task.detached(priority: .userInitiated) { memoryNeedGB(job, bridge: bridge) }.value
     }
 
     /// The Quality choices offered: on this iPad, only what fits its memory (Fast always). `needGB`: each Quality's figure,
@@ -454,6 +460,9 @@ public enum CarveRunFlow {
     /// The figure the list uses for `q`: the part's own once known, else the cube-shaped one.
     public func needGB(_ q: RunQuality) -> Double { figures[q] ?? CarveDevice.estimateGB(resolution: q.resolution) }
 
+    /// The part's own figure for `q` when the figures are for `key`; nil when they are not worked out yet.
+    public func figure(key: String, quality q: RunQuality) -> Double? { key == self.key ? figures[q] : nil }
+
     /// Work the figures out for `request` with `settings`, unless they are already being worked out for `key` (its part,
     /// design box and settings). `done` (tests) is called on the main thread with the figures kept.
     public func refresh(key: String, request: RunRequest, settings: CarveSettings,
@@ -476,23 +485,29 @@ public enum CarveRunFlow {
         }
     }
 
-    /// One Quality's carve job (as Optimize would build it) in a scratch folder beside links to the part, and the
-    /// bridge's figure for it; nil when the job does not build or the bridge does not say.
+    /// One Quality's carve job (as Optimize would build it) and the bridge's figure for it; nil when the job does not
+    /// build or the bridge does not say.
     nonisolated static func estimate(_ request: RunRequest, quality: RunQuality, settings: CarveSettings,
                                      bridge: CarveBridge) -> Double? {
         guard let base = try? RemoteRun.buildJobJSON(request),
-              let dict = try? JSONSerialization.jsonObject(with: base) as? [String: Any] else { return nil }
-        let job = CarveJob.build(base: dict, settings: settings, run: "memory", chosen: quality.resolution)
+              let dict = try? JSONSerialization.jsonObject(with: base) as? [String: Any],
+              let data = try? CarveJob.data(CarveJob.build(base: dict, settings: settings, run: "memory",
+                                                           chosen: quality.resolution)) else { return nil }
+        return scratchEstimate(jobData: data, modelPath: request.modelPath, bridge: bridge)
+    }
+
+    /// The bridge's figure for a carve job, written to a scratch folder beside links to its part (and the part's faces),
+    /// removed after; nil when the folder cannot be made or the bridge does not say.
+    nonisolated static func scratchEstimate(jobData: Data, modelPath: String, bridge: CarveBridge) -> Double? {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("carve-memory-\(UUID().uuidString)")
         defer { try? fm.removeItem(at: dir) }
         do {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let jobURL = dir.appendingPathComponent("job.json")
-            try CarveJob.data(job).write(to: jobURL)
-            let name = (request.modelPath as NSString).lastPathComponent
-            for (src, dst) in [(request.modelPath, name), (request.modelPath + ".faces", name + ".faces")]
-            where fm.fileExists(atPath: src) {
+            try jobData.write(to: jobURL)
+            let name = (modelPath as NSString).lastPathComponent
+            for (src, dst) in [(modelPath, name), (modelPath + ".faces", name + ".faces")] where fm.fileExists(atPath: src) {
                 try fm.createSymbolicLink(atPath: dir.appendingPathComponent(dst).path, withDestinationPath: src)
             }
             return bridge.memoryEstimateGB(jobPath: jobURL.path)

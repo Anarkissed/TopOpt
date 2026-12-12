@@ -704,12 +704,24 @@ def run_job_thread(job):
     # ★ Stage 7 step 9: a Topology Optimization preview with "Whole path alongside" checks the memory gate for both
     # runs here, at launch; when they do not both fit it runs as "Picked step only" and says so.
     plan = _alongside_gate(job, log) if job.alongside_plan is not None else None
+    # A Cancel while the memory check ran found no process to kill (job.proc was None) and only posted `cancelled`:
+    # stop here, before the launch (the review of 2eff3d8f, B1).
+    if job.state == "cancelled" or job.cancelling:
+        log.write("meta", "cancelled before launch")
+        log.close()
+        if SCHED is not None:
+            SCHED.on_finished(job)
+        return
     log.write("meta", "launch " + " ".join(cmd))
     try:
         job.proc = subprocess.Popen(
             cmd, cwd=job.tmpdir,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, bufsize=1)
+        # A Cancel between that check and Popen: the child is up now, so stop it (its exit reads as cancelled).
+        if job.state == "cancelled" and job.proc.poll() is None:
+            job.cancelling = True
+            job.proc.kill()
     except OSError as e:
         log.write("meta", f"failed to launch topopt-cli: {e}")
         log.close()
@@ -816,7 +828,7 @@ def carve_run_memory_bytes(job_path, resolution):
     The rule lives in the CLI only. Returns (bytes, None), or (None, why) when the CLI does not say."""
     try:
         p = subprocess.run([CFG.cli, "carve-memory", job_path, "--resolution", str(int(resolution))],
-                           capture_output=True, text=True, timeout=600)
+                           capture_output=True, text=True, timeout=120)
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return None, "topopt-cli carve-memory: %s" % e
     m = re.search(r"^MEMORY gb=([0-9.]+) ", p.stdout, re.M)

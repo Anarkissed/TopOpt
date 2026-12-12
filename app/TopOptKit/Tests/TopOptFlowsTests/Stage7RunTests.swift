@@ -183,6 +183,28 @@ final class StandInCarveBridge: CarveBridge, @unchecked Sendable {
     func runState(runsDir: String, run: String) -> CarveRunState { state }
 }
 
+/// A bridge whose memory figure is fixed, after a pause (the Quality list's tests); it runs no carve.
+final class FixedMemoryBridge: CarveBridge, @unchecked Sendable {
+    let gb: Double
+    let pause: TimeInterval
+    init(_ gb: Double, pause: TimeInterval = 0) { self.gb = gb; self.pause = pause }
+    var landed: Bool { true }
+    func runCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                     onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        throw TopOptError(message: "FixedMemoryBridge runs no carve")
+    }
+    func resumeCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                        onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        throw TopOptError(message: "FixedMemoryBridge runs no carve")
+    }
+    func performanceThreads() -> Int { 1 }
+    func memoryEstimateGB(jobPath: String) -> Double? {
+        Thread.sleep(forTimeInterval: pause)
+        return gb
+    }
+    func runState(runsDir: String, run: String) -> CarveRunState { .none }
+}
+
 /// RED CONTROL only: a build with no carve in the app (the app itself has none since step 15 landed, and never shows a
 /// "comes later" line: #362, 12-12). Its runs fail with a test-only message.
 final class CarveBridgeNotLanded: CarveBridge, @unchecked Sendable {
@@ -522,9 +544,11 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         XCTAssertFalse(CarveDevice.fits(needGB: 2.1, availableGB: 1.5))
         let id = try Step18Fixtures.version(store)
         let fs = CarveFrameStore(projectID: id, store: store)
-        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: StandInCarveBridge()), 1.0,
+        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), bridge: StandInCarveBridge()), 1.0,
                        "★ the bridge's own estimate of the job")
-        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: CarveBridgeNotLanded()), 2.5,
+        XCTAssertFalse(FileManager.default.fileExists(atPath: BridgeCarveRunner.jobDir(fs, run: Step18Fixtures.job(id).run).path),
+                       "★ the check before Run writes nothing beside the version (a refused Run leaves nothing behind)")
+        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), bridge: CarveBridgeNotLanded()), 2.5,
                        accuracy: 1e-9, "no bridge: the cube-shaped figure at the job's 64")
         XCTAssertGreaterThan(CarveDevice.performanceCores, 0)
         XCTAssertFalse(CarveBridgeNotLanded().landed, "RED CONTROL: no carve in the app")
@@ -536,11 +560,40 @@ final class Stage7RunCancelResumeTests: XCTestCase {
 
     /// ★ #362 12-12: the Quality list on this iPad uses the part's own grid once the bridge has worked it out (off the main
     /// thread, kept per part, design box and settings); the cube-shaped figure until then.
+    private func cubeRequest() -> RunRequest {
+        RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
+                   rulesPath: Step18Fixtures.rulesPath, resolution: 64, projectName: "Cube", anchorFaceIDs: [1],
+                   loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+    }
+
+    /// ★ The review of 2eff3d8f (n3): the job reaches the engine whole (its resolution, the part linked beside it) — the
+    /// real bridge on the 10 mm cube at Fast: a 64x64x64 grid, 0.25 GB + 9 KB a cube = 2.5 GB.
+    func testTheRealBridgeWorksTheCubeOut() throws {
+        let gb = try XCTUnwrap(CarveQualityMemory.estimate(cubeRequest(), quality: .fast, settings: CarveSettings(),
+                                                           bridge: TopOptCarveBridge()), "the real bridge gives a figure")
+        XCTAssertEqual(gb, 2.5, accuracy: 1e-9, "★ the cube at Fast: 64x64x64 cubes")
+    }
+
+    /// ★ The review of 2eff3d8f (n3): a part or design-box change while the figures are worked out — only the new
+    /// figures are kept, the old work's late figures are dropped.
+    func testAKeyChangeMidwayKeepsOnlyTheNewFigures() async throws {
+        let m = CarveQualityMemory()
+        m.refresh(key: "A", request: cubeRequest(), settings: CarveSettings(), bridge: FixedMemoryBridge(1.0, pause: 0.4))
+        let got = expectation(description: "B's figures")
+        m.refresh(key: "B", request: cubeRequest(), settings: CarveSettings(), bridge: FixedMemoryBridge(3.0)) { _ in
+            got.fulfill()
+        }
+        await fulfillment(of: [got], timeout: 60)
+        try await Task.sleep(nanoseconds: 1_600_000_000)   // A's work has ended by now
+        XCTAssertEqual(m.key, "B")
+        XCTAssertEqual(m.needGB(.fine), 3.0, accuracy: 1e-9, "★ A's late figures are dropped")
+        XCTAssertNil(m.figure(key: "A", quality: .fine))
+        XCTAssertEqual(m.figure(key: "B", quality: .fine), 3.0)
+    }
+
     func testTheQualityListUsesThePartsOwnGrid() async throws {
         let m = CarveQualityMemory()
-        let r = RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
-                           rulesPath: Step18Fixtures.rulesPath, resolution: 64, projectName: "Cube", anchorFaceIDs: [1],
-                           loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+        let r = cubeRequest()
         XCTAssertEqual(m.needGB(.balanced), CarveDevice.estimateGB(resolution: 96), accuracy: 1e-9, "★ until ready: cube-shaped")
         XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 6, needGB: m.needGB), [.fast],
                        "6 GB, cube-shaped figures (7.8 at Balanced): Fast only")
@@ -909,7 +962,7 @@ final class Stage7RunHostedTests: XCTestCase {
         }
         // ── 1. the memory check before Run, then Run: the first frame on screen; Cancel keeps every frame
         let a = try job(fs.newRunID())
-        let need = CarveRunFlow.memoryNeedGB(a, store: fs, bridge: bridge)
+        let need = CarveRunFlow.memoryNeedGB(a, bridge: bridge)
         print("STEP18-BRIDGE memory estimate \(need) GB (carve_memory_estimate_gb), threads \(bridge.performanceThreads())")
         XCTAssertEqual(need, 0.5, accuracy: 1e-9, "★ carve_memory_estimate_gb: the worker's table at grid 32")
         let first = CarveRunCenter.shared.start(a, versionLabel: "v1", exact: .pickedStepOnly,
