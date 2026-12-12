@@ -1412,6 +1412,9 @@ CarveStartResult carve_make_start(const JobDescription& job, const StepModel& mo
   CarveStartResult res;
   for (std::size_t q = 0; q < S.islands.size(); ++q)
     res.anchor_and_load_in_one_part = res.anchor_and_load_in_one_part || (S.island_anchor[q] && S.island_load[q]);
+  if (opt.start_seed >= 1)
+    std::fprintf(stderr, "[carve] start: a kept part holding both an anchor and a load (the settle's first reason): %s\n",
+                 res.anchor_and_load_in_one_part ? "yes" : "no");
   res.fill.resize(S.n);
   std::vector<float> f32(S.n);
   for (std::size_t v = 0; v < S.n; ++v) {
