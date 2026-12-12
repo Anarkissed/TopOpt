@@ -11,7 +11,10 @@
   4. any other exit with no report: stopped_unexpectedly;
   5. a refused lattice file (lattice_file.json ok:false) keeps its own reason and gets no worker block;
   6. a run the user cancelled: no error event, no failure block;
-  7. a run that exits 0: a done event, no failure block.
+  7. a run that exits 0: a done event, no failure block;
+  8. a failed CARVE job (release 30, his words 12-12): the message is ONE plain sentence, the CLI's last "MESSAGE: "
+     line on stderr, never the raw log (worker.log keeps it all); with no such line (a crash, a kill, a launch that
+     failed) "The carve stopped early"; any other job's message is as before.
 
 Run:  python3 failure_block_e2e.py         (unittest; exit 0 = pass)
 """
@@ -171,6 +174,84 @@ sys.exit(1)
         ev = self.terminal(self.run_it(j))
         self.assertEqual(ev["type"], "done")
         self.assertFalse(any("failure" in e for e in j.events))
+
+    # 8 ---------------------------------------------------------------------------------------------------------------
+    CARVE = {"run": "p1", "mode": "carve_path", "role": "preview", "process": "topology_optimization",
+             "exact": "pick", "runs": "default"}
+    CARVE_LOG = """
+sys.stderr.write("[carve job] carve_path run p1: topology_optimization, preview; setup 3f00aa; record /x/run.json\\n")
+sys.stderr.write("[carve job] run p1 start 0: carve: cannot write the frames file /x/p1/start0/frames.bin\\n")
+sys.stderr.write("topopt-cli: carve_path: carve job: run p1 made no result: carve: cannot write the frames file\\n")
+"""
+
+    def carve_job(self, script):
+        j = self.job(script, job_doc={"mode": "carve_path", "carve": {"run": "p1"}})
+        j.carve = dict(self.CARVE)
+        return j
+
+    def test_a_failed_carve_sends_only_its_message_line(self):
+        j = self.carve_job(self.CARVE_LOG + """
+sys.stderr.write("MESSAGE: Free space, then run again\\n")
+sys.exit(1)
+""")
+        ev = self.terminal(self.run_it(j))
+        self.assertEqual((ev["type"], ev["returncode"]), ("error", 1))
+        self.assertEqual(ev["message"], "Free space, then run again")
+        self.assertEqual(j.message, "Free space, then run again")   # GET /jobs's row
+        with open(os.path.join(j.tmpdir, "worker.log")) as f:
+            log = f.read()
+        self.assertIn("carve_path run p1: topology_optimization", log)   # the log keeps everything
+        self.assertIn("cannot write the frames file /x/p1/start0/frames.bin", log)
+        self.assertIn("MESSAGE: Free space, then run again", log)
+
+    def test_the_last_message_line_is_the_sentence(self):
+        j = self.carve_job(self.CARVE_LOG + """
+sys.stderr.write("MESSAGE: The carve stopped early\\n")
+sys.stderr.write("MESSAGE: The setup changed: run again\\n")
+sys.exit(1)
+""")
+        self.assertEqual(self.terminal(self.run_it(j))["message"], "The setup changed: run again")
+
+    def test_a_carve_with_no_message_line_stopped_early(self):
+        for script in (self.CARVE_LOG + "sys.exit(1)",                                    # no MESSAGE line
+                       self.CARVE_LOG + "sys.stderr.flush()\nos.kill(os.getpid(), signal.SIGKILL)",   # killed
+                       self.CARVE_LOG + "sys.stderr.write('MESSAGE: \\n')\nsys.exit(1)"):   # an empty one
+            j = self.carve_job(script)
+            ev = self.terminal(self.run_it(j))
+            self.assertEqual(ev["message"], "The carve stopped early", script)
+            self.assertNotIn("carve_path run p1", ev["message"])
+        # the failure block (its detail behind "Show the details") is as before: the exit status and stderr's tail
+        self.assertEqual(ev["code"], "stopped_unexpectedly")
+        self.assertIn("carve_path run p1", ev["failure"]["detail"])
+
+    def test_a_carve_that_cannot_launch_stopped_early(self):
+        j = self.carve_job("")
+        j.cmd = [os.path.join(self.root, "no-such-topopt-cli")]
+        ev = self.terminal(self.run_it(j))
+        self.assertEqual((ev["type"], ev["message"]), ("error", "The carve stopped early"))
+        with open(os.path.join(j.tmpdir, "worker.log")) as f:
+            self.assertIn("failed to launch topopt-cli", f.read())
+
+    def test_another_jobs_message_is_as_before(self):
+        j = self.job("""
+sys.stderr.write("topopt-cli: something technical\\n")
+sys.stderr.write("MESSAGE: Free space, then run again\\n")
+sys.exit(3)
+""")
+        ev = self.terminal(self.run_it(j))
+        self.assertEqual(ev["message"], "topopt-cli: something technical\nMESSAGE: Free space, then run again")
+
+    def test_carve_words_match_cores_header(self):
+        """The worker's carve words are core's (carve_words.hpp) word for word, read from the header itself."""
+        hpp = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..",
+                           "core", "include", "topopt", "carve_words.hpp")
+        with open(hpp) as f:
+            text = f.read()
+        self.assertIn('kCarveStoppedEarly[] = "%s";' % w.CARVE_STOPPED_EARLY, text)
+        self.assertIn('kCarveMessagePrefix[] = "%s";' % w.CARVE_MESSAGE_PREFIX, text)
+        self.assertEqual(w.carve_failure_message(None), "The carve stopped early")
+        self.assertEqual(w.carve_failure_message("a\nMESSAGE: Free space, then run again  \nb\n"),
+                         "Free space, then run again")
 
     def test_worker_words_match_cores_catalogue(self):
         """The worker's copy is word for word core's (failure_notice.hpp), read from the header itself."""

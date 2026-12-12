@@ -14,8 +14,11 @@ FRAME line as the CLI writes it.
      careful step rule and the same setup_hash.
   C  "Whole path alongside", the memory gate red: one `alongside` event (not started, exact "pick", with the reason),
      no final; the preview's record says "pick". Cancelled after its first frame (the cancel reaches it).
-  D  refusals through the worker, each before any solve: carve.soft_floor true ("not in this build"); a redo whose
-     loads changed ("the setup changed since this preview"); a carve job with no carve.run (400).
+  D  refusals through the worker, each before any solve: carve.soft_floor true ("not in this build" in the log; on
+     screen "The carve stopped early"); a redo whose loads changed ("the setup changed since this preview" in the log;
+     on screen "The setup changed: run again"); a carve job with no carve.run (400); a carve whose frames file cannot
+     be written (on screen "Free space, then run again"). Release 30 (his words 12-12): a failed carve's message is
+     ONE plain sentence, the log (worker.log) keeps the rest; the redo's reason is made of his words only.
 
 The CLI: --cli PATH, else $TOPOPT_REAL_CLI / $TOPOPT_CLI. With none it SKIPS (exit 0) and says so: a skip is not
 evidence. Exit 1 on any failed check.
@@ -28,6 +31,7 @@ import copy
 import http.client
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -172,6 +176,24 @@ def sample_job(run, **carve):
     return job
 
 
+# Release 30 (his words 12-12, core carve_words.hpp): the pick's reasons, joined as sentences.
+REASON_WORDS = ("Its strength check stopped early", "Loses a part", "Print file has open edges")
+HOLDS = re.compile(r"^Holds \d+\.\dx; it needs \d+\.\d\d?x$")
+
+
+def plain_reason(reason):
+    """True when the reason is made of his words only (or empty)."""
+    return reason == "" or all(p in REASON_WORDS or HOLDS.match(p) for p in reason.split(". "))
+
+
+def worker_log(wd, job_id):
+    try:
+        with open(os.path.join(wd, job_id, "worker.log")) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def record(worker, job_id):
     status, body = worker.get("/jobs/%s/files/run.json" % job_id)
     return json.loads(body) if status == 200 else None
@@ -216,12 +238,25 @@ def main():
             s = Stream(w, r["job_id"])
             s.run()
             e = s.end() or {}
-            check(e.get("type") == "error" and "is not in this build" in (e.get("message") or ""),
-                  "carve.soft_floor true: refused, \"not in this build\" (%s)" % (e.get("message") or "")[:120])
+            check(e.get("type") == "error" and e.get("message") == "The carve stopped early" and
+                  "is not in this build" in worker_log(wd, r["job_id"]),
+                  "carve.soft_floor true: refused, on screen \"%s\", \"not in this build\" in the log"
+                  % (e.get("message") or "")[:120])
             bad = sample_job("x")
             del bad["carve"]["run"]
             st, r = w.post_job(bad)
             check(st == 400, "a carve job with no carve.run: 400 (%s)" % r.get("error"))
+            # A carve whose frames file cannot be written (a folder in its place): one sentence, the log keeps why.
+            os.makedirs(os.path.join(wd, "runs", "sample", "pD2", "start0", "frames.bin"))
+            st, r = w.post_job(sample_job("pD2"))
+            s = Stream(w, r["job_id"])
+            s.run()
+            e = s.end() or {}
+            log = worker_log(wd, r["job_id"])
+            check(e.get("type") == "error" and e.get("message") == "Free space, then run again" and
+                  "cannot write the frames file" in log and "MESSAGE: Free space, then run again" in log,
+                  "a frames file that cannot be written: on screen \"%s\", the reason in the log"
+                  % (e.get("message") or "")[:120])
 
             print("A. Picked step only: the preview, then the redo of step 1")
             t = time.time()
@@ -262,8 +297,10 @@ def main():
             s = Stream(w, r["job_id"])
             s.run()
             e = s.end() or {}
-            check(e.get("type") == "error" and "the setup changed since this preview" in (e.get("message") or ""),
-                  "a redo whose loads changed: refused (%s)" % (e.get("message") or "")[:160])
+            check(e.get("type") == "error" and e.get("message") == "The setup changed: run again" and
+                  "the setup changed since this preview" in worker_log(wd, r["job_id"]),
+                  "a redo whose loads changed: refused, on screen \"%s\", the hashes in the log"
+                  % (e.get("message") or "")[:160])
             t = time.time()
             st, r = w.post_job(redo)
             ra = r.get("job_id")
@@ -287,6 +324,10 @@ def main():
                   rec.get("role") == "final" and rec.get("step_end") == "settled10" and
                   rec.get("setup_hash") == setup_a and isinstance(rec.get("passes"), bool),
                   "the redo's record names its preview and input, the same setup: %s" % json.dumps(rec)[:300])
+            st, cj = w.get("/jobs/%s/files/start0/carve.json" % ra)
+            why = (json.loads(cj).get("redo") or {}).get("reason") if st == 200 else None
+            check(isinstance(why, str) and plain_reason(why) and (why == "") == bool(rd and rd[0].get("passes")),
+                  "the redo's reason is his words only (\"%s\")" % why)
 
             print("B. Whole path alongside, the memory gate green")
             t = time.time()

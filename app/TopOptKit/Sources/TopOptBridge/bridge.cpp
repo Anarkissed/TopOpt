@@ -2231,7 +2231,10 @@ CarveRunResult carve_run(const char* where, bool resume, const std::string& job_
                          const std::string& materials_path, const std::string& rules_path,
                          CarveRoundFn round_fn, CarveFrameFn frame_fn, void* ctx,
                          const bool* cancel_flag, BridgeError& err) {
-  return guarded_err(where, err, [&]() -> CarveRunResult {
+  // ★ RELEASE 30 (his words 12-12, core carve_words.hpp): a failed carve's err.message is ONE plain sentence for the
+  // screen ("The carve stopped early", "Free space, then run again", "The setup changed: run again"); the technical
+  // text stays in the log (bridge_log; a core refusal also in bridge_last_refusal()).
+  auto body = [&]() -> CarveRunResult {
     CarveRunResult out;
     const auto t0 = std::chrono::steady_clock::now();
     // ★ CORE'S OWN PARSER, ON THE SAME DOCUMENT THE WORKER RUNS (as run_lattice_job).
@@ -2286,7 +2289,22 @@ CarveRunResult carve_run(const char* where, bool resume, const std::string& job_
     bridge_log(std::string(where) + ": DONE state=" + out.state + " starts=" + std::to_string(out.summaries.size()) +
                " failed=" + std::to_string(out.failed_starts) + (out.cancelled ? " CANCELLED" : ""));
     return out;
+  };
+  std::string sentence;
+  CarveRunResult result = guarded_err(where, err, [&]() -> CarveRunResult {
+    try {
+      return body();
+    } catch (const std::exception& e) {
+      sentence = topopt::carve_screen_sentence(e);  // guarded_err then logs e.what() and keeps it as the refusal
+      throw;
+    }
   });
+  if (!err.ok) {
+    if (sentence.empty()) sentence = topopt::kCarveStoppedEarly;
+    bridge_log(std::string(where) + ": on screen: \"" + sentence + "\" (the reason: " + err.message + ")");
+    err.message = sentence;
+  }
+  return result;
 }
 }  // namespace
 

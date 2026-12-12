@@ -713,7 +713,9 @@ def run_job_thread(job):
     except OSError as e:
         log.write("meta", f"failed to launch topopt-cli: {e}")
         log.close()
-        job.emit({"type": "error", "message": f"failed to launch topopt-cli: {e}"})
+        # ★ release 30: a carve job's screen gets its one plain sentence; the log above keeps the reason
+        job.emit({"type": "error", "message": CARVE_STOPPED_EARLY if job.carve is not None
+                  else f"failed to launch topopt-cli: {e}"})
         if SCHED is not None:
             SCHED.on_finished(job)
         return
@@ -791,6 +793,11 @@ def run_job_thread(job):
                     failure = worker_failure(rc, stderr_text)
                     ev["failure"] = failure
                     ev["code"] = failure["code"]
+            if job.carve is not None:
+                # ★ RELEASE 30 (his words 12-12): a failed carve run (it writes no report.json) sends ONE plain
+                # sentence, the CLI's last "MESSAGE: " line, never the raw log; none (a crash): "The carve stopped
+                # early". The whole stderr stays the log (worker.log, above).
+                ev["message"] = carve_failure_message(stderr_text)
             job.emit(ev)
     finally:
         if SCHED is not None:
@@ -806,6 +813,25 @@ def run_job_thread(job):
 # /files/run.json, /files/start0/frames.bin, the result zip. Every FRAME line becomes one `frame` event, live.
 
 CARVE_MODES = ("carve_path", "carve_redo", "carve_finish")
+
+# ★ RELEASE 30 (his words 12-12): a failed carve job's message on screen. The CLI prints its one plain sentence last on
+# stderr as "MESSAGE: <sentence>" (core/include/topopt/carve_words.hpp, kCarveMessagePrefix; change the words there
+# first); with no such line (a crash) the worker sends CARVE_STOPPED_EARLY, core's kCarveStoppedEarly word for word.
+CARVE_MESSAGE_PREFIX = "MESSAGE: "
+CARVE_STOPPED_EARLY = "The carve stopped early"
+
+
+def carve_failure_message(stderr_text):
+    """A failed carve job's one plain sentence for the screen: the CLI's LAST "MESSAGE: <sentence>" line on stderr, or
+    "The carve stopped early" when none came (the CLI crashed or was killed)."""
+    for line in reversed((stderr_text or "").splitlines()):
+        if line.startswith(CARVE_MESSAGE_PREFIX):
+            sentence = line[len(CARVE_MESSAGE_PREFIX):].strip()
+            if sentence:
+                return sentence
+    return CARVE_STOPPED_EARLY
+
+
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GB = 1024 ** 3
 
