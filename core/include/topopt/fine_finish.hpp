@@ -57,6 +57,11 @@ inline constexpr double kSoftenCells = 1.0;
 inline constexpr double kHoldFullCubes = 1.0;
 inline constexpr double kHoldRampCubes = 1.0;
 inline constexpr double kHoldSoftenCells = 0.5;
+// STAGE 7 STEP 12B FIX (TOSolver 12-12, "the nub must not ship"): what the hold takes back is measured against the
+// hard map OPENED by a box of kHoldOpenCells fine cells (open_solid), so a tooth of the hard map narrower than that,
+// which the softening rightly took off, is not put back as a nub; its broad thinning, a staircase's steps and the
+// convex edges stay held.
+inline constexpr int kHoldOpenCells = 2;
 
 // ── The grid ────────────────────────────────────────────────────────────────────────────────────────────────────
 struct Grid {
@@ -104,6 +109,12 @@ std::vector<float> edt(const Mask& m, const Grid& G);
 // A Gaussian of `sigma` cells (edges repeated, truncated at 4 sigma: scipy's gaussian_filter, mode "nearest"),
 // derivative order per axis (x, y, z) 0, 1 or 2.
 Field gaussian(const Field& f, const Grid& G, double sigma, int ox = 0, int oy = 0, int oz = 0);
+// A map's solid (phi < 0) OPENED by a box `cells` fine cells on a side: whatever of the solid no such box lying wholly
+// inside it reaches is taken off, so a tooth or a ridge narrower than the box goes, while a flat face, a staircase's
+// step and a convex corner stay exactly where they are (grey-scale: the largest value over the box, the solid eroded,
+// then the smallest over the box mirrored, dilated back; edges repeated). Never adds to the solid: the result is >= phi.
+// `cells` 1 or less: phi as it is.
+Field open_solid(const Field& phi, const Grid& G, int cells);
 // Trilinear sample at fine-cell coordinates (i, j, k as reals), edges repeated (map_coordinates order 1 "nearest").
 double sample(const Field& f, const Grid& G, double fi, double fj, double fk);
 // The volume (mm^3) of {phi < 0}, a cell cut by the surface counted by its share (sm_lib.vol).

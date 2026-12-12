@@ -430,6 +430,43 @@ Field gaussian(const Field& f, const Grid& G, double sigma, int ox, int oy, int 
   return b;
 }
 
+Field open_solid(const Field& phi, const Grid& G, int cells) {
+  if (cells <= 1) return phi;
+  const int w = cells - 1;
+  // one axis: out = the largest (erode) or smallest (dilate) of `in` over the offsets [lo, hi] along `axis`, the
+  // grid's edge repeated past it
+  auto pass = [&G](const Field& in, Field& out, int axis, int lo, int hi, bool take_max) {
+    const int n[3] = {G.nx, G.ny, G.nz};
+    const int len = n[axis];
+    const std::size_t stride = axis == 0 ? 1 : axis == 1 ? static_cast<std::size_t>(G.nx)
+                                                         : static_cast<std::size_t>(G.nx) * G.ny;
+    const int outer = axis == 2 ? G.ny : G.nz;
+    par(outer, [&](int t) {
+      const int inner = axis == 0 ? G.ny : G.nx;
+      for (int u = 0; u < inner; ++u) {
+        std::size_t base;
+        if (axis == 0) base = G.at(0, u, t);
+        else if (axis == 1) base = G.at(u, 0, t);
+        else base = G.at(u, t, 0);
+        for (int q = 0; q < len; ++q) {
+          float v = in[base + static_cast<std::size_t>(q) * stride];
+          for (int x = lo; x <= hi; ++x) {
+            int qq = q + x;
+            qq = qq < 0 ? 0 : (qq >= len ? len - 1 : qq);
+            const float o = in[base + static_cast<std::size_t>(qq) * stride];
+            v = take_max ? std::max(v, o) : std::min(v, o);
+          }
+          out[base + static_cast<std::size_t>(q) * stride] = v;
+        }
+      }
+    });
+  };
+  Field a = phi, b(phi.size());
+  for (int axis = 0; axis < 3; ++axis) pass(a, b, axis, 0, w, true), a.swap(b);    // the solid eroded by the box
+  for (int axis = 0; axis < 3; ++axis) pass(a, b, axis, -w, 0, false), a.swap(b);  // and dilated by it mirrored
+  return a;
+}
+
 double sample(const Field& f, const Grid& G, double fi, double fj, double fk) {
   fi = std::min(std::max(fi, 0.0), G.nx - 1.0);
   fj = std::min(std::max(fj, 0.0), G.ny - 1.0);

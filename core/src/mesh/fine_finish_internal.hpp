@@ -72,13 +72,21 @@ inline void hold_anchor_centres(const Space& S, const Field& p0, Field* phi) {
 // cell-sized steps stay soft (A2's 0.5 step: the ripple within two cubes of its anchors 7.3 deg, 6.7 with no hold,
 // 9.1 on the step's own file; the hard map itself kept there read rougher still, and a Gaussian at the softening's
 // full s read 11.05x).
+// THE FIX (12-12, TOSolver: "the nub must not ship"): d is measured against the hard map OPENED by a box of
+// kHoldOpenCells fine cells (open_solid). A tooth of the hard map narrower than two fine cells, which the softening
+// rightly took off, is no longer put back: on the motor mount's coarse 0.5 step the hard map held a loose speck of
+// three fine cells one cell off a flat wall, 0.7 cubes from an anchor, and the hold made it a pointed nub 0.67 mm proud
+// of the no-hold skin. The opening keeps a flat face, a staircase's step and a convex corner where they are, so the
+// broad thinning by the anchors is still taken back (that step: 11.78x, the hold before 11.90x, no hold 10.86x, the
+// Python 11.57x; no bump on a face stands 0.25 mm proud of the no-hold skin any more, the tallest left 0.36 mm being
+// the crisp corners of a ledge by a bolt boss).
 inline void hold_near_anchors(const Space& S, const Field& hard, Field* phi) {
   if (S.wLook.size() != phi->size()) return;
   bool any = false;
   for (const float w : S.wLook) any = any || w < 1.0f;
   if (!any) return;
-  Field d(phi->size());
-  for (std::size_t c = 0; c < d.size(); ++c) d[c] = (*phi)[c] - hard[c];
+  Field d = open_solid(hard, S.G, kHoldOpenCells);
+  for (std::size_t c = 0; c < d.size(); ++c) d[c] = (*phi)[c] - d[c];
   const Field cd = gaussian(d, S.G, kHoldSoftenCells);
   for (std::size_t c = 0; c < phi->size(); ++c) {
     const float w = S.wLook[c];

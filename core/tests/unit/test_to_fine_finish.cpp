@@ -13,6 +13,9 @@
 //  10. the hold next to his anchors (stage 7 step 12b): a softening that thinned the part is taken back in full where
 //      the softening's weight is 0 (next to an anchor) and left as it is where the weight is 1; one that added to it
 //      is left as it is everywhere.
+//  11. the hold puts back no nub (stage 7 step 12b fix, 12-12): the box opening keeps a flat face exactly and never
+//      adds to the solid; on a flat face next to an anchor, a pin one fine cell wide that the softening took off is
+//      not put back (the face is held flat over it), while a block two cells wide is held as before.
 // Pure C++/std; a few seconds.
 #include <algorithm>
 #include <cmath>
@@ -258,6 +261,64 @@ int main() {
                 held, left, kept ? "kept everywhere" : "TAKEN BACK");
     check(held < 1e-4 && left > 0.1 - 1e-5 && kept,
           "the softening's thinning taken back next to an anchor (left alone past it); its additions kept");
+  }
+  // 11 the hold puts back no nub (STAGE 7 STEP 12B FIX): a slab, solid below z = 0, on a 24-cell grid of 0.5 mm cells;
+  //    a pin one cell wide and two tall at (6, 6) and a block two cells wide and two tall at (15..16, 15..16) stand on
+  //    it; the softening (as the finish's) took both off and thinned the face by 0.1 mm; the weight is 0 everywhere
+  {
+    const fine::Grid H = grid(24, 0.5);
+    fine::Field flat(H.size()), hard(H.size()), soft(H.size());
+    for (int k = 0; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) {
+          const std::size_t c = H.at(i, j, k);
+          flat[c] = static_cast<float>(H.z(k));
+          const bool pin = i == 6 && j == 6 && (k == 12 || k == 13);
+          const bool block = i >= 15 && i <= 16 && j >= 15 && j <= 16 && (k == 12 || k == 13);
+          hard[c] = (pin || block) ? static_cast<float>(-0.25 * H.s) : flat[c];
+          soft[c] = flat[c] + 0.1f;
+        }
+    // (a) the opening: never under the map; a flat face exactly (past the grid's first plane along z)
+    const fine::Field fo = fine::open_solid(flat, H, fine::kHoldOpenCells), ho = fine::open_solid(hard, H, fine::kHoldOpenCells);
+    bool never_adds = true;
+    double flat_off = 0.0;
+    for (std::size_t c = 0; c < H.size(); ++c) never_adds = never_adds && ho[c] >= hard[c] && fo[c] >= flat[c];
+    for (int k = 1; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) flat_off = std::max(flat_off, std::fabs(static_cast<double>(fo[H.at(i, j, k)] - flat[H.at(i, j, k)])));
+    // (b) the hold, and the rule before the fix (the hard map as it is) beside it
+    fine::Space S;
+    S.G = H;
+    S.wLook.assign(H.size(), 0.0f);
+    fine::Field held = soft;
+    fine::hold_near_anchors(S, hard, &held);
+    fine::Field d(H.size());
+    for (std::size_t c = 0; c < H.size(); ++c) d[c] = soft[c] - hard[c];
+    const fine::Field cd = fine::gaussian(d, H, fine::kHoldSoftenCells);
+    fine::Field before = soft;
+    for (std::size_t c = 0; c < H.size(); ++c)
+      if (cd[c] > 0.0f) before[c] -= cd[c];
+    double face_off = 0.0;  // the face held flat away from the two (more than 4 cells off both), and over the pin
+    for (int k = 4; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) {
+          const bool near_block = i >= 11 && i <= 20 && j >= 11 && j <= 20;
+          if (near_block) continue;
+          face_off = std::max(face_off, std::fabs(static_cast<double>(held[H.at(i, j, k)] - flat[H.at(i, j, k)])));
+        }
+    const std::size_t pin0 = H.at(6, 6, 12), blk0 = H.at(15, 15, 12);
+    double block_same = 0.0;
+    for (int k = 12; k <= 13; ++k)
+      for (int j = 15; j <= 16; ++j)
+        for (int i = 15; i <= 16; ++i)
+          block_same = std::max(block_same, std::fabs(static_cast<double>(held[H.at(i, j, k)] - before[H.at(i, j, k)])));
+    std::printf("no nub: the opening %s the solid, a flat face off by %.2e mm; held face off flat by %.2e mm; the pin's foot "
+                "%.3f mm (the rule before: %.3f mm); the block's foot %.3f mm, %.2e mm off the rule before\n",
+                never_adds ? "never adds to" : "ADDS TO", flat_off, face_off, held[pin0], before[pin0], held[blk0], block_same);
+    check(never_adds && flat_off < 1e-6, "the box opening keeps a flat face exactly and never adds to the solid");
+    check(face_off < 1e-4 && held[pin0] > 0.2 && before[pin0] < held[pin0] - 0.1,
+          "a pin one fine cell wide is not put back (the face held flat over it; the rule before put it back in part)");
+    check(block_same < 1e-5 && held[blk0] < 0.0f, "a block two fine cells wide is held as before (its foot inside)");
   }
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;
