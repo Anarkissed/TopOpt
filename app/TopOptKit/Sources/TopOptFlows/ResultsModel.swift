@@ -42,6 +42,16 @@ public enum LayerShear: Equatable, Sendable {
     /// Whether interlayer failure is a low concern (the green, checkmarked state).
     public var isLow: Bool { self == .low }
 
+    /// ★ #362 (12-11): an interlayer margin as a core report states it. Core writes the key always and null only for a margin
+    /// that is not finite — infinite, when no tension crosses the layers (core/src/settings/report.cpp:31 and :635; the print
+    /// file's top-level `margin_interlayer`, core/src/cli/run_job.cpp:12959 and :13835) — so a PRESENT null reads infinite
+    /// (stated: layers won't split) and a MISSING key reads 0 (unstated).
+    public static func statedMargin(_ d: [String: Any]?, key: String) -> Double {
+        guard let v = d?[key] else { return 0 }
+        if v is NSNull { return .infinity }
+        return (v as? NSNumber)?.doubleValue ?? 0
+    }
+
     /// Classify from the interlayer margin. A non-finite margin means the layer
     /// planes carry ~no tension (unbounded safety) → Low.
     public static func classify(interlayerMargin m: Double) -> LayerShear {
