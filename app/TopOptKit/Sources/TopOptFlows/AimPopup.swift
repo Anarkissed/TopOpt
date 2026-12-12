@@ -484,6 +484,8 @@ struct AimPopupLayer: View {
         /// The angle by the arc as a box (its open number's: it opens in place).
         let angleBox: CGSize
         let marks: Marks
+        /// The view moved for the angle's room beside the round end (★ B5: only where the fit's own framing lacks it).
+        var roomMade = false
     }
 
     /// `held`: the fit a drag started with (it keeps control while the finger is down). `metrics`: the gizmo's sizes on this
@@ -500,19 +502,36 @@ struct AimPopupLayer: View {
         // the iPad; the view frames the load, its faces and the part's nearest point round it (round 2: the zoom follows the move)
         let back = (tipAtPoint ? -u2 : u2) * arrowLength
         let focus = LoadWizardMath.frame(part: (lo: p2, hi: p2), points: [a2] + (n2.map { [$0] } ?? []), margin: arrowLength * 0.15)
-        let fit = held ?? Self.viewFit(focus, point: p2, arrow: back, size: size, metrics: m)
         let free2 = p2 + back
-        let at = fit.pt(p2), freeAt = fit.pt(free2), facesAt = fit.pt(a2)
         // ★ round 3 (his drawings): the triangle and the protractor at the arrow's round end
         let ref = LoadWizardMath.reference(straightIn: straightIn, side: side)
         let tri = LoadBlueprint(base: free2, faces: a2, reference: ref)
-        let cornerAt = fit.pt(tri.corner)
-        let arc = LoadGizmoMath.protractor(base: freeAt, point: at, reference: ref)
         let angleBox = Self.angleBox(angle, k: m.k)
-        let marks = Self.marks(point: at, base: freeAt, corner: cornerAt, faces: facesAt, arc: arc, angleBox: angleBox, size: size,
-                               metrics: m)
-        return Placed(fit: fit, tri: tri, at: at, freeAt: freeAt, facesAt: facesAt, cornerAt: cornerAt, arc: arc, angleBox: angleBox,
-                      marks: marks)
+        func lay(_ fit: Fit) -> Placed {
+            let at = fit.pt(p2), freeAt = fit.pt(free2), facesAt = fit.pt(a2)
+            let cornerAt = fit.pt(tri.corner)
+            let arc = LoadGizmoMath.protractor(base: freeAt, point: at, reference: ref)
+            let marks = Self.marks(point: at, base: freeAt, corner: cornerAt, faces: facesAt, arc: arc, angleBox: angleBox, size: size,
+                                   metrics: m)
+            return Placed(fit: fit, tri: tri, at: at, freeAt: freeAt, facesAt: facesAt, cornerAt: cornerAt, arc: arc, angleBox: angleBox,
+                          marks: marks)
+        }
+        let first = lay(held ?? Self.viewFit(focus, point: p2, arrow: back, size: size, metrics: m))
+        // ★ (the independent review of b12cd961, B5) the view moves for the angle's room only where the angle cannot sit
+        // beside the round end on the fit's own framing (a load moved far off its faces); never while a drag holds its fit
+        guard held == nil, !Self.angleBeside(first, metrics: m) else { return first }
+        let moved = Self.endClear(first.fit, end: free2, point: p2, size: size, metrics: m)
+        guard moved != first.fit else { return first }
+        var shown = lay(moved)
+        shown.roomMade = true
+        return shown
+    }
+
+    /// His 9f on this framing: the angle about 75 pt from the round end (± 6 pt), clear of every touch target.
+    static func angleBeside(_ pl: Placed, metrics m: LoadGizmoMetrics) -> Bool {
+        let a = pl.marks.angle
+        return abs(hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y) - LoadGizmoMetrics.angleFromEnd) <= 6
+            && Self.targets(point: pl.at, base: pl.freeAt, metrics: m).clearance(a, pl.angleBox) >= LoadGizmoMath.targetGap
     }
 
     /// ★ (The independent review of round 3, finding 4) A number box as it opens in place, from its number and unit (pt): a
@@ -585,13 +604,14 @@ struct AimPopupLayer: View {
             }
             fit = Fit(centre: c, scale: s, size: size)
         }
-        return Self.endClear(fit, end: end, point: p2, size: size, metrics: m)
+        return fit
     }
 
-    /// ★ (The independent review of 06487648, B3, and of 17980dbe, B4) The round end's room for the angle beside it (his 9f),
-    /// made only where the view lacks it: the view's middle moves just as far as the round end needs to sit `endRoom` in from
-    /// the canvas's edges, the gizmo's reach kept inside (never pushed further out than it was), the zoom unchanged. Where the
-    /// round end has its room — a load on or near its faces — the framing is the fit's own, the same on every iPad.
+    /// ★ (The independent review of 06487648, B3, of 17980dbe, B4, and of b12cd961, B5) The round end's room for the angle
+    /// beside it (his 9f), made only where the angle cannot sit beside the round end on the fit's own framing (`placed` decides:
+    /// a load moved far off its faces): the view's middle moves just as far as the round end needs to sit `endRoom` in from
+    /// the canvas's edges, the gizmo's reach kept inside (never pushed further out than it was), the zoom unchanged. Everywhere
+    /// else — a load on or near its faces, on every iPad, either way up — the framing is the fit's own.
     static func endClear(_ fit: Fit, end: SIMD2<Float>, point p2: SIMD2<Float>, size: CGSize, metrics m: LoadGizmoMetrics) -> Fit {
         let e = fit.pt(end), g = fit.pt(p2), r = Self.endRoom, reach = m.reach
         /// The move along one axis (pt): the round end at `v`, the gizmo at `at`, the canvas `span` long.
