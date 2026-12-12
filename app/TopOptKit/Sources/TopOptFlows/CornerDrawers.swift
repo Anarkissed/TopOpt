@@ -169,31 +169,34 @@ public struct CornerMoreDrawer: View {
             Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1).padding(.vertical, 4)
                 .accessibilityHidden(true)
         } else {
-            Button { tap(item) } label: {
-                HStack(alignment: .center, spacing: 8) {
-                    if checks {
-                        Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(DS.Color.textPrimary.color)
-                            .opacity(item.isCheck && item.isOn ? 1 : 0)
-                            .frame(width: 16)
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).font(.system(size: 15))
-                            .foregroundStyle((item.enabled ? DS.Color.textPrimary : DS.Color.textTertiary).color)
-                            .fixedSize(horizontal: false, vertical: true)
-                        if let line = item.line, !line.isEmpty {
-                            Text(line).font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
-                                .fixedSize(horizontal: false, vertical: true)
+            DSTouchTarget(item.id) { pad in   // his 12-11: a menu row's 44 pt touch area (TouchTarget.swift)
+                Button { tap(item) } label: {
+                    HStack(alignment: .center, spacing: 8) {
+                        if checks {
+                            Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(DS.Color.textPrimary.color)
+                                .opacity(item.isCheck && item.isOn ? 1 : 0)
+                                .frame(width: 16)
                         }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).font(.system(size: 15))
+                                .foregroundStyle((item.enabled ? DS.Color.textPrimary : DS.Color.textTertiary).color)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let line = item.line, !line.isEmpty {
+                                Text(line).font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        trailing(item)
                     }
-                    Spacer(minLength: 8)
-                    trailing(item)
+                    .padding(.leading, 16 + indent).padding(.trailing, 14).padding(.vertical, 7)
+                    .frame(maxWidth: .infinity, minHeight: Self.rowMinHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
                 }
-                .padding(.leading, 16 + indent).padding(.trailing, 14).padding(.vertical, 7)
-                .frame(maxWidth: .infinity, minHeight: Self.rowMinHeight, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(CornerMoreRowStyle())
             }
-            .buttonStyle(CornerMoreRowStyle())
             .disabled(!item.enabled)
             .background(DSParts.publish(item.id))
             .accessibilityIdentifier(item.id)

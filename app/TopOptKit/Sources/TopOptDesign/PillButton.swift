@@ -50,6 +50,10 @@ public struct PillButton: View {
     }
 
     public var body: some View {
+        DSTouchTarget("pill-\(title)") { pad in button(pad) }   // his 12-11: the 44 pt touch area, shared (TouchTarget.swift)
+    }
+
+    private func button(_ pad: DSTouchGrowth) -> some View {
         Button(action: { if isEnabled { action() } }) {
             HStack(spacing: DS.Space.s) {
                 if let systemImage { Image(systemName: systemImage) }
@@ -65,6 +69,7 @@ public struct PillButton: View {
             // ★ B10 (Touch, design-system §1: every target ≥ 44 × 44): the capsule is ~42 tall; its target is 44
             .frame(minHeight: 44)
             .contentShape(Capsule())
+            .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)
