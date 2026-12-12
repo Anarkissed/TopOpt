@@ -12,9 +12,11 @@
   5. a refused lattice file (lattice_file.json ok:false) keeps its own reason and gets no worker block;
   6. a run the user cancelled: no error event, no failure block;
   7. a run that exits 0: a done event, no failure block;
-  8. a failed CARVE job (release 30, his words 12-12): the message is ONE plain sentence, the CLI's last "MESSAGE: "
-     line on stderr, never the raw log (worker.log keeps it all); with no such line (a crash, a kill, a launch that
-     failed) "The carve stopped early"; any other job's message is as before.
+  8. a failed CARVE job (release 30, his words 12-12): ONE plain sentence, the CLI's last "MESSAGE: " line on stderr,
+     never the raw log (worker.log keeps it all), in the field the app reads for a failed job: the failure block
+     (FailureNotice.parse) {code "carve_stopped", title <the sentence>, no cause, no fix, no detail}, the event's code,
+     and the message; with no such line (a crash, a kill, a launch that failed) "The carve stopped early"; any other
+     job's message and block are as before.
 
 Run:  python3 failure_block_e2e.py         (unittest; exit 0 = pass)
 """
@@ -196,8 +198,12 @@ sys.exit(1)
 """)
         ev = self.terminal(self.run_it(j))
         self.assertEqual((ev["type"], ev["returncode"]), ("error", 1))
+        # the field the app reads (FailureNotice.parse(ev["failure"]): a block with a code and a title has words)
+        self.assertEqual(ev["failure"], {"code": "carve_stopped", "title": "Free space, then run again", "cause": "",
+                                         "fix": "", "show_me": False, "detail": ""})
+        self.assertEqual(ev["code"], "carve_stopped")
         self.assertEqual(ev["message"], "Free space, then run again")
-        self.assertEqual(j.message, "Free space, then run again")   # GET /jobs's row
+        self.assertEqual((j.message, j.code), ("Free space, then run again", "carve_stopped"))   # GET /jobs's row
         with open(os.path.join(j.tmpdir, "worker.log")) as f:
             log = f.read()
         self.assertIn("carve_path run p1: topology_optimization", log)   # the log keeps everything
@@ -210,7 +216,8 @@ sys.stderr.write("MESSAGE: The carve stopped early\\n")
 sys.stderr.write("MESSAGE: The setup changed: run again\\n")
 sys.exit(1)
 """)
-        self.assertEqual(self.terminal(self.run_it(j))["message"], "The setup changed: run again")
+        ev = self.terminal(self.run_it(j))
+        self.assertEqual((ev["message"], ev["failure"]["title"]), ("The setup changed: run again",) * 2)
 
     def test_a_carve_with_no_message_line_stopped_early(self):
         for script in (self.CARVE_LOG + "sys.exit(1)",                                    # no MESSAGE line
@@ -219,16 +226,18 @@ sys.exit(1)
             j = self.carve_job(script)
             ev = self.terminal(self.run_it(j))
             self.assertEqual(ev["message"], "The carve stopped early", script)
-            self.assertNotIn("carve_path run p1", ev["message"])
-        # the failure block (its detail behind "Show the details") is as before: the exit status and stderr's tail
-        self.assertEqual(ev["code"], "stopped_unexpectedly")
-        self.assertIn("carve_path run p1", ev["failure"]["detail"])
+            self.assertEqual(ev["failure"], w.carve_failure_block("The carve stopped early"), script)
+            self.assertEqual(ev["code"], "carve_stopped", script)
+            self.assertNotIn("carve_path run p1", json.dumps(ev))   # no raw log anywhere on the event
+            with open(os.path.join(j.tmpdir, "worker.log")) as f:
+                self.assertIn("carve_path run p1", f.read())         # the log keeps it
 
     def test_a_carve_that_cannot_launch_stopped_early(self):
         j = self.carve_job("")
         j.cmd = [os.path.join(self.root, "no-such-topopt-cli")]
         ev = self.terminal(self.run_it(j))
         self.assertEqual((ev["type"], ev["message"]), ("error", "The carve stopped early"))
+        self.assertEqual((ev["code"], ev["failure"]["title"]), ("carve_stopped", "The carve stopped early"))
         with open(os.path.join(j.tmpdir, "worker.log")) as f:
             self.assertIn("failed to launch topopt-cli", f.read())
 
@@ -240,6 +249,7 @@ sys.exit(3)
 """)
         ev = self.terminal(self.run_it(j))
         self.assertEqual(ev["message"], "topopt-cli: something technical\nMESSAGE: Free space, then run again")
+        self.assertEqual(ev["code"], "stopped_unexpectedly")   # the worker's own block, as before
 
     def test_carve_words_match_cores_header(self):
         """The worker's carve words are core's (carve_words.hpp) word for word, read from the header itself."""
@@ -250,6 +260,12 @@ sys.exit(3)
         self.assertIn('kCarveStoppedEarly[] = "%s";' % w.CARVE_STOPPED_EARLY, text)
         self.assertIn('kCarveMessagePrefix[] = "%s";' % w.CARVE_MESSAGE_PREFIX, text)
         self.assertEqual(w.carve_failure_message(None), "The carve stopped early")
+        # the app's FailureNotice.parse needs a non-empty code and title to take the block's own words
+        for sentence in ("The carve stopped early", "Free space, then run again", "The setup changed: run again"):
+            b = w.carve_failure_block(sentence)
+            self.assertTrue(isinstance(b["code"], str) and b["code"] and b["title"] == sentence)
+            self.assertEqual((b["cause"], b["fix"], b["show_me"], b["detail"]), ("", "", False, ""))
+            self.assertNotIn("place", b)
         self.assertEqual(w.carve_failure_message("a\nMESSAGE: Free space, then run again  \nb\n"),
                          "Free space, then run again")
 

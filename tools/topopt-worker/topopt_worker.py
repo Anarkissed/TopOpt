@@ -713,9 +713,11 @@ def run_job_thread(job):
     except OSError as e:
         log.write("meta", f"failed to launch topopt-cli: {e}")
         log.close()
-        # ★ release 30: a carve job's screen gets its one plain sentence; the log above keeps the reason
-        job.emit({"type": "error", "message": CARVE_STOPPED_EARLY if job.carve is not None
-                  else f"failed to launch topopt-cli: {e}"})
+        if job.carve is not None:  # ★ release 30: a carve job's screen gets its one plain sentence; the log keeps why
+            job.emit({"type": "error", "message": CARVE_STOPPED_EARLY, "code": CARVE_FAILURE_CODE,
+                      "failure": carve_failure_block(CARVE_STOPPED_EARLY)})
+        else:
+            job.emit({"type": "error", "message": f"failed to launch topopt-cli: {e}"})
         if SCHED is not None:
             SCHED.on_finished(job)
         return
@@ -796,8 +798,12 @@ def run_job_thread(job):
             if job.carve is not None:
                 # ★ RELEASE 30 (his words 12-12): a failed carve run (it writes no report.json) sends ONE plain
                 # sentence, the CLI's last "MESSAGE: " line, never the raw log; none (a crash): "The carve stopped
-                # early". The whole stderr stays the log (worker.log, above).
-                ev["message"] = carve_failure_message(stderr_text)
+                # early". It goes where the app reads a failed job's reason: the failure block's `title` (the centred
+                # pop-up, FailureNotice), its `code`, and the `message`. The whole stderr stays the log (worker.log).
+                sentence = carve_failure_message(stderr_text)
+                ev["failure"] = carve_failure_block(sentence)
+                ev["code"] = ev["failure"]["code"]
+                ev["message"] = sentence
             job.emit(ev)
     finally:
         if SCHED is not None:
@@ -819,6 +825,8 @@ CARVE_MODES = ("carve_path", "carve_redo", "carve_finish")
 # first); with no such line (a crash) the worker sends CARVE_STOPPED_EARLY, core's kCarveStoppedEarly word for word.
 CARVE_MESSAGE_PREFIX = "MESSAGE: "
 CARVE_STOPPED_EARLY = "The carve stopped early"
+# The failure block's code for a failed carve (the app's CarveRunCenter.plainCarveStop names it the same).
+CARVE_FAILURE_CODE = "carve_stopped"
 
 
 def carve_failure_message(stderr_text):
@@ -830,6 +838,13 @@ def carve_failure_message(stderr_text):
             if sentence:
                 return sentence
     return CARVE_STOPPED_EARLY
+
+
+def carve_failure_block(sentence):
+    """A failed carve job's `failure` block, the field the app reads for a failed job (FailureNotice.parse; release 29's
+    centred pop-up): the sentence is its `title`; no cause, no fix, no place, and no `detail` (his 12-12 yes: the sentence
+    as it is, with no raw log and no details; the log keeps everything)."""
+    return {"code": CARVE_FAILURE_CODE, "title": sentence, "cause": "", "fix": "", "show_me": False, "detail": ""}
 
 
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

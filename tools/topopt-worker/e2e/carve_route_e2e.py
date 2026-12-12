@@ -18,7 +18,8 @@ FRAME line as the CLI writes it.
      screen "The carve stopped early"); a redo whose loads changed ("the setup changed since this preview" in the log;
      on screen "The setup changed: run again"); a carve job with no carve.run (400); a carve whose frames file cannot
      be written (on screen "Free space, then run again"). Release 30 (his words 12-12): a failed carve's message is
-     ONE plain sentence, the log (worker.log) keeps the rest; the redo's reason is made of his words only.
+     ONE plain sentence (the failure block's title, the field the app reads, and the message), the log (worker.log)
+     keeps the rest; the redo's reason is made of his words only.
 
 The CLI: --cli PATH, else $TOPOPT_REAL_CLI / $TOPOPT_CLI. With none it SKIPS (exit 0) and says so: a skip is not
 evidence. Exit 1 on any failed check.
@@ -186,6 +187,15 @@ def plain_reason(reason):
     return reason == "" or all(p in REASON_WORDS or HOLDS.match(p) for p in reason.split(". "))
 
 
+def on_screen(ev):
+    """The failed carve's sentence where the app reads it (FailureNotice.parse(ev["failure"])): the block's title, with
+    code "carve_stopped", no cause, no fix, no detail; None when the block is not that."""
+    f = ev.get("failure") or {}
+    ok = (f.get("code") == "carve_stopped" == ev.get("code") and not f.get("cause") and not f.get("fix") and
+          not f.get("detail"))
+    return f.get("title") if ok else None
+
+
 def worker_log(wd, job_id):
     try:
         with open(os.path.join(wd, job_id, "worker.log")) as f:
@@ -239,7 +249,7 @@ def main():
             s.run()
             e = s.end() or {}
             check(e.get("type") == "error" and e.get("message") == "The carve stopped early" and
-                  "is not in this build" in worker_log(wd, r["job_id"]),
+                  on_screen(e) == "The carve stopped early" and "is not in this build" in worker_log(wd, r["job_id"]),
                   "carve.soft_floor true: refused, on screen \"%s\", \"not in this build\" in the log"
                   % (e.get("message") or "")[:120])
             bad = sample_job("x")
@@ -254,6 +264,7 @@ def main():
             e = s.end() or {}
             log = worker_log(wd, r["job_id"])
             check(e.get("type") == "error" and e.get("message") == "Free space, then run again" and
+                  on_screen(e) == "Free space, then run again" and
                   "cannot write the frames file" in log and "MESSAGE: Free space, then run again" in log,
                   "a frames file that cannot be written: on screen \"%s\", the reason in the log"
                   % (e.get("message") or "")[:120])
@@ -298,6 +309,7 @@ def main():
             s.run()
             e = s.end() or {}
             check(e.get("type") == "error" and e.get("message") == "The setup changed: run again" and
+                  on_screen(e) == "The setup changed: run again" and
                   "the setup changed since this preview" in worker_log(wd, r["job_id"]),
                   "a redo whose loads changed: refused, on screen \"%s\", the hashes in the log"
                   % (e.get("message") or "")[:160])
