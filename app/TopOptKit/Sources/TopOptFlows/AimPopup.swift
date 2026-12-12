@@ -554,17 +554,15 @@ struct AimPopupLayer: View {
     /// screen: zoomed out round the same middle where it would read longer; zoomed in on the gizmo and the arrow where it would
     /// read shorter (the faces' middle then kept in sight as far as it can be).
     static let fitPad: CGFloat = 48
-    /// The room the view keeps round the arrow's round end (pt): the angle's way from it and its box.
+    /// The room the arrow's round end needs from the canvas's edges (pt): the angle's way from it and its box. (Tied to H1: the
+    /// angle 75 pt from the round end on every iPad; were that to scale with the page, this would too.)
     static let endRoom: CGFloat = LoadGizmoMetrics.angleFromEnd + 50
     static func viewFit(_ focus: (lo: SIMD2<Float>, hi: SIMD2<Float>), point p2: SIMD2<Float>, arrow back: SIMD2<Float>, size: CGSize,
                         metrics m: LoadGizmoMetrics = .full) -> Fit {
         let end = p2 + back
         func room(_ s: Float) -> [SIMD2<Float>] {
-            // ★ (the independent review of 06487648, B3) the round end's room too: the angle beside it (75 pt off, his 9f) stays
-            // in the view however far the load is moved
-            let g = Float(m.reach) / s, e = Float(Self.endRoom) / s
-            return [end, end + SIMD2(e, 0), end - SIMD2(e, 0), end + SIMD2(0, e), end - SIMD2(0, e),
-                    p2 + SIMD2(g, 0), p2 - SIMD2(g, 0), p2 + SIMD2(0, g), p2 - SIMD2(0, g)]
+            let g = Float(m.reach) / s
+            return [end, p2 + SIMD2(g, 0), p2 - SIMD2(g, 0), p2 + SIMD2(0, g), p2 - SIMD2(0, g)]
         }
         let pad = fitPad * m.k
         var fit = Fit(box: LoadWizardMath.frame(part: focus, points: [end], margin: 0), size: size, pad: m.reach)
@@ -573,9 +571,8 @@ struct AimPopupLayer: View {
         guard len > 1e-6 else { return fit }
         let shown = CGFloat(len * fit.scale)
         if shown > m.arrowMost {
-            return Fit(centre: fit.model(CGPoint(x: size.width / 2, y: size.height / 2)), scale: Float(m.arrowMost) / len, size: size)
-        }
-        if shown < m.arrowLeast {
+            fit = Fit(centre: fit.model(CGPoint(x: size.width / 2, y: size.height / 2)), scale: Float(m.arrowMost) / len, size: size)
+        } else if shown < m.arrowLeast {
             let s = Float(m.arrowLeast) / len
             let box = LoadWizardMath.frame(part: (lo: p2, hi: p2), points: room(s), margin: 0)
             let all = LoadWizardMath.frame(part: focus, points: room(s), margin: 0)
@@ -586,9 +583,26 @@ struct AimPopupLayer: View {
                 let lo = box.hi[i] - half[i], hi = box.lo[i] + half[i]
                 c[i] = lo <= hi ? min(max(want[i], lo), hi) : (box.lo[i] + box.hi[i]) / 2
             }
-            return Fit(centre: c, scale: s, size: size)
+            fit = Fit(centre: c, scale: s, size: size)
         }
-        return fit
+        return Self.endClear(fit, end: end, point: p2, size: size, metrics: m)
+    }
+
+    /// ★ (The independent review of 06487648, B3, and of 17980dbe, B4) The round end's room for the angle beside it (his 9f),
+    /// made only where the view lacks it: the view's middle moves just as far as the round end needs to sit `endRoom` in from
+    /// the canvas's edges, the gizmo's reach kept inside (never pushed further out than it was), the zoom unchanged. Where the
+    /// round end has its room — a load on or near its faces — the framing is the fit's own, the same on every iPad.
+    static func endClear(_ fit: Fit, end: SIMD2<Float>, point p2: SIMD2<Float>, size: CGSize, metrics m: LoadGizmoMetrics) -> Fit {
+        let e = fit.pt(end), g = fit.pt(p2), r = Self.endRoom, reach = m.reach
+        /// The move along one axis (pt): the round end at `v`, the gizmo at `at`, the canvas `span` long.
+        func move(_ v: CGFloat, _ at: CGFloat, _ span: CGFloat) -> CGFloat {
+            let need: CGFloat = v < r ? r - v : (v > span - r ? span - r - v : 0)
+            guard need != 0 else { return 0 }
+            return min(max(need, min(0, reach - at)), max(0, span - reach - at))
+        }
+        let dx = move(e.x, g.x, size.width), dy = move(e.y, g.y, size.height)
+        guard dx != 0 || dy != 0 else { return fit }
+        return Fit(centre: fit.model(CGPoint(x: size.width / 2 - dx, y: size.height / 2 - dy)), scale: fit.scale, size: size)
     }
 
     /// The arrow's round end: drag it to turn the load (no rotate glyph: his "The rotation icon should not exist").

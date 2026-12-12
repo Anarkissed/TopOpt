@@ -467,8 +467,8 @@ final class LoadPlacementTests: XCTestCase {
     }
 
     /// ★ (The independent review of 06487648, B3) His 9f with the load moved far off its faces — 1 to 4 of the part's radii (its
-    /// move's limit), every way: the view keeps room round the round end as it does round the gizmo, so the angle still sits
-    /// beside the round end, about 75 pt from it, never round the gizmo; never on a touch target, wholly in the view. Every 15°
+    /// move's limit), every way: where the round end lacks its room the view moves to give it (the gizmo kept in), so the angle
+    /// still sits beside the round end, about 75 pt from it, never round the gizmo; never on a touch target, wholly in the view. Every 15°
     /// (and the review's −48° and 130°), Push and Pull, on the 13″, the 11″ and the mini, both ways up.
     func testTheAngleStaysBesideTheRoundEndMovedFarOff() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
@@ -512,10 +512,63 @@ final class LoadPlacementTests: XCTestCase {
         XCTAssertTrue(far.isEmpty, "★ beside the round end, about 75 pt from it — \(far.count) not: \(far.prefix(8))")
     }
 
+    /// ★ (The independent review of 17980dbe, B4) His screen rule ("nothing that fits on the larger screen is pushed out on a
+    /// smaller one"): the view's framing is the 13-inch iPad's on the 11″ and the mini — the gizmo at the same place in the
+    /// canvas (within about 1 % of it: the room the view keeps round the gizmo is its touch targets', a finger on every iPad,
+    /// so on the mini, where they stop shrinking, the gizmo can sit up to 1.5 % off), and no edge of his pad (100 mm across, 20 mm deep under the faces) that the 13″ shows pushed
+    /// out of view — straight in and his 30° load moved off its faces, Push and Pull, each way up. (The round end's room for
+    /// the angle moves the view only where the round end lacks it: a load moved far off its faces.)
+    func testTheFramingIsTheSameOnEverySize() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let centre = SIMD3<Float>(0, 0, 20)
+        let L = LoadArrow3D.length(forRadius: 71)
+        let pad: [SIMD3<Float>] = [(-50, -20), (50, -20), (-50, 0), (50, 0)].map { centre + Float($0.0) * side.right + Float($0.1) * side.up }
+        let names = ["left", "right", "top", "bottom"]
+        var checked = 0
+        for landscape in [true, false] {
+            let sizes = Self.screens.filter { ($0.1.width > $0.1.height) == landscape }
+            XCTAssertEqual(sizes.count, 3)
+            for (state, deg, o) in [("straight in", Float(0), SIMD3<Float>.zero), ("his 30°", 30, 12 * side.up + 10 * side.right)] {
+                for push in [true, false] {
+                    let rest = AimPopupLayer.rest(straightIn: straight, tipAtPoint: push)
+                    let dir = LoadWizardMath.direction(angle: deg, current: rest, straightIn: rest, side: side)
+                    var at13: (gizmo: CGPoint, edges: [CGFloat])?
+                    for (name, screen) in sizes {
+                        let m = LoadGizmoMetrics(screen: screen), size = Self.wizardCanvas(screen)
+                        let pl = AimPopupLayer.placed(side: side, point: centre + o, centre: centre, dir: dir, tipAtPoint: push,
+                                                      straightIn: straight, near: centre + o - side.up * simd_dot(o, side.up), angle: deg,
+                                                      arrowLength: L, size: size, metrics: m)
+                        let gizmo = CGPoint(x: pl.at.x / size.width, y: pl.at.y / size.height)
+                        let q = pad.map { pl.fit.pt(side.project($0)) }
+                        let xs = q.map(\.x), ys = q.map(\.y)
+                        // how far each of the pad's edges sits inside the canvas (pt; below zero, cut off)
+                        let edges = [xs.min()!, size.width - xs.max()!, ys.min()!, size.height - ys.max()!]
+                        let what = "\(name), \(state) \(push ? "push" : "pull")"
+                        if let f = at13 {
+                            XCTAssertEqual(gizmo.x, f.gizmo.x, accuracy: 0.015, "★ \(what): the gizmo across the canvas as on the 13″")
+                            XCTAssertEqual(gizmo.y, f.gizmo.y, accuracy: 0.015, "★ \(what): the gizmo down the canvas as on the 13″")
+                            for (i, e) in edges.enumerated() where f.edges[i] >= 4 {
+                                XCTAssertGreaterThanOrEqual(e, 0, "★ \(what): the pad's \(names[i]) edge, shown on the 13″, cut off (\(e) pt)")
+                            }
+                        } else {
+                            at13 = (gizmo, edges)
+                            XCTAssertGreaterThanOrEqual(edges[3], 4, "\(what): the pad's bottom edge in view on the 13″")
+                        }
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 2 * 2 * 2 * 3)
+    }
+
     /// ★ (The independent review of 06487648, B2) His screen rule ("a smaller screen is the larger screen scaled evenly; no
     /// reflow"): every label's distances are the 13-inch iPad's scaled with the page, so each sits on the same side of its line
     /// on the 13″, the 11″ and the mini — the angle beside the arrow, each leg's length beside its leg — and as far off its leg
     /// in the page's own measure. Straight in, 15°, his 30° load moved off its faces, −30° and 45°, Push and Pull, each way up.
+    /// (Those states only: the angle's 75 pt on every iPad (H1, held for him) and the 44 pt guards can still move a label to
+    /// its other side on a smaller iPad for some other angles and moves.)
     func testTheLabelsKeepTheirSidesOnEverySize() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
         let straight = SIMD3<Float>(0, 0, -1)
