@@ -277,14 +277,6 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertFalse(r.holds, "a loose kept part is never offered, whatever the record's passes says")
     }
 
-    func testTheExportNameIsAFileName() {
-        XCTAssertEqual(CarveFinishedExport.stem("Motor/Mount: v2"), "Motor-Mount- v2-finished")
-        XCTAssertEqual(CarveFinishedExport.stem("../.."), "--finished", "no slash, no leading dot")
-        XCTAssertFalse(CarveFinishedExport.stem("../x").contains("/"))
-        XCTAssertEqual(CarveFinishedExport.stem(".."), "TopOpt-finished")
-        XCTAssertEqual(CarveFinishedExport.stem(""), "TopOpt-finished")
-    }
-
     func testTheFinishSectionComesFromTheVersion() {
         var s = CarveSettings()
         s.roundTubes = true
@@ -309,7 +301,8 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(input["round"] as? String, "end")
         let r = try XCTUnwrap(flow.result)
         XCTAssertTrue(r.passes)
-        XCTAssertEqual(r.numbers, "Holds 2.4x, 88 g")
+        XCTAssertEqual(r.margin, 2.41)
+        XCTAssertEqual(r.grams, 88.4)
         XCTAssertEqual(r.mirrorMatch["y"], 1.0)
         XCTAssertNotNil(store.job(run: "run-redo1"), "each run keeps its job")
         XCTAssertEqual(store.job(run: "run-fin1")?["mode"] as? String, "carve_finish")
@@ -327,8 +320,10 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed("the redone step holds 1.31x, under 1.50x"))
         XCTAssertEqual(runner.jobs.count, 1, "no finish")
         XCTAssertNil(flow.result)
-        XCTAssertEqual(CarvePickWords.failedText("the redone step holds 1.31x, under 1.50x"),
-                       "the redone step holds 1.31x, under 1.50x. Try the step before it.")
+        // ★ #362's review N4: his words only on screen, never the engine's reason (that goes to the log)
+        XCTAssertEqual(CarvePickWords.failedText("the redone step holds 1.31x, under 1.50x"), "Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText(CarvePickWords.losesAPart), "Loses a part. Try the step before it.")
+        XCTAssertNotNil(store.job(run: "run-redo1"), "★ N10: a completed redo stays, even when its step does not pass")
     }
 
     func testAStepRedoneForTheSameFrameIsNotRedoneAgain() async throws {
@@ -359,6 +354,7 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed(CarvePickWords.losesAPart))
         XCTAssertEqual(flow.result?.lostParts, 1)
         XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish"], "Generative Design: finished, never redone")
+        XCTAssertNil(store.job(run: "run-fin1"), "★ #362's review N10: a finish that does not pass leaves no run folder")
     }
 
     func testAStepShownAsFinalIsFinishedOnlyWhenItsRedoPasses() async throws {

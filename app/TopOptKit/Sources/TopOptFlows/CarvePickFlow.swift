@@ -94,13 +94,6 @@ public struct CarveFinishedResult: Equatable, Sendable {
     /// missing or loose: its file check writes it into `reason`. The parts are read again here so a record that says
     /// otherwise is never offered.)
     public var holds: Bool { passes && lostParts == 0 }
-
-    /// "Holds 9.4x, 101 g": a finished result's numbers are from its own full check.
-    public var numbers: String? {
-        guard let m = margin else { return nil }
-        guard let g = grams else { return String(format: "Holds %.1fx", m) }
-        return String(format: "Holds %.1fx, %.0f g", m, g)
-    }
 }
 
 // MARK: - the automatic pick ("Optimize, then Lattice") and Try another start
@@ -132,24 +125,19 @@ public enum CarveAutoPick {
 
 public enum CarvePickWords {
     // ★ Every word here goes to him first (none is shown before his OK).
-    public static let redoing = "Making the exact shape"
-    public static let finishing = "Finishing"
     public static let waitTitle = "Not ready yet"
     public static let waitText = "Its exact shape is still on its way. Pick it when its part of the bar turns blue."
     public static let failedTitle = "This shape does not pass"
+    /// ★ #362's review N4: his words only, never the engine's reason (that goes to the log).
     public static func failedText(_ reason: String) -> String {
-        reason.isEmpty ? "Try the step before it." : "\(reason). Try the step before it."
+        reason == losesAPart ? "\(losesAPart). Try the step before it." : "Try the step before it."
     }
     public static let nonePassTitle = "No shape passes"
     public static let nonePassText = "None of the shapes so far passes the Safety margin, so nothing was sent to Lattice."
     public static let losesAPart = "Loses a part"
-    public static let export = "Export"
-    public static let sendToLattice = "Send to Lattice"
     public static let mirror = "Mirror"
-    public static let picked = "Picked"
     public static let stillRunningTitle = "Still running"
     public static let stillRunningText = "Try another start once this run ends."
-    public static let finished = "Finished"
     /// A pick that stopped for a technical reason (never a verdict on the shape); the technical text goes in its log.
     public static let stoppedTitle = "Finishing paused"
     public static let stoppedText = "Pick the shape again to try once more."
@@ -160,8 +148,6 @@ public enum CarvePickWords {
     public static let latticeReadTitle = "Finish it once more"
     public static let latticeReadText = "Its files did not read back here. Pick the shape again, then Send to Lattice."
     /// Export could not write its file.
-    public static let exportAgainTitle = "Export once more"
-    public static let exportAgainText = "The file did not save this time. Tap Export again."
 }
 
 /// The frame the "Picked" card shows (the automatic flow moves it to each frame it tries).
@@ -185,6 +171,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     }
 
     public nonisolated let id = UUID()
+    /// ★ #362's review B2: when the pick began (the Finishing carve clock), kept with the pick, never with its card.
+    public let startedAt = Date()
     public let template: CarveRunJob
     public let store: CarveFrameStore
     public let runner: CarveRunning
@@ -282,6 +270,17 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     public func run(_ plan: CarvePickPlan) async -> Bool {
         result = nil
         mirrors = []
+        // ★ #362's review N10: a pick that does not end in a passing shape leaves none of its own unfinished runs in the
+        // version: its finish, and a redo it began that never completed. A completed redo stays, whatever its verdict
+        // (the bar shows the redone step, and picking that step finishes it). Its jobs have stopped by now: each runJob
+        // waits for its runner.
+        var made: [String] = []
+        defer {
+            if phase != .done, phase != .waiting, !made.isEmpty {
+                for r in made { store.remove(run: r) }
+                onRunsChanged?()
+            }
+        }
         do {
             let job = try pathJob()
             let frame: CarveFrameRef
@@ -298,8 +297,10 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                     redoRun = r
                 } else {
                     redoRun = newRun()
+                    made.append(redoRun)
                     try await runJob(try CarveFinishJobs.redo(path: job, pick: pick, run: redoRun), run: redoRun,
                                      seed: pick.start)
+                    made.removeAll { $0 == redoRun }   // completed: it stays
                     onRunsChanged?()
                 }
                 guard let m = try matchedFrame(ofRedo: redoRun, start: pick.start) else { return false }
@@ -310,6 +311,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
             }
             phase = .finishing
             let finRun = newRun()
+            made.append(finRun)
             try await runJob(try CarveFinishJobs.finish(path: job, frame: frame, run: finRun, choice: choice),
                              run: finRun, seed: frame.start)
             guard let r = CarveFinishedResult.read(store, CarveRunStart(run: finRun, seed: frame.start)) else {
@@ -339,7 +341,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     /// Nothing for Close, and nothing while it runs or when it is done (the panel shows it).
     public func say() {
         switch phase {
-        case .failed(let why): AppPopups.shared.show(CarvePickWords.failedTitle, CarvePickWords.failedText(why))
+        case .failed(let why): AppPopups.shared.show(CarvePickWords.failedTitle, CarvePickWords.failedText(why), log: why)
         case .waiting: AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
         case .error(let log): AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText, log: log)
         case .idle, .redoing, .finishing, .done, .cancelled: break
@@ -568,7 +570,7 @@ extension CarveRun {
     /// before step 21) as a new run of one start, one seed above the highest.
     public func tryAnotherStart() {
         guard job.process == .generativeDesign, let runner else { return }
-        guard !isRunning else {
+        guard !isRunning, pick == nil else {   // ★ #362's review B3: a pick finishing is part of this run
             AppPopups.shared.show(CarvePickWords.stillRunningTitle, CarvePickWords.stillRunningText)
             return
         }

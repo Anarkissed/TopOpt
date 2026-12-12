@@ -1,10 +1,5 @@
-// CarveFinishedPanel.swift — ★ Stage 7 step 21: the pick's panel. The picked frame and its finished shape side by side,
-// each with its numbers ("Holds 9.4x, 101 g"); while it works, what it is doing (making the exact shape, finishing).
-// Export writes the finished shape as a 3MF (the app's own writer, as Results does), with "Export as STL" in its menu.
-// Send to Lattice stays grey until a finished shape passes (his rule, 12-10); it hands the result to the parent, which
-// calls Lattice's sendToLattice (step 22). Mirror (step 13) makes two more results on the suggested plane, one per half
-// kept, each with its own numbers, or "Loses a part" when the file check finds a kept part missing or loose.
-// Pictures swap in, never animate (his rule). Dark, one large solid panel.
+// CarveFinishedPanel.swift — ★ Stage 7 step 21: a finished carve's file (the engine's STL, welded) read for the viewer and
+// Results, and the version's Finish section. The pick itself is on the Results page (his 12-11); this file has no panel.
 import SwiftUI
 import TopOptDesign
 import TopOptKit

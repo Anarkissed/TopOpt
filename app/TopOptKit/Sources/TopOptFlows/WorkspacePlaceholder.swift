@@ -4470,8 +4470,10 @@ public struct WorkspacePlaceholder: View {
             // ★ the reviewer's ruling (12-11): Results shows EXACTLY the finish check's margin (carve.json), never one worked
             // back through the infill knockdown (ShownMargin reads this first)
             picked.marginEffective = r.margin
-            project.run.restoreOutcome(OptimizeOutcome(variants: [picked], stoppedOnMargin: false, cancelled: false,
-                                                       acceptedCount: 1))
+            // ★ #362's review B1: REPLACE (a second pick, or a version with an older result, shows THIS shape; restore is
+            // a no-op once a result is there)
+            project.run.replaceOutcome(OptimizeOutcome(variants: [picked], stoppedOnMargin: false, cancelled: false,
+                                                       acceptedCount: 1), lattice: false)
             carvePickOnResults = flow.id
         }
     }
@@ -4482,12 +4484,12 @@ public struct WorkspacePlaceholder: View {
     /// ★ STEP 21: the version's latest done carve path made again (after a relaunch), closed, for its Results page.
     private func restoreCarveResults() {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
-        let request = model.makeRunRequest(lattice: false)
+        let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
         let exact = project.carve.exactShape
         if let cr = CarveRunCenter.shared.restoreLatest(store: store, versionLabel: versionLabel ?? "", exact: exact,
                                                         runner: CarveRunFlow.runner(remote: compute.activeRemote),
                                                         keptJob: { run in
-            request.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
+            request.value.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
         }) {
             closedCarveRun = cr.id
         }
@@ -4497,11 +4499,11 @@ public struct WorkspacePlaceholder: View {
     /// stop) is sent now, its run made again from its kept job when the app was closed.
     private func resumeCarveHandOff() {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
-        let request = model.makeRunRequest(lattice: false)
+        let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
         let exact = project.carve.exactShape
         CarveRunCenter.shared.resumeHandOffs(store: store, versionLabel: versionLabel ?? "", exact: exact,
                                              runner: CarveRunFlow.runner(remote: compute.activeRemote)) { run in
-            request.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
+            request.value.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
         }
     }
 
@@ -17806,4 +17808,15 @@ private struct SendToLatticeHeld {
     let context: LatticeVariantContext
     let field: LatticeDemandField?
     let mesh: ViewerMesh
+}
+
+/// ★ #362's review N10: a run request made once, and only when a kept carve job needs it (never twice per open).
+@MainActor final class LazyRunRequest {
+    private let make: () -> RunRequest?
+    private var made: RunRequest??
+    init(_ make: @escaping () -> RunRequest?) { self.make = make }
+    var value: RunRequest? {
+        if let m = made { return m }
+        let r = make(); made = .some(r); return r
+    }
 }

@@ -26,6 +26,7 @@ public struct CarveResultsScreen: View {
     @State private var frameMesh: ViewerMesh?
     @State private var finishedMesh: ViewerMesh?
     @State private var playing = false
+    @State private var playLoop = 0
     @State private var versionsOpen = true
     /// Each Generative Design start's line in the list: its best pickable frame's grams and strength.
     @State private var startLines: [CarveRunStart: (value: String, margin: Double?)] = [:]
@@ -247,9 +248,11 @@ public struct CarveResultsScreen: View {
                     .font(.system(size: 15)).foregroundStyle(DS.Color.textSecondary.color)
                 Spacer()
                 if generative {
-                    PillButton(CarveTimelineWords.tryAnotherStart, style: .secondary, isEnabled: !run.isRunning) {
+                    // ★ #362's review B3: grey while a pick finishes (a new start would stop it and its hand-off unseen)
+                    PillButton(CarveTimelineWords.tryAnotherStart, style: .secondary, isEnabled: !run.isRunning && run.pick == nil) {
                         run.tryAnotherStart()
                     }
+                    .background(DSParts.publish("carveResultsTryAnotherStart"))
                 }
                 PillButton(CarveResultsWords.pick, style: .primary,
                            isEnabled: s.map { $0.track.canPick($0.frame) } == true && !run.isRunning && run.pick == nil) {
@@ -310,10 +313,13 @@ public struct CarveResultsScreen: View {
         playing.toggle()
         guard playing else { return }
         if let frames = run.bar?.path.frames, frames.last?.index == run.selected { run.selected = frames.first?.index }
+        // ★ #362's review N10: one loop only (a quick pause-play never leaves the old loop going at double speed)
+        playLoop &+= 1
+        let mine = playLoop
         Task { @MainActor in
-            while playing {
+            while playing, playLoop == mine {
                 try? await Task.sleep(nanoseconds: 120_000_000)
-                guard playing else { break }
+                guard playing, playLoop == mine else { break }
                 if !step(1) { playing = false }
             }
         }
@@ -353,7 +359,6 @@ struct CarveFinishingWatch: View {
     /// the chip brings the card back. It keeps watching either way (the Results page opens when the shape is in).
     @Binding var background: Bool
     let onHolds: (CarveFinishedResult, ViewerMesh) -> Void
-    @State private var started = Date()
     private var card: some View {
         // ★ his 12-11 words: a pop-up "large enough to actually have your eyes focus on the animation", where the dock was;
         // the Organic card's look (glass, the animation over its title, the time gone), its own carving scene
@@ -365,7 +370,7 @@ struct CarveFinishingWatch: View {
                 Text(CarveResultsWords.finishingCarve).dsStyle(DS.TypeScale.headline).foregroundStyle(DS.Color.textPrimary.color)
                     .padding(.top, 10)
                 TimelineView(.periodic(from: .now, by: 1)) { ctx in
-                    Text(LatticeMacMakeCopy.clock(ctx.date.timeIntervalSince(started))).dsStyle(DS.TypeScale.body).monospacedDigit()
+                    Text(LatticeMacMakeCopy.clock(ctx.date.timeIntervalSince(flow.startedAt))).dsStyle(DS.TypeScale.body).monospacedDigit()
                         .foregroundStyle(DS.Color.textSecondary.color)
                 }
                 .padding(.top, 4)
@@ -397,7 +402,7 @@ struct CarveFinishingWatch: View {
         Group {
             if background {
                 BackgroundWorkChip(title: CarveResultsWords.finishingCarve,
-                                   time: { LatticeMacMakeCopy.clock($0.timeIntervalSince(started)) },
+                                   time: { LatticeMacMakeCopy.clock($0.timeIntervalSince(flow.startedAt)) },
                                    key: "carveFinishingChip",
                                    icon: CarvingProgressScene().frame(width: 44, height: 20)) { background = false }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -428,8 +433,11 @@ struct CarveFinishingWatch: View {
             try? await Task.sleep(nanoseconds: UInt64(holdSeconds * 1_000_000_000))   // the dissolve plays first
             if !Task.isCancelled { onHolds(r, mesh) }
         }
-        .onChange(of: flow.phase) { p in
-            switch p {
+        // ★ #362's review B2: read when the card appears too (a pick that ended while Results was away never leaves the
+        // card up), and on every change. N9: a failing candidate of the automatic flow is not its end while it works.
+        .task(id: "\(flow.phase)|\(flow.working)") {
+            switch flow.phase {
+            case .failed where flow.working: break
             case .failed, .error, .cancelled: onEnd()
             default: break
             }
@@ -564,43 +572,6 @@ private struct CarveDockHeightKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-
-// MARK: - the finished file's export (3MF for Bambu Studio; STL in the menu)
-
-enum CarveFinishedExport {
-    /// The export's file name: the project's name as the Files app keeps it (no slash or colon), never empty.
-    static func stem(_ projectName: String) -> String {
-        let safe = ChosenExport.fileSafe(projectName).trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        return (safe.isEmpty ? "TopOpt" : safe) + "-finished"
-    }
-
-    /// The 3MF, read, welded and written off the main thread.
-    static func threeMF(_ r: CarveFinishedResult, projectName: String) async -> Result<URL, Error> {
-        let stem = stem(projectName), title = projectName.isEmpty ? stem : projectName, src = r.fileURL
-        return await Task.detached { () -> Result<URL, Error> in
-            Result {
-                guard let m = CarveFinishedMesh.read(src) else {
-                    throw TopOptError(message: "the finished file did not read: \(src.lastPathComponent)")
-                }
-                let data = PartsThreeMF.write([PartsThreeMF.Object(name: stem, vertices: m.vertices, indices: m.indices)],
-                                              title: title)
-                let url = FileManager.default.temporaryDirectory.appendingPathComponent(stem + ".3mf")
-                try data.write(to: url, options: .atomic)
-                return url
-            }
-        }.value
-    }
-
-    static func stl(_ r: CarveFinishedResult?, projectName: String) -> Result<URL, Error>? {
-        guard let r else { return nil }
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(stem(projectName) + ".stl")
-        return Result {
-            try? FileManager.default.removeItem(at: url)
-            try FileManager.default.copyItem(at: r.fileURL, to: url)
-            return url
-        }
-    }
-}
 
 extension CarveFinishedMesh {
     /// The finished file as the viewer draws it; nil when it does not read.

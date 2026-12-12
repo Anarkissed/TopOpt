@@ -134,7 +134,8 @@ final class CarvePickHostedTests: XCTestCase {
                 try? fm.removeItem(at: store.framesURL(sk))
                 try fm.copyItem(at: Self.env(key) ?? store.framesURL(s0), to: store.framesURL(sk))
             }
-        } else if let careful = Self.env("CARVE_CAREFUL_FRAMES") {   // the Final, part of the way along
+        } else {   // the Final, part of the way along (a real run's when named; else the stand-in's, as GD's starts are)
+            let careful = Self.env("CARVE_CAREFUL_FRAMES") ?? store.framesURL(s0)
             let f0 = CarveRunStart(run: "run-final", seed: 0)
             try fm.createDirectory(at: store.framesURL(f0).deletingLastPathComponent(), withIntermediateDirectories: true)
             try Step18Fixtures.runJSON("run-final")
@@ -158,9 +159,6 @@ final class CarvePickHostedTests: XCTestCase {
 
     func testPickingIsOnTheResultsPageTheModelLargeThenTheShapesResults() throws {
         let (r, p, store) = try project()
-        guard Self.env("CARVE_PATH_FRAMES") != nil, Self.env("CARVE_CAREFUL_FRAMES") != nil else {
-            throw XCTSkip("the pictures need a real carve path and its careful run (CARVE_PATH_FRAMES, CARVE_CAREFUL_FRAMES)")
-        }
         let cr = try doneRun(p, store: store, generative: false)
         let frames = try XCTUnwrap(cr.bar?.path.frames, "premise: the path's frames")
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.moreSpace, test: self)
@@ -228,6 +226,56 @@ final class CarvePickHostedTests: XCTestCase {
         h.pump(2)
         _ = try h.onScreen("carveResultsScreen", "★ the path again")
         _ = try h.onScreen("carveResultsBar", "★ its timeline bar, ready to pick again")
+
+        // ★ #362's review B1: a SECOND pick shows its own shape and numbers on Results (the first's result is replaced)
+        let firstTriangles = shownVariant.meshTriangleCount
+        cr.selected = frames.last { cr.bar?.path.canPick($0) == true }?.index
+        h.pump(1)
+        try h.tap("carveResultsPick", "★ Pick another shape", settle: 1)
+        Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
+        _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page again")
+        let second = try XCTUnwrap(p.run.outcome?.variants.first, "the second pick's result")
+        XCTAssertEqual(p.run.outcome?.variants.count, 1, "★ one result: the picked shape")
+        XCTAssertEqual(second.marginEffective, HostedFinishRunner.secondMargin, "★ B1: the second pick's margin, not the first's")
+        XCTAssertEqual(ShownMargin.of(second, infillPercent: p.printParams.infillPercent), HostedFinishRunner.secondMargin)
+        XCTAssertNotEqual(second.meshTriangleCount, firstTriangles, "★ B1: the second pick's shape, not the first's")
+    }
+
+    /// ★ #362's review B2: a pick that ends (here: its shape does not pass) while Results is away leaves no "Finishing
+    /// carve" card or chip behind: back on Results, the carve's dock is there, ready to pick again.
+    func testAPickThatEndsWhileResultsIsAwayLeavesNoCard() throws {
+        let (r, p, store) = try project()
+        let cr = try doneRun(p, store: store, generative: false)
+        let runner = try XCTUnwrap(cr.runner as? HostedFinishRunner)
+        runner.failNext = true
+        runner.seconds = 3
+        let frames = try XCTUnwrap(cr.bar?.path.frames, "premise: the path's frames")
+        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.moreSpace, test: self)
+        h.pump(3)
+        cr.selected = frames.first { cr.bar?.path.canPick($0) == true }?.index
+        h.pump(1)
+        try h.tap("carveTimelinePick", "the run screen's Pick")
+        h.pump(2)
+        try h.tap("carveResultsPick", "Pick this shape", settle: 1)
+        try h.tap("carveFinishingBackground", "Run in the Background", settle: 1)
+        try h.tap("capsuleSetup", "Setup", settle: 1)
+        XCTAssertNil(h.frames.all["carveResultsScreen"], "premise: Results is away")
+        Step18Fixtures.waitUntil(20) {
+            h.pump(0.5)
+            if case .failed = cr.pick?.phase { return true }
+            return false
+        }
+        guard case .failed = cr.pick?.phase else { return XCTFail("premise: the pick ended (does not pass) while away") }
+        AppPopups.shared.current = nil
+        try h.tap("capsuleResults", "back to Results", settle: 1.5)
+        _ = try h.onScreen("carveResultsScreen", "the carve's Results page")
+        h.pump(1)
+        XCTAssertNil(h.frames.all["carveFinishingLine"], "★ B2: no Finishing carve card")
+        XCTAssertNil(h.frames.all["carveFinishingChip"], "★ B2: no chip")
+        XCTAssertNil(cr.pick, "★ B2: the pick is closed")
+        _ = try h.onScreen("carveResultsBar", "★ the carve's dock, ready to pick again")
+        XCTAssertFalse(store.runs().contains { store.job(run: $0)?["mode"] as? String == "carve_finish" },
+                       "★ N10: the finish that did not pass left no run folder")
     }
 
     /// ★ his 12-11 ask ("Can you provide a gif or video of the animation?"): the "Finishing carve" pop-up's scene, one 7 s
@@ -318,6 +366,23 @@ final class CarvePickHostedTests: XCTestCase {
             try shot(h, "6_gd_start_2.png")
             try h.tap("resultsVersion-start1", "start 1")
             h.pump(2)
+            // ★ #362's review B3: while a pick finishes (in the background), Try another start never stops it unseen
+            cr.selected = cr.bar.flatMap { b in b.path.frames.first { b.path.canPick($0) } }?.index
+            h.pump(1)
+            try h.tap("carveResultsPick", "Pick this shape", settle: 1)
+            try h.tap("carveFinishingBackground", "Run in the Background", settle: 1)
+            let pick = try XCTUnwrap(cr.pick, "premise: a pick finishing")
+            _ = try h.onScreen("carveResultsTryAnotherStart", "Try another start, shown")
+            try h.tap("carveResultsTryAnotherStart", "★ Try another start while it finishes (grey)", settle: 1)
+            cr.tryAnotherStart()   // and its code, whatever calls it
+            h.pump(0.5)
+            XCTAssertTrue(CarveRunCenter.shared.run(for: p.id) === cr, "★ B3: no new start replaced the run")
+            XCTAssertTrue(cr.pick === pick, "★ B3: the pick still finishes")
+            _ = try h.onScreen("carveFinishingChip", "★ B3: its chip still at the top")
+            AppPopups.shared.current = nil
+            try h.tap("carveFinishingChip", "the card", settle: 1)
+            try h.tap("carveFinishingCancel", "Cancel", settle: 1.5)
+            XCTAssertNil(cr.pick, "the pick stopped by Cancel")
         }
         // ★ his rule: the same screen on an 11", the same page scaled down evenly (compare with picture 5)
         let h11 = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape11, test: self)
@@ -334,6 +399,11 @@ final class CarvePickHostedTests: XCTestCase {
 final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
     /// The finish check's margin this stand-in writes into carve.json (X); Results must show exactly X.
     static let checkMargin = 10.27
+    /// A second finish's margin and shape differ from the first's (#362's review B1).
+    static let secondMargin = 7.31
+    var finishes = 0
+    var failNext = false
+    var seconds: UInt64 = 9
     let path = BridgeCarveRunner(bridge: StandInCarveBridge(total: 6))
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
@@ -342,14 +412,19 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
             return try await path.run(job, store: store, resume: resume, callbacks: callbacks, cancel: cancel)
         }
         let s = CarveRunStart(run: job.run, seed: job.seeds.first ?? 0)
-        try await Task.sleep(nanoseconds: 9_000_000_000)   // finishing takes a while: the page says so meanwhile
+        try await Task.sleep(nanoseconds: seconds * 1_000_000_000)   // finishing takes a while: the page says so meanwhile
+        finishes += 1
+        let first = finishes == 1, passes = !failNext
         try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
         try JSONSerialization.data(withJSONObject: [
-            "mode": "carve_finish", "passes": true, "reason": "",
-            "check": ["margin": Self.checkMargin, "printed_grams": 130.7],
+            "mode": "carve_finish", "passes": passes, "reason": passes ? "" : "the finished shape holds 1.2x, under 1.5x",
+            "check": ["margin": first ? Self.checkMargin : Self.secondMargin, "printed_grams": 130.7],
             "parts": [["part": 1, "present": true, "joined": true]], "finish": [:] as [String: Any]
         ] as [String: Any]).write(to: store.carveJSONURL(s))
-        if let u = CarvePickHostedTests.env("CARVE_FINISHED_STL") {
+        if !first {   // another shape: the cube
+            try? FileManager.default.removeItem(at: store.finishedURL(s))
+            try FileManager.default.copyItem(at: Step18Fixtures.cubeSTL, to: store.finishedURL(s))
+        } else if let u = CarvePickHostedTests.env("CARVE_FINISHED_STL") {
             try? FileManager.default.removeItem(at: store.finishedURL(s))
             try FileManager.default.copyItem(at: u, to: store.finishedURL(s))
         } else {
