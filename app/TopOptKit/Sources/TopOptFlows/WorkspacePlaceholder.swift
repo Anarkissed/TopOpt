@@ -932,6 +932,14 @@ public struct WorkspacePlaceholder: View {
                     learnWhatThisVersionRanWith()   // ★ B5 (note 3): "Same settings as v6" after a reopen
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
                     carveSendToken = CarveRunCenter.shared.setSendToLattice { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
+                    // ★ his 12-12: a carve whose first step already fails offers "Allow growth here" (this version's run only)
+                    if let t = carveSendToken {
+                        CarveRunCenter.shared.setAllowGrowth(token: t) { run in
+                            guard run.job.projectID == project.id else { return false }
+                            allowGrowthAndOpenSetup()
+                            return true
+                        }
+                    }
                     CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
                     restoreCarveResults()   // ★ step 21: Results has the version's latest done carve path after a relaunch
                     resumeCarveHandOff()   // ★ step 21: an "Optimize, then Lattice" shape that waited is sent now
@@ -1877,9 +1885,8 @@ public struct WorkspacePlaceholder: View {
                       resolution: runResolution,
                       onRetry: { startRun(lattice: startedRunWithLattice) },   // ★ B3: the run that failed, as it was
                       version: versionLabel,   // ★ T5: the card's overline names it
-                      // ★ stage 7 step 18 (plan section C): Strengthen is gone; "Raise the margin and run" opens Setup with the
-                      // Safety margin the report found, ready to run
-                      onRaiseMargin: { raiseMarginAndOpenSetup($0) },
+                      // ★ his 12-12 (too-weak option 3): "Allow growth here" — the growth box around the part, then Setup
+                      onAllowGrowth: { allowGrowthAndOpenSetup() },
                       onShowMe: { showFailurePlace($0) })   // ★ TO stage 5, section 7
                 // ★ notes25: the print file's chain ends while the cards' host is away (a full-screen page up, gravity being set)
                 // — its stop is still said at once in the centred pop-up
@@ -2547,7 +2554,10 @@ public struct WorkspacePlaceholder: View {
     private func startCarveRun(_ request: RunRequest, thenLattice: Bool = false) {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
         let runID = store.newRunID()
-        let settings = project.carve
+        let remote = compute.activeRemote
+        var settings = project.carve
+        // ★ his 12-12 (12i): on this iPad the job says "pick" (a saved "alongside" runs as Picked step only)
+        settings.exactShape = settings.exactShape.runs(onThisIPad: remote == nil)
         guard let jobDict = try? CarveJob.job(request, settings: settings, run: runID),
               let data = try? CarveJob.data(jobDict) else {
             model.toast = "Can’t start — import a model and choose a material first."
@@ -2558,7 +2568,6 @@ public struct WorkspacePlaceholder: View {
                               seeds: CarveJob.seeds(settings),
                               resolution: (jobDict["resolution"] as? Int) ?? request.resolution,
                               materialsPath: request.materialsPath, rulesPath: request.rulesPath)
-        let remote = compute.activeRemote
         let begin: () -> Void = {
             project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
             model.persistCurrentProject()
@@ -2593,13 +2602,13 @@ public struct WorkspacePlaceholder: View {
         return true
     }
 
-    /// ★ STAGE 7 STEP 18 (plan section C): the true-loads report's "Raise the margin and run" — the Setup page opens with the
-    /// Safety margin the report found (never lower than his own), ready for Optimize.
-    private func raiseMarginAndOpenSetup(_ margin: Double) {
-        let found = (margin * 100).rounded(.up) / 100
-        if found > force.safetyMarginValue { _ = force.setSafetyMargin(found) }
+    /// ★ His 12-12 (too-weak option 3): "Allow growth here" — what the Design Box chip does: a growth box around the part,
+    /// its handles shown, then Setup at its row, ready to run.
+    private func allowGrowthAndOpenSetup() {
+        if let mesh = viewerMesh { project.designBox.enable(around: mesh.bounds) }
+        topoDesignBoxShown = true
         openTopologyPage(.setup)
-        topologySetupLastRow = .safetyMargin
+        topologySetupLastRow = .designBox
     }
 
     private func startRun(lattice: Bool) {
@@ -4529,7 +4538,7 @@ public struct WorkspacePlaceholder: View {
     private func restoreCarveResults() {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
         let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
-        let exact = project.carve.exactShape
+        let exact = project.carve.exactShape.runs(onThisIPad: compute.activeRemote == nil)   // ★ his 12-12 (12i)
         if let cr = CarveRunCenter.shared.restoreLatest(store: store, versionLabel: versionLabel ?? "", exact: exact,
                                                         runner: CarveRunFlow.runner(remote: compute.activeRemote),
                                                         keptJob: { run in
@@ -4544,7 +4553,7 @@ public struct WorkspacePlaceholder: View {
     private func resumeCarveHandOff() {
         let store = CarveFrameStore(projectID: project.id, store: model.library.store)
         let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
-        let exact = project.carve.exactShape
+        let exact = project.carve.exactShape.runs(onThisIPad: compute.activeRemote == nil)   // ★ his 12-12 (12i)
         CarveRunCenter.shared.resumeHandOffs(store: store, versionLabel: versionLabel ?? "", exact: exact,
                                              runner: CarveRunFlow.runner(remote: compute.activeRemote)) { run in
             request.value.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
@@ -16106,8 +16115,10 @@ extension WorkspacePlaceholder {
             stage7Segments(.fullCheck, StrengthCheckFrames.allCases.map { ($0, $0.title) },
                            get: { project.carve.fullCheck }, set: { project.carve.fullCheck = $0 })
         case .exactShape:
-            stage7Segments(.exactShape, ExactShape.allCases.map { ($0, $0.title) },
-                           get: { project.carve.exactShape }, set: { project.carve.exactShape = $0 })
+            // ★ his 12-12 (12i): Runs on this iPad hides Final carve alongside; a Mac shows both
+            let here = compute.choice == .local   // Runs on says this iPad (a chosen Mac shows both, found or not)
+            stage7Segments(.exactShape, ExactShape.offered(onThisIPad: here).map { ($0, $0.title) },
+                           get: { project.carve.exactShape.runs(onThisIPad: here) }, set: { project.carve.exactShape = $0 })
         // ★ stage 7 step 16 follow-ups: Soft floor (Off while this build's engine refuses it; its (i) says when it comes)
         // and the Finish section's Rounded edges
         case .softFloor:

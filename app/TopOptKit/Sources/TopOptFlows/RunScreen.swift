@@ -20,9 +20,9 @@ public struct RunScreen: View {
     var onRetry: () -> Void
     /// ★ T5: the version this run makes ("v8"), for the card's overline "OPTIMIZING V8"; nil off the Library.
     var version: String? = nil
-    /// ★ TO rebuild A-05 (agreed 2026-11-25), ★ stage 7 step 18 (plan section C): the too-weak-as-drawn pop-up's "Raise the
-    /// margin and run" — Setup opens with the Safety margin the report found. nil: the pop-up offers Close alone.
-    var onRaiseMargin: ((Double) -> Void)? = nil
+    /// ★ His 12-12 (too-weak option 3): the too-weak-as-drawn pop-up's "Allow growth here" — the growth box around the part,
+    /// then Setup. nil: the pop-up offers Close alone.
+    var onAllowGrowth: (() -> Void)? = nil
     /// ★ TO stage 5, section 7: the failure pop-up's "Show me" — the workspace lights the place on the part. nil: no Show me.
     var onShowMe: ((FailureNotice) -> Void)? = nil
 
@@ -35,14 +35,14 @@ public struct RunScreen: View {
     @ObservedObject private var mac = LatticeMacMake.shared
 
     public init(model: RunModel, materialName: String, resolution: Int,
-                onRetry: @escaping () -> Void = {}, version: String? = nil, onRaiseMargin: ((Double) -> Void)? = nil,
+                onRetry: @escaping () -> Void = {}, version: String? = nil, onAllowGrowth: (() -> Void)? = nil,
                 onShowMe: ((FailureNotice) -> Void)? = nil) {
         self.model = model
         self.materialName = materialName
         self.resolution = resolution
         self.onRetry = onRetry
         self.version = version
-        self.onRaiseMargin = onRaiseMargin
+        self.onAllowGrowth = onAllowGrowth
         self.onShowMe = onShowMe
     }
 
@@ -196,11 +196,11 @@ public struct RunScreen: View {
                             PillButton("Close", style: .secondary) { model.dismissFailure() }
                             if let t = trueLoads {
                                 // ★ TO rebuild: the same job again would say the same, so no Try Again; the too-weak
-                                // pop-up offers Strengthen (A-05)
-                                if let margin = t.raisedMargin, let raise = onRaiseMargin {
-                                    PillButton(TrueLoadsWords.raiseMarginButton) { model.dismissFailure(); raise(margin) }
-                                        .background(CornerPairStyle.publish("runFailureRaiseMargin"))
-                                        .accessibilityIdentifier("run-failure-raise-margin")
+                                // pop-up offers "Allow growth here" (his 12-12)
+                                if t.offersAllowGrowth, let grow = onAllowGrowth {
+                                    PillButton(TrueLoadsWords.allowGrowthButton) { model.dismissFailure(); grow() }
+                                        .background(CornerPairStyle.publish("runFailureAllowGrowth"))
+                                        .accessibilityIdentifier("run-failure-allow-growth")
                                 }
                             } else {
                             // A stall didn't cancel the background solve — offer to let

@@ -67,8 +67,8 @@ public enum TOSettingsHelp {
         .exactShape: .init(
             grey: "How the exact shape comes",
             info: "For Topology Optimization. Picked step only: the timeline is a quick preview, and the step you pick is "
-                + "redone the careful way (usually about 6 minutes, up to about an hour). Final carve alongside: the careful "
-                + "run goes beside the preview the whole time and fills in the timeline as it arrives; it uses about twice "
+                + "redone the careful way (usually about 6 minutes, up to about an hour). Final carve alongside: the final "
+                + "carve runs beside the preview the whole time and fills in the timeline as it arrives; it uses about twice "
                 + "the memory (about 4 GB)."),
         // ★ stage 7 step 16 follow-ups: Soft floor (his 12-09 yes) and Rounded edges (his 12-08 ruling), the plan's captions
         .softFloor: .init(

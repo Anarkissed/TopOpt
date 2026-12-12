@@ -101,12 +101,18 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(m.failure, .trueLoads(.asDrawn(margin: 0.4498, required: 1.5)))
         XCTAssertEqual(m.failure?.title, "Your part needs strengthening")
         XCTAssertEqual(m.failure?.message, "As drawn, your part holds 0.45× its load, and your safety margin asks for 1.50×. "
-                       + "Raise the margin and run opens Setup with that margin, ready to run.")
+                       + "With room to grow around it, the design can add plastic where the load runs. You can also "
+                       + "thicken it in your CAD.")
         // ★ stage 7 step 18 (plan section C, re-pinned on purpose): Strengthen is gone; the button opens Setup with the
         // Safety margin the report found
-        XCTAssertEqual(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).raisedMargin, 1.5)
-        XCTAssertNil(TrueLoadsFailure.noPath.raisedMargin)
-        XCTAssertEqual(TrueLoadsWords.raiseMarginButton, "Raise the margin and run")
+        // ★ his 12-12 "Agreed" (option 3): "Allow growth here" (the growth box, then Setup); "Raise the margin and run" is gone
+        XCTAssertTrue(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).offersAllowGrowth)
+        XCTAssertFalse(TrueLoadsFailure.noPath.offersAllowGrowth)
+        XCTAssertEqual(TrueLoadsWords.allowGrowthButton, "Allow growth here")
+        XCTAssertEqual(TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
+                       "Even the fullest shape it starts from holds 1.20× its load, and your safety margin asks for 1.50×. "
+                       + "With room to grow around it, the design can add plastic where the load runs. You can also thicken "
+                       + "it in your CAD.")
     }
 
     func testWithoutAsDrawnTheSheetIsTodays() {
@@ -254,9 +260,10 @@ final class Notes30TrueLoadsTests: XCTestCase {
         let r = TrueLoadsReport.TooSmall(thickestMM: 0.1, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0)
         let captions = [TrueLoadsWords.asDrawnTitle, TrueLoadsWords.tooSmallTitle(s), TrueLoadsWords.tooSmallTitle(r),
                         TrueLoadsWords.noPathTitle, TrueLoadsWords.padLabel, TrueLoadsWords.drawnPartLabel,
-                        TrueLoadsWords.raiseMarginButton]
+                        TrueLoadsWords.allowGrowthButton]
         for c in captions { XCTAssertLessThanOrEqual(c.split(separator: " ").count, 5, "≤ 5 words: \(c)") }
         let all = captions + [TrueLoadsWords.asDrawnText(margin: 0.45, required: 1.5), TrueLoadsWords.tooSmallText(s),
+                              TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
                               TrueLoadsWords.tooSmallText(r), TrueLoadsWords.noPathText, TrueLoadsWords.noPathLine,
                               TrueLoadsWords.padInfoLead, TrueLoadsWords.printed("85 g")]
         for w in all {

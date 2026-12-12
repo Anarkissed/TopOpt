@@ -236,6 +236,7 @@ final class Stage7RunWordsTests: XCTestCase {
                        + "the shape you pick gets its final carve afterwards.")
         let info = try XCTUnwrap(TOSettingsHelp.entry(.exactShape)?.info)
         XCTAssertTrue(info.contains("Final carve alongside:"), info)
+        XCTAssertTrue(info.contains("Final carve alongside: the final carve runs beside the preview"), "★ his 12-12 words")
         let said = [CarveRunWords.done, CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText, info,
                     CarveRunWords.newVersionTitle("v2"), CarveRunWords.newVersionText(old: "v1", new: "v2")]
             + ExactShape.allCases.map(\.title)
@@ -929,7 +930,7 @@ final class Stage7RunHostedTests: XCTestCase {
         let notes = AppBuildHost(Step18Fixtures.Stage(content: Color.clear), size: AppBuildHost.landscape13, test: self)
         AppPopups.shared.help(CarveRunWords.newVersionTitle("v4"), CarveRunWords.newVersionText(old: "v3", new: "v4"))
         try Step18Fixtures.picture(notes, "new_version_note.png")   // ★ #362 12-12: the app's info card
-        AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
+        AppPopups.shared.help(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)   // ★ his 12-12: the info card
         try Step18Fixtures.picture(notes, "picked_step_only.png")
         AppPopups.shared.show(CarveRunWords.pickUpTitle, CarveRunWords.pickUpText)
         try Step18Fixtures.picture(notes, "picking_up_where_it_stopped.png")

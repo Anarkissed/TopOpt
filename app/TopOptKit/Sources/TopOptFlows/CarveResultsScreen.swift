@@ -598,11 +598,10 @@ public enum CarveResultsWords {
     public static let previousFrame = "Previous frame"
     public static let nextFrame = "Next frame"
     public static let pick = "Pick this shape"
-    public static let backToCarve = "Back to the carve"   // ★ his 12-12 ruling: never "path" on screen
     /// ★ his 12-11 words, while a picked shape is finished.
     public static let finishingCarve = "Finishing carve"
     /// ★ his 12-11 words: the Results page's "^" menu item for a picked carve shape.
-    public static let reselectCarvedShape = "Re-select Carved Shape"
+    public static let reselectCarvedShape = "Re-select carved shape"   // ★ his 12-12: sentence case
     public static func start(_ n: Int) -> String { "Start \(n)" }
     public static func mirrorNumber(_ n: Int) -> String { "Mirror \(n)" }
 

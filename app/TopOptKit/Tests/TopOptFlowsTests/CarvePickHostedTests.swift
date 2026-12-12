@@ -220,9 +220,9 @@ final class CarvePickHostedTests: XCTestCase {
         // ★ his 12-11 words ("Place it in the '^' menu"): the way back to the path
         if h.frames.all["resultsDetailsClose"] != nil { try h.tap("resultsDetailsClose", "Close Details", settle: 1) }
         try h.tap("resultsSplitMore", "★ Results' ⌃", settle: 1.2)
-        _ = try h.onScreen("results-split-carve-path", "★ Re-select Carved Shape, in the ⌃ menu")
+        _ = try h.onScreen("results-split-carve-path", "★ Re-select carved shape, in the ⌃ menu")
         try shot(h, "8_back_to_the_path_in_the_menu.png")
-        try h.tap("results-split-carve-path", "Re-select Carved Shape", settle: 1)
+        try h.tap("results-split-carve-path", "Re-select carved shape", settle: 1)
         h.pump(2)
         _ = try h.onScreen("carveResultsScreen", "★ the path again")
         _ = try h.onScreen("carveResultsBar", "★ its timeline bar, ready to pick again")

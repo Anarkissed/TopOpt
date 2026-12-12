@@ -823,6 +823,94 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(runner.stub.jobs.filter { $0["mode"] as? String == "carve_finish" }.count, 3, "the three tries")
     }
 
+    /// ★ His 12-12 (too-weak option 3): a carve whose FIRST step already fails says why, with the carve's own words and
+    /// "Allow growth here" (the workspace's), never "No shape passes"; a path that ended later is not too weak.
+    func testACarveWhoseFirstStepFailsSaysThePartNeedsStrengthening() throws {
+        let vid = try Step18Fixtures.version(projects)
+        let store = CarveFrameStore(projectID: vid, store: projects)
+        let s0 = CarveRunStart(run: "run-standin", seed: 0)
+        try FileManager.default.createDirectory(at: store.startDir(s0), withIntermediateDirectories: true)
+        func record(rung: Int, why: String) throws {
+            try JSONSerialization.data(withJSONObject: ["start_margin": 1.2, "pass_mark": 1.5,
+                                                        "path_end": ["rung": rung, "why": why]] as [String: Any])
+                .write(to: store.carveJSONURL(s0))
+        }
+        try record(rung: 1, why: "fails")
+        XCTAssertNil(CarveTooWeak.atTheFirstStep(store: store, run: "run-standin", seeds: [0]), "a later step: not too weak")
+        try record(rung: 0, why: "ladder")
+        XCTAssertNil(CarveTooWeak.atTheFirstStep(store: store, run: "run-standin", seeds: [0]), "not a fail")
+        try record(rung: 0, why: "fails and breaks")
+        XCTAssertEqual(CarveTooWeak.atTheFirstStep(store: store, run: "run-standin", seeds: [0]),
+                       CarveTooWeak(holds: 1.2, needs: 1.5))
+        CarveRunCenter.shared.reset()
+        defer { CarveRunCenter.shared.reset() }
+        let token = CarveRunCenter.shared.setSendToLattice { _, _ in false }
+        defer { CarveRunCenter.shared.clearSendToLattice(token) }
+        var grown = 0
+        CarveRunCenter.shared.setAllowGrowth(token: token) { _ in grown += 1; return true }
+        let run = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        run.startsThenLattice(true)
+        AppPopups.shared.current = nil
+        run.finish(CarveRunEnd(state: .done))
+        XCTAssertEqual(AppPopups.shared.current?.title, "Your part needs strengthening")
+        XCTAssertEqual(AppPopups.shared.current?.text, TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5))
+        XCTAssertFalse(run.handOffPending, "★ nothing to hand on: never \"No shape passes\" over it")
+        XCTAssertNil(run.autoFlow)
+        XCTAssertEqual(AppPopups.shared.action?.title, "Allow growth here")
+        AppPopups.shared.action?.run()
+        XCTAssertEqual(grown, 1, "★ the workspace's growth box, then Setup")
+        AppPopups.shared.current = nil
+    }
+
+    /// ★ His 12-12 yes (TOSolver's entry 5, B): a failed carve shows the engine's one plain sentence as it is, in the
+    /// centred pop-up, with no raw log; anything else is named as release 29 does (never the raw text as the title).
+    func testAFailedCarveShowsTheEnginesPlainSentence() throws {
+        let vid = try Step18Fixtures.version(projects)
+        let store = CarveFrameStore(projectID: vid, store: projects)
+        for plain in ["The carve stopped early", "Free space, then run again", "The setup changed: run again"] {
+            let run = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+            AppPopups.shared.current = nil
+            run.finish(CarveRunEnd(state: .failed, message: plain))
+            XCTAssertEqual(AppPopups.shared.current?.title, plain, "★ the Mac's sentence, as it is")
+            XCTAssertNil(AppPopups.shared.why, "★ no raw log behind it")
+            let pad = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+            AppPopups.shared.current = nil
+            pad.fail(TopOptError(message: plain))
+            XCTAssertEqual(AppPopups.shared.current?.title, plain, "★ the iPad's sentence, as it is")
+        }
+        let run = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        AppPopups.shared.current = nil
+        run.finish(CarveRunEnd(state: .failed, message: "[carve job] carve_path run r12: setup 3f; record /x/run.json"))
+        XCTAssertNotEqual(AppPopups.shared.current?.title, "[carve job] carve_path run r12: setup 3f; record /x/run.json")
+        AppPopups.shared.current = nil
+    }
+
+    /// ★ His 12-12 (12i): Runs on this iPad offers Picked step only, and a saved "alongside" runs as it (its job says
+    /// "pick"); a Mac offers both and runs what was chosen. No new words.
+    func testThisIPadOffersPickedStepOnly() {
+        XCTAssertEqual(ExactShape.offered(onThisIPad: true), [.pickedStepOnly])
+        XCTAssertEqual(ExactShape.offered(onThisIPad: false), [.pickedStepOnly, .wholePathAlongside])
+        XCTAssertEqual(ExactShape.wholePathAlongside.runs(onThisIPad: true), .pickedStepOnly)
+        XCTAssertEqual(ExactShape.wholePathAlongside.runs(onThisIPad: false), .wholePathAlongside)
+        var s = CarveSettings()
+        s.exactShape = ExactShape.wholePathAlongside.runs(onThisIPad: true)
+        let job = CarveJob.build(base: [:], settings: s, run: "r1", chosen: 64)
+        XCTAssertEqual((job["carve"] as? [String: Any])?["exact"] as? String, "pick", "★ the iPad's job says pick")
+    }
+
+    /// ★ His 12-12: "Picked step only" is said in the info card (like "Now on vN"), once.
+    func testPickedStepOnlyIsSaidInTheInfoCard() throws {
+        let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .wholePathAlongside,
+                           store: CarveFrameStore(projectID: id, store: projects))
+        AppPopups.shared.current = nil
+        run.notePickedStepOnly()
+        XCTAssertEqual(AppPopups.shared.current?.title, CarveRunWords.pickedStepOnlyTitle)
+        XCTAssertEqual(AppPopups.shared.current?.info, true, "★ the info card")
+        AppPopups.shared.current = nil
+        run.notePickedStepOnly()
+        XCTAssertNil(AppPopups.shared.current, "said once")
+    }
+
     /// #362's round 5: a run that ends without its shapes (cancelled, failed) hands nothing on.
     func testARunThatEndsWithoutItsShapesClearsItsHandOff() throws {
         let vid = try Step18Fixtures.version(projects)

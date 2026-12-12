@@ -342,7 +342,9 @@ final class Stage7SetupHostedTests: XCTestCase {
 
     /// The page says each row's name, its caption and its choices; the rows follow the Process; every new row's choice is
     /// a real click that lands on the project. RED CONTROL: before the click, Generative Design's own row is absent.
+    /// ★ His 12-12 (12i): Runs on is a Mac here, so Exact shape offers both.
     func testTheSetupPageSaysItsRowsAndFollowsTheProcess() throws {
+        try runsOn(.worker(name: "Test Mac"))
         let (h, p, said) = try topology()
         try openSetup(h)
         h.pump(0.5)
@@ -385,6 +387,31 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertNil(h.frames.all["toSettingsRow-starts"], "★ Starts to try goes with Generative Design")
         _ = try h.onScreen("toSettingsRow-exactShape", "★ Exact shape is back")
         XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ his pick kept")
+    }
+
+    /// ★ His 12-12 (12i): Runs on this iPad hides "Final carve alongside" (the iPad never runs a final carve alongside); a
+    /// saved "alongside" shows, and runs, as Picked step only. No new words.
+    func testOnThisIPadExactShapeOffersPickedStepOnly() throws {
+        try runsOn(.local)
+        let (h, p, said) = try topology()
+        p.carve.exactShape = .wholePathAlongside   // an old project's pick
+        try openSetup(h)
+        h.pump(0.5)
+        h.scrollIntoSetup("toSettingsRow-exactShape")
+        _ = try h.onScreen("toSettingsRow-exactShape", "★ Exact shape's row")
+        XCTAssertTrue(said.words.contains("Exact shape: Picked step only"), "★ it shows Picked step only: \(said.words)")
+        XCTAssertFalse(said.words.contains { $0.contains("Final carve alongside") }, "★ Final carve alongside is hidden")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "showing it changes nothing saved: a Mac still offers his pick")
+    }
+
+    /// Runs on, saved where the workspace's Compute reads it (put back after the test).
+    private func runsOn(_ choice: ComputeChoice) throws {
+        let key = "topopt.computeLocation.v1"
+        let saved = UserDefaults.standard.data(forKey: key)
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(choice), forKey: key)
     }
 
     /// Quality's Balanced and Fine say their time as an estimate, under the row; Fast says nothing more.

@@ -149,9 +149,8 @@ public enum TrueLoadsFailure: Equatable, Sendable {
         }
     }
 
-    /// ★ Stage 7 step 18: only the too-weak pop-up offers "Raise the margin and run", with the Safety margin the report
-    /// found (the margin its pass mark asks for).
-    public var raisedMargin: Double? { if case let .asDrawn(_, required) = self { return required } else { return nil } }
+    /// ★ His 12-12 (too-weak option 3): only the too-weak pop-up offers "Allow growth here".
+    public var offersAllowGrowth: Bool { if case .asDrawn = self { return true } else { return false } }
 }
 
 // MARK: - the words (every string the true-loads keys put on the screen)
@@ -159,12 +158,21 @@ public enum TrueLoadsFailure: Equatable, Sendable {
 public enum TrueLoadsWords {
     // ── as drawn (A-05) ──
     public static let asDrawnTitle = "Your part needs strengthening"
+    /// ★ His 12-12 "Agreed" (option 3): room to grow, or thicken it in his CAD (never a raised margin).
     public static func asDrawnText(margin: Double, required: Double) -> String {
         "As drawn, your part holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
-            + StrengthWords.x(required) + ". Raise the margin and run opens Setup with that margin, ready to run."
+            + StrengthWords.x(required) + ". " + growthLine
     }
-    /// ★ Stage 7 step 18 (plan section C): the pop-up's button. Strengthen is gone with the Plastic row.
-    public static let raiseMarginButton = "Raise the margin and run"
+    /// ★ His 12-12: the same pop-up when a carve's FIRST step already fails (the carve never checks the drawn part: it
+    /// names its own start).
+    public static func carveStartText(margin: Double, required: Double) -> String {
+        "Even the fullest shape it starts from holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
+            + StrengthWords.x(required) + ". " + growthLine
+    }
+    static let growthLine = "With room to grow around it, the design can add plastic where the load runs. You can also "
+        + "thicken it in your CAD."
+    /// ★ His 12-12: the pop-up's button: the growth box around the part, then Setup ("Raise the margin and run" is gone).
+    public static let allowGrowthButton = "Allow growth here"
 
     // ── too small for the nozzle ──
     /// The nozzles the app ever recommends (his 2026-11-26: 0.6, 0.4 and 0.2 mm).

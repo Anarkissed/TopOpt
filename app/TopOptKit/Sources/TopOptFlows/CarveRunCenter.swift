@@ -147,6 +147,8 @@ public final class CarveRun: ObservableObject, Identifiable {
         pickedStepOnly = true
         saveAppRecord()
         reload()
+        // ★ his 12-12: the info card, like "Now on vN"
+        AppPopups.shared.help(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
     }
 
     /// The Exact shape this run's picks follow: the project's, except "Picked step only" when the final carve did not fit,
@@ -264,7 +266,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         case .failed, .none:
             // ★ #362 12-12: release 29's centred failure pop-up (its approved words), never the engine's raw text: the
             // worker's failure block, else the engine's text named as the iPad's run names it (behind the (i))
-            if let n = end.failure.flatMap({ $0.hasWords ? $0 : nil })
+            if let n = Self.plainCarveStop(end.message) ?? end.failure.flatMap({ $0.hasWords ? $0 : nil })
                 ?? end.message.map({ FailureNotice.fromEngineMessage($0, iPad: false) }) {
                 failed(n)
             } else {
@@ -276,7 +278,12 @@ public final class CarveRun: ObservableObject, Identifiable {
         case .done, .stopped: break
         }
         reload(runsChanged: true)
-        if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
+        if end.state == .done, let weak = CarveTooWeak.atTheFirstStep(store: store, run: job.run, seeds: job.seeds) {
+            handOffPending = false   // nothing to hand on: the pop-up says why
+            weak.popUp(allowGrowth: CarveRunCenter.shared.onAllowGrowth.map { grow in { [weak self] in
+                if let self { _ = grow(self) }
+            } })
+        } else if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
 
     /// ★ Step 21: a done run of the version, made again for its Results page (no automatic flow: that is
@@ -288,7 +295,9 @@ public final class CarveRun: ObservableObject, Identifiable {
     }
 
     func fail(_ error: Error) {
-        if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+        if let n = Self.plainCarveStop((error as? TopOptError)?.message) {   // ★ his 12-12: the iPad engine's plain sentence
+            failed(n)
+        } else if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
             failed(n)
         } else if let e = error as? TopOptError {
             failed(RunModel.onEngineFailure(e).notice)   // ★ #362 12-12: the iPad's engine refused: named as release 29 does
@@ -300,6 +309,14 @@ public final class CarveRun: ObservableObject, Identifiable {
 
     /// ★ #362 12-12: the run failed with a reason: release 29's centred pop-up opens by itself (his 11-29 yes), and the line
     /// under the frame says the pop-up's title.
+    /// ★ His 12-12 yes (TOSolver's entry 5, B): a failed carve's engine sends one plain sentence; the app shows it as it is in
+    /// the centred failure pop-up (its title, Close), with no raw log and no details.
+    static let plainCarveStops = ["The carve stopped early", "Free space, then run again", "The setup changed: run again"]
+    static func plainCarveStop(_ message: String?) -> FailureNotice? {
+        guard let m = message?.trimmingCharacters(in: .whitespacesAndNewlines), plainCarveStops.contains(m) else { return nil }
+        return FailureNotice(code: "carve_stopped", title: m)
+    }
+
     private func failed(_ n: FailureNotice) {
         phase = .failed(n.title)
         n.popUp()
@@ -333,7 +350,17 @@ public final class CarveRunCenter: ObservableObject {
     public func clearSendToLattice(_ token: UUID) {
         guard sendToken == token else { return }   // a newer workspace's stays
         onSendToLattice = nil
+        onAllowGrowth = nil
         sendToken = nil
+    }
+
+    /// ★ His 12-12 (too-weak option 3): "Allow growth here" for a carve whose first step already fails — the workspace's
+    /// (a growth box around the part, then Setup), set with Send to Lattice under its token; it says whether it took it.
+    public private(set) var onAllowGrowth: ((CarveRun) -> Bool)?
+
+    public func setAllowGrowth(token: UUID, _ grow: @escaping (CarveRun) -> Bool) {
+        guard sendToken == token else { return }
+        onAllowGrowth = grow
     }
 
     public func run(for project: UUID) -> CarveRun? { runs[project] }
@@ -359,8 +386,7 @@ public final class CarveRunCenter: ObservableObject {
                 Task { @MainActor in
                     switch n {
                     case .pickedStepOnly:
-                        run.notePickedStepOnly()   // ★ #362's round 4 (B6): as his pop-up says
-                        AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
+                        run.notePickedStepOnly()   // ★ #362's round 4 (B6), and his 12-12 info card
                     case .finalStarted(let r): run.noteFinal(r)
                     }
                 }
@@ -691,6 +717,45 @@ public enum CarveRunFlow {
             return bridge.memoryEstimateGB(jobPath: jobURL.path)
         } catch {
             return nil
+        }
+    }
+}
+
+/// ★ His 12-12 (the too-weak pop-up, option 3): a carve whose FIRST step already fails — every start's path ended there,
+/// failing — so even its fullest start falls short of his margin. The engine writes the start's own strength
+/// (`start_margin`) and the pass mark in each start's carve.json.
+struct CarveTooWeak: Equatable {
+    /// The strongest start's own strength.
+    let holds: Double
+    /// The pass mark (his Safety margin).
+    let needs: Double
+
+    static func atTheFirstStep(store: CarveFrameStore, run: String, seeds: [Int]) -> CarveTooWeak? {
+        var holds = -Double.infinity, needs = 0.0
+        for seed in seeds.isEmpty ? [0] : seeds {
+            guard let data = try? Data(contentsOf: store.carveJSONURL(CarveRunStart(run: run, seed: seed))),
+                  let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let end = doc["path_end"] as? [String: Any],
+                  (end["rung"] as? NSNumber)?.intValue == 0,
+                  (end["why"] as? String)?.contains("fails") == true,
+                  let start = (doc["start_margin"] as? NSNumber)?.doubleValue, start >= 0,
+                  let mark = (doc["pass_mark"] as? NSNumber)?.doubleValue, start < mark else { return nil }
+            holds = max(holds, start)
+            needs = max(needs, mark)
+        }
+        return CarveTooWeak(holds: holds, needs: needs)
+    }
+
+    /// The centred pop-up: "Your part needs strengthening", its carve words, "Allow growth here" (when a workspace takes it)
+    /// and Close.
+    @MainActor func popUp(allowGrowth: (() -> Void)?) {
+        let text = TrueLoadsWords.carveStartText(margin: holds, required: needs)
+        if let grow = allowGrowth {
+            AppPopups.shared.choose(TrueLoadsWords.asDrawnTitle, text, first: (TrueLoadsWords.allowGrowthButton, grow),
+                                    second: nil, dismiss: FailureNoticeWords.close)
+        } else {
+            AppPopups.shared.choose(TrueLoadsWords.asDrawnTitle, text, first: (FailureNoticeWords.close, {}), second: nil,
+                                    dismiss: nil)
         }
     }
 }

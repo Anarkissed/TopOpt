@@ -74,6 +74,12 @@ public enum ExactShape: String, Codable, CaseIterable, Equatable, Hashable, Send
     /// `carve.exact: "alongside"`.
     case wholePathAlongside = "alongside"
 
+    /// ★ His 12-12 (12i): Runs on this iPad offers Picked step only (the iPad never runs a final carve alongside); a Mac
+    /// offers both.
+    public static func offered(onThisIPad: Bool) -> [ExactShape] { onThisIPad ? [.pickedStepOnly] : allCases }
+    /// What a run does with the saved choice: on this iPad a saved "alongside" runs as Picked step only (its job says "pick").
+    public func runs(onThisIPad: Bool) -> ExactShape { onThisIPad ? .pickedStepOnly : self }
+
     public var title: String {
         switch self {
         case .pickedStepOnly: return "Picked step only"
