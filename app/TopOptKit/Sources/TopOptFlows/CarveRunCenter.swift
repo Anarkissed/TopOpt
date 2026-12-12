@@ -29,7 +29,7 @@ public enum CarveRunWords {
     public static func progress(step: Int, steps: Int, round: Int) -> String {
         "Step \(step + 1) of \(steps) \u{00B7} Round \(round)"
     }
-    public static let done = "Path finished"
+    public static let done = "Carve finished"
     public static let cancelled = "Every frame so far is kept"
     public static let stopped = "Picks up at the next open"
     public static let runInBackground = "Run in background"
@@ -41,8 +41,8 @@ public enum CarveRunWords {
     }
     // ── the centred pop-ups ──
     public static let pickedStepOnlyTitle = "Picked step only"
-    public static let pickedStepOnlyText = "The careful path needs more free memory to run beside the preview, so this run "
-        + "redoes the step you pick."
+    public static let pickedStepOnlyText = "Not enough memory to run the final carve alongside the preview, so the shape "
+        + "you pick gets its final carve afterwards."
     public static let pickUpTitle = "Picking up where it stopped"
     public static let pickUpText = "iOS paused the run. It carries on from its last finished step."
     public static let memoryTitle = "Needs more memory"
@@ -121,8 +121,8 @@ public final class CarveRun: ObservableObject, Identifiable {
     public private(set) var threadsUsed: Int?
     let started = Date()
     let cancelFlag = CarveCancel()
-    /// iOS's background time ran out (not his cancel): the run is stopped, to pick up later.
-    var systemStop = false
+    /// A carry-on cuts frames.bin back to its last step end: the list is read again once it starts.
+    private var reloadedAfterCarryOn = false
     /// The frame the bar last followed (the latest), so a frame he chose himself stays chosen.
     private var followed: Int?
 
@@ -161,7 +161,10 @@ public final class CarveRun: ObservableObject, Identifiable {
     /// Cancel: the run stops; every frame made so far stays in the version.
     public func cancel() { cancelFlag.cancel() }
 
-    func roundDone(_ r: Int) { if r > round { round = r } }
+    func roundDone(_ r: Int) {
+        if r > round { round = r }
+        if resumed, !reloadedAfterCarryOn { reloadedAfterCarryOn = true; reload() }
+    }
 
     /// A frame is in the version: the bar and the picture follow it.
     func frameArrived(_ e: CarveFrameEvent) {
@@ -191,6 +194,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful,
                             redone: redone)
         let count = track.frames.count
+        if count < frameCount { frameCount = 0; image = nil; selected = nil; followed = nil }   // cut back (a carry-on)
         guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
         frameCount = count
         if selected == nil || selected == followed { selected = last.index }   // follows the run until he looks back
@@ -219,10 +223,17 @@ public final class CarveRun: ObservableObject, Identifiable {
         if let f = end.finalRun { finalRun = f }
         switch end.state {
         case .done: phase = .done
-        case .cancelled: phase = systemStop ? .stopped : .cancelled
+        case .cancelled: phase = .cancelled
         case .stopped: phase = .stopped
-        case .failed: phase = .failed(end.message ?? "The run stopped early.")
-        case .none: phase = .failed(end.message ?? "The run stopped early.")
+        case .failed, .none:
+            // ★ #362 12-12: release 29's centred failure pop-up (its approved words), never the engine's raw text: the
+            // worker's failure block, else the engine's text named as the iPad's run names it (behind the (i))
+            if let n = end.failure.flatMap({ $0.hasWords ? $0 : nil })
+                ?? end.message.map({ FailureNotice.fromEngineMessage($0, iPad: false) }) {
+                failed(n)
+            } else {
+                phase = .failed("The run stopped early.")
+            }
         }
         reload(runsChanged: true)
         if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
@@ -237,9 +248,21 @@ public final class CarveRun: ObservableObject, Identifiable {
     }
 
     func fail(_ error: Error) {
-        phase = .failed((error as? RemoteRunError)?.message ?? (error as? TopOptError)?.message
-                        ?? error.localizedDescription)
+        if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+            failed(n)
+        } else if let e = error as? TopOptError {
+            failed(RunModel.onEngineFailure(e).notice)   // ★ #362 12-12: the iPad's engine refused: named as release 29 does
+        } else {
+            phase = .failed((error as? RemoteRunError)?.message ?? error.localizedDescription)   // the app's own words
+        }
         reload()
+    }
+
+    /// ★ #362 12-12: the run failed with a reason: release 29's centred pop-up opens by itself (his 11-29 yes), and the line
+    /// under the frame says the pop-up's title.
+    private func failed(_ n: FailureNotice) {
+        phase = .failed(n.title)
+        n.popUp()
     }
 
     func markResumed() { resumed = true }
@@ -345,8 +368,11 @@ public final class CarveRunCenter: ObservableObject {
         return picked
     }
 
-    /// Tests: forget every run.
-    func reset() { runs = [:] }
+    /// Tests only: cancel any run still going and forget every run (no test sees another's runs).
+    func reset() {
+        for r in runs.values where r.isRunning { r.cancel() }
+        runs = [:]
+    }
 
     /// ★ Step 21: the version's Results page after a relaunch: its latest done carve path (never a final, which names a
     /// preview), made again from its kept job, closed (its running screen does not pop up). Nil when a run is here already
@@ -490,14 +516,22 @@ public enum CarveBackgroundWork {
     @MainActor private static func handle(_ task: BGProcessingTask) {
         let runs = CarveRunCenter.shared.pickUpStopped(announce: false)
         guard !runs.isEmpty else { task.setTaskCompleted(success: true); return }
+        var ended = false
+        // iOS's time is up: the run is NEVER cancelled (a cancel reads "cancelled" and never carries on). It is left as
+        // it is; if iOS ends the app, carve_run_state reads "stopped" and the next open or background time carries it on.
         task.expirationHandler = {
             Task { @MainActor in
-                for r in runs where r.isRunning { r.systemStop = true; r.cancel() }
+                guard !ended else { return }
+                ended = true
                 for r in runs { r.closePick(keepHandOff: true) }   // ★ step 21: a pick stops too; its hand-off waits
+                schedule()
+                task.setTaskCompleted(success: false)
             }
         }
         Task { @MainActor in
             while runs.contains(where: { $0.isRunning }) { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !ended else { return }
+            ended = true
             task.setTaskCompleted(success: runs.allSatisfy { $0.phase == .done })
         }
     }

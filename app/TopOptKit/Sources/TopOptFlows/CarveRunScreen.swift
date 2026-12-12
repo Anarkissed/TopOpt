@@ -67,9 +67,11 @@ public struct CarveRunScreen: View {
                                      run.selected = nil
                                      run.reload()
                                  },
-                                 pickEnabled: !run.isRunning && onOpenResults != nil,   // ★ step 21: when the run ends
+                                 // ★ #362 (his 12-12): never a placeholder. Step 21 wires both: Pick opens the Results
+                                 // page (his 12-11) once the run ends; with no Results page there is no Pick button.
+                                 pickEnabled: !run.isRunning,
                                  onTryAnotherStart: { run.tryAnotherStart() },
-                                 onPick: { _, _ in onOpenResults?() })   // ★ his 12-11: picking is on Results
+                                 onPick: onOpenResults.map { open in { _, _ in open() } })
                     .background(DSParts.publish("carveRunBar"))
                     .accessibilityIdentifier("carve-run-bar")
             }
@@ -78,7 +80,10 @@ public struct CarveRunScreen: View {
                 if run.isRunning {
                     PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
                         .background(DSParts.publish("carveRunBackground"))
+                    // step 15: a finish is never cancelled part way, so its Cancel stays greyed (no new words)
                     PillButton(CarveRunWords.cancel, style: .danger) { run.cancel() }
+                        .disabled(run.job.isFinish)
+                        .opacity(run.job.isFinish ? 0.4 : 1)
                         .background(DSParts.publish("carveRunCancel"))
                         .accessibilityIdentifier("carve-run-cancel")
                 } else {

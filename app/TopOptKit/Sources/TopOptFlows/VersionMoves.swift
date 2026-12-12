@@ -132,7 +132,8 @@ extension AppModel {
               let snap = project.snapshot(savedAt: Date()) else { return nil }
         guard let made = startNextVersion(project, live: snap, keepPreview: false) else { return nil }
         let new = library.version(made.id).map { "v\($0.number)" } ?? ""
-        AppPopups.shared.show(CarveRunWords.newVersionTitle(new),
+        // ★ #362 (his 12-12): a note, not a warning: the app's info card (its (i) icon), never the warning triangle
+        AppPopups.shared.help(CarveRunWords.newVersionTitle(new),
                               CarveRunWords.newVersionText(old: "v\(from.number)", new: new))
         return made
     }

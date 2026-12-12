@@ -281,7 +281,7 @@ public enum CarveTimelineWords {
     public static let preview = "Preview"
     public static let final = "Final"
     public static let splitMark = "Splits here"
-    public static let endMark = "Path ends"
+    public static let endMark = "Carve ends"   // ★ his 12-12 ruling: never "path" on screen
 }
 
 // MARK: reading a track from the version's runs (CarveFrameStore), and which exact mode a final shows

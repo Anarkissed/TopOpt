@@ -38,17 +38,19 @@ public struct CarveTimelineBar: View {
     public let startPosition: Int
     public let startCount: Int
     public let onSelectStart: (Int) -> Void
-    public let onTryAnotherStart: () -> Void
+    /// Nil: the start menu has no "Try another start" (#362, 12-12: never a placeholder; step 21 wires it).
+    public let onTryAnotherStart: (() -> Void)?
     /// ★ Step 21: false while the run is going (Pick waits for it to end).
     public let pickEnabled: Bool
     /// ★ Step 21: the Results page's dock draws its own numbers and "Pick this shape": the bar then is the bar only.
     public let showsPickRow: Bool
-    public let onPick: (CarveTimelineTrack, CarveTimelineFrame) -> Void
+    /// Nil: no Pick button (#362, 12-12: picking is on the Results page, his 12-11; step 21 wires it).
+    public let onPick: ((CarveTimelineTrack, CarveTimelineFrame) -> Void)?
 
     public init(model: CarveTimelineBarModel, selected: Binding<Int?>, showFinal: Binding<Bool>, startPosition: Int,
                 startCount: Int, onSelectStart: @escaping (Int) -> Void, pickEnabled: Bool = true,
-                showsPickRow: Bool = true, onTryAnotherStart: @escaping () -> Void,
-                onPick: @escaping (CarveTimelineTrack, CarveTimelineFrame) -> Void) {
+                showsPickRow: Bool = true, onTryAnotherStart: (() -> Void)?,
+                onPick: ((CarveTimelineTrack, CarveTimelineFrame) -> Void)?) {
         self.model = model
         self._selected = selected
         self._showFinal = showFinal
@@ -73,12 +75,13 @@ public struct CarveTimelineBar: View {
             }
             box
             if showsPickRow {
-                HStack {
-                    Text(numbers ?? " ")
-                        .font(DS.TypeScale.bodyStrong.font)
-                        .foregroundStyle(DS.Color.textPrimary.color)
-                        .accessibilityIdentifier("carve.timeline.numbers")
-                    Spacer(minLength: 12)
+            HStack {
+                Text(numbers ?? " ")
+                    .font(DS.TypeScale.bodyStrong.font)
+                    .foregroundStyle(DS.Color.textPrimary.color)
+                    .accessibilityIdentifier("carve.timeline.numbers")
+                Spacer(minLength: 12)
+                if let onPick {
                     Button {
                         if let s = shown { onPick(s.track, s.frame) }
                     } label: {
@@ -96,6 +99,7 @@ public struct CarveTimelineBar: View {
                     .background(DSParts.publish("carveTimelinePick"))
                 }
             }
+            }   // showsPickRow
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(DS.Surface.bar.color))
@@ -122,8 +126,10 @@ public struct CarveTimelineBar: View {
             ForEach(1...max(startCount, 1), id: \.self) { i in
                 Button(CarveTimelineWords.start(i, of: startCount)) { onSelectStart(i) }
             }
-            Divider()
-            Button(CarveTimelineWords.tryAnotherStart, action: onTryAnotherStart)
+            if let onTryAnotherStart {
+                Divider()
+                Button(CarveTimelineWords.tryAnotherStart, action: onTryAnotherStart)
+            }
         } label: {
             Text(CarveTimelineWords.start(startPosition, of: startCount))
                 .font(DS.TypeScale.callout.font)
