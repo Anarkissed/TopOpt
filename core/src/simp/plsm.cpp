@@ -697,8 +697,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
 
   // ── the basis ─────────────────────────────────────────────────────────────
-  const PlsmCsr Psi = plsm_build_A(nx, ny, nz, L, basis, threads);
-  const PlsmCsr PsiT = plsm_transpose(Psi, threads);
+  // CARVE MEMORY (brief_carve_memory B1): the table worked out when needed, not stored twice (plsm_basis.hpp
+  // PlsmPsiTable): every product and every sum as the two stored tables gave them, so the same bytes.
+  const PlsmPsiTable psi_table(nx, ny, nz, L, basis, threads);
+  const PlsmPsiView Psi = psi_table.A();
+  const PlsmPsiView PsiT = psi_table.At();
   std::vector<double> psi_sum(n, 0.0);
   {
     const std::vector<double> ones(L.count(), 1.0);
