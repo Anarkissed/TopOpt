@@ -57,6 +57,13 @@ final class TOSettingsPageHostedTests: XCTestCase {
 
     /// His A1 pad on Topology (Optimize, the Selections, up): a part, gravity set, no result.
     private func topology(_ size: CGSize = AppBuildHost.landscape13) throws -> (AppBuildHost, ProjectModel) {
+        // ★ his 12-12 (14b): Runs on = this iPad hides the Final shape row; these tests cover EVERY row, so Runs on is a Mac
+        // (put back after the test)
+        let key = "topopt.computeLocation.v1", saved = UserDefaults.standard.data(forKey: key)
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(ComputeChoice.worker(name: "Test Mac")), forKey: key)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: false)
         let p = r.project
         p.lattice.flexible = nil

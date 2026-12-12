@@ -285,11 +285,14 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
 
     /// The Setup page's rows shown. ★ Stage 7 step 16 (the plan's "Shown for"): Starts to try only for Generative Design,
     /// Exact shape only for Topology Optimization; every other row always.
-    public static func page(process: DesignProcess) -> [TopologySetupRow] {
+    /// ★ His 12-12 (14b, "agreed"): `onThisIPad` (Runs on says this iPad) hides the whole Final shape row (this iPad makes
+    /// only the shape you pick, so it has no choice to offer).
+    public static func page(process: DesignProcess, onThisIPad: Bool = false) -> [TopologySetupRow] {
         setupPage.filter {
             switch $0 {
             case .starts: return process == .generativeDesign
-            case .exactShape, .softFloor: return process == .topologyOptimization
+            case .exactShape: return process == .topologyOptimization && !onThisIPad
+            case .softFloor: return process == .topologyOptimization
             default: return true
             }
         }

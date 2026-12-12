@@ -16085,7 +16085,7 @@ extension WorkspacePlaceholder {
     /// the rows shown follow the Process (Starts to try for Generative Design, Exact shape for Topology Optimization).
     private var topologySetupPage: some View {
         let ask = topologySetupAsk
-        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process),
+        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
                               control: { AnyView(topologySettingsValue($0)) },
                               drawer: { topologySetupDrawer($0) },
                               ask: ask.ask, askTitle: ask.title, askWords: ask.words,
@@ -16244,7 +16244,7 @@ extension WorkspacePlaceholder {
             stage7Segments(.fullCheck, StrengthCheckFrames.allCases.map { ($0, $0.title) },
                            get: { project.carve.fullCheck }, set: { project.carve.fullCheck = $0 })
         case .exactShape:
-            // ★ his 12-12 (12i): Runs on this iPad hides Final carve alongside; a Mac shows both
+            // ★ his 12-12 (12i, then 14b): Runs on this iPad hides the whole row (TopologySetupRow.page); a Mac shows both
             let here = compute.choice == .local   // Runs on says this iPad (a chosen Mac shows both, found or not)
             stage7Segments(.exactShape, ExactShape.offered(onThisIPad: here).map { ($0, $0.title) },
                            get: { project.carve.exactShape.runs(onThisIPad: here) }, set: { project.carve.exactShape = $0 })

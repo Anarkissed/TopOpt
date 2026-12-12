@@ -389,20 +389,25 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ his pick kept")
     }
 
-    /// ★ His 12-12 (12i): Runs on this iPad hides "Final carve alongside" (the iPad never runs a final carve alongside); a
-    /// saved "alongside" shows, and runs, as Picked step only. No new words.
-    func testOnThisIPadExactShapeOffersPickedStepOnly() throws {
+    /// ★ His 12-12 (12i, then 14b "agreed"): Runs on this iPad hides the whole Final shape row; a saved "alongside" stays
+    /// saved and runs On demand here. No new words.
+    func testOnThisIPadTheFinalShapeRowIsHidden() throws {
+        // ★ his 12-12 (14b, "agreed"): Runs on this iPad hides the whole Final shape row; a Mac shows it
+        XCTAssertFalse(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: true).contains(.exactShape))
+        XCTAssertTrue(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: false).contains(.exactShape))
+        XCTAssertEqual(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: true),
+                       TopologySetupRow.page(process: .topologyOptimization).filter { $0 != .exactShape }, "only that row goes")
         try runsOn(.local)
         let (h, p, said) = try topology()
         p.carve.exactShape = .wholePathAlongside   // an old project's pick
         try openSetup(h)
         h.pump(0.5)
-        h.scrollIntoSetup("toSettingsRow-exactShape")
-        _ = try h.onScreen("toSettingsRow-exactShape", "★ Exact shape's row")
-        XCTAssertTrue(said.words.contains("Final shape: On demand"), "★ it shows On demand: \(said.words)")
-        XCTAssertFalse(said.words.contains { $0 == "Live" || $0.contains("\u{2502} Live") || $0.hasSuffix(": Live") },
-                       "★ Live is hidden: \(said.words)")
-        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "showing it changes nothing saved: a Mac still offers his pick")
+        h.scrollIntoSetup("toSettingsRow-softFloor")   // the row after it
+        _ = try h.onScreen("toSettingsRow-softFloor", "the row after Final shape")
+        XCTAssertNil(h.frames.all["toSettingsRow-exactShape"], "★ no Final shape row on this iPad")
+        XCTAssertFalse(said.words.contains { $0.hasPrefix("Final shape") }, "★ nothing of it said: \(said.words)")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "hiding it changes nothing saved: a Mac still offers his pick")
+        XCTAssertEqual(p.carve.exactShape.runs(onThisIPad: true), .pickedStepOnly, "★ and it runs On demand here")
     }
 
     /// Runs on, saved where the workspace's Compute reads it (put back after the test).
@@ -433,6 +438,7 @@ final class Stage7SetupHostedTests: XCTestCase {
     /// Reset all (asked in place) puts every row back to his defaults: Fast, Topology Optimization, 3 starts, Bold, round tubes
     /// Off, Step ends, Picked step only, Calm surface Off. Real clicks: Reset all, then its red Reset.
     func testResetAllPutsHisDefaultsBack() throws {
+        try runsOn(.worker(name: "Test Mac"))   // ★ his 14b: a Mac shows the Final shape row (this iPad hides it)
         let (h, p, said) = try topology()
         p.quality = .fine
         p.carve = CarveSettings(process: .generativeDesign, starts: 5, memberSize: .fine, roundTubes: true, fullCheck: .everyFrame,
