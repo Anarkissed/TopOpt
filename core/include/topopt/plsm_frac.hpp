@@ -252,15 +252,18 @@ inline double plsm_frac_grad_l1(int nx, int ny, int nz,
 // values (the basis' partition of unity, 1.5^3, give or take a few units in the last place, and its edges): about
 // 50 to 1,000 distinct values over millions of samples on every lattice measured. So it is worked out ONCE, by the
 // same sum in the same order as before, and kept as a 2-byte index into its distinct values (8 bytes a sample
-// before); more than 65,536 distinct values keeps the plain doubles. `psis[o]` reads the value either way.
+// before), or as the one value when there is only one (knots a whole number of cubes apart: the measured mount and
+// stand at 64); more than 65,536 distinct values keeps the plain doubles. `psis[o]` reads the value either way.
 inline std::size_t g_plsm_psis_index_cap = 65536;  // TESTS ONLY lower it (the plain-doubles fallback)
 struct PlsmPsiSums {
   std::vector<std::uint16_t> at;  // sample -> index into val
   std::vector<double> val;        // the distinct values
   std::vector<double> full;       // the values themselves, when they are too many to index
-  double operator[](std::size_t o) const { return full.empty() ? val[at[o]] : full[o]; }
-  std::size_t size() const { return full.empty() ? at.size() : full.size(); }
+  std::size_t n = 0;              // samples
+  double operator[](std::size_t o) const { return !full.empty() ? full[o] : at.empty() ? val[0] : val[at[o]]; }
+  std::size_t size() const { return n; }
   void clear() {
+    n = 0;
     std::vector<std::uint16_t>().swap(at);
     std::vector<double>().swap(val);
     std::vector<double>().swap(full);
@@ -406,6 +409,7 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
         for (int m = 0; m < kk; ++m) C.psis.at[o + m] = rm[C.psis.at[o + m]];
       });
       C.psis.val = std::move(all);
+      if (C.psis.val.size() == 1) std::vector<std::uint16_t>().swap(C.psis.at);  // one value: no index needed
     } else {
       C.psis.clear();
       C.psis.full.assign(C.ncell * static_cast<std::size_t>(kk), 0.0);
@@ -416,6 +420,7 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
             for (int p = 0; p < k; ++p, ++o) C.psis.full[o] = sum_at(s, r, q, p);
       });
     }
+    C.psis.n = C.ncell * static_cast<std::size_t>(kk);
     C.psis_lattice = L.count();
     C.psis_basis = static_cast<int>(basis);
   }

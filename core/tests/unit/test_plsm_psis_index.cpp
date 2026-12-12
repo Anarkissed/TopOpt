@@ -119,7 +119,7 @@ static void one(const char* name, int nx, int ny, int nz, double d, PlsmBasisKin
   }
   check(sok, tag + ": the shift in place");
   std::fprintf(stderr, "  %s: %zu samples, %s\n", tag.c_str(), ps.size(),
-               C.psis.full.empty() ? (std::to_string(C.psis.val.size()) + " distinct values, indexed").c_str()
+               C.psis.full.empty() ? (std::to_string(C.psis.val.size()) + (C.psis.at.empty() ? " distinct value, no index" : " distinct values, indexed")).c_str()
                                    : "plain doubles");
   check(cap < 65536 ? !C.psis.full.empty() : C.psis.full.empty(), tag + ": indexed unless forced to the fallback");
   g_plsm_psis_index_cap = 65536;
