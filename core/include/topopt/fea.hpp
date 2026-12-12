@@ -609,6 +609,9 @@ struct CgInfo {
   // to the algebraic hierarchy.
   int coarse_switch_cycles = 0;
   bool coarse_switched = false;
+  // STAGE 7 STEP 10b (MgMapKeeper below): true when this solve ran on a halved coarse map kept from an earlier
+  // solve (not built; its coarse stiffness made again for this solve). Always false with no keeper installed.
+  bool mg_map_kept = false;
 };
 
 // ── Process-global operator-apply counter (task 2026-08-02-iteration-phase-
@@ -1206,6 +1209,82 @@ class SolverRunState {
 
  private:
   std::unique_ptr<Impl> impl_;
+};
+
+// STAGE 7 STEP 10b: THE COARSE MAP KEPT BETWEEN SOLVES (stage-7-app-plan.md, speed idea 10; his 12-09 "yes").
+// The matrix-free multigrid builds its halved coarse map on every solve (the level-1 coarse stiffness alone is
+// ~1 s of a ~5 s state solve on the motor mount at 6 threads, measured 12-09), though within a carve step the
+// map's shape (which fine cubes feed which coarse ones) never changes and only a few % of the cubes change
+// stiffness between rounds. A run may keep it: while an MgMapKeepScope has an MgMapKeeper installed on this
+// thread, a solve whose grid, kept-DOF set and element list are the ones the kept map was built on runs on that
+// map with its coarse stiffness MADE AGAIN FOR THIS SOLVE, EXACTLY AS A BUILD MAKES IT: only the level-1
+// columns a changed cube touches are summed again (from zero, over their cubes in element order: the build's
+// own order for every entry), the levels below are made again from level 1 (P^T A P, the bottom factored
+// again), and its fine level is re-pointed to this solve's operator (its diagonal and smoother bounds). So the
+// map is a fresh build's byte for byte, and every solve, every round and every step are the ones a run without
+// the keeper makes: the same bytes, only sooner. (Kept AS BUILT, stiffness and all, a map fails: a skin cube's
+// stiffness changes by orders of magnitude between rounds even when the skin barely moves; measured 12-09, 3 of
+// the first 4 kept solves stalled. Moved by (new - old) x block it carries every solve, but to rounding only,
+// and a step's rounds then drift from the run without it: 92 against 82 on the motor mount's first step.) The per-solve switch still runs as today on every solve: the part-following map it may
+// build is never kept, the halved map is held aside and kept. A kept map that does not carry its solve is
+// dropped and the solve is made again on a fresh map, as without the keeper. A solve that ends off the shipped
+// multigrid (the safe retry or the Jacobi-CG fallback) leaves no map. Not with the opt-in algebraic level 1, a
+// coarse-space hook (tests) or cubic lattice terms: those solves keep nothing.
+// THE STATED EXCEPTION TO TEST K ("every decision uses this solve only: no run state", multigrid.cpp, the
+// switch): a kept map is run state, used only by the solves of the scope that installed it (the carve route's
+// state solves, plsm.cpp, PlsmOptions::map_reuse), never by a certification, a probe or a check. With no keeper
+// installed (every other solve, every old route) nothing is kept and every solve is today's, byte for byte.
+class MgMapKeeper {
+ public:
+  MgMapKeeper();
+  ~MgMapKeeper();
+  MgMapKeeper(const MgMapKeeper&) = delete;
+  MgMapKeeper& operator=(const MgMapKeeper&) = delete;
+  bool has_map() const;  // a map is kept
+  void clear();          // drop it: the next solve builds one
+  // Over the keeper's life: solves that built a map that was kept; solves that ran on the kept one, and of those
+  // the ones whose coarse stiffness was made again (some element factor changed) with the changed elements;
+  // kept maps that did not carry their solve (it was made again on a fresh map); kept maps a solve could not use
+  // (another grid, kept-DOF set or element list, or the update failed: the solve built afresh).
+  struct Counts {
+    int built = 0;
+    int kept = 0;
+    int updated = 0;
+    long long elements_updated = 0;
+    long long columns_updated = 0;  // level-1 columns summed again, over the made-again solves
+    int columns = 0;                // level 1's columns (the last kept map's)
+    double ms_kept = 0.0;           // wall in the solves that took the kept map (making it again), ms
+    double ms_built = 0.0;          // wall in the solves that built one (the build, and what keeping it needs), ms
+    int redone = 0;
+    int unusable = 0;
+  };
+  Counts counts() const;
+  struct Impl;
+  Impl* impl() const { return impl_.get(); }
+
+ private:
+  std::unique_ptr<Impl> impl_;
+};
+
+// Installs `keeper` for the solves on this thread while it lives (null: no change; scopes nest). `reuse` false:
+// the first solve in the scope builds a fresh map (the kept one is dropped first, so the two never coexist);
+// every later solve in the scope (another load scenario of the same round, on the same operator) may run on the
+// map that one built. `built()`: the fresh maps built by the solves in this scope.
+class MgMapKeepScope {
+ public:
+  MgMapKeepScope(MgMapKeeper* keeper, bool reuse);
+  ~MgMapKeepScope();
+  MgMapKeepScope(const MgMapKeepScope&) = delete;
+  MgMapKeepScope& operator=(const MgMapKeepScope&) = delete;
+  int built() const { return built_; }
+
+ private:
+  friend struct MgMapKeepAccess;  // multigrid.cpp
+  MgMapKeeper* keeper_ = nullptr;
+  bool reuse_ = false;
+  int built_ = 0;
+  bool on_ = false;
+  MgMapKeepScope* prev_ = nullptr;
 };
 
 // Enable the GALERKIN BLOCK CACHE in the matrix-free multigrid's coarse-operator

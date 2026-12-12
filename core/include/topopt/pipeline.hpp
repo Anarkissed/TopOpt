@@ -109,6 +109,11 @@ struct DensitySnapshotEvent {
   const std::vector<double>* density = nullptr;  // pinned physical density,
                                                  // grid-indexed (size voxel_count)
   const VoxelGrid* grid = nullptr;               // the solved grid (dims/spacing/origin)
+  // Stage 7 step 8b: THE RUN'S OWN ESTIMATE OF A DESIGN'S STRENGTH, read as the full check reads it: the design's
+  // 0.5 surface on this grid, each cube at its share inside it, one solve on the run's own grid and on a solver
+  // state of its own (x the load, the job's infill knockdown in; -1 = no reading). Set by minimize_plastic when
+  // the run probes its margin (null otherwise); valid only during the callback. Nothing the run decides reads it.
+  const std::function<double(const std::vector<double>&)>* estimate = nullptr;
 };
 
 // Inputs that shape one minimize_plastic run (beyond the part, material, BCs
@@ -1332,6 +1337,11 @@ struct MinimizePlasticVariant {
   // ladder, the certification or the lattice pass reads it — those all read
   // `optimization.physical_density`, which is why they needed no changes.
   std::vector<double> plsm_alpha;
+  // REMOVE ONLY (TRIAL, PlsmRunResult::limit_samples): the run's limited map; the surface from
+  // plsm_alpha is max(phi, this map). Empty when off.
+  std::vector<double> plsm_limit;
+  std::vector<int> plsm_limit_slot;
+  int plsm_limit_k = 0;
   PlsmKnotLattice plsm_lattice;
   PlsmBasisKind plsm_basis_kind = PlsmBasisKind::Gaussian;
   double plsm_eta_voxels = 0.0;
@@ -1364,6 +1374,12 @@ struct MinimizePlasticVariant {
   double plsm_margin_probe_wall_s = 0.0;
   int plsm_margin_peak_iteration = 0;
   double plsm_margin_peak = 0.0;
+  // SHAPE SETTLED (TRIAL; PlsmRunResult::settle_*): the skin's move every iteration and the
+  // iteration the run settled on. Empty / 0 when off.
+  std::vector<int> plsm_settle_iterations;
+  std::vector<double> plsm_settle_symdiff_mm3, plsm_settle_skin_mm2, plsm_settle_move_mm;
+  std::vector<int> plsm_settle_quiet;
+  int plsm_settle_iteration = 0;
 
   // Handoff 131 — true iff this rung was ENDED on the rung-infeasibility signature
   // (simp.hpp rung_infeasible): the optimizer severed the load path, so the design

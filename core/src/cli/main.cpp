@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -33,6 +34,8 @@
 #include "topopt/threemf.hpp"   // ThreeMfError
 #include "topopt/fea.hpp"  // SolverStopped (the solver's safety net)
 #include "topopt/job.hpp"
+#include "topopt/carve.hpp"  // `carve` subcommand (stage 7 step 1)
+#include "topopt/carve_design.hpp"  // `carve-design-check` subcommand (stage 7 step 14)
 #include "topopt/lattice_layout_file.hpp"  // `lattice-file` subcommand
 #include "topopt/lattice_file_strength.hpp"  // its strength check (Install 3, V4)
 #include "topopt/lattice_sample.hpp"  // `lattice-sample` subcommand
@@ -145,6 +148,51 @@ int usage(const char* argv0) {
                "         STL and lattice_file.json to --out. Exit 0 = made, 3 = REFUSED\n"
                "         (one plain line says why, printed and in lattice_file.json).\n",
                argv0);
+  std::fprintf(stderr,
+               "       %s carve <job.json> (--out DIR | --runs DIR --run ID)\n"
+               "              (--fill FILE --ref FILE | --start-seed K [--ref FILE])\n"
+               "              --rungs A,B,... [--step-end settled10|quiet3|net10] [--settle S] [--settle-rounds N]\n"
+               "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
+               "              [--probe-estimate [--probe-compare]] [--resume-state FILE]\n"
+               "              [--check-frames step_ends|every_frame]\n"
+               "              [--start-only] [--materials PATH] [--rules PATH]\n"
+               "       %s carve <job.json> --runs DIR --run ID --input-run RUN [--input-start K]\n"
+               "              --input-step K [--input-round R|end] [--settle S] [--settle-rounds N]\n"
+               "              [--settle-cap N] [--snap N] [--threads N] [--materials PATH] [--rules PATH]\n"
+               "         THE CARVE (carve.hpp; stage 7, a dev door): the start fill --fill carved down\n"
+               "         the steps --rungs (shares of the --ref fill's own weight) by the job's own\n"
+               "         optimiser, each step from the one before. --step-end settled10 (the\n"
+               "         default): a step ends once the skin moves under S of a cube (0.023717)\n"
+               "         per round for N rounds in a row (10), at most --settle-cap rounds (300);\n"
+               "         quiet3: under a tenth of S for 3 rounds in a row; net10 (the preview):\n"
+               "         within 10 x S of the shape 10 counted rounds earlier.\n"
+               "         --probe-estimate: the strength readings estimated from each round's own\n"
+               "         solve, each step's first checked against the full probe.\n"
+               "         --resume-state rung<r>.state.bin: remove only, carry on from step r (with\n"
+               "         --fill rung<r>.fill.f64); remove only also writes rung<r>.state.bin.\n"
+               "         The path ends at the first step that fails (its check under the job's\n"
+               "         safety margin) or breaks (a kept part loose after the rejoin); the first\n"
+               "         split is marked. --remove-only: no round adds material; --snap N: a\n"
+               "         frame every N rounds (5), each written to frames.bin as it is made with\n"
+               "         a FRAME line on stdout. --check-frames every_frame: every frame also gets\n"
+               "         the full strength check on its own surface as it is written (step_ends,\n"
+               "         the default: each step's end only). Writes rung<r>.fill.f64, rung<r>.stl, its check,\n"
+               "         frames.bin and carve.json to --out, or to DIR/ID/start<K>/ with --runs\n"
+               "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
+               "         --map-reuse off (TEST ONLY): every solve builds its own coarse map (the\n"
+               "         default, on: each step keeps it between rounds, stage 7 step 10b).\n"
+               "         --start-seed K makes the start instead of reading\n"
+               "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
+               "         any grid); without --ref the steps are shares of its own weight;\n"
+               "         --start-only writes the start (start.fill.f32, start.stl, start.json)\n"
+               "         and stops. THE REDO (--input-run; \"Exact shape: Picked step only\"): step\n"
+               "         --input-step of DIR/RUN/start<K>/ made again the careful way (settled10)\n"
+               "         from the step before's exact design, with that run's own recipe, into\n"
+               "         DIR/ID/start<K>/; a pick at --input-round R (not the end) matches the\n"
+               "         redone frame of the nearest checked grams (of the nearest weight when the\n"
+               "         pick's grams are \"about\"; ties: the nearest round). A REDO line says\n"
+               "         the match and whether it passes. Exit 0 = ran.\n",
+               argv0, argv0);
   return 2;
 }
 
@@ -362,6 +410,275 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
   }
 }
 
+// `carve` subcommand -- THE CARVE (carve.hpp; stage 7 step 1, the dev door for the port of the
+// trial's `grow --carve --carve-fill` route). Parses its flags and runs carve_job. Exit 0 = ran,
+// 1 = the job, a fill or a step failed (said on stderr), 2 = usage.
+int run_carve(int argc, char** argv, const std::string& materials_default,
+              const std::string& rules_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string out_dir, runs_dir, run_id, materials_path = materials_default, rules_path = rules_default;
+  topopt::CarveOptions o;
+  // THE REDO (stage 7 step 7; carve.hpp carve_redo_job): --input-run names it. The B2 keys input.run, input.start,
+  // input.step, input.round; carve.settle and carve.snap_every may be set, every other carve key is refused.
+  topopt::CarveRedoAsk redo;
+  bool path_only = false;  // a flag a redo refuses (it takes the input run's own recipe)
+  bool settle_given = false, snap_given = false, threads_given = false, round_given = false;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--remove-only" || arg == "--start-only" || arg == "--start-joined" || arg == "--fill" ||
+        arg == "--ref" || arg == "--rungs" || arg == "--step-end" || arg == "--check-frames" ||
+        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse")
+      path_only = true;
+    // The switches take no value.
+    if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
+    if (arg == "--remove-only") { o.remove_only = true; continue; }
+    if (arg == "--start-only") { o.start_only = true; continue; }
+    if (arg == "--start-joined") { o.start_force_joined = true; continue; }  // TEST ONLY (carve.hpp)
+    if (arg == "--probe-estimate") { o.probe_estimate = true; continue; }
+    if (arg == "--probe-compare") { o.probe_compare = true; continue; }
+    if (i + 1 >= argc) return usage(argv[0]);
+    const std::string val = argv[++i];
+    if (arg == "--out") out_dir = val;
+    else if (arg == "--runs") runs_dir = val;
+    else if (arg == "--run") run_id = val;
+    else if (arg == "--fill") o.fill = val;
+    else if (arg == "--ref") o.ref = val;
+    else if (arg == "--rungs") {
+      o.rungs.clear();
+      std::size_t at = 0;
+      while (at <= val.size()) {
+        const std::size_t comma = val.find(',', at);
+        const std::string tok = val.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+        if (!tok.empty()) o.rungs.push_back(std::atof(tok.c_str()));
+        if (comma == std::string::npos) break;
+        at = comma + 1;
+      }
+    }
+    else if (arg == "--step-end") {
+      if (!topopt::carve_step_end_from_name(val, &o.step_end)) {
+        std::fprintf(stderr, "topopt-cli: carve: --step-end takes settled10, quiet3 or net10, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--check-frames") {  // the job key carve.check_frames (stage 7 step 8)
+      if (!topopt::carve_check_frames_from_name(val, &o.check_frames)) {
+        std::fprintf(stderr, "topopt-cli: carve: --check-frames takes step_ends or every_frame, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--settle") { o.settle_cubes = std::atof(val.c_str()); settle_given = true; }
+    else if (arg == "--settle-rounds") { o.settle_rounds = std::atoi(val.c_str()); settle_given = true; }
+    else if (arg == "--settle-cap") { o.settle_cap = std::atoi(val.c_str()); settle_given = true; }
+    else if (arg == "--snap") { o.snap_every = std::atoi(val.c_str()); snap_given = true; }
+    else if (arg == "--map-reuse") {  // stage 7 step 10b: on (the default), or off (TEST ONLY: today's solves)
+      if (val != "on" && val != "off") {
+        std::fprintf(stderr, "topopt-cli: carve: --map-reuse takes on or off, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+      o.map_reuse = val == "on";
+    }
+    else if (arg == "--threads") { o.threads = std::atoi(val.c_str()); threads_given = true; }
+    else if (arg == "--input-run") redo.input.input_run = val;
+    else if (arg == "--input-start" || arg == "--input-step") {
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (end == val.c_str() || *end != '\0' || k < 0 || k > 1000000) {
+        std::fprintf(stderr, "topopt-cli: carve: %s takes a whole number 0 and up, not \"%s\"\n", arg.c_str(), val.c_str());
+        return 2;
+      }
+      (arg == "--input-start" ? redo.input.input_start : redo.input.input_step) = static_cast<int>(k);
+    }
+    else if (arg == "--input-round") {
+      round_given = true;
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (val == "end") redo.input.input_round = -1;
+      else if (end != val.c_str() && *end == '\0' && k >= 1 && k <= 1000000) redo.input.input_round = static_cast<int>(k);
+      else {
+        std::fprintf(stderr, "topopt-cli: carve: --input-round takes a round (1 and up) or end, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--start-seed") {
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (end == val.c_str() || *end != '\0' || k < 0 || k > 1000000) {
+        std::fprintf(stderr, "topopt-cli: carve: --start-seed takes 0 (the main blob) or a seed 1 and up, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+      o.start_seed = static_cast<int>(k);
+    }
+    else if (arg == "--dump-layout") o.dump_layout = val;  // TEST ONLY (carve.hpp)
+    else if (arg == "--resume-state") o.resume_state = val;
+    else if (arg == "--materials") materials_path = val;
+    else if (arg == "--rules") rules_path = val;
+    else return usage(argv[0]);
+  }
+  if (!redo.input.input_run.empty() || redo.input.input_step >= 0 || round_given) {
+    // THE REDO: --runs DIR --run ID --input-run RUN [--input-start K] --input-step K [--input-round R|end]
+    bool ok_id = !run_id.empty() && run_id.size() <= 64 && !redo.input.input_run.empty();
+    for (const char c : run_id + redo.input.input_run)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+    if (runs_dir.empty() || !ok_id || redo.input.input_step < 0 || path_only || run_id == redo.input.input_run) {
+      std::fprintf(stderr, "topopt-cli: carve: a redo takes --runs DIR --run ID --input-run RUN [--input-start K] "
+                           "--input-step K [--input-round R|end] (ID new, not RUN; 1-64 of A-Z a-z 0-9 _ -), and may "
+                           "set --settle, --settle-rounds, --settle-cap, --snap and --threads; nothing else\n");
+      return 2;
+    }
+    if (!(o.settle_cubes > 0.0) || o.settle_cubes >= 1.0 || o.settle_rounds < 1 || o.settle_cap < 1 ||
+        o.snap_every < 1 || o.threads < 0) {
+      std::fprintf(stderr, "topopt-cli: carve: --settle is a share of a cube above 0 and under 1; --settle-rounds, "
+                           "--settle-cap and --snap are 1 or more; --threads is 0 (as set) or more\n");
+      return 2;
+    }
+    redo.runs_dir = runs_dir;
+    redo.run_id = run_id;
+    redo.settle_set = settle_given;
+    redo.settle_cubes = o.settle_cubes;
+    redo.settle_rounds = o.settle_rounds;
+    redo.settle_cap = o.settle_cap;
+    redo.snap_set = snap_given;
+    redo.snap_every = o.snap_every;
+    redo.threads = threads_given ? o.threads : -1;
+    redo.frames_stl = o.frames_stl;
+    try {
+      const topopt::JobDescription job = topopt::load_job_file(job_path);
+      const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+      const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+      const topopt::CarveJobResult r = topopt::carve_redo_job(job, dirname_of(job_path), materials, rules, redo);
+      std::printf("carve: summary %s\n", r.summary_path.c_str());
+      return 0;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "topopt-cli: carve: %s\n", e.what());
+      return 1;
+    }
+  }
+  const bool made = o.start_seed >= 0;
+  // THE RUNS LAYOUT (B2): a run's files under <runs>/<run>/start<seed>/; the run id is 1-64 of A-Z a-z 0-9 _ -.
+  if (!runs_dir.empty() || !run_id.empty()) {
+    bool ok_id = !run_id.empty() && run_id.size() <= 64;
+    for (const char c : run_id)
+      if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+    if (runs_dir.empty() || !ok_id || !out_dir.empty() || !made) {
+      std::fprintf(stderr, "topopt-cli: carve: --runs DIR takes --run ID (1-64 of A-Z a-z 0-9 _ -) and a made start "
+                           "(--start-seed K), and no --out\n");
+      return 2;
+    }
+    o.run_dir = runs_dir + "/" + run_id;
+    out_dir = o.run_dir + "/start" + std::to_string(o.start_seed);
+  }
+  if (out_dir.empty() || (made ? !o.fill.empty() : (o.fill.empty() || o.ref.empty())) ||
+      (o.rungs.empty() && !(made && o.start_only)) || (o.start_only && !made)) {
+    std::fprintf(stderr, "topopt-cli: carve: give --out, the start (--fill FILE with --ref FILE, the weight the "
+                         "steps are measured against; or --start-seed K) and --rungs (shares of that weight, "
+                         "heaviest first; not needed with --start-only)\n");
+    return 2;
+  }
+  for (const double r : o.rungs)
+    if (!(r > 0.0)) {
+      std::fprintf(stderr, "topopt-cli: carve: each --rungs value is a share of the reference's weight above 0\n");
+      return 2;
+    }
+  if (!(o.settle_cubes > 0.0) || o.settle_cubes >= 1.0 || o.settle_rounds < 1 || o.settle_cap < 1 ||
+      o.snap_every < 1 || o.threads < 0) {
+    std::fprintf(stderr, "topopt-cli: carve: --settle is a share of a cube above 0 and under 1; --settle-rounds, "
+                         "--settle-cap and --snap are 1 or more; --threads is 0 (as set) or more\n");
+    return 2;
+  }
+  if (!o.resume_state.empty() && (!o.remove_only || made)) {
+    std::fprintf(stderr, "topopt-cli: carve: --resume-state takes --remove-only and the step it carries on from "
+                         "(--fill rung<r>.fill.f64), not --start-seed\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    const topopt::CarveJobResult r = topopt::carve_job(job, dirname_of(job_path), out_dir, materials, rules, o);
+    std::printf("carve: summary %s\n", r.summary_path.c_str());
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve: %s\n", e.what());
+    return 1;
+  }
+}
+
+// `carve-finish` subcommand -- THE FINISH ON THE PICK (carve.hpp carve_finish_job; stage 7 step 12, the dev door
+// #362's `mode: "carve_finish"` parser will call with the same names). The B2 keys as flags:
+//   --runs DIR --run ID                       the runs folder (the worker's --runs) and carve.run, the finish's own id
+//   --input-run RUN [--input-start K] --input-step S [--input-round end]   input.run / start / step / round
+//   [--finish-tubes on|off] [--finish-round-box floor|walls|off] [--finish-grid-resolution N] [--finish-keep-as-is]
+//   [--threads N] [--keep-stages] (TEST ONLY: each stage's own file written too)
+//   [--finish-no-thin] (TEST ONLY: the weld's input not thinned first, for comparisons)
+//   [--finish-whole-weld] (TEST ONLY: the whole file welded as before, not near the keep regions only)
+// Exit 0 = finished (passes or not: carve.json and the FINISH line say), 1 = refused or failed, 2 = usage.
+int run_carve_finish(int argc, char** argv, const std::string& materials_default, const std::string& rules_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, rules_path = rules_default;
+  topopt::CarveFinishAsk ask;
+  bool bad = false;
+  auto num = [&](const std::string& v, long lo, long hi, long* out) {
+    char* end = nullptr;
+    const long k = std::strtol(v.c_str(), &end, 10);
+    if (end == v.c_str() || *end != '\0' || k < lo || k > hi) return false;
+    *out = k;
+    return true;
+  };
+  for (int i = 3; i < argc && !bad; ++i) {
+    const std::string arg = argv[i];
+    if (arg == "--finish-keep-as-is") { ask.keep_as_is = true; continue; }
+    if (arg == "--keep-stages") { ask.keep_stages = true; continue; }  // TEST ONLY
+    if (arg == "--finish-no-thin") { ask.no_thin = true; continue; }  // TEST ONLY
+    if (arg == "--finish-whole-weld") { ask.whole_weld = true; continue; }  // TEST ONLY
+    if (i + 1 >= argc) { bad = true; break; }
+    const std::string val = argv[++i];
+    long k = 0;
+    if (arg == "--runs") ask.runs_dir = val;
+    else if (arg == "--run") ask.run_id = val;
+    else if (arg == "--input-run") ask.input.input_run = val;
+    else if (arg == "--input-start") bad = !num(val, 0, 1000000, &k), ask.input.input_start = static_cast<int>(k);
+    else if (arg == "--input-step") bad = !num(val, 0, 1000000, &k), ask.input.input_step = static_cast<int>(k);
+    else if (arg == "--input-round") {
+      if (val == "end") ask.input.input_round = -1;
+      else bad = !num(val, 0, 100000000, &k), ask.input.input_round = static_cast<int>(k);
+    } else if (arg == "--finish-tubes") {
+      bad = val != "on" && val != "off";
+      ask.tubes = val == "on";
+    } else if (arg == "--finish-round-box") ask.round_box = val;
+    else if (arg == "--finish-grid-resolution") bad = !num(val, 1, 512, &k), ask.grid_resolution = static_cast<int>(k);
+    else if (arg == "--threads") bad = !num(val, 0, 256, &k), ask.threads = static_cast<int>(k);
+    else if (arg == "--materials") materials_path = val;
+    else if (arg == "--rules") rules_path = val;
+    else bad = true;
+  }
+  bool ok_id = !ask.run_id.empty() && ask.run_id.size() <= 64 && !ask.input.input_run.empty();
+  for (const char c : ask.run_id + ask.input.input_run)
+    if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-')) ok_id = false;
+  if (bad || ask.runs_dir.empty() || !ok_id || ask.input.input_step < 0 || ask.run_id == ask.input.input_run) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: takes --runs DIR --run ID --input-run RUN [--input-start K] "
+                         "--input-step S [--input-round end] (ID new, not RUN; 1-64 of A-Z a-z 0-9 _ -), and may set "
+                         "--finish-tubes on|off, --finish-round-box floor|walls|off, --finish-grid-resolution N, "
+                         "--finish-keep-as-is and --threads N\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    const topopt::CarveJobResult r = topopt::carve_finish_job(job, dirname_of(job_path), materials, rules, ask);
+    std::printf("carve: summary %s\n", r.summary_path.c_str());
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: %s\n", e.what());
+    return 1;
+  }
+}
+
 // `preflight` subcommand — the PRE-FLIGHT LOAD-PATH CHECK alone (task
 // 2026-08-03-preflight-feasibility-and-divergence). Imports the model, builds
 // the identical setup `run` builds, and answers in milliseconds whether the load
@@ -428,6 +745,37 @@ int run_preflight(int argc, char** argv, const std::string& materials_default) {
 
 // `lattice-variant` subcommand — LATTICE A FINISHED VARIANT (task
 // 2026-08-02-lattice-a-variant). Returns the process exit code.
+// `carve-design-check` subcommand -- A FRESH CHECK OF A STORED PICK (carve_design.hpp; stage 7 step 14, a dev door):
+//   carve-design-check <job.json> --design <design.bin> --out DIR [--materials P]
+// The stored design gets the finish's own check again; its fields.bin (+ scenario_fields.bin) go to DIR and one
+// DESIGN-CHECK line (recorded and checked margins) to stdout. Exit 0 = checked, 1 = refused or failed, 2 = usage.
+int run_carve_design_check(int argc, char** argv, const std::string& materials_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, design, out_dir;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (i + 1 >= argc) return usage(argv[0]);
+    if (arg == "--design") design = argv[++i];
+    else if (arg == "--out") out_dir = argv[++i];
+    else if (arg == "--materials") materials_path = argv[++i];
+    else return usage(argv[0]);
+  }
+  if (design.empty() || out_dir.empty()) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: takes <job.json> --design <design.bin> --out DIR\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    topopt::carve_design_check_job(job, dirname_of(job_path), materials, design, out_dir);
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: %s\n", e.what());
+    return 1;
+  }
+}
+
 int run_lattice_variant(int argc, char** argv,
                         const std::string& materials_default,
                         const std::string& rules_default) {
@@ -804,6 +1152,15 @@ int main(int argc, char** argv) {
   // 2026-08-03-preflight-feasibility-and-divergence).
   if (argc >= 2 && std::string(argv[1]) == "preflight")
     return run_preflight(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
+  // `carve` — the carve (carve.hpp; stage 7 step 1, a dev door): nothing in `run` reaches it.
+  if (argc >= 2 && std::string(argv[1]) == "carve")
+    return run_carve(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
+  if (argc >= 2 && std::string(argv[1]) == "carve-finish")
+    return run_carve_finish(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-design-check` — a fresh check of a stored pick's design.bin (stage 7 step 14, a dev door).
+  if (argc >= 2 && std::string(argv[1]) == "carve-design-check")
+    return run_carve_design_check(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,

@@ -53,7 +53,20 @@ class MeshDistance {
   // The mesh must be closed, consistently wound (outward CCW) and welded for the
   // SIGN to be meaningful; the unsigned distance is correct regardless. An empty
   // mesh makes `empty()` true and every query returns 0.
-  explicit MeshDistance(const TriangleMesh& mesh, double cell_mm = 0.0);
+  explicit MeshDistance(const TriangleMesh& mesh, double cell_mm = 0.0) : MeshDistance(mesh, cell_mm, false) {}
+
+  // THE FINISH'S MEMORY DIET (12-11): ONE instance read by several threads at once. `unsigned_only` builds the
+  // accelerator alone: no pseudonormals and no stamps of its own (the finish asks the unsigned distance only, and its
+  // threads each bring their own Stamps); the plain queries below then throw. The distances are the same numbers
+  // either way: the stamps only keep a triangle from being tested twice in one query.
+  MeshDistance(const TriangleMesh& mesh, double cell_mm, bool unsigned_only);
+  struct Stamps {  // one thread's visit stamps (a query's only mutable state)
+    std::vector<std::uint32_t> visit;
+    std::uint32_t query = 0;
+  };
+  Stamps stamps() const;  // a fresh set for one thread
+  // EXACT unsigned distance, the instance only read: safe from several threads, each with its own Stamps.
+  double unsigned_distance(const Vec3& p, Stamps& st) const;
 
   // ★ NOT THREAD-SAFE FOR CONCURRENT QUERIES ON ONE INSTANCE. A query marks
   // triangles with a visit stamp so a triangle spanning several accelerator
@@ -92,8 +105,10 @@ class MeshDistance {
     int region = 6;
   };
 
-  Closest closest(const Vec3& p) const;
-  void gather_cell(long cx, long cy, long cz, const Vec3& p, Closest& best) const;
+  Closest closest(const Vec3& p, std::uint32_t* stamp, std::uint32_t& query) const;
+  void gather_cell(long cx, long cy, long cz, const Vec3& p, Closest& best, std::uint32_t* stamp,
+                   std::uint32_t query) const;
+  void need_own_stamps() const;  // the plain queries: refused on an unsigned_only instance
 
   const TriangleMesh* mesh_ = nullptr;
   std::size_t tri_count_ = 0;
@@ -113,6 +128,7 @@ class MeshDistance {
   std::vector<Vec3> edge_n_;  // 3 per triangle: edges ab, bc, ca
 
   bool inward_wound_ = false;
+  bool unsigned_only_ = false;
 
   // Visit stamps so a triangle spanning several cells is tested once per query.
   mutable std::vector<std::uint32_t> stamp_;

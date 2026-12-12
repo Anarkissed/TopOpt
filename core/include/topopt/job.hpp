@@ -1292,6 +1292,13 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
+  // THE GENTLE STEP AND THE SLOW WEIGHT RAMP (stage 7, the smooth carve, stage 1):
+  // "plsm.mma_asymptote_boxes" (move boxes, 0-100; 0 = today's step) and
+  // "plsm.weight_ramp_steps" (a whole number of steps, 0-1000; 0 = off). See PlsmOptions.
+  double plsm_mma_asymptote_boxes = PlsmOptions{}.mma_asymptote_boxes;
+  int plsm_weight_ramp_steps = PlsmOptions{}.weight_ramp_steps;
+  // SMOOTH THE PUSH (stage 7, stage 4): "plsm.push_smooth_mm" (0-50 mm; 0 = off). See PlsmOptions.
+  double plsm_push_smooth_mm = PlsmOptions{}.push_smooth_mm;
   // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "manual",
   // "strength_pct": 0-200, "bump_mm": > 0}. Absent or "off" = weight 0 (the same
   // bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the bump
@@ -1829,8 +1836,12 @@ std::vector<std::string> refinish_job(const JobDescription& job, const std::stri
 // KEEP REGIONS, EXACTLY: the exported mesh with each keep region replaced by the part's own
 // solid there (the export cut by the regions, the part's share fused back in), by Manifold.
 // What every export with keep regions goes through; here so a test can reach it.
+// `join_thin_mm` > 0 (the carve's step files and the finish): the design is let into a region where it meets his
+// part's own face there, so the two are one body, and a loose piece thinner than that on some axis is dropped
+// (run_job.cpp, keep_regions_exact). 0: as every export before it.
 TriangleMesh fuse_keep_regions(const TriangleMesh& exported, const TriangleMesh& part,
-                               const std::vector<KeepRegion>& keeps, double min_piece_mm3);
+                               const std::vector<KeepRegion>& keeps, double min_piece_mm3,
+                               double join_thin_mm = 0.0);
 
 // KEEP CLEAR, EXACTLY (reviewer's ruling 2026-11-03 19:55): `file` cut out of every Keep
 // clear of `job` (its declared primitives and its keep regions' reach), minus the part's
@@ -1841,5 +1852,22 @@ TriangleMesh fuse_keep_regions(const TriangleMesh& exported, const TriangleMesh&
 TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job,
                              const StepModel& model, double min_piece_mm3,
                              double* cut_mm3 = nullptr, double thin_mm = 0.0);
+
+// TEST ONLY (12-11, plan-weld.md): THE FINISH'S WELD of `file` against his `part`, `keeps` and Keep `clears` (the
+// cutter made as a run makes it): near the keep regions only when `local` (run_job.cpp weld_near_keeps; it falls back
+// to the whole file when the stitched file is not clean), else the whole file as every finish before it; then welded
+// as written. `note` says which ran.
+TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
+                                  const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears,
+                                  double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
+                                  std::string* note);
+
+// The whole-file weld's memory check (run_job.cpp, 12-11): throws a JobError, one plain sentence for the app's centred
+// pop-up, when `triangles` at about 0.94 KB each need more than `available_mb`; no check when it is unknown (<= 0).
+void check_whole_weld_memory(long long triangles, double available_mb);
+// The memory the check reads (12-12, TOSolver's review): the smaller of the host's free memory and the app's own room
+// (on the iPad, os_proc_available_memory; -1 elsewhere); either unknown (<= 0) is left out; both unknown: -1.
+double weld_memory_available_mb(double host_mb, double app_mb);
+double app_memory_available_mb();
 
 }  // namespace topopt
