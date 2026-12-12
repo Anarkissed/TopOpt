@@ -68,12 +68,48 @@ inline void hold_anchor_centres(const Space& S, const Field& p0, Field* phi) {
     (*phi)[b] = std::min((*phi)[b], p0[b]);
   }
 }
+// STAGE 7 STEP 12B (TOSolver's ruling 12-10: "a finish may change the look, but it must not thin the part next to
+// his anchors"; his pick 12-11, one-sided): next to his anchors (Space::wLook under 1) the softening's thinning is
+// taken back: d = softened - hard is what the softening moved, its Gaussian at kHoldSoftenCells (half the
+// softening's) the steady part of it, and where that moved the skin in (positive) it is undone with the weight
+// 1 - wLook. What the softening added there stays, so the finish never has less material next to an anchor than with
+// no hold (taking the additions back as well lost two anchor cube centres on A2's 0.5 step, one of a cube his model
+// fills 0.94). The convex edges that carry the load there keep their material (the motor mount's coarse 0.5 step:
+// 10.86x with no hold, 11.90x with it, the Python 11.55x: not weaker than the Python) while the hard map's
+// cell-sized steps stay soft (A2's 0.5 step: the ripple within two cubes of its anchors 7.3 deg, 6.7 with no hold,
+// 9.1 on the step's own file; the hard map itself kept there read rougher still, and a Gaussian at the softening's
+// full s read 11.05x).
+// THE FIX (12-12, TOSolver: "the nub must not ship"): d is measured against the hard map OPENED by a box of
+// kHoldOpenCells fine cells (open_solid). A tooth of the hard map narrower than two fine cells, which the softening
+// rightly took off, is no longer put back: on the motor mount's coarse 0.5 step the hard map held a loose speck of
+// three fine cells one cell off a flat wall, 0.7 cubes from an anchor, and the hold made it a pointed nub 0.67 mm proud
+// of the no-hold skin. The opening keeps a flat face, a staircase's step and a convex corner where they are, so the
+// broad thinning by the anchors is still taken back (that step: 11.78x, the hold before 11.90x, no hold 10.86x, the
+// Python 11.57x; no bump on a face stands 0.25 mm proud of the no-hold skin any more, the tallest left 0.36 mm being
+// the crisp corners of a ledge by a bolt boss).
+inline void hold_near_anchors(const Space& S, const Field& hard, Field* phi) {
+  if (S.wLook.size() != phi->size()) return;
+  bool any = false;
+  for (const float w : S.wLook) any = any || w < 1.0f;
+  if (!any) return;
+  Field d = open_solid(hard, S.G, kHoldOpenCells);
+  for (std::size_t c = 0; c < d.size(); ++c) d[c] = (*phi)[c] - d[c];
+  const Field cd = gaussian(d, S.G, kHoldSoftenCells);
+  for (std::size_t c = 0; c < phi->size(); ++c) {
+    const float w = S.wLook[c];
+    if (w < 1.0f && cd[c] > 0.0f) (*phi)[c] -= (1.0f - w) * cd[c];
+  }
+}
 template <class Cells, class Search>
 Field soften_at(const Space& S, const Field& p0, double PT, double* shift, Cells&& cells, Search&& search) {
-  Field phi = soften(cells(*shift), S.G);
+  Field hard = cells(*shift);
+  Field phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   const double loss = PT - printed(phi, S);
   *shift = search(PT + loss);
-  phi = soften(cells(*shift), S.G);
+  hard = cells(*shift);
+  phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   hold_anchor_centres(S, p0, &phi);
   return phi;
 }

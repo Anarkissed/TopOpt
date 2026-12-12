@@ -155,6 +155,7 @@ int usage(const char* argv0) {
                "              [--settle-cap N] [--snap N] [--remove-only] [--threads N]\n"
                "              [--probe-estimate [--probe-compare]] [--resume-state FILE]\n"
                "              [--check-frames step_ends|every_frame]\n"
+               "              [--role preview|final] [--resolution-fallback N]\n"
                "              [--start-only] [--materials PATH] [--rules PATH]\n"
                "       %s carve <job.json> --runs DIR --run ID --input-run RUN [--input-start K]\n"
                "              --input-step K [--input-round R|end] [--settle S] [--settle-rounds N]\n"
@@ -181,6 +182,11 @@ int usage(const char* argv0) {
                "         (with --start-seed; his drawn parts once per run, DIR/ID/drawn_parts.stl).\n"
                "         --map-reuse off (TEST ONLY): every solve builds its own coarse map (the\n"
                "         default, on: each step keeps it between rounds, stage 7 step 10b).\n"
+               "         --role preview|final (carve.role; final by default) is recorded;\n"
+               "         --resolution-fallback N (carve.resolution_fallback, a preview only): when a\n"
+               "         load or kept region falls under the job's 16-cube floor at its resolution,\n"
+               "         the job is set up one step finer at a time up to N and runs at the first\n"
+               "         that passes (a GRID line on stdout; carve.json records resolution_used).\n"
                "         --start-seed K makes the start instead of reading\n"
                "         one: 0 the main blob, 1 and up a random liquid start (the same blob on\n"
                "         any grid); without --ref the steps are shares of its own weight;\n"
@@ -191,7 +197,9 @@ int usage(const char* argv0) {
                "         DIR/ID/start<K>/; a pick at --input-round R (not the end) matches the\n"
                "         redone frame of the nearest checked grams (of the nearest weight when the\n"
                "         pick's grams are \"about\"; ties: the nearest round). A REDO line says\n"
-               "         the match and whether it passes. Exit 0 = ran.\n",
+               "         the match and whether it passes. A preview on a coarser grid than the job's\n"
+               "         (its root resolution) has the step before's design moved onto this grid by\n"
+               "         signed distance with this grid's own kept zone (moved.fill.f32). Exit 0 = ran.\n",
                argv0, argv0);
   return 2;
 }
@@ -419,7 +427,8 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     const std::string arg = argv[i];
     if (arg == "--remove-only" || arg == "--start-only" || arg == "--start-joined" || arg == "--fill" ||
         arg == "--ref" || arg == "--rungs" || arg == "--step-end" || arg == "--check-frames" ||
-        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse")
+        arg == "--start-seed" || arg == "--dump-layout" || arg == "--out" || arg == "--map-reuse" ||
+        arg == "--role" || arg == "--resolution-fallback" || arg == "--move-only")
       path_only = true;
     // The switches take no value.
     if (arg == "--frames-stl") { o.frames_stl = true; continue; }  // TEST ONLY (carve.hpp)
@@ -428,6 +437,7 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     if (arg == "--start-joined") { o.start_force_joined = true; continue; }  // TEST ONLY (carve.hpp)
     if (arg == "--probe-estimate") { o.probe_estimate = true; continue; }
     if (arg == "--probe-compare") { o.probe_compare = true; continue; }
+    if (arg == "--move-only") { o.move_only = o.move_across_grids = true; continue; }  // TEST ONLY (carve.hpp)
     if (i + 1 >= argc) return usage(argv[0]);
     const std::string val = argv[++i];
     if (arg == "--out") out_dir = val;
@@ -472,6 +482,22 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
       o.map_reuse = val == "on";
     }
     else if (arg == "--threads") { o.threads = std::atoi(val.c_str()); threads_given = true; }
+    else if (arg == "--role") {  // the job key carve.role (stage 7 step 12b): preview or final (the default)
+      if (!topopt::carve_role_from_name(val, &o.role)) {
+        std::fprintf(stderr, "topopt-cli: carve: --role takes preview or final, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+    }
+    else if (arg == "--resolution-fallback") {  // the job key carve.resolution_fallback (stage 7 step 12b)
+      char* end = nullptr;
+      const long k = std::strtol(val.c_str(), &end, 10);
+      if (end == val.c_str() || *end != '\0' || k < 1 || k > 512) {
+        std::fprintf(stderr, "topopt-cli: carve: --resolution-fallback takes a resolution 1 to 512, not \"%s\"\n",
+                     val.c_str());
+        return 2;
+      }
+      o.resolution_fallback = static_cast<int>(k);
+    }
     else if (arg == "--input-run") redo.input.input_run = val;
     else if (arg == "--input-start" || arg == "--input-step") {
       char* end = nullptr;
@@ -562,7 +588,12 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     o.run_dir = runs_dir + "/" + run_id;
     out_dir = o.run_dir + "/start" + std::to_string(o.start_seed);
   }
-  if (out_dir.empty() || (made ? !o.fill.empty() : (o.fill.empty() || o.ref.empty())) ||
+  if (o.move_only) {  // TEST ONLY: --fill moved onto the job's grid, into --out (step 12b)
+    if (out_dir.empty() || o.fill.empty() || made || !redo.input.input_run.empty()) {
+      std::fprintf(stderr, "topopt-cli: carve: --move-only takes --out DIR and --fill FILE, nothing to carve\n");
+      return 2;
+    }
+  } else if (out_dir.empty() || (made ? !o.fill.empty() : (o.fill.empty() || o.ref.empty())) ||
       (o.rungs.empty() && !(made && o.start_only)) || (o.start_only && !made)) {
     std::fprintf(stderr, "topopt-cli: carve: give --out, the start (--fill FILE with --ref FILE, the weight the "
                          "steps are measured against; or --start-seed K) and --rungs (shares of that weight, "
@@ -612,7 +643,7 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
   const std::string job_path = argv[2];
   std::string materials_path = materials_default, rules_path = rules_default;
   topopt::CarveFinishAsk ask;
-  bool bad = false;
+  bool bad = false, round_box_given = false;
   auto num = [&](const std::string& v, long lo, long hi, long* out) {
     char* end = nullptr;
     const long k = std::strtol(v.c_str(), &end, 10);
@@ -640,12 +671,19 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
     } else if (arg == "--finish-tubes") {
       bad = val != "on" && val != "off";
       ask.tubes = val == "on";
-    } else if (arg == "--finish-round-box") ask.round_box = val;
+    } else if (arg == "--finish-round-box") ask.round_box = val, round_box_given = true;
     else if (arg == "--finish-grid-resolution") bad = !num(val, 1, 512, &k), ask.grid_resolution = static_cast<int>(k);
     else if (arg == "--threads") bad = !num(val, 0, 256, &k), ask.threads = static_cast<int>(k);
     else if (arg == "--materials") materials_path = val;
     else if (arg == "--rules") rules_path = val;
     else bad = true;
+  }
+  // "Keep it as it is" takes no Rounded edges (B2: finish.round_box is refused with finish.keep_as_is); the engine
+  // refuses tubes and the grid with it
+  if (ask.keep_as_is && round_box_given) {
+    std::fprintf(stderr, "topopt-cli: carve-finish: --finish-round-box does not apply with --finish-keep-as-is (the "
+                         "finish is off)\n");
+    return 2;
   }
   bool ok_id = !ask.run_id.empty() && ask.run_id.size() <= 64 && !ask.input.input_run.empty();
   for (const char c : ask.run_id + ask.input.input_run)
