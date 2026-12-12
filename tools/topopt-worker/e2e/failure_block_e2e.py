@@ -15,8 +15,9 @@
   8. a failed CARVE job (release 30, his words 12-12): ONE plain sentence, the CLI's last "MESSAGE: " line on stderr,
      never the raw log (worker.log keeps it all), in the field the app reads for a failed job: the failure block
      (FailureNotice.parse) {code "carve_stopped", title <the sentence>, no cause, no fix, no detail}, the event's code,
-     and the message; with no such line (a crash, a kill, a launch that failed) "The carve stopped early"; any other
-     job's message and block are as before.
+     and the message; with no such line (a crash, a launch that failed) "The carve stopped early", except a kill by
+     macOS for memory (SIGKILL, no line), which keeps release 29's out_of_memory block exactly as before (its message
+     is the block's plain cause); any other job's message and block are as before.
 
 Run:  python3 failure_block_e2e.py         (unittest; exit 0 = pass)
 """
@@ -221,7 +222,7 @@ sys.exit(1)
 
     def test_a_carve_with_no_message_line_stopped_early(self):
         for script in (self.CARVE_LOG + "sys.exit(1)",                                    # no MESSAGE line
-                       self.CARVE_LOG + "sys.stderr.flush()\nos.kill(os.getpid(), signal.SIGKILL)",   # killed
+                       self.CARVE_LOG + "sys.stderr.flush()\nos.kill(os.getpid(), signal.SIGSEGV)",   # a crash
                        self.CARVE_LOG + "sys.stderr.write('MESSAGE: \\n')\nsys.exit(1)"):   # an empty one
             j = self.carve_job(script)
             ev = self.terminal(self.run_it(j))
@@ -231,6 +232,31 @@ sys.exit(1)
             self.assertNotIn("carve_path run p1", json.dumps(ev))   # no raw log anywhere on the event
             with open(os.path.join(j.tmpdir, "worker.log")) as f:
                 self.assertIn("carve_path run p1", f.read())         # the log keeps it
+
+    def test_a_carve_killed_for_memory_keeps_release_29s_out_of_memory_block(self):
+        j = self.carve_job(self.CARVE_LOG + "sys.stderr.flush()\nos.kill(os.getpid(), signal.SIGKILL)")
+        ev = self.terminal(self.run_it(j))
+        f = ev["failure"]
+        self.assertEqual((ev["type"], ev["returncode"], ev["code"]), ("error", -9, "out_of_memory"))
+        # exactly release 29's block (worker_failure, core's catalogue words): "Run it again" is the app's for this code
+        self.assertEqual(f, dict(w.worker_failure(-9, ""), detail=f["detail"]))   # every field but the stderr tail
+        self.assertEqual((f["code"], f["title"], f["cause"], f["fix"], f["show_me"]),
+                         ("out_of_memory", "Lower the detail level",
+                          "At this detail level the part needs more memory than this Mac has free.",
+                          "Lower the detail level, or close other apps and run it again.", False))
+        self.assertIn("SIGKILL", f["detail"])
+        self.assertIn("carve_path run p1", f["detail"])   # behind "Show the details", as before
+        # the message is the block's plain cause: never the raw log, and never a carve sentence (the app then shows the block)
+        self.assertEqual(ev["message"], "At this detail level the part needs more memory than this Mac has free.")
+        self.assertEqual((j.code, j.message), ("out_of_memory", ev["message"]))
+        # a kill that came after its MESSAGE line keeps the sentence
+        j2 = self.carve_job(self.CARVE_LOG + """
+sys.stderr.write("MESSAGE: Free space, then run again\\n"); sys.stderr.flush()
+os.kill(os.getpid(), signal.SIGKILL)
+""")
+        ev2 = self.terminal(self.run_it(j2))
+        self.assertEqual((ev2["code"], ev2["message"], ev2["failure"]["title"]),
+                         ("carve_stopped", "Free space, then run again", "Free space, then run again"))
 
     def test_a_carve_that_cannot_launch_stopped_early(self):
         j = self.carve_job("")

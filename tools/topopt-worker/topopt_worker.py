@@ -800,10 +800,20 @@ def run_job_thread(job):
                 # sentence, the CLI's last "MESSAGE: " line, never the raw log; none (a crash): "The carve stopped
                 # early". It goes where the app reads a failed job's reason: the failure block's `title` (the centred
                 # pop-up, FailureNotice), its `code`, and the `message`. The whole stderr stays the log (worker.log).
-                sentence = carve_failure_message(stderr_text)
-                ev["failure"] = carve_failure_block(sentence)
-                ev["code"] = ev["failure"]["code"]
-                ev["message"] = sentence
+                said = carve_message_line(stderr_text)
+                if said is None and rc == -signal.SIGKILL:
+                    # Killed by macOS for memory, with no sentence: release 29's out_of_memory block exactly as before
+                    # (his approved pop-up: "Lower the detail level", its fix, "Run it again"); the message is its plain
+                    # cause, never the raw log.
+                    failure = worker_failure(rc, stderr_text)
+                    ev["failure"] = failure
+                    ev["code"] = failure["code"]
+                    ev["message"] = failure["cause"]
+                else:
+                    sentence = said or CARVE_STOPPED_EARLY
+                    ev["failure"] = carve_failure_block(sentence)
+                    ev["code"] = ev["failure"]["code"]
+                    ev["message"] = sentence
             job.emit(ev)
     finally:
         if SCHED is not None:
@@ -829,15 +839,20 @@ CARVE_STOPPED_EARLY = "The carve stopped early"
 CARVE_FAILURE_CODE = "carve_stopped"
 
 
-def carve_failure_message(stderr_text):
-    """A failed carve job's one plain sentence for the screen: the CLI's LAST "MESSAGE: <sentence>" line on stderr, or
-    "The carve stopped early" when none came (the CLI crashed or was killed)."""
+def carve_message_line(stderr_text):
+    """The sentence on the CLI's LAST "MESSAGE: <sentence>" line on stderr; None when no such line came."""
     for line in reversed((stderr_text or "").splitlines()):
         if line.startswith(CARVE_MESSAGE_PREFIX):
             sentence = line[len(CARVE_MESSAGE_PREFIX):].strip()
             if sentence:
                 return sentence
-    return CARVE_STOPPED_EARLY
+    return None
+
+
+def carve_failure_message(stderr_text):
+    """A failed carve job's one plain sentence for the screen: the CLI's last MESSAGE line, or "The carve stopped early"
+    when none came (the CLI crashed or was killed; a kill by macOS for memory keeps release 29's out_of_memory block)."""
+    return carve_message_line(stderr_text) or CARVE_STOPPED_EARLY
 
 
 def carve_failure_block(sentence):
