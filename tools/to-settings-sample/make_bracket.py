@@ -5,7 +5,8 @@ Track "TO Settings page" (plan: docs/design/to-settings-page/plan.md, his ruling
   * the UPRIGHT plate carries the screw holes; the holes are FIXED (the anchors, as if screwed to a wall);
   * the ARM sticks out from the upright's top and carries the load, SPREAD over the arm's top face (never a tip load);
   * both plates are PROTECTED (kept as drawn);
-  * Grow here = the space under the arm, between the two plates, where the tendrils grow.
+  * Grow here = the space under the arm, between the two plates, where the tendrils grow; 50 mm wide against the
+    part's 30 (his ruling of 2026-12-10).
 
 Writes, beside this script:
   bracket.stl   the part (binary STL, millimetres, Z up, the wall at y = 0, the arm along +y);
@@ -16,8 +17,10 @@ pseudo-face segmenter (core/include/topopt/segment.hpp: seeds in ascending trian
 dihedral) numbers the faces in the order written. `segment()` below repeats that first stage and the script refuses
 to write a job whose face ids it cannot confirm.
 
-Not in the job, on purpose (the plan does not ask for them; noted for 362): a keep-clear on the screw paths, and a
-bearing face against the wall. Nothing here is tuned to any of his parts: it is a sample only.
+Each screw path has a Keep clear (his ask, 2026-12-10: "the screw holes do not have a 'Keep clear' in front of them"):
+a bolt clearance on each bore, the app's default 2.5 mm margin (a 5 mm radius tunnel), running 70 mm out past the box.
+Still not in the job, on purpose: a bearing face against the wall. Nothing here is tuned to any of his parts: it is a
+sample only.
 
 Run: python3 -I tools/to-settings-sample/make_bracket.py   (no engine, no heavy work; writes two small files)
      ... --placeholder   also writes the app's PLACEHOLDER pool (the plain bracket) until make_pool.py has run.
@@ -42,7 +45,11 @@ HOLE_CELL = 6.0       # half-size of the square cell drawn round each hole
 SEGMENTS = 24         # facets round a hole: 15 degrees each, so the bore is one pseudo-face (< 35)
 LOAD_N = 100.0        # the shelf's load, newtons, straight down, over the arm's whole top face
 
+BOX_WIDTH = 50.0      # Grow here's width (x): wider than the part, so no plastic lies flat on the box's sides
+                      # (his ruling 2026-12-10: "Yes, 50 mm"; at grid 32 and 25 N it held 5.30x against 5.08x at 30 mm)
+
 X0, X1 = -WIDTH / 2, WIDTH / 2
+BX0, BX1 = -BOX_WIDTH / 2, BOX_WIDTH / 2
 
 
 class Mesh:
@@ -312,8 +319,9 @@ def job(faces):
                    "project_cad_faces": True},
         "plsm": {"enabled": True},
         "bake_build_orientation": "off",
-        # Grow here: the bracket's whole box, so the space under the arm between the plates may fill
-        "design_box": {"min": [X0, 0.0, 0.0], "max": [X1, L, H]},
+        # Grow here: the bracket's height and reach, 50 mm wide (the part is 30), so the space under the arm may fill
+        # without plastic lying flat on the box's sides
+        "design_box": {"min": [BX0, 0.0, 0.0], "max": [BX1, L, H]},
         # both plates kept as drawn
         "keep_regions": [
             {"shape": "box", "min": [X0, 0.0, 0.0], "max": [X1, T, H]},
@@ -333,6 +341,9 @@ def job(faces):
             "top_solid_mm": 0.8,
             "bottom_solid_layers": 4,
             "bottom_solid_mm": 0.8,
+            # Keep clear: each screw path stays open so the screw can go in (the app's default bolt margin)
+            "clearances": [{"face_id": b, "kind": "bolt", "concentric_margin_mm": 2.5, "axial_clearance_mm": L}
+                           for b in bores],
         },
     }
 

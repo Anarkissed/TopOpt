@@ -16,12 +16,12 @@
   "bake_build_orientation": "off",
   "design_box": {
     "min": [
-      -15.0,
+      -25.0,
       0.0,
       0.0
     ],
     "max": [
-      15.0,
+      25.0,
       70.0,
       70.0
     ]
@@ -85,6 +85,20 @@
     "top_solid_layers": 4,
     "top_solid_mm": 0.8,
     "bottom_solid_layers": 4,
-    "bottom_solid_mm": 0.8
+    "bottom_solid_mm": 0.8,
+    "clearances": [
+      {
+        "face_id": 8,
+        "kind": "bolt",
+        "concentric_margin_mm": 2.5,
+        "axial_clearance_mm": 70.0
+      },
+      {
+        "face_id": 9,
+        "kind": "bolt",
+        "concentric_margin_mm": 2.5,
+        "axial_clearance_mm": 70.0
+      }
+    ]
   }
 }
