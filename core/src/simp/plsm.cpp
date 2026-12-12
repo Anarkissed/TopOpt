@@ -1267,7 +1267,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // alike; the re-fit reported moving the skin 3.7 mm rms, 0.45 mm without the calm term). With no re-fit
   // the same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
   // only: the re-fit runs as written (the same bytes).
-  const bool calm_no_refit = calm_on && settle_on && !settle_net && !ro_on;
+  // A CAREFUL STEP: the per-round settle stop (settled10) on plastic moves: not the net move (the preview's
+  // net10) and not remove only (Generative Design).
+  const bool careful_step = settle_on && !settle_net && !ro_on;
+  const bool calm_no_refit = calm_on && careful_step;
   if (calm_no_refit)
     std::fprintf(stderr,
                  "[calm] the careful step end: no re-fit while the calm surface is on (each re-fit changes the "
@@ -2647,6 +2650,43 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  // ★ THE SKIN'S SLOPE AT A CAREFUL STEP'S END (TOSurface's mark, 12-12), logged and recorded only: |grad phi|
+  // on the shape the step ships (the settled one, its coefficients settle_alpha), over the design cubes the skin
+  // passes through (phi changes sign to a face neighbour). One is a true distance, which each re-fit restores;
+  // between re-fits the moves bend it. Nothing here changes the design.
+  if (careful_step && settle_last_iter > 0 && settle_alpha.size() == alpha.size()) {
+    std::vector<double> phs(n, 0.0);
+    plsm_spmv(Psi, settle_alpha, phs, threads);
+    std::vector<double> sl;
+    for (int kz = 0; kz < nz; ++kz)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          const std::size_t v = plsm_at(nx, ny, i, j, kz);
+          if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+          const bool solid = phs[v] < 0.0;
+          const bool skin = (i > 0 && (phs[plsm_at(nx, ny, i - 1, j, kz)] < 0.0) != solid) ||
+                            (i + 1 < nx && (phs[plsm_at(nx, ny, i + 1, j, kz)] < 0.0) != solid) ||
+                            (j > 0 && (phs[plsm_at(nx, ny, i, j - 1, kz)] < 0.0) != solid) ||
+                            (j + 1 < ny && (phs[plsm_at(nx, ny, i, j + 1, kz)] < 0.0) != solid) ||
+                            (kz > 0 && (phs[plsm_at(nx, ny, i, j, kz - 1)] < 0.0) != solid) ||
+                            (kz + 1 < nz && (phs[plsm_at(nx, ny, i, j, kz + 1)] < 0.0) != solid);
+          if (skin) sl.push_back(plsm_grad_mag(nx, ny, nz, phs, i, j, kz, h));
+        }
+    if (!sl.empty()) {
+      std::sort(sl.begin(), sl.end());
+      const std::size_t m = sl.size() - 1;
+      out.skin_slope_cubes = static_cast<int>(sl.size());
+      out.skin_slope_p10 = sl[static_cast<std::size_t>(0.1 * m)];
+      out.skin_slope_median = sl[static_cast<std::size_t>(0.5 * m)];
+      out.skin_slope_p90 = sl[static_cast<std::size_t>(0.9 * m)];
+      std::fprintf(stderr,
+                   "[settle] the slope |grad phi| at the skin of the shape this careful step ships (iteration "
+                   "%d; %d design cubes the skin passes through): 10th pct %.3f, median %.3f, 90th pct %.3f "
+                   "(1 = a true distance); %d re-fits in the step\n",
+                   settle_last_iter, out.skin_slope_cubes, out.skin_slope_p10, out.skin_slope_median,
+                   out.skin_slope_p90, out.refits);
+    }
+  }
   if (ramp_steps > 0 && fb.n_active > 0)
     std::fprintf(stderr,
                  "[ramp] the seed filled %.1f %% of the space; over the first %d steps the "

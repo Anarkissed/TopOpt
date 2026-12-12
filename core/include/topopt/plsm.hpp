@@ -698,6 +698,13 @@ struct PlsmRunResult {
   double refit_move_max_mm = 0.0;
   double refit_move_rms_mm = 0.0;
   double refit_move_p90_mm = 0.0;
+  // A CAREFUL STEP's end (settled10 on plastic moves; logged only): |grad phi| over the design cubes the skin of
+  // the shipped shape passes through (10th percentile, median, 90th percentile) and how many cubes that is (0: not
+  // measured). One is a true distance.
+  int skin_slope_cubes = 0;
+  double skin_slope_p10 = 0.0;
+  double skin_slope_median = 0.0;
+  double skin_slope_p90 = 0.0;
 
   // The calm-surface term as used (both 0 when it is off) and its skin measure S on
   // the first and the last iteration it was computed.
