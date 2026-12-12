@@ -96,6 +96,8 @@ add_library(topopt
   src/io/threemf_stream.cpp
   # His print orientation (P3): the part's overhangs painted as support enforcers (support_paint.hpp).
   src/io/support_paint.cpp
+  # Stage 7 step 20: a run's frames.bin read back and meshed for the app (carve_frames_read.hpp).
+  src/io/carve_frames_read.cpp
   src/io/segment.cpp
   src/io/part.cpp
   src/io/face_tag.cpp
@@ -114,6 +116,9 @@ add_library(topopt
   # the shell is extracted from rather than the voxel-cube union it chamfers.
   # Plain geometry over TriangleMesh, so it builds in every configuration.
   src/mesh/mesh_distance.cpp
+  src/mesh/fine_finish.cpp
+  src/mesh/fine_finish_passes.cpp
+  src/mesh/fine_finish_tubes.cpp
   src/mesh/smooth.cpp
   # Projection of an exported surface onto the KNOWN analytic CAD surface (task
   # 2026-08-06-cad-face-projection). OCCT-free — it reads StepModel's plain data
@@ -132,6 +137,7 @@ add_library(topopt
   src/mesh/lattice_union_volume.cpp
   src/mesh/lattice_volume_check.cpp
   src/mesh/mesh_simplify.cpp
+  src/mesh/mesh_thin.cpp
   src/mesh/lattice_dc.cpp
   src/mesh/lattice_boundary.cpp
   src/mesh/stepped_plan.cpp
@@ -365,12 +371,6 @@ if(Eigen3_FOUND)
   # finished design ("continue from a finished design"). Standalone, Eigen-free,
   # listed here beside the stage's other file.
   target_sources(topopt PRIVATE src/simp/shape_recipe.cpp src/simp/design_state.cpp)
-  # TO rebuild stage 6a.2: one shape, heaviest first, through the loop's constraint
-  # hook (plsm.hpp). Called from nothing in the run path yet.
-  target_sources(topopt PRIVATE src/simp/generative.cpp)
-  # Stage 6a first release (plan section 2b): the fallback's descent, hold and
-  # raise rules as plain functions. Eigen-free; called from nothing yet.
-  target_sources(topopt PRIVATE src/simp/generative_descent.cpp)
   # minimize_plastic end-to-end driver (M5.3): self-weight + volume-fraction
   # ladder stopping at margin < 1.5. Drives simp_optimize / simp_compliance, so
   # it is gated on Eigen like simp.cpp. CI has Eigen (DEPS=ON), so it always
@@ -496,6 +496,11 @@ add_test(NAME lattice_volume_check COMMAND test_lattice_volume_check)
 add_executable(test_mesh_simplify tests/unit/test_mesh_simplify.cpp)
 target_link_libraries(test_mesh_simplify PRIVATE topopt)
 add_test(NAME mesh_simplify COMMAND test_mesh_simplify)
+
+# The finish's thin mesh (12-11, plan-weld.md step 1): bounded quadric edge collapse in fixed tiles.
+add_executable(test_finish_thin tests/unit/test_finish_thin.cpp)
+target_link_libraries(test_finish_thin PRIVATE topopt)
+add_test(NAME finish_thin COMMAND test_finish_thin)
 
 # The sample coupon (ruling 2026-11-02, the addition).
 add_executable(test_lattice_coupon tests/unit/test_lattice_coupon.cpp)
@@ -901,6 +906,18 @@ target_link_libraries(test_job PRIVATE topopt)
 target_compile_definitions(test_job PRIVATE
   DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
 add_test(NAME job_schema COMMAND test_job)
+# The carve's job keys (stage 7 step 9; stage-7-app-plan.md section B2): carve_path, carve_redo, carve_finish and
+# their blocks, the refusals, the keys not in this build, old jobs unchanged, the setup fingerprint. Pure C++/std.
+add_executable(test_job_carve tests/unit/test_job_carve.cpp)
+target_link_libraries(test_job_carve PRIVATE topopt)
+target_compile_definitions(test_job_carve PRIVATE
+  DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
+add_test(NAME job_schema_carve COMMAND test_job_carve)
+# The carve's words on screen (release 30, his 12-12 answer; carve_words.hpp): the pick's reasons word for word, the
+# margin rounded down so a failing shape never reads as passing, a failed run's one sentence. Header only.
+add_executable(test_carve_words tests/unit/test_carve_words.cpp)
+target_link_libraries(test_carve_words PRIVATE topopt)
+add_test(NAME carve_words COMMAND test_carve_words)
 
 # Surface-resample smoothing (handoff 086). Pure C++/std (no OCCT, no Eigen, no
 # lib3mf): resample_field / marching_cubes_resampled live in the always-built
@@ -2944,6 +2961,10 @@ if(OpenCASCADE_FOUND AND Eigen3_FOUND)
       target_compile_definitions(test_finish_run PRIVATE TOPOPT_HAVE_3MF)
     endif()
     add_test(NAME finish_run COMMAND test_finish_run)
+    # The finish's local weld (12-11, plan-weld.md step 3): near the keep regions, the whole-file weld's shape.
+    add_executable(test_finish_local_weld tests/unit/test_finish_local_weld.cpp)
+    target_link_libraries(test_finish_local_weld PRIVATE topopt manifold::manifold)
+    add_test(NAME finish_local_weld COMMAND test_finish_local_weld)
   endif()
 
   # ★ THE DEPTH TIE + THE PAD, COUNTED APART (task 2026-08-12-lattice-page-

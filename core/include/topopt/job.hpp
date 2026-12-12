@@ -1125,6 +1125,71 @@ struct JobBox {
 // The Flexible stage's job block (topopt/flexible/job_block.hpp).
 struct JobFlexible;
 
+// THE CARVE'S JOB KEYS (stage 7 step 9; docs/design/to-rebuild/stages/stage-7-app-plan.md, section B2, the
+// table TOSolver wrote for this parser). Three modes run the carve (carve.hpp): "carve_path" (a path down the
+// weight steps, one start after another), "carve_redo" ("Exact shape: Picked step only": one step of a
+// Topology Optimization preview made again the careful way) and "carve_finish" (the finish on a picked frame).
+// Each takes the job's root keys as minimize_plastic does, with the same meaning, and three root blocks of its
+// own: "carve", "input" and "finish". A key B2 knows but that does not apply to the job's mode, role or process
+// is refused, and the message names the key and the reason; an unknown key is refused as everywhere.
+//
+// Values are spelled as the app saves them (TopologySettings CarveSettings): process "topology_optimization" /
+// "generative_design", check_frames "step_ends" / "every_frame", exact "pick" / "alongside". `present` is false
+// for every other mode, and nothing below is read then: an old job parses to the same description as before.
+//
+// The hidden values (step rule, weight steps, settle limit, frame spacing) keep a `_stated` flag: when a job
+// does not state one, the engine's own default (CarveOptions) is used, never a second copy typed here.
+struct JobCarve {
+  bool present = false;  // mode is carve_path, carve_redo or carve_finish
+
+  // ── the "carve" block ──
+  std::string run;                             // carve.run: 1-64 of A-Z a-z 0-9 _ -; required in every mode
+  std::string role = "final";                  // carve.role (carve_path): "preview" | "final"
+  std::string preview_run;                     // carve.preview_run (a final only); empty = a final with no preview
+  std::string process = "topology_optimization";  // carve.process (carve_path): or "generative_design"
+  int starts = 1;                              // carve.starts (Generative Design: 1-5, default 3); TO runs 1
+  std::vector<int> start_seeds;                // carve.start_seeds, resolved: TO [0]; GD default [0 .. starts-1]
+  std::string check_frames = "step_ends";      // carve.check_frames: "step_ends" | "every_frame"
+  bool soft_floor = false;                     // carve.soft_floor (TO only; needs a design_box)
+  bool soft_floor_stated = false;
+  std::string exact = "pick";                  // carve.exact (TO only): "pick" | "alongside"
+  std::string step_end;                        // carve.step_end, resolved: "preview10" | "settled10" | "quiet3"
+  bool step_end_stated = false;
+  std::vector<double> rungs;                   // carve.rungs, resolved (B2's ladder when not stated)
+  bool rungs_stated = false;
+  bool settle_stated = false;                  // carve.settle {cubes, rounds, cap}
+  double settle_cubes = 0.0;
+  int settle_rounds = 0;
+  int settle_cap = 0;
+  bool snap_every_stated = false;              // carve.snap_every: 1-50
+  int snap_every = 0;
+  int resolution_fallback = 0;                 // carve.resolution_fallback (a preview only); 0 = absent
+
+  // ── the "input" block (carve_redo, carve_finish): the frame, named by run, start, step and round ──
+  std::string input_run;
+  int input_start = 0;
+  int input_step = -1;
+  int input_round = -1;                        // -1 = "end" (the step's last frame)
+
+  // ── the "finish" block (carve_finish) ──
+  bool keep_as_is = false;
+  int grid_resolution = 0;                     // 0 = absent: the job's root resolution
+  bool tubes = false;
+  std::string round_box = "floor";             // "floor" | "walls" | "off"
+  bool has_mirror = false;
+  std::string mirror_plane;                    // "x" | "y" | "z"
+  std::string mirror_keep;                     // "low" | "high"
+
+  // THE SETUP, AS TEXT, FOR ITS FINGERPRINT (B2, "One fingerprint of the setup"): the job's root, every
+  // object's keys in byte order and every comment key ('_') left out, without the keys the fingerprint leaves
+  // out (mode, resolution, the carve block, input, finish) and without "model" (job_setup_hash reads the
+  // model's own bytes in its place). job_setup_hash() turns it into `setup_hash`.
+  std::string setup_text;
+};
+
+// B2's default weight steps (carve.rungs): shares of the start's own weight.
+const std::vector<double>& carve_default_rungs();
+
 // A parsed, schema-valid job.json.
 struct JobDescription {
   std::string model;     // model file path; relative paths resolve against the
@@ -1146,6 +1211,8 @@ struct JobDescription {
   // but "minimize_plastic" (it never optimizes a job that did not ask to be
   // optimized), while analyze_job accepts "minimize_plastic" and "analyze"
   // (re-certifying an optimize job's model is the existing receipt flow).
+  // Stage 7 step 9 adds "carve_path", "carve_redo" and "carve_finish" (JobCarve below), run by
+  // `topopt-cli run <job> --runs DIR` through carve_mode_job (carve.hpp).
   std::string mode;
   int resolution = 0;    // voxelizer resolution along the longest axis, >= 1
   std::vector<JobFaceSelector> fixture_faces;  // self-weight path: all matches
@@ -1292,6 +1359,13 @@ struct JobDescription {
   double plsm_move = PlsmOptions{}.move;
   double plsm_cg_tolerance_loose = PlsmOptions{}.cg_tolerance_loose;
   bool plsm_warm_start = PlsmOptions{}.warm_start;
+  // THE GENTLE STEP AND THE SLOW WEIGHT RAMP (stage 7, the smooth carve, stage 1):
+  // "plsm.mma_asymptote_boxes" (move boxes, 0-100; 0 = today's step) and
+  // "plsm.weight_ramp_steps" (a whole number of steps, 0-1000; 0 = off). See PlsmOptions.
+  double plsm_mma_asymptote_boxes = PlsmOptions{}.mma_asymptote_boxes;
+  int plsm_weight_ramp_steps = PlsmOptions{}.weight_ramp_steps;
+  // SMOOTH THE PUSH (stage 7, stage 4): "plsm.push_smooth_mm" (0-50 mm; 0 = off). See PlsmOptions.
+  double plsm_push_smooth_mm = PlsmOptions{}.push_smooth_mm;
   // CALM SURFACE (stages/calm-surface.md): "plsm.calm" = {"mode": "off" | "manual",
   // "strength_pct": 0-200, "bump_mm": > 0}. Absent or "off" = weight 0 (the same
   // bytes). "manual" sets the weight (strength_pct / 100) and, optionally, the bump
@@ -1339,7 +1413,19 @@ struct JobDescription {
   // part kept EXACTLY. The part's own material inside each is frozen solid, and the
   // export carries the part's CAD geometry there (pipeline: keep_regions).
   std::vector<KeepRegion> keep_regions;
+
+  // The carve's own keys (JobCarve above); `carve.present` only for the three carve modes.
+  JobCarve carve;
 };
+
+// THE SETUP FINGERPRINT, `setup_hash` (B2; stage 7 step 9): FNV-1a (64 bits, 16 hex digits) over the job's
+// setup text (JobCarve::setup_text), the bytes of its model file (`job.model` beside `job_dir`) and of the
+// model's face-overrides sidecar (`<model>.faces`) when there is one, and the run's soft floor (`soft_floor`:
+// the job's own on a carve_path, the input run's when a redo or a finish takes it). So the model is fingerprinted
+// by what it is, not by the name a worker or the iPad gave the file. Every carve result records it; a carve_redo,
+// a carve_finish and a final naming its preview are refused when theirs differs from their input run's. Throws
+// JobError when the model cannot be read.
+std::string job_setup_hash(const JobDescription& job, const std::string& job_dir, bool soft_floor);
 
 // Parse and schema-validate a job document. Throws JobError on malformed JSON,
 // an unknown (non-underscore) key at any level, a missing required key, or a
@@ -1829,8 +1915,12 @@ std::vector<std::string> refinish_job(const JobDescription& job, const std::stri
 // KEEP REGIONS, EXACTLY: the exported mesh with each keep region replaced by the part's own
 // solid there (the export cut by the regions, the part's share fused back in), by Manifold.
 // What every export with keep regions goes through; here so a test can reach it.
+// `join_thin_mm` > 0 (the carve's step files and the finish): the design is let into a region where it meets his
+// part's own face there, so the two are one body, and a loose piece thinner than that on some axis is dropped
+// (run_job.cpp, keep_regions_exact). 0: as every export before it.
 TriangleMesh fuse_keep_regions(const TriangleMesh& exported, const TriangleMesh& part,
-                               const std::vector<KeepRegion>& keeps, double min_piece_mm3);
+                               const std::vector<KeepRegion>& keeps, double min_piece_mm3,
+                               double join_thin_mm = 0.0);
 
 // KEEP CLEAR, EXACTLY (reviewer's ruling 2026-11-03 19:55): `file` cut out of every Keep
 // clear of `job` (its declared primitives and its keep regions' reach), minus the part's
@@ -1841,5 +1931,22 @@ TriangleMesh fuse_keep_regions(const TriangleMesh& exported, const TriangleMesh&
 TriangleMesh cut_keep_clears(const TriangleMesh& file, const JobDescription& job,
                              const StepModel& model, double min_piece_mm3,
                              double* cut_mm3 = nullptr, double thin_mm = 0.0);
+
+// TEST ONLY (12-11, plan-weld.md): THE FINISH'S WELD of `file` against his `part`, `keeps` and Keep `clears` (the
+// cutter made as a run makes it): near the keep regions only when `local` (run_job.cpp weld_near_keeps; it falls back
+// to the whole file when the stitched file is not clean), else the whole file as every finish before it; then welded
+// as written. `note` says which ran.
+TriangleMesh finish_weld_for_test(const TriangleMesh& file, const TriangleMesh& part,
+                                  const std::vector<KeepRegion>& keeps, const std::vector<ClearanceGeometry>& clears,
+                                  double min_piece_mm3, double join_thin_mm, double thin_mm, bool local,
+                                  std::string* note);
+
+// The whole-file weld's memory check (run_job.cpp, 12-11): throws a JobError, one plain sentence for the app's centred
+// pop-up, when `triangles` at about 0.94 KB each need more than `available_mb`; no check when it is unknown (<= 0).
+void check_whole_weld_memory(long long triangles, double available_mb);
+// The memory the check reads (12-12, TOSolver's review): the smaller of the host's free memory and the app's own room
+// (on the iPad, os_proc_available_memory; -1 elsewhere); either unknown (<= 0) is left out; both unknown: -1.
+double weld_memory_available_mb(double host_mb, double app_mb);
+double app_memory_available_mb();
 
 }  // namespace topopt

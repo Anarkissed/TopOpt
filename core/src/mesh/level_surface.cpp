@@ -540,8 +540,77 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   const PlsmKnotLattice& L = v.plsm_lattice;
   const PlsmBasisKind B = v.plsm_basis_kind;
   const std::vector<double>& alpha = v.plsm_alpha;
+  // REMOVE ONLY (trial; MinimizePlasticVariant::plsm_limit): the run held phi at or above its
+  // limit map on the volume fraction's sub-cell samples (x = i + (p + 0.5)/k - 0.5 in cell i), so
+  // the surface is max(phi, the map), the map read between samples by trilinear interpolation on
+  // that sample lattice (exact at the samples). Cells the run never sampled (kept parts, keep-outs,
+  // outside the space) take the value of the nearest sampled point (breadth-first, face steps), so
+  // the map is continuous everywhere: a map that stopped at the sampled cells left a jump there, and
+  // a jump in the field makes a wall in the mesh (the first smoke test: 11 edges shared by three
+  // triangles on the box bottom). Kept parts, keep-outs and the box are applied after, as always.
+  // Empty: phi as always.
+  const int lk = v.plsm_limit_k;
+  const bool lim_on = !v.plsm_limit.empty() && lk > 0 && v.plsm_limit_slot.size() == n;
+  const long LX = static_cast<long>(nx) * lk, LY = static_cast<long>(ny) * lk, LZ = static_cast<long>(nz) * lk;
+  std::vector<double> lim_dense;
+  if (lim_on) {
+    const std::size_t N = static_cast<std::size_t>(LX) * static_cast<std::size_t>(LY) * static_cast<std::size_t>(LZ);
+    const std::size_t kk = static_cast<std::size_t>(lk) * lk * lk;
+    lim_dense.assign(N, 0.0);
+    std::vector<char> have(N, 0);
+    std::vector<std::size_t> queue;
+    queue.reserve(N);
+    for (std::size_t c = 0; c < n; ++c) {
+      const int slot = v.plsm_limit_slot[c];
+      if (slot < 0) continue;
+      const long ci = static_cast<long>(c % nx), cj = static_cast<long>((c / nx) % ny),
+                 ck = static_cast<long>(c / (static_cast<std::size_t>(nx) * ny));
+      for (int r3 = 0; r3 < lk; ++r3)
+        for (int q3 = 0; q3 < lk; ++q3)
+          for (int p3 = 0; p3 < lk; ++p3) {
+            const std::size_t d = (static_cast<std::size_t>(ck * lk + r3) * LY + (cj * lk + q3)) * LX + (ci * lk + p3);
+            lim_dense[d] = v.plsm_limit[static_cast<std::size_t>(slot) * kk + (static_cast<std::size_t>(r3) * lk + q3) * lk + p3];
+            have[d] = 1;
+          }
+    }
+    for (std::size_t d = 0; d < N; ++d)
+      if (have[d]) queue.push_back(d);
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+      const std::size_t d = queue[q];
+      const long x = static_cast<long>(d % LX), y = static_cast<long>((d / LX) % LY), z = static_cast<long>(d / (LX * LY));
+      const long nb[6][3] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z}, {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
+      for (const auto& e : nb) {
+        if (e[0] < 0 || e[1] < 0 || e[2] < 0 || e[0] >= LX || e[1] >= LY || e[2] >= LZ) continue;
+        const std::size_t m = (static_cast<std::size_t>(e[2]) * LY + e[1]) * LX + e[0];
+        if (have[m]) continue;
+        have[m] = 1;
+        lim_dense[m] = lim_dense[d];
+        queue.push_back(m);
+      }
+    }
+  }
+  auto lim_at = [&](double x, double y, double z) {
+    const double fx = (x + 0.5) * lk - 0.5, fy = (y + 0.5) * lk - 0.5, fz = (z + 0.5) * lk - 0.5;
+    auto axis = [](double f, long m, long& i0, double& t) {
+      i0 = std::min(m - 2, std::max(0L, static_cast<long>(std::floor(f))));
+      t = std::min(1.0, std::max(0.0, f - i0));
+    };
+    long ax, ay, az;
+    double tx, ty, tz;
+    axis(fx, LX, ax, tx);
+    axis(fy, LY, ay, ty);
+    axis(fz, LZ, az, tz);
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a)
+          acc += (a ? tx : 1.0 - tx) * (b ? ty : 1.0 - ty) * (c ? tz : 1.0 - tz) *
+                 lim_dense[(static_cast<std::size_t>(az + c) * LY + (ay + b)) * LX + (ax + a)];
+    return acc;
+  };
   auto phi_vox = [&](double x, double y, double z) {  // voxel coordinates
-    return plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    const double f = plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    return lim_on ? std::max(f, lim_at(x, y, z)) : f;
   };
 
   // 0) The frozen bodies the run declared as drawn-face geometry, by true distance.

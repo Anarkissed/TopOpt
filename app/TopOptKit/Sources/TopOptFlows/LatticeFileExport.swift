@@ -1536,7 +1536,7 @@ struct LatticeFileExportBar: View {
         .padding(.horizontal, DS.Space.s)
         .background(Capsule().fill(DS.Surface.bar.color.opacity(0.9)))
         .sheet(isPresented: $sharing) {
-            if case let .ready(url, _) = export.state { ShareSheet(items: [url]) }
+            if case let .ready(url, _) = export.state { ShareSheet(items: [url]).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
     }
 }

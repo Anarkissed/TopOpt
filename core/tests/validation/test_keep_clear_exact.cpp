@@ -350,6 +350,52 @@ int main() {
     CHECK(wk.bodies == 1, "(k) and it is still one body");
   }
 
+  // (l) ONE BODY (the coordinator's ruling 12-10; his bracket sample). A screw plate is a keep region whose box is the
+  // plate itself, and the carved web meets it exactly on that box's face (y = 5). The export is a voxel surface: its
+  // plate short of the face (y 4.4), the web running into it, and a skin 0.09 mm proud of the plate's side face (x =
+  // 20, the design box's face there, as the finish's fine surface leaves it). As every export did, the part side stops
+  // at the face and the export side kCut past it: the web is a body of its own (the control). Joined (the carve's
+  // step files and the finish): one clean body; the web reaches into the plate; the plate's face away from the web
+  // stays exact; the loose skin is gone.
+  {
+    const manifold::Manifold plate = box(0.0, 0.0, 0.0, 20.0, 5.0, 20.0);
+    const manifold::Manifold file_l = box(0.0, 0.0, 0.0, 20.0, 4.4, 20.0) + box(6.0, 3.0, 6.0, 14.0, 25.0, 14.0) +
+                                      box(19.5, 0.5, 0.5, 20.09, 4.0, 19.5);
+    KeepRegion k;
+    k.min = Vec3{0.0, 0.0, 0.0};
+    k.max = Vec3{20.0, 5.0, 20.0};
+    const TriangleMesh as_before = fuse_keep_regions(to_mesh(file_l), to_mesh(plate), {k}, 0.01);
+    const TriangleMesh joined = fuse_keep_regions(to_mesh(file_l), to_mesh(plate), {k}, 0.01, 0.5);
+    const WrittenAudit wb = audit_as_written(as_before), wj = audit_as_written(joined);
+    std::printf("[kc] (l) a web meeting a plate on its keep box's face: as before %d body(ies); joined %d body(ies), "
+                "%d edge(s) on >2 triangles, %d open, %d point contact(s)\n",
+                wb.bodies, wj.bodies, wj.non_manifold_edges, wj.boundary_edges, wj.non_manifold_vertices);
+    CHECK(wb.bodies >= 2, "(l) control: as before, the web is a body of its own beside the plate");
+    CHECK(wj.bodies == 1 && wj.shells == 1, "(l) joined: the plate and the web are one body");
+    CHECK(wj.non_manifold_edges == 0 && wj.boundary_edges == 0 && wj.non_manifold_vertices == 0,
+          "(l) joined: clean as written");
+    CHECK(mesh_encloses(joined, Vec3{10.0, 5.005, 10.0}) && mesh_encloses(joined, Vec3{10.0, 15.0, 10.0}),
+          "(l) joined: the web, and the web at the plate's face");
+    CHECK(mesh_encloses(joined, Vec3{3.0, 4.99, 3.0}) && !mesh_encloses(joined, Vec3{3.0, 5.005, 3.0}),
+          "(l) joined: the plate's face away from the web is the part's own (y = 5)");
+    CHECK(!mesh_encloses(joined, Vec3{20.05, 2.0, 10.0}) && mesh_encloses(joined, Vec3{19.99, 2.0, 10.0}),
+          "(l) joined: the skin proud of the side face is gone, the plate's side face stays");
+    // As a step's surface gives it: the web cut 0.02 mm past the face, the plate not in the export at all.
+    const manifold::Manifold step_l = box(6.0, 5.02, 6.0, 14.0, 25.0, 14.0);
+    const TriangleMesh step_before = fuse_keep_regions(to_mesh(step_l), to_mesh(plate), {k}, 0.01);
+    const TriangleMesh step_joined = fuse_keep_regions(to_mesh(step_l), to_mesh(plate), {k}, 0.01, 0.5);
+    const WrittenAudit sb = audit_as_written(step_before), sj = audit_as_written(step_joined);
+    std::printf("[kc] (l) the web 0.02 mm off the face, no plate in the export: as before %d body(ies); joined %d "
+                "body(ies), %d edge(s) on >2 triangles, %d open, %d point contact(s)\n",
+                sb.bodies, sj.bodies, sj.non_manifold_edges, sj.boundary_edges, sj.non_manifold_vertices);
+    CHECK(sb.bodies == 2, "(l) control: the web 0.02 mm off the plate is a body of its own");
+    CHECK(sj.bodies == 1 && sj.shells == 1 && sj.non_manifold_edges == 0 && sj.boundary_edges == 0 &&
+              sj.non_manifold_vertices == 0,
+          "(l) joined: one clean body");
+    CHECK(mesh_encloses(step_joined, Vec3{10.0, 5.01, 10.0}) && !mesh_encloses(step_joined, Vec3{3.0, 5.005, 3.0}),
+          "(l) joined: the joint at the web, the plate's face exact away from it");
+  }
+
   if (g_failures == 0) {
     std::printf("keep clear exact: all %d checks passed\n", g_checks);
     return 0;

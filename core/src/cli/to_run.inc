@@ -2131,9 +2131,8 @@ RunJobResult run_job(const JobDescription& job, const std::string& job_dir,
   run_info.mg_algebraic_level1 = fea_mg_algebraic_level1_enabled();
   run_info.mixed_precision = false;  // single precision deleted (stage 5 item 4)
   if (job.loads.present && job.loads.redesign == "strengthen") {
-    // Release 26/27: `loads.generative: true` turns stage 6's Generative search on for
-    // THIS run. strengthen_versions reads the job's key itself (release 27 item 4: no
-    // setenv for the run); absent or false, TOPOPT_GENERATIVE still decides.
+    // Stage 7 step 10: `loads.generative` is read and ignored (the old Generative search is
+    // gone); strengthen_versions logs it once.
     // CORE LIST item 50 — the versions are searched and verified inside; only the
     // final ones are streamed, through the same callback a ladder rung uses.
     result.pipeline =

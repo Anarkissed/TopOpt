@@ -37,6 +37,10 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
+#include <thread>
 
 #if defined(__APPLE__)
 #include <os/log.h>
@@ -44,6 +48,7 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 
 #include "topopt/analyze.hpp"
 #include "topopt/build_orientation.hpp"
+#include "topopt/carve.hpp"  // ★ stage 7 step 15: the carve on the iPad
 #include "topopt/cell_plan.hpp"
 #include "topopt/clearance.hpp"
 #include "topopt/face_overrides.hpp"
@@ -2205,6 +2210,133 @@ LatticeJobResult run_lattice_job(const std::string& job_path,
   });
 }
 
+// ── ★ STAGE 7 STEP 15 (the engine half): THE CARVE ON THE IPAD ──────────────────────────────────────────
+int32_t carve_performance_threads() {
+  int n = 0;
+#if defined(__APPLE__)
+  size_t len = sizeof(n);
+  if (sysctlbyname("hw.perflevel0.physicalcpu", &n, &len, nullptr, 0) != 0 || n < 1) {
+    n = 0;
+    len = sizeof(n);
+    if (sysctlbyname("hw.physicalcpu", &n, &len, nullptr, 0) != 0) n = 0;
+  }
+#endif
+  if (n < 1) n = static_cast<int>(std::thread::hardware_concurrency());
+  return n < 1 ? 1 : n;
+}
+
+namespace {
+CarveRunResult carve_run(const char* where, bool resume, const std::string& job_path,
+                         const std::string& job_dir, const std::string& runs_dir,
+                         const std::string& materials_path, const std::string& rules_path,
+                         CarveRoundFn round_fn, CarveFrameFn frame_fn, void* ctx,
+                         const bool* cancel_flag, BridgeError& err) {
+  // ★ RELEASE 30 (his words 12-12, core carve_words.hpp): a failed carve's err.message is ONE plain sentence for the
+  // screen ("The carve stopped early", "Free space, then run again", "The setup changed: run again"); the technical
+  // text stays in the log (bridge_log; a core refusal also in bridge_last_refusal()).
+  auto body = [&]() -> CarveRunResult {
+    CarveRunResult out;
+    const auto t0 = std::chrono::steady_clock::now();
+    // ★ CORE'S OWN PARSER, ON THE SAME DOCUMENT THE WORKER RUNS (as run_lattice_job).
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    if (!job.carve.present) {
+      err.ok = false;
+      err.message = std::string(where) + ": mode must be \"carve_path\", \"carve_redo\" or \"carve_finish\" (got \"" +
+                    job.mode + "\")";
+      return out;
+    }
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    const topopt::SettingsRules rules = topopt::load_settings_rules_file(rules_path);
+    // The caller's flag, mirrored into the atomic the optimiser reads, once a round (M7.0a's pattern).
+    std::atomic<bool> cancelled{cancel_flag != nullptr && *cancel_flag};
+    topopt::CarveModeAsk ask;
+    ask.runs_dir = runs_dir;
+    ask.threads = carve_performance_threads();
+    ask.resume = resume;
+    ask.cancel = &cancelled;
+    ask.on_round = [&](int seed, int step, int round) {
+      if (round_fn != nullptr) round_fn(ctx, seed, step, round);
+      if (cancel_flag != nullptr && *cancel_flag) cancelled.store(true);
+    };
+    if (frame_fn != nullptr)
+      ask.on_frame = [&](const topopt::CarveFrameEvent& e) {
+        CarveFrameInfo f;
+        f.start_seed = e.start_seed;
+        f.step = e.step;
+        f.round = e.round;
+        f.flags = e.flags;
+        f.pieces = e.pieces;
+        f.share = e.share;
+        f.grams = e.grams;
+        f.margin = e.margin;
+        f.seconds = e.seconds;
+        f.offset = e.offset;
+        f.bytes = e.bytes;
+        frame_fn(ctx, &f);
+      };
+    bridge_log(std::string(where) + ": ENTER job='" + job_path + "' runs='" + runs_dir + "' run='" + job.carve.run +
+               "' mode=" + job.mode + " threads=" + std::to_string(ask.threads));
+    const topopt::CarveModeResult r = topopt::carve_mode_job(job, job_dir, materials, rules, ask);
+    out.run_json = r.run_json;
+    out.summaries = r.summaries;
+    out.state = r.state;
+    out.passes = r.passes;
+    out.failed_starts = r.failed_starts;
+    out.cancelled = r.cancelled;
+    out.resumed = r.resumed;
+    out.threads_used = ask.threads;
+    out.wall_seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    bridge_log(std::string(where) + ": DONE state=" + out.state + " starts=" + std::to_string(out.summaries.size()) +
+               " failed=" + std::to_string(out.failed_starts) + (out.cancelled ? " CANCELLED" : ""));
+    return out;
+  };
+  std::string sentence;
+  CarveRunResult result = guarded_err(where, err, [&]() -> CarveRunResult {
+    try {
+      return body();
+    } catch (const std::exception& e) {
+      sentence = topopt::carve_screen_sentence(e);  // guarded_err then logs e.what() and keeps it as the refusal
+      throw;
+    }
+  });
+  if (!err.ok) {
+    if (sentence.empty()) sentence = topopt::kCarveStoppedEarly;
+    bridge_log(std::string(where) + ": on screen: \"" + sentence + "\" (the reason: " + err.message + ")");
+    err.message = sentence;
+  }
+  return result;
+}
+}  // namespace
+
+CarveRunResult run_carve_job(const std::string& job_path, const std::string& job_dir,
+                             const std::string& runs_dir, const std::string& materials_path,
+                             const std::string& rules_path, CarveRoundFn round_fn,
+                             CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                             BridgeError& err) {
+  return carve_run("run_carve_job", false, job_path, job_dir, runs_dir, materials_path, rules_path, round_fn,
+                   frame_fn, ctx, cancel_flag, err);
+}
+
+CarveRunResult resume_carve_job(const std::string& job_path, const std::string& job_dir,
+                                const std::string& runs_dir, const std::string& materials_path,
+                                const std::string& rules_path, CarveRoundFn round_fn,
+                                CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                                BridgeError& err) {
+  return carve_run("resume_carve_job", true, job_path, job_dir, runs_dir, materials_path, rules_path, round_fn,
+                   frame_fn, ctx, cancel_flag, err);
+}
+
+double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err) {
+  return guarded_err("carve_memory_estimate_gb", err, [&]() -> double {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    return topopt::carve_memory_estimate_gb(job.resolution);
+  });
+}
+
+std::string carve_run_state(const std::string& runs_dir, const std::string& run, BridgeError& err) {
+  return guarded_err("carve_run_state", err, [&]() -> std::string { return topopt::carve_run_state(runs_dir, run); });
+}
+
 OptimizeResult run_minimize_plastic_loadcase(
     const std::string& step_path, const std::string& material_name,
     const std::string& materials_path, const std::string& rules_path,
@@ -4157,6 +4289,128 @@ namespace topoptbridge {
 std::string bridge_guard_run(const char* where, const std::function<void()>& body) noexcept {
   return guarded(where, [&]() -> std::string { body(); return std::string(); },
                  [](const std::string& why) { return why; }, RefusalLog::job);   // ★ notes30: one per lay
+}
+
+}  // namespace topoptbridge
+
+// ── ★ STAGE 7 STEP 20: A RUN'S FRAMES, LISTED AND MESHED (TOGenerative; the header's own note) ─────────────────
+#include <list>
+#include <memory>
+#include <mutex>
+#include "topopt/carve_frames_read.hpp"
+
+namespace topoptbridge {
+
+namespace {
+
+// One reader per frames file (the header and the frame list read once, then refreshed), and the last meshes made.
+struct CarveFramesCache {
+  std::mutex mu;
+  std::list<std::pair<std::string, std::shared_ptr<topopt::CarveFramesReader>>> readers;   // most recent first
+  struct Mesh {
+    std::string path;
+    std::size_t index;
+    bool shown;
+    std::shared_ptr<const ImportedMesh> mesh;
+  };
+  std::list<Mesh> meshes;   // most recent first
+  static constexpr std::size_t kReaders = 4, kMeshes = 8;
+
+  std::shared_ptr<topopt::CarveFramesReader> reader(const std::string& path) {
+    for (auto it = readers.begin(); it != readers.end(); ++it)
+      if (it->first == path) {
+        readers.splice(readers.begin(), readers, it);
+        return it->second;
+      }
+    auto r = std::make_shared<topopt::CarveFramesReader>(path);
+    readers.emplace_front(path, r);
+    if (readers.size() > kReaders) readers.pop_back();
+    return r;
+  }
+  // A frames file made anew under the same path (a re-run): drop what was read of the old one.
+  void forget(const std::string& path) {
+    readers.remove_if([&](const auto& e) { return e.first == path; });
+    meshes.remove_if([&](const Mesh& m) { return m.path == path; });
+  }
+};
+
+CarveFramesCache& carve_frames_cache() {
+  static CarveFramesCache c;
+  return c;
+}
+
+ImportedMesh carve_flatten(const topopt::TriangleMesh& m) {
+  ImportedMesh out;
+  out.vertices.reserve(m.vertices.size() * 3);
+  for (const auto& v : m.vertices) {
+    out.vertices.push_back(static_cast<float>(v.x));
+    out.vertices.push_back(static_cast<float>(v.y));
+    out.vertices.push_back(static_cast<float>(v.z));
+  }
+  out.indices.reserve(m.triangles.size() * 3);
+  for (const auto& t : m.triangles) {
+    out.indices.push_back(t[0]);
+    out.indices.push_back(t[1]);
+    out.indices.push_back(t[2]);
+  }
+  out.vertex_count = static_cast<int32_t>(m.vertices.size());
+  out.triangle_count = static_cast<int32_t>(m.triangle_count());
+  return out;
+}
+
+}  // namespace
+
+CarveFramesListing carve_frames_list(const std::string& frames_path, BridgeError& err) {
+  return guarded_err("carve_frames_list", err, [&]() -> CarveFramesListing {
+    CarveFramesCache& c = carve_frames_cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    std::shared_ptr<topopt::CarveFramesReader> r = c.reader(frames_path);
+    try {
+      r->refresh();
+    } catch (const std::exception&) {
+      // The file was made anew (a re-run): read it from the start.
+      c.forget(frames_path);
+      r = c.reader(frames_path);
+    }
+    CarveFramesListing out;
+    out.nx = r->nx(), out.ny = r->ny(), out.nz = r->nz();
+    out.spacing = r->spacing();
+    out.frames.reserve(r->frames().size());
+    for (const topopt::CarveFrameInfo& f : r->frames()) {
+      CarveFrameSummary s;
+      s.step = static_cast<int32_t>(f.step);
+      s.round = static_cast<int32_t>(f.round);
+      s.flags = f.flags;
+      s.pieces = f.pieces;
+      s.share = f.share;
+      s.grams = f.grams;
+      s.margin = f.margin;
+      s.seconds = f.seconds;
+      out.frames.push_back(s);
+    }
+    return out;
+  });
+}
+
+ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, bool shown, BridgeError& err) {
+  return guarded_err("carve_frame_mesh", err, [&]() -> ImportedMesh {
+    if (index < 0) throw std::out_of_range("carve_frame_mesh: no frame " + std::to_string(index));
+    const std::size_t k = static_cast<std::size_t>(index);
+    // One lock over the whole call: refresh() appends to the reader's frame list, which mesh() reads.
+    CarveFramesCache& c = carve_frames_cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    for (auto it = c.meshes.begin(); it != c.meshes.end(); ++it)
+      if (it->path == frames_path && it->index == k && it->shown == shown) {
+        c.meshes.splice(c.meshes.begin(), c.meshes, it);
+        return *it->mesh;
+      }
+    std::shared_ptr<topopt::CarveFramesReader> r = c.reader(frames_path);
+    if (k >= r->frames().size()) r->refresh();
+    auto m = std::make_shared<const ImportedMesh>(carve_flatten(r->mesh(k, shown)));
+    c.meshes.push_front({frames_path, k, shown, m});
+    if (c.meshes.size() > CarveFramesCache::kMeshes) c.meshes.pop_back();
+    return *m;
+  });
 }
 
 }  // namespace topoptbridge

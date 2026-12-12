@@ -25,11 +25,17 @@ public struct SegmentedGlass<Value: Hashable>: View {
     /// A setting row's small segments (the approved mockup's `.seg.sm`, 2026-11-02): 28 pt, 12 pt type, as wide as their
     /// words; each still takes a 44 pt tall tap.
     private let small: Bool
+    /// ★ His 12-12 (touch areas, 10a): small segments drawn at least `fingerWidth` wide, so with the split 2 pt gaps between
+    /// them every segment, the middle one too, takes a full 44 pt wide tap (Settings › Units: kg │ lb │ N).
+    private let fingerWide: Bool
+    /// 44 pt less the 2 pt gap between two small segments (each takes half of it).
+    public static var fingerWidth: CGFloat { DSTouch.minimum - 2 }
 
-    public init(_ segments: [Segment], selection: Binding<Value>, small: Bool = false) {
+    public init(_ segments: [Segment], selection: Binding<Value>, small: Bool = false, fingerWide: Bool = false) {
         self.segments = segments
         self._selection = selection
         self.small = small
+        self.fingerWide = fingerWide
     }
 
     public var body: some View {
@@ -39,25 +45,8 @@ public struct SegmentedGlass<Value: Hashable>: View {
     private var smallBody: some View {
         HStack(spacing: 2) {
             ForEach(segments) { seg in
-                let isOn = seg.value == selection
-                Button { selection = seg.value } label: {
-                    Text(seg.label)
-                        .font(.system(size: 12, weight: isOn ? .semibold : .medium))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundStyle(isOn ? DS.Color.textPrimary.color : DS.Color.textSecondary.color)
-                        .padding(.horizontal, 10)
-                        .frame(height: 28)
-                        .background {
-                            if isOn {
-                                RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
-                                    .fill(DS.Color.fillSelected.color)
-                            }
-                        }
-                        .contentShape(Rectangle().inset(by: -8))   // a 44 pt tall tap
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isOn ? .isSelected : [])
+                // his 12-11: each segment a 44 pt touch area, the gaps between them split (TouchTarget.swift)
+                DSTouchTarget("segment-\(seg.label)") { pad in smallSegment(seg, pad) }
             }
         }
         .padding(3)
@@ -76,24 +65,8 @@ public struct SegmentedGlass<Value: Hashable>: View {
     private var fullBody: some View {
         HStack(spacing: 0) {
             ForEach(segments) { seg in
-                let isOn = seg.value == selection
-                Button { selection = seg.value } label: {
-                    Text(seg.label)
-                        .dsStyle(DS.TypeScale.body)
-                        .lineLimit(1)                       // never wrap a segment label
-                        .minimumScaleFactor(0.8)            // shrink to fit before truncating
-                        .foregroundStyle(isOn ? DS.Color.textPrimary.color
-                                              : DS.Color.textPrimary.opacity(0.5).color)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, DS.Space.sm)
-                        .background {
-                            if isOn {
-                                RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
-                                    .fill(DS.Color.fillSelected.color)
-                            }
-                        }
-                }
-                .buttonStyle(.plain)
+                // his 12-11: each segment a 44 pt touch area, the gaps between them split (TouchTarget.swift)
+                DSTouchTarget("segment-\(seg.label)") { pad in fullSegment(seg, pad) }
             }
         }
         .padding(3)
@@ -106,6 +79,51 @@ public struct SegmentedGlass<Value: Hashable>: View {
                 }
         }
         .animation(.easeOut(duration: 0.15), value: selection)
+    }
+
+    private func smallSegment(_ seg: Segment, _ pad: DSTouchGrowth) -> some View {
+        let isOn = seg.value == selection
+        return Button { selection = seg.value } label: {
+            Text(seg.label)
+                .font(.system(size: 12, weight: isOn ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(isOn ? DS.Color.textPrimary.color : DS.Color.textSecondary.color)
+                .padding(.horizontal, 10)
+                .frame(minWidth: fingerWide ? Self.fingerWidth : nil)
+                .frame(height: 28)
+                .background {
+                    if isOn {
+                        RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
+                            .fill(DS.Color.fillSelected.color)
+                    }
+                }
+                .dsTouchPadding(pad)   // (was a 44 pt tall tap drawn past its frame, which never took one)
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
+    }
+
+    private func fullSegment(_ seg: Segment, _ pad: DSTouchGrowth) -> some View {
+        let isOn = seg.value == selection
+        return Button { selection = seg.value } label: {
+            Text(seg.label)
+                .dsStyle(DS.TypeScale.body)
+                .lineLimit(1)                       // never wrap a segment label
+                .minimumScaleFactor(0.8)            // shrink to fit before truncating
+                .foregroundStyle(isOn ? DS.Color.textPrimary.color
+                                      : DS.Color.textPrimary.opacity(0.5).color)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, DS.Space.sm)
+                .background {
+                    if isOn {
+                        RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
+                            .fill(DS.Color.fillSelected.color)
+                    }
+                }
+                .dsTouchPadding(pad)
+        }
+        .buttonStyle(.plain)
     }
 }
 

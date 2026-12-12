@@ -531,7 +531,7 @@ public struct ResultsScreen: View {
         .sheet(isPresented: Binding(
             get: { if case .ready = videoExport.state { return true } else { return false } },
             set: { if !$0 { videoExport.reset() } })) {
-            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]) }
+            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: a video that couldn't be saved says so in the corner's danger line — `exportFailureLine`)
         // The real STL export share sheet (EXPORT task): AirDrop / Files / Mail via
@@ -540,7 +540,7 @@ public struct ResultsScreen: View {
         .sheet(isPresented: Binding(
             get: { !stlExportURLs.isEmpty },
             set: { if !$0 { stlExportURLs = [] } })) {
-            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs) }
+            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: an STL that couldn't be exported says so in the corner's danger line — `exportFailureLine`)
     }

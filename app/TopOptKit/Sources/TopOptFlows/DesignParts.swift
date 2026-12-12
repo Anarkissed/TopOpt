@@ -157,6 +157,7 @@ public struct DSPanel<Content: View, Footer: View>: View {
                             })
                         }
                         .frame(height: bodyHeight)   // as tall as its rows, never past the panel's max
+                        .dsTouchClip()   // his 12-11: a row's touch area counts only the part the body shows (TouchTarget.swift)
                         .coordinateSpace(name: DSParts.bodySpace)
                         .onPreferenceChange(DSPanelRowsKey.self) { rows = $0 }
                         .background(GeometryReader { g in
@@ -171,18 +172,21 @@ public struct DSPanel<Content: View, Footer: View>: View {
                         let below = rows.filter { $0.value.maxY > shown + 4 }.sorted { $0.value.minY < $1.value.minY }
                         if !below.isEmpty {
                             // a tap brings the next page into view: the first row below the fold at the top
-                            Button { withAnimation(DS.Motion.sheetIn) { reader.scrollTo(below[0].key, anchor: .top) } } label: {
-                                HStack(spacing: 4) {
-                                    Text("\(below.count) more")
-                                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+                            DSTouchTarget("\(key)More") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                                Button { withAnimation(DS.Motion.sheetIn) { reader.scrollTo(below[0].key, anchor: .top) } } label: {
+                                    HStack(spacing: 4) {
+                                        Text("\(below.count) more")
+                                        Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+                                    }
+                                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
+                                    .frame(maxWidth: .infinity).frame(height: DSParts.moreHeight)
+                                    .background(DSParts.moreFill.color)
+                                    .overlay(alignment: .top) { Rectangle().fill(DSParts.strokeSub.color).frame(height: 1) }
+                                    .contentShape(Rectangle())
+                                    .dsTouchPadding(pad)
                                 }
-                                .font(.system(size: 12, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
-                                .frame(maxWidth: .infinity).frame(height: DSParts.moreHeight)
-                                .background(DSParts.moreFill.color)
-                                .overlay(alignment: .top) { Rectangle().fill(DSParts.strokeSub.color).frame(height: 1) }
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                             .background(DSParts.publish("\(key)More-\(below.count)"))
                             .accessibilityIdentifier("\(key)-more")
                         }
@@ -228,31 +232,34 @@ public struct DSPanel<Content: View, Footer: View>: View {
 
     /// Chevron + name + count, nothing else (U2). "view only" in tertiary when the panel is locked (Cut).
     private var header: some View {
-        Button { withAnimation(DS.Motion.sheetIn) { open.toggle() } } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(DS.Color.textSecondary.color)
-                    .rotationEffect(.degrees(open ? 0 : -90))
-                    .frame(width: 18)
-                Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                if viewOnly {
-                    Text("view only").font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
+        DSTouchTarget(key + "Header") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+            Button { withAnimation(DS.Motion.sheetIn) { open.toggle() } } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(DS.Color.textSecondary.color)
+                        .rotationEffect(.degrees(open ? 0 : -90))
+                        .frame(width: 18)
+                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if viewOnly {
+                        Text("view only").font(.system(size: 12)).foregroundStyle(DS.Color.textTertiary.color)
+                    }
+                    if let countLabel {
+                        Text(countLabel.text).font(.system(size: 13, weight: .medium)).foregroundStyle(countLabel.tint.color)
+                            .lineLimit(1).fixedSize()
+                    } else if let count {
+                        Text("\(count)").font(.system(size: 13, weight: .medium)).monospacedDigit()
+                            .foregroundStyle(DS.Color.textTertiary.color)
+                    }
                 }
-                if let countLabel {
-                    Text(countLabel.text).font(.system(size: 13, weight: .medium)).foregroundStyle(countLabel.tint.color)
-                        .lineLimit(1).fixedSize()
-                } else if let count {
-                    Text("\(count)").font(.system(size: 13, weight: .medium)).monospacedDigit()
-                        .foregroundStyle(DS.Color.textTertiary.color)
-                }
+                .padding(.horizontal, 14)
+                .frame(height: headerH)
+                .contentShape(Rectangle())
+                .dsTouchPadding(pad)
             }
-            .padding(.horizontal, 14)
-            .frame(height: headerH)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(DSParts.publish(key + "Header"))
         .accessibilityLabel(open ? "Fold \(title)" : "\(title), \(count ?? 0). Open")
         .accessibilityIdentifier("\(key)-header")
@@ -296,11 +303,14 @@ public struct DSPanelSection: View {
             if let count { Text("\(count)").font(.system(size: 10.5, weight: .bold)).foregroundStyle(DS.Color.textTertiary.color) }
             Spacer(minLength: 0)
             if let action {
-                Button(action: action.run) {
-                    Text(action.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
-                        .frame(minHeight: DSParts.target).contentShape(Rectangle())
+                DSTouchTarget(key + "Action") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                    Button(action: action.run) {
+                        Text(action.title).font(.system(size: 12, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
+                            .frame(minHeight: DSParts.target).contentShape(Rectangle())
+                            .dsTouchPadding(pad)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .background(DSParts.publish(key + "Action"))
             }
         }
@@ -441,9 +451,11 @@ public struct DSRow<Actions: View>: View {
         .background {
             // the row's tap: a plain Button behind its words (a synthesised click never reaches onTapGesture on the Mac host)
             if let tap {
-                Button { if !disabled { tap() } } label: { Color.clear.contentShape(Rectangle()) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(name)
+                DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                    Button { if !disabled { tap() } } label: { Color.clear.dsTouchPadding(pad) }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(name)
+                }
             }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -507,12 +519,15 @@ public struct DSRowEye: View {
     let toggle: () -> Void
     public init(hidden: Bool, key: String, toggle: @escaping () -> Void) { self.hidden = hidden; self.key = key; self.toggle = toggle }
     public var body: some View {
-        Button(action: toggle) {
-            Image(systemName: hidden ? "eye.slash" : "eye").font(.system(size: 14))
-                .foregroundStyle((hidden ? DS.Color.textTertiary : DS.Color.textSecondary).color)
-                .frame(width: DSParts.target, height: DSParts.target).contentShape(Rectangle())
+        DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+            Button(action: toggle) {
+                Image(systemName: hidden ? "eye.slash" : "eye").font(.system(size: 14))
+                    .foregroundStyle((hidden ? DS.Color.textTertiary : DS.Color.textSecondary).color)
+                    .frame(width: DSParts.target, height: DSParts.target).contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(DSParts.publish(key))
         .accessibilityLabel(hidden ? "Show" : "Hide from view")
         .accessibilityIdentifier(key)
@@ -526,11 +541,14 @@ public struct DSRowTrash: View {
     let action: () -> Void
     public init(key: String, action: @escaping () -> Void) { self.key = key; self.action = action }
     public var body: some View {
-        Button(action: action) {
-            Image(systemName: "trash").font(.system(size: 14)).foregroundStyle(DS.Color.textSecondary.color)
-                .frame(width: DSParts.target, height: DSParts.target).contentShape(Rectangle())
+        DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+            Button(action: action) {
+                Image(systemName: "trash").font(.system(size: 14)).foregroundStyle(DS.Color.textSecondary.color)
+                    .frame(width: DSParts.target, height: DSParts.target).contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(DSParts.publish(key))
         .accessibilityLabel("Delete")
         .accessibilityIdentifier(key)
@@ -549,16 +567,19 @@ public struct DSSwitch: View {
     }
     public var body: some View {
         let w: CGFloat = small ? 42 : 51, h: CGFloat = small ? 26 : 31, knob: CGFloat = small ? 22 : 27
-        Button(action: toggle) {
-            ZStack(alignment: isOn ? .trailing : .leading) {
-                Capsule().fill(isOn ? DS.Color.okGreen.color : Color.white.opacity(0.16)).frame(width: w, height: h)
-                Circle().fill(Color.white).frame(width: knob, height: knob).padding(2)
-                    .shadow(color: .black.opacity(0.3), radius: 3, y: 2)
+        DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+            Button(action: toggle) {
+                ZStack(alignment: isOn ? .trailing : .leading) {
+                    Capsule().fill(isOn ? DS.Color.okGreen.color : Color.white.opacity(0.16)).frame(width: w, height: h)
+                    Circle().fill(Color.white).frame(width: knob, height: knob).padding(2)
+                        .shadow(color: .black.opacity(0.3), radius: 3, y: 2)
+                }
+                .frame(minWidth: DSParts.target, minHeight: DSParts.target).contentShape(Rectangle())
+                .opacity(enabled ? 1 : 0.4)
+                .dsTouchPadding(pad)
             }
-            .frame(minWidth: DSParts.target, minHeight: DSParts.target).contentShape(Rectangle())
-            .opacity(enabled ? 1 : 0.4)
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .disabled(!enabled)
         .background(DSParts.publish(key))
         .accessibilityValue(isOn ? "On" : "Off")
@@ -628,9 +649,13 @@ public struct DSChip: View {
     public var body: some View {
         Group {
             if let action {
-                Button(action: action) { face.frame(minWidth: DSParts.target, minHeight: DSParts.target).contentShape(Rectangle()) }
+                DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                    Button(action: action) {
+                        face.frame(minWidth: DSParts.target, minHeight: DSParts.target).dsTouchPadding(pad)
+                    }
                     .buttonStyle(.plain)
-                    .disabled(state == .disabled)
+                }
+                .disabled(state == .disabled)
             } else {
                 face
             }
@@ -753,25 +778,28 @@ public struct DSRunButton: View {
                 DSChip(.fix(fixTitle), key: key + "Fix", action: fix)
             }
             if let info { InfoTip(key: key + "Info", text: info, label: infoTitle) }   // its own 44 pt target
-            Button(action: action) {
-                Group {
-                    if let progress {   // ★ his pick 11-21: the ring and the count-down, once a second (this view only)
-                        TimelineView(.periodic(from: progress.started, by: 1)) { ctx in
-                            lines(ring: progress.fraction(at: ctx.date), spinner: progress.fraction(at: ctx.date) == nil,
-                                  line: progress.line(at: ctx.date))
+            DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                Button(action: action) {
+                    Group {
+                        if let progress {   // ★ his pick 11-21: the ring and the count-down, once a second (this view only)
+                            TimelineView(.periodic(from: progress.started, by: 1)) { ctx in
+                                lines(ring: progress.fraction(at: ctx.date), spinner: progress.fraction(at: ctx.date) == nil,
+                                      line: progress.line(at: ctx.date))
+                            }
+                        } else {
+                            lines(ring: nil, spinner: busy, line: line2)
                         }
-                    } else {
-                        lines(ring: nil, spinner: busy, line: line2)
                     }
+                    .foregroundStyle(grey ? DS.Color.textDisabled.color : Color.white)
+                    .fixedSize()   // its own size, max(250, the lines + 44), whatever the parent offers (DSRunLabelLayout)
+                    .background(Capsule().fill((grey ? DS.Color.fillDisabled : busy ? DS.Color.accent.opacity(0.25) : DS.Color.accent).color))
+                    .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(busy ? 0.6 : 0).color, lineWidth: 1))
+                    .partsShadow(grey || busy ? nil : DS.Shadow.accentGlow)
+                    .contentShape(Capsule())
+                    .dsTouchPadding(pad)
                 }
-                .foregroundStyle(grey ? DS.Color.textDisabled.color : Color.white)
-                .fixedSize()   // its own size, max(250, the lines + 44), whatever the parent offers (DSRunLabelLayout)
-                .background(Capsule().fill((grey ? DS.Color.fillDisabled : busy ? DS.Color.accent.opacity(0.25) : DS.Color.accent).color))
-                .overlay(Capsule().strokeBorder(DS.Color.accent.opacity(busy ? 0.6 : 0).color, lineWidth: 1))
-                .partsShadow(grey || busy ? nil : DS.Shadow.accentGlow)
-                .contentShape(Capsule())
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .disabled({ if case .disabled = state { return true }; return false }())
             .background(DSParts.publish(key))
             .accessibilityIdentifier(key)
@@ -854,11 +882,11 @@ public struct DSSplitButton<Items: View>: View {
     /// True when it opens a menu (its items); false for the plain button.
     public var isMenu: Bool { action == nil }
     public var body: some View {
-        Group {
+        DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
             if let action {
-                Button(action: action) { face }.buttonStyle(.plain)
+                Button(action: action) { face.dsTouchPadding(pad) }.buttonStyle(.plain)
             } else {
-                Menu { items } label: { face }
+                Menu { items } label: { face.dsTouchPadding(pad) }
                     .menuIndicator(.hidden)
                     .menuStyle(.button).buttonStyle(.plain)
             }
@@ -910,28 +938,31 @@ public struct DSGlassButton: View {
         self.accent = accent; self.key = key; self.action = action
     }
     public var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                if let systemImage { Image(systemName: systemImage).font(.system(size: 15, weight: .semibold)) }
-                Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).fixedSize()
-                if let detail {
-                    Text(detail).font(.system(size: 15, weight: .medium)).foregroundStyle(DS.Color.textTertiary.color)
-                        .lineLimit(1).fixedSize()
-                        .background(DSParts.publish("\(key)-detail"))
+        DSTouchTarget(key) { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    if let systemImage { Image(systemName: systemImage).font(.system(size: 15, weight: .semibold)) }
+                    Text(title).font(.system(size: 15, weight: .semibold)).lineLimit(1).fixedSize()
+                    if let detail {
+                        Text(detail).font(.system(size: 15, weight: .medium)).foregroundStyle(DS.Color.textTertiary.color)
+                            .lineLimit(1).fixedSize()
+                            .background(DSParts.publish("\(key)-detail"))
+                    }
+                    if chevron {
+                        Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                            // (the mockup keeps ⌄ while what it opens is up)
+                    }
                 }
-                if chevron {
-                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
-                        // (the mockup keeps ⌄ while what it opens is up)
-                }
+                .foregroundStyle(accent ? Color.white : DS.Color.textPrimary.color)
+                .padding(.horizontal, 16).frame(height: DSParts.glassHeight)
+                .background(Capsule().fill((accent ? DS.Color.accent : selected ? DS.Color.fillSelected : DS.Surface.bar).color))
+                .overlay(Capsule().strokeBorder(DS.Color.strokePanel.opacity(accent ? 0 : 1).color, lineWidth: 1))
+                .partsShadow(accent ? DS.Shadow.accentGlow : nil)
+                .contentShape(Capsule())
+                .dsTouchPadding(pad)
             }
-            .foregroundStyle(accent ? Color.white : DS.Color.textPrimary.color)
-            .padding(.horizontal, 16).frame(height: DSParts.glassHeight)
-            .background(Capsule().fill((accent ? DS.Color.accent : selected ? DS.Color.fillSelected : DS.Surface.bar).color))
-            .overlay(Capsule().strokeBorder(DS.Color.strokePanel.opacity(accent ? 0 : 1).color, lineWidth: 1))
-            .partsShadow(accent ? DS.Shadow.accentGlow : nil)
-            .contentShape(Capsule())
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(DSParts.publish(key))
         .accessibilityIdentifier(key)
     }
@@ -1000,43 +1031,49 @@ public struct DSFolderTabs: View {
     public var body: some View {
         VStack(spacing: 6) {
             ForEach(tabs) { t in
-                Button { pick(t.id) } label: {
-                    VStack(spacing: 4) {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill((t.colour ?? DS.Color.textTertiary).color).frame(width: 22, height: 22)
-                            .overlay {
-                                if let b = t.badge {
-                                    Text("\(b)").font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+                DSTouchTarget("\(key)-\(t.id)") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                    Button { pick(t.id) } label: {
+                        VStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill((t.colour ?? DS.Color.textTertiary).color).frame(width: 22, height: 22)
+                                .overlay {
+                                    if let b = t.badge {
+                                        Text("\(b)").font(.system(size: 11, weight: .bold)).monospacedDigit().foregroundStyle(.white)
+                                    }
                                 }
-                            }
-                        // ★ a name is drawn whole, never cut (his R7-S rule, #362 11-04 04:59Z): as many lines as it needs
-                        Text(t.title).font(.system(size: 10.5)).multilineTextAlignment(.center)
-                            .lineLimit(Self.controlOneLineTitle ? 1 : nil)
-                            .fixedSize(horizontal: false, vertical: !Self.controlOneLineTitle)
-                            .background(DSParts.publish("\(key)-\(t.id)-title"))   // (#362: a whole name is checked by its frame)
+                            // ★ a name is drawn whole, never cut (his R7-S rule, #362 11-04 04:59Z): as many lines as it needs
+                            Text(t.title).font(.system(size: 10.5)).multilineTextAlignment(.center)
+                                .lineLimit(Self.controlOneLineTitle ? 1 : nil)
+                                .fixedSize(horizontal: false, vertical: !Self.controlOneLineTitle)
+                                .background(DSParts.publish("\(key)-\(t.id)-title"))   // (#362: a whole name is checked by its frame)
+                        }
+                        .foregroundStyle((t.id == selected ? DS.Color.textPrimary : DS.Color.textSecondary).color)
+                        .padding(.vertical, 8).padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, minHeight: DSParts.target)
+                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(t.id == selected ? DS.Color.fillSelected.color : .clear))
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
                     }
-                    .foregroundStyle((t.id == selected ? DS.Color.textPrimary : DS.Color.textSecondary).color)
-                    .padding(.vertical, 8).padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: DSParts.target)
-                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(t.id == selected ? DS.Color.fillSelected.color : .clear))
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .background(DSParts.publish("\(key)-\(t.id)"))
                 .accessibilityAddTraits(t.id == selected ? .isSelected : [])
                 .accessibilityIdentifier("\(key)-\(t.id)")
             }
             if let add {
-                Button(action: add) {
-                    VStack(spacing: 4) {
-                        Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
-                        Text("New").font(.system(size: 10.5))
+                DSTouchTarget("\(key)-new") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                    Button(action: add) {
+                        VStack(spacing: 4) {
+                            Image(systemName: "plus").font(.system(size: 14, weight: .semibold))
+                            Text("New").font(.system(size: 10.5))
+                        }
+                        .foregroundStyle(DS.Color.accent.color)
+                        .frame(maxWidth: .infinity, minHeight: DSParts.target).contentShape(Rectangle())
+                        .dsTouchPadding(pad)
                     }
-                    .foregroundStyle(DS.Color.accent.color)
-                    .frame(maxWidth: .infinity, minHeight: DSParts.target).contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .background(DSParts.publish("\(key)-new"))
                 .accessibilityIdentifier("\(key)-new")
             }
@@ -1073,12 +1110,15 @@ public struct DSLegend<Selector: View>: View {
                 Text(title).font(.system(size: 13, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
                 Spacer(minLength: 8)
                 if let toggleReading {
-                    Button(action: toggleReading) {
-                        Text(reading ? "Tap the part to read" : "Tap to read").font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(DS.Color.accent.color)
-                            .frame(minHeight: DSParts.target).contentShape(Rectangle())
+                    DSTouchTarget(key + "Read") { pad in   // his 12-11: the 44 pt touch area (TouchTarget.swift)
+                        Button(action: toggleReading) {
+                            Text(reading ? "Tap the part to read" : "Tap to read").font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(DS.Color.accent.color)
+                                .frame(minHeight: DSParts.target).contentShape(Rectangle())
+                                .dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     .background(DSParts.publish(key + "Read"))
                     .accessibilityIdentifier(key + "-read")
                 }

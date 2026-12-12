@@ -168,6 +168,7 @@ struct AppPopupLayer: View {
             // too. The reader measured the safe area only, so the dim (framed to its size) stopped short of the bars the
             // workspace draws into the bottom and top insets; the reader now takes the whole window.
             .ignoresSafeArea(edges: Self.controlSafeAreaDim ? [] : .all)
+            .dsTouchCover(2)   // his 12-11: what a pop-up covers takes no touch area while it is up (TouchTarget.swift)
             .transition(.opacity)
             .zIndex(100)
         }
@@ -214,6 +215,7 @@ struct AppPopupLayer: View {
                     content
                     ScrollView(.vertical, showsIndicators: true) { content }
                         .frame(maxHeight: max(200, room.height - 2 * AppInfoCard.margin))
+                        .dsTouchClip()   // his 12-11 (TouchTarget.swift)
                 }
             }
             .contentShape(Rectangle())

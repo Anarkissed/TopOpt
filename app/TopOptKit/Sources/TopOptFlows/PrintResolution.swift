@@ -346,7 +346,7 @@ struct PrintResolutionLayer: View {
             if let m = flow.making { makingCard(m) }
         }
         .sheet(isPresented: Binding(get: { flow.share != nil }, set: { if !$0 { flow.share = nil } })) {
-            if let u = flow.share { ShareSheet(items: [u]) }
+            if let u = flow.share { ShareSheet(items: [u]).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
     }
 

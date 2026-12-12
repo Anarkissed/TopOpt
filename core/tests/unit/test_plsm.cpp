@@ -46,6 +46,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -645,6 +648,196 @@ void test_calm_skin_measure_and_gradient() {
   CHECK(testedw > 30 && badw == 0, "calm skin: the weighted gradient disagrees with finite differences");
 }
 
+// ── ★ THE NET MOVE (stage 7 step 5, PlsmOptions::settle_span) ──────────────
+// The preview rule measures each counted shape against the one settle_span counted iterations
+// earlier. Two runs of one cantilever, identical but for the settle numbers (the measure only
+// reads, so their iterates are the same until one stops): A measures every iteration against the
+// one before (today's rule), B against the one 4 iterations earlier.
+//  - B's first measure is at iteration 5 (iterations 1-4 are only kept; no ramp here, so all count);
+//  - a net move is never more than the moves it spans (|f5 - f1| <= sum |f(k+1) - f(k)|), the
+//    triangle inequality, which A's per-iteration records give;
+//  - a run that stopped on it says "settled", at the iteration it names.
+void test_net_move_settle() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  PlsmOptions a;
+  a.knots = PlsmKnots{2.0, 2.0, 2.0};
+  a.seed = "holes";
+  a.max_iterations = 40;
+  a.settle_cubes = 1e-9;  // never quiet: A runs to the ceiling and records every iteration
+  a.settle_rounds = 3;
+  PlsmOptions b = a;
+  b.settle_span = 4;
+  b.settle_cubes = 0.05;
+  b.settle_rounds = 1;
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, a);
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, b);
+
+  CHECK(!ra.settle_iterations.empty() && ra.settle_iterations.front() == 2,
+        "today's rule measures from the second iteration, against the one before");
+  CHECK(!rb.settle_iterations.empty() && rb.settle_iterations.front() == 5,
+        "the net move's first measure is 4 counted iterations after the first kept shape");
+  bool spans_ok = !rb.settle_iterations.empty();
+  int compared = 0;
+  for (std::size_t q = 0; q < rb.settle_iterations.size(); ++q) {
+    const int t = rb.settle_iterations[q];
+    double sum = 0.0;
+    int found = 0;
+    for (std::size_t u = 0; u < ra.settle_iterations.size(); ++u)
+      if (ra.settle_iterations[u] > t - 4 && ra.settle_iterations[u] <= t) {
+        sum += ra.settle_symdiff_mm3[u];
+        ++found;
+      }
+    if (found != 4) continue;
+    ++compared;
+    if (rb.settle_symdiff_mm3[q] > sum * (1.0 + 1e-5) + 1e-9) spans_ok = false;
+  }
+  CHECK(spans_ok && compared > 0,
+        "a net move over 4 iterations is never more than the 4 moves it spans");
+  if (rb.settle_iteration > 0) {
+    CHECK(rb.stop_reason == "settled", "a run the net move stopped says \"settled\"");
+    CHECK(rb.settle_iterations.back() == rb.settle_iteration && rb.settle_move_mm.back() < 0.05,
+          "it stopped at its first measure under the limit, the last one it recorded");
+  } else {
+    CHECK(rb.stop_reason != "settled", "a run that never settled does not say it did");
+  }
+}
+
+// ── ★ THE PREVIEW'S PROBE (stage 7 step 6, PlsmOptions::margin_estimate_tol) ─
+// Stand-in probes count their calls. With the settle stop on and the estimate on:
+//  - within the band (5 % off): every probe is the estimate; the full probe runs once, at the first;
+//  - outside it (50 % off): the first probe's full reading is recorded, and the full probe runs from
+//    then on every 2 x the cadence (20); the estimate is never called again;
+//  - with the settle stop off the estimate is not used at all.
+void test_preview_probe_estimate() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  int full_calls = 0, est_calls = 0;
+  double est_value = 2.1;
+  PlsmOptions p;
+  p.knots = PlsmKnots{2.0, 2.0, 2.0};
+  p.seed = "holes";
+  p.max_iterations = 40;
+  p.settle_cubes = 1e-9;  // never settles: the run goes to 40 iterations
+  p.margin_probe_every = 10;
+  p.margin_estimate_tol = 1e-4;
+  p.margin_probe = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++full_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = 2.0;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  p.margin_estimate = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++est_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = est_value;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 4 && full_calls == 1,
+        "within the band: four estimates (10, 20, 30, 40) and one full probe, beside the first");
+  bool all_est = ra.margin_probe_values.size() == 4;
+  for (const double m : ra.margin_probe_values) all_est = all_est && std::fabs(m - 2.1) < 1e-12;
+  CHECK(all_est, "within the band the run records the estimates");
+
+  full_calls = est_calls = 0;
+  est_value = 3.0;
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 1 && full_calls == 3,
+        "outside the band: one estimate, then the full probe at 10, 20 and 40 (every 20)");
+  CHECK(rb.margin_probe_iterations.size() == 3 && rb.margin_probe_iterations[0] == 10 &&
+            rb.margin_probe_iterations[1] == 20 && rb.margin_probe_iterations[2] == 40 &&
+            std::fabs(rb.margin_probe_values[0] - 2.0) < 1e-12,
+        "outside the band the first probe records the full reading, and the cadence doubles");
+
+  full_calls = est_calls = 0;
+  PlsmOptions q = p;
+  q.settle_cubes = 0.0;
+  (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, q);
+  CHECK(est_calls == 0 && full_calls > 0, "with the settle stop off the estimate is never used");
+}
+// ── ★ THE STEP-END STATE (stage 7 step 15): the remove-only limit round-trips exactly ──
+void test_remove_only_state_round_trip() {
+  topopt::PlsmRemoveOnly a;
+  a.k = 3;
+  a.last_samples = {0.25, -1.5, 3.0e-300, 1.0 / 3.0};
+  a.last_cells = {7, 0, 123456789};
+  a.last_grid = {-0.0, 2.5, -7.125};
+  const std::string path = "test_plsm_ro_state.bin";
+  std::string err;
+  CHECK(topopt::plsm_remove_only_save(a, path, &err), "the state saves");
+  topopt::PlsmRemoveOnly b;
+  CHECK(topopt::plsm_remove_only_load(&b, path, &err), "the state loads");
+  CHECK(b.k == a.k && b.last_cells == a.last_cells && b.last_samples.size() == a.last_samples.size() &&
+            std::memcmp(b.last_samples.data(), a.last_samples.data(), a.last_samples.size() * sizeof(double)) == 0 &&
+            b.last_grid.size() == a.last_grid.size() &&
+            std::memcmp(b.last_grid.data(), a.last_grid.data(), a.last_grid.size() * sizeof(double)) == 0,
+        "every value comes back bit for bit (-0.0 and a denormal-range value included)");
+  {  // a cut file is refused, not read short
+    std::ifstream in(path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size() - 8));
+  }
+  topopt::PlsmRemoveOnly c;
+  c.k = 99;
+  CHECK(!topopt::plsm_remove_only_load(&c, path, &err) && c.k == 99 && !err.empty(),
+        "a cut file is refused and the state is left as it was");
+  std::remove(path.c_str());
+}
 }  // namespace
 
 int main() {
@@ -659,6 +852,9 @@ int main() {
   test_margin_plateau_stop_returns_the_peak();
   test_fraction_refusals();
   test_calm_skin_measure_and_gradient();
+  test_net_move_settle();
+  test_preview_probe_estimate();
+  test_remove_only_state_round_trip();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
