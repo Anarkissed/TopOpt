@@ -10970,8 +10970,9 @@ void check_whole_weld_memory(long long triangles, double available_mb) {
   std::fprintf(stderr, "[finish] weld: the whole file (%lld triangles) needs about %.0f MB, %.0f MB free: stopped\n",
                triangles, need_mb, available_mb);
   char buf[240];
-  std::snprintf(buf, sizeof buf, "Finishing this design needs about %.1f GB of free memory and %.1f GB is free now; "
-                "close other apps and finish it again.", need_mb / 1024.0, available_mb / 1024.0);
+  // On screen (a centred pop-up), so his words (12-11).
+  std::snprintf(buf, sizeof buf, "This finish needs about %.1f GB of free memory, and %.1f GB is free right now. "
+                "Close other apps, then tap Finish again.", need_mb / 1024.0, available_mb / 1024.0);
   throw JobError(buf);
 }
 
