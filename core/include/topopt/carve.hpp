@@ -131,6 +131,11 @@ struct CarveOptions {
   // resolution 64) from this seed and then put on the job's grid, so a seed is the same blob on any grid.
   // A made start is written as start.fill.f32 (+ sidecar), start.stl and start.json. With a made start and
   // no `ref`, the steps are shares of the start's own weight.
+  // A random start of a remove-only run (Generative Design) whose kept part holds both an anchor and a load, or
+  // whose own check is under the pass mark, is SETTLED AS IT IS MADE (12-12, to_carve.inc): one Topology
+  // Optimization pass at its own weight (net10) puts its material where the load runs before step 1; that shape is
+  // the start (start.fill.f32, start.stl, start.json, its own check and grams; the drawn one beside it as
+  // start_drawn.*), and every step from step 1 on is remove only.
   int start_seed = -1;
   // Make the start, write it and stop (no check, no carve; `rungs` may be empty).
   bool start_only = false;

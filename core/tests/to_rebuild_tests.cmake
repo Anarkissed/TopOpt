@@ -296,3 +296,18 @@ if(ZLIB_FOUND)
   target_compile_definitions(test_to_carve_frames_read PRIVATE TOPOPT_HAVE_ZLIB)
 endif()
 add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
+
+# THE START, SETTLED AS IT IS MADE (12-12; to_carve.inc): a Generative Design random start whose kept part holds an
+# anchor and a load carries the load before step 1, and every step from step 1 on removes only (frames.bin and the
+# saved step designs, against the main blob's count); a cancel while it settles; a stopped run carried on (the settled
+# start read back, the unbroken run's step files byte for byte). A small L bracket made in the test, carved through
+# carve_mode_job (the app's and the worker's path). About a minute.
+if(TARGET test_cli)
+  add_executable(test_carve_settled_start tests/validation/test_carve_settled_start.cpp)
+  target_link_libraries(test_carve_settled_start PRIVATE topopt)
+  target_compile_definitions(test_carve_settled_start PRIVATE
+    MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+    SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+  add_test(NAME carve_settled_start COMMAND test_carve_settled_start)
+  set_tests_properties(carve_settled_start PROPERTIES TIMEOUT 900)
+endif()

@@ -425,6 +425,20 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   std::vector<double> made_start;
   std::string fill_name = opt.fill, ref_name = opt.ref;
   bool start_one_part_holds_both = false;  // the settle's first reason (below)
+  // A START SETTLED AS IT WAS MADE (below), CARRIED ON: the stopped run saved the settled shape as start.fill.f32 and
+  // the drawn start beside it (start_drawn.*). Made again from its seed, the drawn start is written over it, so the
+  // settled start and its record are read back first and used again as they were (the same bytes, no second settle).
+  std::vector<double> settled_back;
+  std::string settled_back_rec;
+  if (opt.resume && opt.remove_only && opt.start_seed >= 1 && !redo) {
+    std::error_code se;
+    if (std::filesystem::exists(join_path(out_dir, "start_drawn.json"), se)) {
+      settled_back = carve_read_fill(join_path(out_dir, "start.fill.f32"), "(the settled start)", G);
+      std::ifstream in(join_path(out_dir, "start.json"));
+      settled_back_rec.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+      if (settled_back_rec.empty()) throw JobError("carve: resume: the settled start's record start.json is missing");
+    }
+  }
   if (opt.start_seed >= 0) {
     const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, opt, out_dir);
     start_one_part_holds_both = st.anchor_and_load_in_one_part;
@@ -438,7 +452,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (ref_name.empty()) ref_name = fill_name + " (the start itself)";
   }
   const std::vector<double> fill_in = opt.start_seed >= 0 ? made_start : carve_read_fill(opt.fill, "--fill", G);
-  const std::vector<double> ref_in =
+  std::vector<double> ref_in =  // a settled start (below) is its own reference
       opt.start_seed >= 0 && opt.ref.empty() ? made_start : carve_read_fill(opt.ref, "--ref", G);
   if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
 
@@ -465,7 +479,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // value (load and anchor voxels the mask leaves free included): it is the seed exactly, so a later
   // run carries on as the first run would have.
   if (opt.fill.size() > 4 && opt.fill.compare(opt.fill.size() - 4, 4, ".f64") == 0) fill = fill_in;
-  const double f_start = carve_active_fraction(G, mask, fill);
+  double f_start = carve_active_fraction(G, mask, fill);  // a settled start (below) is measured again
   const double vox = h * h * h;
   std::fprintf(stderr,
                "[carve] carve, the fill %s: the start fills %.4f of the design space (%zu voxels of %.3f mm, "
@@ -487,6 +501,159 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   }
   std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
                start_margin, start_grams, start_solid_grams);
+  // THE JOB'S OWN OPTIMISER: the options build_job_setup made for this job (as `run` does), with `run`'s own
+  // additions; the steps' (below) and the start's settle's.
+  auto run_options = [&]() {
+    MinimizePlasticOptions oo = setup.options;
+    // The steps are fractions of the DESIGN SPACE (as carve_active_fraction measures them), so
+    // the optimiser's target is too (trial d5a29a18: without it a job with a design box and no
+    // "redesign" had each step rescaled to the part's own volume, and the target fell to its floor).
+    oo.volume_basis_domain = true;
+    oo.top_skin_mm = job.loads.top_solid_mm;
+    oo.bottom_skin_mm = job.loads.bottom_solid_mm;
+    oo.pocket_lattice_posture = job.lattice.present;
+    if (opt.threads > 0) {
+      fea_set_matfree_threads(opt.threads);
+      if (oo.plsm.mode == PlsmMode::Parametric) oo.plsm.threads = opt.threads;
+    }
+    if (oo.simp.use_solver_settings) oo.simp.solver_settings = fea_current_solver_settings();
+    oo.on_variant = nullptr;
+    oo.progress = nullptr;
+    return oo;
+  };
+  // ★ THE START, SETTLED AS IT IS MADE (12-12; his "Why can't we just add the material before its first step?").
+  // A RANDOM start (seed 1 and up) of a remove-only run (Generative Design) is made of the kept parts and routes
+  // between them. Where one kept part holds both an anchor and a load (the shelf bracket: both plates kept), no route
+  // joins them through the design space and the drawn start is the kept part swollen, with no brace (0.46x to 0.80x
+  // at 40 N, under the pass mark before any step); and no random start whose own check is under the pass mark can be
+  // helped by removing plastic. Such a start is SETTLED AS IT IS MADE, before step 1: one Topology Optimization pass
+  // (plastic moves) at the drawn start's own weight, with the run's own optimiser and the preview's step end (net10:
+  // the net move over 10 counted rounds, so a surface that jolts back and forth, as the calm surface's re-fits do,
+  // still ends), puts its material where the load runs. That shape IS the start: written as start.fill.f32 and
+  // start.stl (through float32, as every made start), the drawn one kept beside it (start_drawn.*), checked as the
+  // start (its own grams and strength), the steps' weights are shares of its own, and it is the first frame's shape.
+  // Every step, from step 1 on, is remove only, as every other start's. Every other start, and every main blob, runs
+  // exactly as before (same bytes).
+  const double settle_pass_mark = setup.options.margin_stop > 0.0 ? setup.options.margin_stop : 1.5;  // the path's
+  const bool settle_start = opt.remove_only && !redo && opt.start_seed >= 1 &&
+                            (start_one_part_holds_both || !(start_margin >= settle_pass_mark));
+  std::string settle_json;  // carve.json's record of it
+  if (settle_start) {
+    const std::string why = start_one_part_holds_both ? "one kept part holds an anchor and a load"
+                                                      : "the start is under the pass mark";
+    const double drawn_fill = f_start, drawn_margin = start_margin, drawn_grams = start_grams,
+                 drawn_solid = start_solid_grams;
+    std::vector<double> settled(n, 0.0);
+    std::string rec;  // start.json: the settled start's record
+    if (!settled_back.empty()) {
+      settled = settled_back;
+      rec = settled_back_rec;
+      while (!rec.empty() && (rec.back() == '\n' || rec.back() == ' ')) rec.pop_back();
+      std::fprintf(stderr, "[carve] the start: settled when it was first made (%s); read back from start.fill.f32\n",
+                   why.c_str());
+    } else {
+      std::fprintf(stderr,
+                   "[carve] the start: this random start %s, so it is settled as it is made: one Topology "
+                   "Optimization pass (plastic moves) at its own weight (%.4f of the design space), ending once the "
+                   "shape is within %.4f of a cube of the shape 10 counted iterations earlier (net10; at most %d); "
+                   "remove only from step 1 on\n",
+                   start_one_part_holds_both
+                       ? "has a kept part holding both an anchor and a load (no route joins them)"
+                       : "is under the pass mark",
+                   f_start, opt.settle_cubes * 10.0, opt.settle_cap);
+      MinimizePlasticOptions so = run_options();
+      if (opt.probe_estimate) {  // as the steps' (below)
+        so.plsm.margin_estimate_tol = so.plsm.cg_tolerance_loose > 0.0 ? so.plsm.cg_tolerance_loose : 1e-4;
+        so.plsm.margin_estimate_compare_all = opt.probe_compare;
+      }
+      so.plsm.map_reuse = opt.map_reuse;
+      so.plsm.settle_cubes = opt.settle_cubes * 10.0;  // net10, as carve_step_end sets it for the preview
+      so.plsm.settle_rounds = 1;
+      so.plsm.settle_span = 10;
+      so.plsm.max_iterations = opt.settle_cap;
+      so.volume_fraction_ladder = {f_start};  // the drawn start's own weight
+      so.initial_design = fill;
+      so.cancel = opt.cancel;
+      so.on_density_snapshot = [&](const DensitySnapshotEvent& ev) {
+        if (!ev.boundary && opt.on_round) opt.on_round(0, ev.iteration);  // the app's progress (and its cancel)
+      };
+      if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
+      const auto ts = std::chrono::steady_clock::now();
+      const MinimizePlasticResult sr =
+          minimize_plastic(setup.grid, materials.find(job.material)->second, job.material, setup.bcs, rules, so);
+      const double settle_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - ts).count();
+      if (sr.cancelled) throw CarveCancelled("carve: cancelled while the start was settled");
+      if (sr.evaluated.empty()) throw JobError("carve: the start's settle made no design");
+      const MinimizePlasticVariant& sv = sr.evaluated.front();
+      const std::vector<double>& rho = sv.optimization.physical_density;
+      if (rho.size() != n || sr.solved_grid.voxel_count() != n)
+        throw JobError("carve: the start's settle made no design on the solve grid");
+      for (std::size_t v = 0; v < n; ++v) settled[v] = static_cast<double>(static_cast<float>(rho[v]));
+      rec = "{\"kind\": \"settled\", \"seed\": " + std::to_string(opt.start_seed) + ", \"why\": " + json_str(why) +
+            ", \"made_from\": \"start_drawn.json\", \"step_end\": \"net10\", \"settle_cubes\": " +
+            std::to_string(opt.settle_cubes * 10.0) + ", \"settle_span\": 10, \"settle_cap\": " +
+            std::to_string(opt.settle_cap) + ", \"target\": " + std::to_string(f_start) + ", \"reached\": " +
+            std::to_string(sv.optimization.volume_fraction) + ", \"rounds\": " +
+            std::to_string(sv.optimization.iterations) + ", \"stop\": " + json_str(sv.plsm_stop_reason) +
+            ", \"compliance\": " + std::to_string(sv.optimization.compliance) + ", \"seconds\": " +
+            std::to_string(settle_s) + ", \"design_share\": " +
+            std::to_string(carve_active_fraction(G, mask, settled)) +
+            ", \"files\": {\"fill\": \"start.fill.f32\", \"stl\": \"start.stl\", \"drawn_fill\": "
+            "\"start_drawn.fill.f32\", \"drawn_stl\": \"start_drawn.stl\"}}";
+      std::fprintf(stderr, "[carve] the start: settled in %d iterations (%s), %.4f of the design space, %.1f s\n",
+                   sv.optimization.iterations, sv.plsm_stop_reason.c_str(), sv.optimization.volume_fraction,
+                   settle_s);
+    }
+    // The drawn start's files kept beside it (start_drawn.*), the settled start's written as the start's.
+    for (const char* nm : {"start.fill.f32", "start.fill.f32.json", "start.stl", "start.json"}) {
+      std::error_code fe;
+      std::filesystem::rename(join_path(cdir, nm), join_path(cdir, std::string("start_drawn") + (nm + 5)), fe);
+      if (fe) throw JobError("carve: the drawn start's " + std::string(nm) + " was not kept: " + fe.message());
+    }
+    {
+      std::vector<float> f32(n);
+      for (std::size_t v = 0; v < n; ++v) f32[v] = static_cast<float>(settled[v]);
+      const std::string fp = join_path(cdir, "start.fill.f32");
+      std::ofstream(fp, std::ios::binary)
+          .write(reinterpret_cast<const char*>(f32.data()), static_cast<std::streamsize>(n * sizeof(float)));
+      char side[256];
+      std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n",
+                    G.origin.x, G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
+      std::ofstream(fp + ".json") << side;
+      write_stl_file(join_path(cdir, "start.stl"), marching_cubes(G, settled, 0.5));
+      std::ofstream(join_path(cdir, "start.json")) << rec << "\n";
+    }
+    // THE START the steps start from, and their reference (a made start is its own): the settled shape.
+    if (opt.ref.empty()) ref_in = settled;
+    for (std::size_t i = 0; i < n; ++i) {
+      if (G.tags[i] == VoxelTag::Empty || mask[i] == MaskValue::FrozenVoid) continue;
+      fill[i] = frozen(i) ? 1.0 : std::clamp(settled[i], 0.0, 1.0);
+    }
+    f_start = carve_active_fraction(G, mask, fill);
+    write_stl_file(fill_stl, marching_cubes(G, fill, 0.5));
+    start_margin = -1.0;
+    start_grams = 0.0;
+    start_solid_grams = 0.0;
+    try {
+      const AnalyzeJobResult ar =
+          analyze_job(job, job_dir, join_path(cdir, "start_check"), materials, rules, fill_stl, SmoothRequest{});
+      start_margin = ar.analysis.margin_effective;
+      start_grams = ar.voxel_mass_grams;
+      start_solid_grams = ar.mesh_mass_grams;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[carve] the settled start's check refused: %s\n", e.what());
+    }
+    std::fprintf(stderr,
+                 "[carve] the start, settled: fills %.4f of the design space (drawn %.4f); its own check: margin "
+                 "%.3f (drawn %.3f), %.1f g printed (drawn %.1f g; %.1f g solid)\n",
+                 f_start, drawn_fill, start_margin, drawn_margin, start_grams, drawn_grams, start_solid_grams);
+    settle_json = ", \"start_settled\": true, \"settle_why\": " + json_str(why) + ", \"drawn_start\": {\"fill\": " +
+                  std::to_string(drawn_fill) + ", \"margin\": " + std::to_string(drawn_margin) +
+                  ", \"printed_grams\": " + std::to_string(drawn_grams) + ", \"solid_grams\": " +
+                  std::to_string(drawn_solid) + ", \"record\": \"start_drawn.json\"},\n  \"start_settle\": " + rec;
+  } else if (opt.remove_only && opt.start_seed >= 1) {
+    settle_json = ", \"start_settled\": false";
+  }
   std::string json = "{\n  \"kind\": \"carve\", \"mode\": \"" + std::string(redo ? "carve_redo" : "carve_path") +
                      "\", \"start_from\": \"" +
                      std::string(opt.start_seed < 0 ? "fill" : opt.start_seed == 0 ? "main_blob" : "random") + "\"" +
@@ -497,6 +664,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                      ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
                      std::to_string(start_margin) + ", \"start_printed_grams\": " + std::to_string(start_grams) +
                      ", \"start_solid_grams\": " + std::to_string(start_solid_grams);
+  json += settle_json;
   // ── THE STEPS: the reference's own weight (measured as the start's: kept parts solid, keep-outs
   // and the space outside the part empty) times each --rungs share; those are the steps exactly. ──
   std::vector<double> rungs;
@@ -545,24 +713,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     for (double r : rungs) s += (s.empty() ? "" : ", ") + std::to_string(r);
     std::fprintf(stderr, "[carve] rungs (fractions of the design space): %s\n", s.c_str());
   }
-  // ── THE JOB'S OWN OPTIMISER: the options build_job_setup made for this job (as `run` does), with
-  // `run`'s own additions; one step per call, as the job's strengthen search calls it. ──────────
+  // ── THE JOB'S OWN OPTIMISER (run_options, above); one step per call, as the job's strengthen search calls it. ──
   const Material& material = materials.find(job.material)->second;
-  MinimizePlasticOptions o = setup.options;
-  // The steps are fractions of the DESIGN SPACE (as carve_active_fraction measures them), so
-  // the optimiser's target is too (trial d5a29a18: without it a job with a design box and no
-  // "redesign" had each step rescaled to the part's own volume, and the target fell to its floor).
-  o.volume_basis_domain = true;
-  o.top_skin_mm = job.loads.top_solid_mm;
-  o.bottom_skin_mm = job.loads.bottom_solid_mm;
-  o.pocket_lattice_posture = job.lattice.present;
-  if (opt.threads > 0) {
-    fea_set_matfree_threads(opt.threads);
-    if (o.plsm.mode == PlsmMode::Parametric) o.plsm.threads = opt.threads;
-  }
-  if (o.simp.use_solver_settings) o.simp.solver_settings = fea_current_solver_settings();
-  o.on_variant = nullptr;
-  o.progress = nullptr;
+  MinimizePlasticOptions o = run_options();
   carve_step_end(opt, h, o, json);
   if (opt.probe_estimate) {
     // The round's own trajectory tolerance (PlsmOptions::cg_tolerance_loose), else 1e-4.
@@ -589,31 +742,6 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                "step whose last round is in two or more pieces before the rejoin is marked as the split\n",
                pass_mark);
   json += ", \"pass_mark\": " + std::to_string(pass_mark);
-  // ★ THE SETTLE (12-12, his "it can't stop at first step regardless of the settings"; the brief's "a first step
-  // that is not judged until the start has settled"). A RANDOM start (seed 1 and up) of a remove-only run
-  // (Generative Design) is made of the kept parts and routes between them. Where one kept part holds both an anchor
-  // and a load (the shelf bracket: both plates kept), no route joins them through the design space and the start
-  // is the kept part swollen, with no brace (0.46x to 0.80x at 40 N, under the pass mark before any step); and any
-  // random start whose own check is under the pass mark cannot be helped by removing plastic. Such a start SETTLES
-  // first: its first step runs as Topology Optimization (plastic moves, to that step's weight) with the preview's
-  // step end (net10: the net move over 10 counted rounds, so a surface that keeps jolting back and forth, as the
-  // calm surface's re-fits do, still ends; settled10 ran such a step to its 300-round cap), so the start meets its
-  // loads before it is judged; remove only holds from that step's end on. Every other start, and every main blob,
-  // runs exactly as before (same bytes).
-  const bool settle_first = opt.remove_only && !redo && opt.start_seed >= 1 &&
-                            (start_one_part_holds_both || !(start_margin >= pass_mark));
-  if (settle_first)
-    std::fprintf(stderr,
-                 "[carve] the settle: this random start %s, so its first step runs as Topology Optimization (plastic "
-                 "moves; step end net10) and remove only holds from that step's end on\n",
-                 start_one_part_holds_both ? "has a kept part holding both an anchor and a load (no route joins them)"
-                                           : "is under the pass mark before its first step");
-  if (opt.remove_only && opt.start_seed >= 1)
-    json += std::string(", \"settle_first\": ") + (settle_first ? "true" : "false") +
-            (settle_first ? std::string(", \"settle_why\": \"") +
-                                (start_one_part_holds_both ? "one kept part holds an anchor and a load"
-                                                           : "the start is under the pass mark") + "\""
-                          : std::string());
   // THE FULL STRENGTH CHECK (step 8; carve.hpp, CarveCheckFrames): at each step's end always; with "every_frame"
   // also every frame, on its own surface, as it is written.
   const bool check_every = opt.check_frames == CarveCheckFrames::EveryFrame;
@@ -644,8 +772,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     resumed.resumed_at.push_back(static_cast<int>(resumed.next));
   }
   // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
-  const bool settle_now = settle_first && !opt.resume;  // a carried-on start is past its first step
-  if (opt.remove_only && !settle_now) {
+  if (opt.remove_only) {
     o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
     const std::string state_in = opt.resume ? resumed.state_path : opt.resume_state;
     if (!state_in.empty()) {
@@ -662,10 +789,6 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                  "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
                  "where the previous iteration had none), from the start through every rung; kept parts as they "
                  "are\n");
-    json += ", \"remove_only\": true";
-  } else if (opt.remove_only) {
-    std::fprintf(stderr, "[carve] remove only: from the end of the first step (the settle) through every later rung; "
-                         "kept parts as they are\n");
     json += ", \"remove_only\": true";
   }
   // A carried-on start writes its own (the stopped run's stay as they were).
@@ -865,29 +988,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // The check below re-runs the job's setup, which re-pins the solver's threads: --threads again.
     if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
     const auto t0 = std::chrono::steady_clock::now();
-    const bool settling = settle_now && r == 0;
-    // the settle's own step end, then the run's again
-    const double rule_cubes = o.plsm.settle_cubes;
-    const int rule_rounds = o.plsm.settle_rounds, rule_span = o.plsm.settle_span, rule_cap = o.plsm.max_iterations;
-    if (settling) {
-      // net10, as carve_step_end sets it for the preview: under 10 x settle_cubes of the shape 10 counted rounds
-      // earlier, once
-      o.plsm.settle_cubes = opt.settle_cubes * 10.0;
-      o.plsm.settle_rounds = 1;
-      o.plsm.settle_span = 10;
-      o.plsm.max_iterations = opt.settle_cap;
-      std::fprintf(stderr, "[carve] the settle: step %zu as Topology Optimization, ending once the shape is within "
-                           "%.4f of a cube of the shape 10 counted iterations earlier (net10; at most %d)\n",
-                   rs, opt.settle_cubes * 10.0, opt.settle_cap);
-    }
     MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
-    if (settling) {
-      o.plsm.settle_cubes = rule_cubes;
-      o.plsm.settle_rounds = rule_rounds;
-      o.plsm.settle_span = rule_span;
-      o.plsm.max_iterations = rule_cap;
-      o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();  // its limit: the next step's seed fit (this end)
-    }
     const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (res.cancelled) throw CarveCancelled("carve: cancelled in step " + std::to_string(rs));
     if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(rs) + " made no design");
