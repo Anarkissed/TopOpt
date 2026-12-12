@@ -600,22 +600,21 @@ public enum LoadGizmoHandle: Equatable, Sendable {
     case arrow(LoadGizmoAxis)
 }
 
-/// ★ Round 3 (his drawing his-gizmo.png, 12-11: "a simplified 2D version of the regular positioning gizmo"): the gizmo's look —
-/// the two lines through the middle and their arrowheads in the colours of the model's axes they lie along (X red, Y green, Z
-/// blue, as the 3D gizmo's), the thick ring in the colour of the axis the view looks along, its inside dark, the dot blue (the 3D
-/// gizmo's hub).
+/// ★ The redesign (his 12-12: "re-make this but professionally ... Use it as a *guide*"): the gizmo's look. The two lines through
+/// the middle and their arrowheads keep the colours of the model's axes they lie along (X red, Y green, Z blue, as the 3D gizmo's),
+/// the ring the colour of the axis the view looks along. The colours are tuned for the dark page (each as light as the others, none
+/// the load's own blue), and each axis also carries the 3D gizmo's glass: its dark body, its haze and its rim light
+/// (TransformGizmoMetal's shader, the same numbers).
 public enum LoadGizmoLook {
     public struct Tint: Equatable, Sendable {
-        /// The line's core and the ring's band; the arrowhead's fill and the line's outer band; the arrowhead's edge.
-        public let core: RGBA, band: RGBA, rim: RGBA
+        /// The axis's colour: its lines, arrowheads and ring.
+        public let core: RGBA
+        /// The 3D gizmo's glass in this axis's colour: its body, its haze and its rim light.
+        public let body: RGBA, haze: RGBA, rim: RGBA
     }
-    public static let x = Tint(core: RGBA(232, 68, 42), band: RGBA(224, 128, 118), rim: RGBA(255, 184, 174))
-    public static let y = Tint(core: RGBA(112, 240, 80), band: RGBA(148, 216, 148), rim: RGBA(199, 247, 189))
-    public static let z = Tint(core: RGBA(40, 92, 220), band: RGBA(106, 142, 224), rim: RGBA(168, 196, 255))
-    public static let dot = RGBA(42, 98, 240)
-    /// The ring's dashed track, and its inside.
-    public static let track = RGBA(30, 30, 34)
-    public static let inside = RGBA(0, 0, 0)
+    public static let x = Tint(core: RGBA(255, 99, 89), body: RGBA(38, 12, 13), haze: RGBA(219, 112, 107), rim: RGBA(255, 179, 173))
+    public static let y = Tint(core: RGBA(58, 214, 106), body: RGBA(13, 34, 16), haze: RGBA(117, 219, 128), rim: RGBA(179, 255, 189))
+    public static let z = Tint(core: RGBA(96, 168, 255), body: RGBA(10, 17, 34), haze: RGBA(87, 133, 219), rim: RGBA(153, 199, 255))
 
     /// The tint of a direction in the model: its main axis's.
     public static func tint(_ v: SIMD3<Float>) -> Tint {
@@ -625,33 +624,86 @@ public enum LoadGizmoLook {
     }
 }
 
+/// ★ The redesign: three directions for him to pick from (the picture tests draw each); the one he picks stays, the others go.
+public enum LoadGizmoStyle: String, CaseIterable, Sendable {
+    /// Flat and precise: even hairline strokes, solid arrowheads, a white knob in the middle, the numbers on the app's value pills.
+    case studio
+    /// The main view's 3D gizmo, flattened: its liquid glass (dark tinted bodies, rim light, a top reflection), a glass hub.
+    case glass
+    /// An instrument: the ring a dial with a tick every 15° (its notches) and the load's mark on it, the arrowheads round buttons,
+    /// a reticle on the point.
+    case dial
+}
+
+/// ★ The redesign, his 9c (12-11: "a page looks IDENTICAL on every screen size; same ratios"): the gizmo's sizes on a screen — the
+/// 13-inch iPad's, scaled evenly with the page (never bigger) — and its touch targets, a finger each (44 pt at least, never
+/// scaled under it). The 13-inch layout is roomy enough that on the iPad mini every drawn handle still lies inside its own target
+/// and no two targets overlap.
+public struct LoadGizmoMetrics: Equatable, Sendable {
+    /// The page's scale: this screen's short side over the 13-inch iPad's, never above 1.
+    public let k: CGFloat
+    public init(k: CGFloat) { self.k = Swift.min(1, Swift.max(0.5, k)) }
+    public init(screen: CGSize) { self.init(k: Swift.min(screen.width, screen.height) / Self.referenceSide) }
+    /// The 13-inch iPad's short side (pt): the layout's reference.
+    public static let referenceSide: CGFloat = 1032
+    public static let full = LoadGizmoMetrics(k: 1)
+
+    // drawn, scaled with the page (pt)
+    /// The arrowheads' middles, out from the point; an arrowhead's length and half width.
+    public var headCentre: CGFloat { 112 * k }
+    public var head: CGFloat { 28 * k }
+    public var headHalf: CGFloat { 12 * k }
+    public var tip: CGFloat { headCentre + head / 2 }
+    /// The ring's band, and the dot in the middle.
+    public var ringOuter: CGFloat { 54 * k }
+    public var ringInner: CGFloat { 40 * k }
+    public var dot: CGFloat { 13 * k }
+    /// A line's stroke.
+    public var line: CGFloat { 2.5 * k }
+
+    // touch, a finger at least (pt)
+    /// The dot's target (radius) and each arrowhead's.
+    public var dotHit: CGFloat { 22 }
+    public var headHit: CGFloat { 22 }
+    /// The arrowheads' targets' centres: their drawn middles, never so close in that the ring's band is under a finger deep.
+    public var radius: CGFloat { Swift.max(headCentre, dotHit + 44 + headHit) }
+    /// The ring's band: from the dot's edge out to the arrowheads' targets.
+    public var ringHit: ClosedRange<CGFloat> { dotHit ... (radius - headHit) }
+    /// How far the gizmo's drawing and its targets reach round the point.
+    public var outer: CGFloat { Swift.max(tip, radius + headHit) }
+    /// What the gizmo and its numbers need round the point, kept inside the view.
+    public var reach: CGFloat { outer + 8 * k }
+
+    // the load's arrow (its length is fixed in mm, his 9a: the view zooms so that it reads this long)
+    public var arrowLeast: CGFloat { 196 * k }
+    public var arrowMost: CGFloat { 280 * k }
+    /// ★ His 9f: the angle beside the arrow's round end, about this far from it on every screen.
+    public static let angleFromEnd: CGFloat = 75
+}
+
 public enum LoadGizmoMath {
-    /// ★ Round 3: the gizmo's sizes round the load's point (pt): the arrowheads' tips, their length and half width; the ring's
-    /// band; the dot.
-    public static let tip: CGFloat = 104
-    public static let head: CGFloat = 28
-    public static let headHalf: CGFloat = 16
-    public static let ringOuter: CGFloat = 50
-    public static let ringInner: CGFloat = 36
-    public static let dot: CGFloat = 16
-    /// The handles' targets, a finger each (44 pt at least): the dot's radius; the ring's band (from the dot's edge out to the
-    /// arrowheads'); the arrowheads' centres (each a 44 pt circle).
-    public static let dotHit: CGFloat = 22
-    public static let ringHit: ClosedRange<CGFloat> = 22 ... 66
-    public static let radius: CGFloat = 88
-    public static let headHit: CGFloat = 22
-    /// What the gizmo and its numbers need round the point, kept inside the view (pt).
-    public static let reach: CGFloat = 132
+    /// ★ The 13-inch iPad's sizes (`LoadGizmoMetrics.full`); a smaller screen's are `LoadGizmoMetrics(screen:)`.
+    public static var tip: CGFloat { LoadGizmoMetrics.full.tip }
+    public static var head: CGFloat { LoadGizmoMetrics.full.head }
+    public static var headHalf: CGFloat { LoadGizmoMetrics.full.headHalf }
+    public static var ringOuter: CGFloat { LoadGizmoMetrics.full.ringOuter }
+    public static var ringInner: CGFloat { LoadGizmoMetrics.full.ringInner }
+    public static var dot: CGFloat { LoadGizmoMetrics.full.dot }
+    public static var dotHit: CGFloat { LoadGizmoMetrics.full.dotHit }
+    public static var ringHit: ClosedRange<CGFloat> { LoadGizmoMetrics.full.ringHit }
+    public static var radius: CGFloat { LoadGizmoMetrics.full.radius }
+    public static var headHit: CGFloat { LoadGizmoMetrics.full.headHit }
+    public static var reach: CGFloat { LoadGizmoMetrics.full.reach }
 
     /// The handle under `p` (screen) for a gizmo at `c`, nil off its handles.
-    public static func handle(at p: CGPoint, centre c: CGPoint) -> LoadGizmoHandle? {
+    public static func handle(at p: CGPoint, centre c: CGPoint, metrics m: LoadGizmoMetrics = .full) -> LoadGizmoHandle? {
         let d = hypot(p.x - c.x, p.y - c.y)
-        if d <= dotHit { return .dot }
+        if d <= m.dotHit { return .dot }
         for a in LoadGizmoAxis.allCases {
-            let h = CGPoint(x: c.x + a.screen.dx * radius, y: c.y + a.screen.dy * radius)
-            if hypot(p.x - h.x, p.y - h.y) <= headHit { return .arrow(a) }
+            let h = CGPoint(x: c.x + a.screen.dx * m.radius, y: c.y + a.screen.dy * m.radius)
+            if hypot(p.x - h.x, p.y - h.y) <= m.headHit { return .arrow(a) }
         }
-        return ringHit.contains(d) ? .ring : nil
+        return m.ringHit.contains(d) ? .ring : nil
     }
 
     /// The live numbers: the move across the view and up it, in the unit shown.
@@ -695,10 +747,11 @@ public enum LoadGizmoMath {
     /// next to it"): the protractor, centred on the arrow's round end (`base`, screen), out to its other end (`point`), from the
     /// straight-in way (`reference`, the view's, y up: straight down onto a top face) round to the arrow. Screen radians (y down):
     /// its start, and its sweep — the angle shown, turned the screen's way (−angle).
+    /// ★ His 9b: each load's angle is measured from its own resting direction, and a Pull's round end (its tip) rests straight out
+    /// from the faces as a Push's (its tail) does — so the arc starts on the leg for both, and an untouched Pull's is empty (0°).
     public static func protractor(base b: CGPoint, point p: CGPoint, reference r: SIMD2<Float>, tipAtPoint: Bool)
         -> (radius: CGFloat, start: CGFloat, sweep: CGFloat) {
-        let k: CGFloat = tipAtPoint ? 1 : -1   // a Pull's round end is its tip: the arrow runs back along the line
-        let start = atan2(-CGFloat(r.y) * k, CGFloat(r.x) * k)
+        let start = atan2(-CGFloat(r.y), CGFloat(r.x))
         let end = atan2(p.y - b.y, p.x - b.x)
         var s = (end - start).truncatingRemainder(dividingBy: 2 * .pi)
         if s > .pi { s -= 2 * .pi }
@@ -727,9 +780,9 @@ public enum LoadGizmoMath {
 
     /// The gizmo's touch targets as discs (pt): the dot and the ring's band as one, out to the band's outer edge; each
     /// arrowhead's.
-    public static func targets(gizmoAt p: CGPoint) -> [(CGPoint, CGFloat)] {
-        [(p, ringHit.upperBound)] + LoadGizmoAxis.allCases.map { a in
-            (CGPoint(x: p.x + a.screen.dx * radius, y: p.y + a.screen.dy * radius), headHit)
+    public static func targets(gizmoAt p: CGPoint, metrics m: LoadGizmoMetrics = .full) -> [(CGPoint, CGFloat)] {
+        [(p, m.ringHit.upperBound)] + LoadGizmoAxis.allCases.map { a in
+            (CGPoint(x: p.x + a.screen.dx * m.radius, y: p.y + a.screen.dy * m.radius), m.headHit)
         }
     }
 
@@ -777,17 +830,17 @@ public enum LoadGizmoMath {
     static func half(_ size: CGSize, along t: CGFloat) -> CGFloat { abs(cos(t)) * size.width / 2 + abs(sin(t)) * size.height / 2 }
 
     /// The last candidates for a box of `size`: round the gizmo at `p`, just out of its arrowheads' reach (16 ways).
-    static func roundTheGizmo(_ p: CGPoint, size: CGSize) -> [CGPoint] {
+    static func roundTheGizmo(_ p: CGPoint, size: CGSize, metrics m: LoadGizmoMetrics = .full) -> [CGPoint] {
         (0..<16).map { i in
-            let t = CGFloat(i) * .pi / 8, r = tip + 6 + targetGap + half(size, along: t)
+            let t = CGFloat(i) * .pi / 8, r = m.outer + 6 + targetGap + half(size, along: t)
             return CGPoint(x: p.x + cos(t) * r, y: p.y + sin(t) * r)
         }
     }
 
     /// The gizmo as a label keeps out of it: its ring, and its two arms out to the arrowheads (a label is wider than it is tall).
-    public static func keepOut(gizmoAt p: CGPoint) -> (points: [(CGPoint, CGFloat)], lines: [(CGPoint, CGPoint, CGFloat)]) {
-        let a = tip + 6
-        return ([(p, ringOuter + 30)],
+    public static func keepOut(gizmoAt p: CGPoint, metrics m: LoadGizmoMetrics = .full) -> (points: [(CGPoint, CGFloat)], lines: [(CGPoint, CGPoint, CGFloat)]) {
+        let a = m.outer + 6
+        return ([(p, m.ringHit.upperBound + 8)],
                 [(CGPoint(x: p.x - a, y: p.y), CGPoint(x: p.x + a, y: p.y), 30), (CGPoint(x: p.x, y: p.y - a), CGPoint(x: p.x, y: p.y + a), 42)])
     }
 }
