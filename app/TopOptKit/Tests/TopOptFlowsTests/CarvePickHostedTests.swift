@@ -428,6 +428,114 @@ final class CarvePickHostedTests: XCTestCase {
         try shot(h, "8_first_step_fails_the_start_behind_the_popup.png")
     }
 
+    /// ★ His 12-12 question (through #362): "Why are the buttons stacked? They should be side-to-side, right? ... show me the
+    /// images of all the stacked pop-ups". Every centred pop-up with two or more buttons, as the app draws it today (11",
+    /// dark), with its own words; nothing about the layout changes (he decides after seeing them). Pictures only
+    /// (APP_BUILD_SHOT_DIR).
+    func testEveryPopUpWithTwoOrMoreButtonsPictured() throws {
+        guard ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] != nil else { throw XCTSkip("pictures only") }
+        let (r, p, _) = try project()
+        let h = AppBuildHost(Step18Fixtures.Stage(content: WorkspacePlaceholder(model: r.app, project: p)),
+                             size: AppBuildHost.landscape11, test: self)
+        h.pump(3)
+        func pic(_ name: String, _ raise: () -> Void) throws {
+            AppPopups.shared.current = nil
+            h.pump(0.3)
+            raise()
+            h.pump(1)
+            XCTAssertNotNil(AppPopups.shared.current, "premise: \(name) is up")
+            try Self.shot3D(h, name)
+        }
+        // the app's centred pop-up (AppPopups): `choose` stacks its buttons; `show` with one action puts OK and it side by side
+        try pic("carve_your_part_needs_strengthening.png") { CarveTooWeak(holds: 1.2, needs: 1.5).popUp(allowGrowth: {}) }
+        try pic("organic_load_on_bare_vines.png") { OrganicBareVines.offer(skin: {}, solid: {}) }
+        try pic("organic_load_on_bare_vines_thin_wall.png") { OrganicBareVines.offer(skin: {}, solid: nil) }
+        try pic("print_resolution_open_your_mac.png") {
+            AppPopups.shared.choose(PrintResolutionCopy.noMacTitle, PrintResolutionCopy.noMacText,
+                                    first: (PrintResolutionCopy.tryAgain, {}), second: (PrintResolutionCopy.onIPad, {}),
+                                    dismiss: PrintResolutionCopy.cancel)
+        }
+        try pic("lattice_mac_not_answering.png") {
+            AppPopups.shared.choose(LatticeMacMakeCopy.noMacTitle, LatticeMacMakeCopy.noMacText,
+                                    first: (LatticeMacMakeCopy.tryAgain, {}), second: (LatticeMacMakeCopy.onIPad, {}),
+                                    dismiss: LatticeMacMakeCopy.cancel)
+        }
+        try pic("lattice_print_file_failed_try_again.png") {
+            AppPopups.shared.show(LatticeMacMakeCopy.failedTitle, LatticeMacMakeCopy.failedText(nil, onMac: true),
+                                  action: (LatticeMacMakeCopy.tryAgain, {}))
+        }
+        try pic("version_saved.png") {
+            AppPopups.shared.choose(VersionDescriptionCopy.savedTitle("v2"), VersionDescriptionCopy.savedText,
+                                    first: (VersionDescriptionCopy.edit, {}), second: (VersionDescriptionCopy.notNow, {}),
+                                    dismiss: nil)
+            AppPopups.shared.current?.info = true
+        }
+        try pic("version_made.png") {
+            AppPopups.shared.choose(VersionDescriptionCopy.newTitle("v3"), VersionDescriptionCopy.newText("v3", from: "v2"),
+                                    first: (VersionDescriptionCopy.describe("v3"), {}),
+                                    second: (VersionDescriptionCopy.describe("v2"), {}),
+                                    third: (VersionDescriptionCopy.notNow, {}), dismiss: nil)
+            AppPopups.shared.current?.info = true
+        }
+        // the Lattice page's "stays solid" pop-up, built the way LatticeLayoutPreview.raiseSolidPopUp builds it
+        let l = LatticeSettings()
+        if let solid = SolidReason.of(share: 1, nocell: [0, 0, 9, 0, 0], lattice: l) {
+            try pic("lattice_part_stays_solid.png") {
+                let title = SolidPopUp.title(solid), text = SolidPopUp.text(solid, lattice: l)
+                let why = SolidPopUp.offersWhy(solid).map { (SolidPopUp.offersWhyTitle, $0) }
+                if solid.offersThree {
+                    let offered = solid.fixes.filter { $0 != .leaveSolid }.prefix(3).map { f in (title: f.title, run: {} as () -> Void) }
+                    if let first = offered.first {
+                        AppPopups.shared.choose(title, text, first: first, second: offered.count > 1 ? offered[1] : nil,
+                                                third: offered.count > 2 ? offered[2] : nil,
+                                                dismiss: SolidReason.Fix.leaveSolid.title, why: why)
+                    } else {
+                        AppPopups.shared.choose(title, text, first: (SolidReason.Fix.leaveSolid.title, {}), second: nil,
+                                                dismiss: nil, why: why)
+                    }
+                } else {
+                    let acts = solid.fixes.map { f in (title: f.title, run: {} as () -> Void) }
+                    if acts.count >= 2 {
+                        AppPopups.shared.choose(title, text, first: acts[0], second: acts[1],
+                                                third: acts.count > 2 ? acts[2] : nil, dismiss: "OK")
+                    } else {
+                        AppPopups.shared.show(title, text, action: acts.first)
+                    }
+                }
+            }
+        }
+        AppPopups.shared.current = nil
+        // the run's own cards (RunScreen's failure sheet and release 29's notice card): their buttons side by side
+        func runCard(_ name: String, report: String? = nil, notice: FailureNotice? = nil, grow: Bool = false) throws {
+            let m = RunModel(scheduler: SynchronousRunScheduler())
+            if let notice {
+                m.showAgain(notice)
+            } else if let report {
+                let v = OptimizeVariant(requestedVolumeFraction: 0.68, achievedVolumeFraction: 0.68, massGrams: 60,
+                                        supportVolumeVoxels: 0, meshTriangleCount: 12, worstCaseMargin: 0.4, accepted: false,
+                                        v3Passes: false, meshVertices: [0, 0, 0], meshIndices: [0])
+                m.runner = { _, _, _ in
+                    OptimizeOutcome(variants: [v], stoppedOnMargin: true, cancelled: false, acceptedCount: 0,
+                                    reportJSON: Data(report.utf8))
+                }
+                m.start(RunRequest(modelPath: "/x/part.step", material: "PLA", materialsPath: "", rulesPath: "", resolution: 24,
+                                   projectName: "P"))
+            }
+            XCTAssertNotNil(m.failure, "premise: \(name)'s card is up")
+            let hr = AppBuildHost(Step18Fixtures.Stage(content: RunScreen(model: m, materialName: "PLA", resolution: 64,
+                                                                          onRetry: {}, onAllowGrowth: grow ? {} : nil)),
+                                  size: AppBuildHost.landscape11, test: self)
+            hr.pump(1.5)
+            try Self.shot3D(hr, name)
+        }
+        try runCard("drawn_part_your_part_needs_strengthening.png",
+                    report: #"{"variants": [], "rejected_variants": [], "as_drawn": {"margin": 0.4498, "required": 1.5, "passes": false}}"#,
+                    grow: true)
+        try runCard("run_not_strong_enough_to_print.png",
+                    report: #"{"variants": [], "rejected_variants": [{"volume_fraction": 0.68, "accepted": false, "rejection_reason": "margin below required"}]}"#)
+        try runCard("run_out_of_memory_notice.png", notice: try XCTUnwrap(FailureNotice.of(code: "out_of_memory")))
+    }
+
     /// ★ #362's round 7: the carve's new pop-ups at 11", for a look (with TOPOPT_STEP18_PICS): a plain-sentence failure
     /// (title + Close, no words under it), and "Your part needs strengthening" with and without "Allow growth here".
     func testTheCarvesNewPopUpsPictured() throws {
