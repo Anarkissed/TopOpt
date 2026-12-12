@@ -530,6 +530,8 @@ public struct WorkspacePlaceholder: View {
     /// ★ STEP 22 (his 12-11): the shape Send to Lattice sent to a project with no lattice type yet, held while the splash asks;
     /// a Structural or Aesthetic pick opens the variant page on it.
     @State private var sendToLatticeHeld: SendToLatticeHeld?
+    /// ★ his 12-12: a Flexible project's setup while a send's splash asks (picking Flexible again keeps it)
+    @State private var flexibleBeforeSend: FlexibleStageSettings?
     /// ★ #362 (12-11): the shape a send is still opening (from the call until its page is up, the splash's wait included) — a
     /// repeat call for it in that window is ignored (step 21's hand-off and a tap must never make two versions).
     @State private var sendToLatticeOpening: SendToLatticeShape?
@@ -780,7 +782,7 @@ public struct WorkspacePlaceholder: View {
         // ★ B4 (L1 amended): the selector on first entry — one type per project
         !editFaces.isEditing && LatticeTypeSelector.isShown(onLatticeStage: stage == .lattice || showLatticePage,
                                     typeInUse: project.lattice.stageMode)
-            && project.lattice.flexible == nil   // Flexible is answered too (FlexibleSettings.swift)
+            && (project.lattice.flexible == nil || sendToLatticeHeld != nil)   // Flexible is answered too (FlexibleSettings.swift) — ★ his 12-12: a send asks again
     }
 
     /// ★★★ THROW AWAY EVERYTHING DONE UNDER THIS MODE AND ASK AGAIN (maintainer,
@@ -1728,13 +1730,24 @@ public struct WorkspacePlaceholder: View {
                     // Written straight away: the choice is permanent, so it must not
                     // depend on some later save to survive a relaunch.
                     model.persistCurrentProject()
+                    flexibleBeforeSend = nil
                     if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }   // ★ STEP 22: on the sent shape
                 } onChooseFlexible: {
                     project.lattice.flexible = .newSetup()   // Flexible (PR #362) H38': a new setup reads nothing in from Topology (his Img7)
                     showLatticeWizard = false   // Flexible (PR #362) H38: choosing Flexible lands on the Lattice page; the Squish page never opens by itself (his answer)
-                    model.persistCurrentProject()
-                    sendToLatticeHeld = nil; sendToLatticeOpening = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
-                } onExit: { sendToLatticeHeld = nil; sendToLatticeOpening = nil; exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                    // ★ R2-B1: no save before the owner's setup is back — a save of a new setup on a version with a result made a new
+                    // empty version and asked to describe it; a send's splash on a Flexible project saves only to clear a sent shape
+                    let restore = sendToLatticeHeld != nil ? flexibleBeforeSend : nil, dropShape = project.sentShape != nil
+                    if let kept = restore { project.lattice.flexible = kept }   // ★ his 12-12: a send's splash on a Flexible project keeps its setup
+                    if dropShape { project.sentShape = nil; leaveSentShapeOnStage() }   // ★ his 12-12: a Flexible version never holds a sent shape
+                    if restore == nil || dropShape { model.persistCurrentProject() }
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil; flexibleBeforeSend = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
+                } onExit: {
+                    // ★ his 12-12: a send's splash on a Flexible project leaves Flexible as it was (back on Topology)
+                    let keepFlexible = sendToLatticeHeld != nil && project.lattice.flexible != nil
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil; flexibleBeforeSend = nil
+                    if keepFlexible { goToStage(.topology) } else { exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                }
                 .transition(.opacity)
                 .zIndex(50)
                 // ★ B4: the reset's one-step Undo, over the selector it brought up
@@ -1984,7 +1997,8 @@ public struct WorkspacePlaceholder: View {
                               printUp: PrintDraw.up(frame: PrintReportFacts.of(report: outcome.reportJSON).frame,
                                                     orientation: project.buildOrientation, gravity: force.gravity),
                               chosenFace: !project.buildOrientation.isInferredFromGravity,
-                              orientation: printOrientationHost(for: outcome),   // ★ notes27 P6/P7: "Print orientation"
+                              // ★ notes27 P6/P7: "Print orientation" — not on a sent shape's result (it would check and keep the part's)
+                              orientation: outcome.latticeReport?.onSentShape == true ? nil : printOrientationHost(for: outcome),
                               placeName: { [project] in project.padPlaceName($0) },   // ★ TO rebuild: each pad's face by its plain name
                               firstSight: { [project, model] in model.firstSight(ofNote: $0, in: project) },   // ★ release 29 (12-09 B)
                               certify: stage == .lattice ? certifyCard : nil,   // ★ Organic cut 2: his certify wizard (★ notes25: the print file's, in the Lattice stage)
@@ -4442,8 +4456,11 @@ public struct WorkspacePlaceholder: View {
                              pseudoFaces: false, smoothShaded: true))
         // ★ his 12-11 (corrected): no lattice chosen yet → the splash asks (today's first-visit rule), the shape held for the pick;
         // a lattice already chosen → that lattice opens on the sent shape at once, as a NEW VERSION (the old one kept)
-        guard !SendToLatticeRule.splashAsks(typeChosen: project.lattice.stageMode != nil || project.lattice.flexible != nil) else {
+        // ★ his 12-12 ("Just leave it going to the splash screen"): a Flexible project asks too — Flexible has no path for a
+        // sent shape, so nothing is kept and no version is made until a Structural or Aesthetic pick
+        guard !SendToLatticeRule.splashAsks(typeChosen: project.lattice.stageMode != nil) else {
             sendToLatticeHeld = held
+            flexibleBeforeSend = project.lattice.flexible
             return
         }
         sendToLatticeHeld = nil
@@ -4555,6 +4572,7 @@ public struct WorkspacePlaceholder: View {
     /// The Lattice stage is on a sent shape (not the old page): its Lattice button lattices the shape.
     private var sentShapeUp: Bool {
         stage == .lattice && !showLatticePage && project.sentShape != nil && latticeVariantContext != nil
+            && project.usesLatticeList   // ★ never on Flexible (it has no path for a sent shape)
     }
 
     /// ★ STEP 21: a finished carve pick through Send to Lattice — the finish's own design.bin (step 14), its job (the load
@@ -4928,6 +4946,8 @@ public struct WorkspacePlaceholder: View {
         // ★ his 12-11: on the stage's sent shape the result is the Lattice stage's (Topology's stays as it was)
         let onStage = sentShapeUp
         let request = onStage ? made.onSentShapeRun() : made
+        // ★ the Lattice stage's run: Latticing on its button, a failure on Lattice, its Results opened when it lands
+        if onStage { runCouldntFinish = false; lastRunWasLattice = true; LatticeLayoutPreview.sentShapeJob = job.json }
         if showLatticePage { closeLatticePage() }
         if config != nil {
             run.start(request, remote: true, workerName: compute.selectedWorkerName)
@@ -15361,12 +15381,22 @@ public struct WorkspacePlaceholder: View {
     static let wholePartSummary = "Whole part · as drawn"
 
     private var latticeStageRefusal: String? {
-        if sentShapeUp { return project.variantLatticeJobRefusal() }   // ★ his 12-11
+        // ★ his 12-11: the variant job's gate; then the type, as the old lattice maker takes it (the variant page's check)
+        if sentShapeUp { return project.variantLatticeJobRefusal() ?? sentShapeTypeRefusal }
         return LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
                                       regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)
             ?? latticeSettingsRefusal
             ?? emptyRegionRefusal(protect: { project.latticeReadsProtect($0) })   // ★ B1 (note 38): the regions it sends
             ?? organicButtonRefusal   // ★ Organic cut 1: off until the export install
+    }
+
+    /// A sent shape is latticed by the older lattice maker (lattice_variant): a type it does not make says so in the
+    /// picker's own sentence, as the variant page did.
+    private var sentShapeTypeRefusal: String? {
+        guard project.lattice.enabled else { return nil }
+        return LatticeTypeCatalog.stageRefusal(project.lattice.topologyID,
+                                               structural: (project.lattice.stageMode ?? .structural) == .structural,
+                                               newEngine: false)
     }
 
     var canLatticeThis: Bool {
