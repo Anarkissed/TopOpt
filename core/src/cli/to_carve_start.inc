@@ -22,6 +22,15 @@
 // part and every route is a drop that swells by a seeded smooth random field (2 to 8 cubes), measured
 // through the allowed space, melted together (blend 4 cubes), and settled like a liquid (up to 150 steps,
 // stopping before a route would thin under 4 cubes or the body would break).
+//   ★ THE LOAD PATH RULE (12-12, his "it can't stop at first step regardless of the settings"): the routes exist
+//   to carry the loads to the anchors through the design space. When a kept region joins an anchor and a load
+//   into ONE piece (the shelf bracket: both plates kept, the screw holes and the loaded top in one L), no route
+//   was laid at all, so the start was only the kept part swollen: a bare L with no brace, under the pass mark
+//   before its first step (0.75x and 0.79x on 12-10). Such a piece is now split, for the routes only, into its
+//   anchor side and its load side: each of its cubes goes to the side whose anchor or load cube is nearer,
+//   measured through the piece (a tie goes to the anchors), and the network reaches each side through open
+//   space as it reaches every other piece (feeding on open cubes only, never on the start spot). A part whose
+//   pieces hold anchors or loads but never both is made exactly as before (same bytes).
 //   MADE IN MILLIMETRES (the reviewer, 12-08: "a random start is made in millimetres from its seed and then
 //   put on the grid"): the whole start is made once on THE START GRID -- the job's own setup at
 //   kCarveStartGrid (64, the Fast grid), whatever grid the job itself runs on -- as a distance field in
@@ -1059,8 +1068,42 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
       }
     }
   }
+  // THE LOAD PATH RULE (see the file's head): a piece holding both anchor and load cubes becomes two, its anchor
+  // side then its load side, in its own place in the list; a piece that holds one kind or neither is unchanged.
+  std::vector<char> is_side;
+  int n_split = 0;
+  {
+    const std::vector<VoxelTag>& tg = S.g->tags;
+    std::vector<std::vector<std::size_t>> out;
+    for (auto& pc : pieces) {
+      std::vector<std::pair<std::size_t, double>> sa, sl;
+      for (std::size_t v : pc) {
+        if (tg[v] == VoxelTag::Fixture) sa.push_back({v, 0.0});
+        else if (tg[v] == VoxelTag::Load) sl.push_back({v, 0.0});
+      }
+      if (sa.empty() || sl.empty()) {
+        out.push_back(std::move(pc));
+        is_side.push_back(0);
+        continue;
+      }
+      std::vector<char> inpc(S.n, 0);
+      for (std::size_t v : pc) inpc[v] = 1;
+      std::vector<double> da, dl;
+      carve_dijkstra(S, inpc, nullptr, sa, inf, nullptr, da, nullptr);
+      carve_dijkstra(S, inpc, nullptr, sl, inf, nullptr, dl, nullptr);
+      std::vector<std::size_t> pa, pl;
+      for (std::size_t v : pc) (da[v] <= dl[v] ? pa : pl).push_back(v);
+      out.push_back(std::move(pa));
+      out.push_back(std::move(pl));
+      is_side.push_back(1);
+      is_side.push_back(1);
+      ++n_split;
+    }
+    pieces = std::move(out);
+  }
   const int NQ = static_cast<int>(pieces.size());
-  // Each piece is fed on from the route cubes touching it (face, edge or corner).
+  // Each piece is fed on from the route cubes touching it (face, edge or corner); a side of a split piece from
+  // open cubes only (the start spot, a kept cube, never feeds it: a route of no length would join nothing).
   std::vector<std::vector<std::size_t>> pcs(NQ);
   std::vector<int> piece_of(S.n, -1);
   for (int q = 0; q < NQ; ++q)
@@ -1076,7 +1119,7 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
             const int a = i + di, b = j + dj, c = k + dk;
             if (a < 0 || b < 0 || c < 0 || a >= S.nx || b >= S.ny || c >= S.nz) continue;
             const std::size_t w = S.at(a, b, c);
-            if (Pf[w] && piece_of[w] != q) mark[w] = 1;
+            if (Pf[w] && piece_of[w] != q && !(is_side[q] && S.kept[w])) mark[w] = 1;
           }
     }
     for (std::size_t v = 0; v < S.n; ++v)
@@ -1253,12 +1296,18 @@ CarveWb carve_wb(const CarveSpace& S, int seed) {
                 pass_melt ? "true" : "false", st.steps_asked, st.steps_done, st.stopped.c_str(),
                 (st.share_after - st.share_before) / st.share_before, dropped, carve_one_body(S, B) ? "true" : "false", secs);
   out.json = b;
+  if (n_split > 0) out.json += ", \"pieces_split_anchor_load\": " + std::to_string(n_split);
   std::fprintf(stderr,
                "[carve] start: random seed %d (Wb) on the start grid: starts at (%.1f, %.1f, %.1f) mm on kept part %d; "
                "%zu routes (%.0f mm) to %d pieces (%d unreached by a route); swell %.1f-%.1f cubes on the drops; "
                "settle %d of %d steps (%s); %.1f s\n",
                seed, sp.x, sp.y, sp.z, S.part[s0], routes.size(), static_cast<double>(n_route) * h, NQ, unreached,
                sw_min, sw_max, st.steps_done, st.steps_asked, st.stopped.c_str(), secs);
+  if (n_split > 0)
+    std::fprintf(stderr,
+                 "[carve] start: the load path rule: %d kept piece(s) held both anchors and loads, so each was split, "
+                 "for the routes only, into its anchor side and its load side (both counted in the pieces above)\n",
+                 n_split);
   out.f = std::move(f);
   return out;
 }
