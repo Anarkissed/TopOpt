@@ -39,7 +39,10 @@ final class SendToLatticeHostedTests: XCTestCase {
     }
 
     /// His A1 lookalike on Structural with a finished Topology result (3 versions at 0.5) and that run's kept files.
-    func results(mac: Bool, field: Bool = false, typeChosen: Bool = true,
+    /// The face `results(protect: true)` set Protect on (a face no other group holds).
+    var protectedFace: FaceID?
+
+    func results(mac: Bool, field: Bool = false, typeChosen: Bool = true, protect: Bool = false, flexible: Bool = false,
                  outcome given0: OptimizeOutcome? = nil,
                  shape: ((ProjectModel) throws -> OptimizeOutcome)? = nil) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
@@ -49,7 +52,17 @@ final class SendToLatticeHostedTests: XCTestCase {
         p.lattice.flexible = nil
         p.lattice.chooseLatticeType(.structural)
         if !typeChosen { p.lattice.clearLatticeType() }   // a project whose Lattice stage has not asked yet
+        if flexible { p.lattice.clearLatticeType(); p.lattice.flexible = .newSetup() }   // a Flexible project
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
+        if protect {   // Topology's Protect on a face of its own, before the kept job is built (so the kept job carries it)
+            let used = Set(p.selection.groups.flatMap(\.faces))
+            let free = try XCTUnwrap(Array(Set(try XCTUnwrap(p.viewerMesh).faceIDs)).sorted().first { !used.contains($0) },
+                                     "premise: a face no group holds")
+            let g = p.selection.addGroup(); p.selection.addFaces([free], to: g); p.selection.clearActive()
+            p.force.sync(groups: p.selection.groups)
+            p.force.setProtected(g, true)
+            protectedFace = free
+        }
         let o = SendToLatticeTests.remoteOutcome()
         let given = try given0 ?? shape?(p)   // a result made from this part (before the screen opens)
         // `field`: each version carries its own stress field (the old entry builds its page only then)
@@ -352,6 +365,109 @@ final class SendToLatticeHostedTests: XCTestCase {
         XCTAssertTrue(reopened.onSentShape)
     }
 
+    /// ★ his rule ("only the loads and anchors should be passed over to the Lattice stage. You if you want it protected, you
+    /// have to set it yourself again"): Topology's Protect is in the job the send keeps, yet the lattice_variant document the
+    /// stage's Lattice button sends for the shape — after a reopen — carries none of it, and its loads and anchors are the kept
+    /// job's.
+    func testASentShapesLatticeJobCarriesNoProtectAfterAReopen() throws {
+        RunModel.hostedTestRunner = { _, _, _ in OptimizeOutcome(variants: [], stoppedOnMargin: false, cancelled: false, acceptedCount: 0) }
+        defer { RunModel.hostedTestRunner = nil; LatticeLayoutPreview.sentShapeJob = nil }
+        let (h, p) = try results(mac: false, protect: true)
+        XCTAssertTrue(p.usesLatticeList, "premise: a lattice-list project")
+        let face = Int(p.runFaceID(try XCTUnwrap(protectedFace)))
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "sent")
+        let kept = try Self.object(try XCTUnwrap(app.library.store.loadSentShape(id: p.id)?.jobJSON, "premise: the kept job"))
+        XCTAssertNotNil(Self.protections(kept).faces[face], "premise: the kept job carries Topology's Protect on the face")
+        // opened again: a new screen on the saved version
+        p.run.reset()
+        LatticeLayoutPreview.sentShapeJob = nil
+        let h2 = AppBuildHost(WorkspacePlaceholder(model: app, project: p), size: AppBuildHost.landscape13, test: self)
+        h2.pump(3)
+        if h2.frames.all["capsuleLattice"] == nil { try h2.pickFromMenu("capsuleMenu", "Structural", what: "the Lattice stage"); h2.pump(1) }
+        try leaveTheCellsPageIfUp(h2)
+        try h2.tap("latticeButton", "the stage's Lattice, reopened", settle: 2)
+        h2.pump(1)
+        let job = try Self.object(try XCTUnwrap(LatticeLayoutPreview.sentShapeJob,
+                                                "★ the button sent the shape's job (toast: \(app.toast ?? "none"))"))
+        XCTAssertNil(Self.protections(job).faces[face], "★ no protection on the Protect face")
+        XCTAssertEqual(Self.protections(job).regions, 0, "★ no region protection")
+        // Protect's own keep regions (the face at his Protect depth), as Topology's run makes them
+        let free = try XCTUnwrap(protectedFace), d = p.force.faceProtectDepthMM
+        let protectKeeps = Set(try p.protectKeepRegions((faceIDs: [face], depthMM: d, depthsMM: [d], regionIDs: [], regionDepthsMM: [],
+                                                         viewerFaceIDs: [free]),
+                                                        resolution: try XCTUnwrap(RelatticeJobBuilder.resolution(of: try JSONSerialization.data(withJSONObject: kept))))
+            .map { try JSONSerialization.data(withJSONObject: $0.json, options: [.sortedKeys]) })
+        XCTAssertFalse(protectKeeps.isEmpty, "premise: Protect makes keep regions")
+        XCTAssertTrue(protectKeeps.isSubset(of: try Self.keeps(kept)), "premise: the kept job carries them")
+        XCTAssertTrue(try Self.keeps(job).isDisjoint(with: protectKeeps), "★ none of Protect's keep regions")
+        XCTAssertEqual(try Self.loadCase(job), try Self.loadCase(kept), "★ the loads and anchors: the kept job's")
+        XCTAssertTrue(p.selection.groups.contains { p.force.isProtected($0.id) }, "★ Topology's Protect is still set")
+    }
+
+    static func object(_ doc: Data) throws -> [String: Any] {
+        try XCTUnwrap(try JSONSerialization.jsonObject(with: doc) as? [String: Any])
+    }
+    /// The load case without its protections (sorted, for an exact compare).
+    static func loadCase(_ obj: [String: Any]) throws -> Data {
+        var loads = obj["loads"] as? [String: Any] ?? [:]
+        for k in RelatticeJobBuilder.protectionLoadKeys { loads[k] = nil }
+        return try JSONSerialization.data(withJSONObject: loads, options: [.sortedKeys])
+    }
+    /// face id → protection depth (per-face entries, else the one global depth); region protections counted apart.
+    static func protections(_ obj: [String: Any]) -> (faces: [Int: Double], regions: Int) {
+        let loads = obj["loads"] as? [String: Any] ?? [:]
+        let global = loads["face_protection_depth_mm"] as? Double ?? 0
+        if let ids = loads["face_protections"] as? [Int] { return (Dictionary(ids.map { ($0, global) }, uniquingKeysWith: { a, _ in a }), 0) }
+        var out: [Int: Double] = [:], regions = 0
+        for e in loads["face_protections"] as? [[String: Any]] ?? [] {
+            if let f = e["face_id"] as? Int { out[f] = e["depth_mm"] as? Double ?? global }
+            if e["region_id"] != nil { regions += 1 }
+        }
+        return (out, regions)
+    }
+    static func keeps(_ obj: [String: Any]) throws -> Set<Data> {
+        Set(try (obj["keep_regions"] as? [Any] ?? []).map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) })
+    }
+
+    /// ★ his 12-12 ("Just leave it going to the splash screen"): on a Flexible project a send shows the splash, keeps nothing
+    /// and makes no version; leaving the splash leaves Flexible as it was. A Flexible version never holds a sent shape.
+    func testAFlexibleProjectsSendShowsTheSplashAndKeepsNoShape() throws {
+        let (h, p) = try results(mac: true, flexible: true)
+        XCTAssertNotNil(p.lattice.flexible, "premise: a Flexible project")
+        let old = p.id
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
+        XCTAssertNil(p.sentShape, "★ nothing kept on a Flexible version")
+        XCTAssertEqual(p.id, old, "★ no new version")
+        XCTAssertNil(app.library.store.loadSentShape(id: p.id), "★ no shape files")
+        try h.tap("latticeModeExit", "Exit without selection", settle: 2)
+        XCTAssertNotNil(p.lattice.flexible, "★ Flexible stays as it was")
+        XCTAssertNil(p.sentShape, "★ still no sent shape")
+    }
+
+    /// The sent shape is latticed by the older lattice maker (octet only): another type is refused on the button in the
+    /// picker's own words, as the old variant page did, and no run starts.
+    func testATypeTheOlderMakerCannotLayIsRefusedOnASentShape() throws {
+        final class Seen { var n = 0 }
+        let seen = Seen()
+        RunModel.hostedTestRunner = { _, _, _ in seen.n += 1; return OptimizeOutcome(variants: [], stoppedOnMargin: false, cancelled: false, acceptedCount: 0) }
+        defer { RunModel.hostedTestRunner = nil }
+        let (h, p) = try results(mac: false)
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        try assertTheStageOnTheSentShape(h, p, "sent")
+        try leaveTheCellsPageIfUp(h)
+        p.lattice.topologyID = "kelvin"
+        h.pump(1)
+        XCTAssertTrue(LatticeTypeCatalog.stageRefusal("kelvin", structural: true, newEngine: false)?.contains(LatticeTypeCatalog.oldRunPending) == true,
+                      "premise: the older maker's words for kelvin")
+        app.toast = nil
+        try h.tap("latticeButton", "the stage's Lattice", settle: 2)
+        h.pump(1)
+        XCTAssertEqual(seen.n, 0, "★ no run on a type the older maker cannot lay")
+        XCTAssertFalse((app.toast ?? "").hasPrefix("Can’t build the re-lattice job"), "★ never the wrong reason (the review's B4)")
+    }
+
     /// ★ his 12-11: the sent shape's lattice is the LATTICE stage's result — it opens under the Lattice stage's Results, and
     /// Topology's result stays as it was (the splash's type pick is a setting change on a version with a result, so his 11-23
     /// rule makes the next version: Topology's result stays on the version it came from).
@@ -371,6 +487,9 @@ final class SendToLatticeHostedTests: XCTestCase {
         let (h, p) = try results(mac: false, typeChosen: false)
         let topology = try XCTUnwrap(p.run.outcome(lattice: false), "premise: Topology's result")
         let from = p.id
+        try h.tap("resultsSplitMore", "Topology Results' ⌃", settle: 1)
+        XCTAssertNotNil(h.frames.all["results-split-orientation"], "control: Print orientation on Topology's result")
+        try h.tap("resultsSplitMore", "Topology Results' ⌃ closed", settle: 1)
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
         try assertTheStageOnTheSentShape(h, p, "the splash's pick")
@@ -380,14 +499,21 @@ final class SendToLatticeHostedTests: XCTestCase {
         while p.run.phase == .running, waited < 10 { h.pump(0.25); waited += 0.25 }
         h.pump(1)
         let lattice = try XCTUnwrap(p.run.outcome(lattice: true), "★ the result is the Lattice stage's")
+        XCTAssertNotNil(waitFor(h, "resultsExport", seconds: 3), "★ the Lattice run that landed opened its Results by itself")
+        XCTAssertNotNil(h.frames.all["capsuleLattice"], "★ on the Lattice stage")
         XCTAssertEqual(lattice.latticeReport?.onSentShape, true)
         XCTAssertEqual(lattice.variants.first?.massGrams, 9)
         let kept = try OutcomeCodec.decode(try XCTUnwrap(app.library.store.loadResultsData(id: from), "premise: the version it came from"))
         XCTAssertEqual(kept.variants.count, topology.variants.count, "★ Topology's result stays as it was")
         XCTAssertTrue(LatticeSavedResult.opensInLattice(lattice), "★ it opens on the Lattice stage")
         XCTAssertFalse(LatticeSavedResult.opensInLattice(kept), "★ a Topology result still opens on Topology")
-        try h.tap("capsuleResults", "the Lattice stage's Results", settle: 2)
+        if h.frames.all["resultsExport"] == nil { try h.tap("capsuleResults", "the Lattice stage's Results", settle: 2) }
         XCTAssertNotNil(waitFor(h, "resultsExport"), "★ the Lattice stage's Results is up")
+        // ★ no Print orientation on a sent shape's result (it would check and keep the part's print file over it)
+        try h.tap("resultsSplitMore", "Results' ⌃", settle: 1)
+        XCTAssertNotNil(h.frames.all["results-split-library"], "premise: the ⌃ drawer is open")
+        XCTAssertNil(h.frames.all["results-split-orientation"], "★ no Print orientation on the sent shape's result")
+        try h.tap("resultsSplitMore", "Results' ⌃ closed", settle: 1)
         XCTAssertNotNil(h.frames.all["capsuleLattice"], "★ under the Lattice stage's tab row")
         try h.picture("11_sent_shape_lattice_results.png")
     }
