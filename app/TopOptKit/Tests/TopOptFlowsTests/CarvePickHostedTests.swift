@@ -31,7 +31,10 @@ final class CarvePickHostedTests: XCTestCase {
     /// The page with its model drawn under its chrome (an offscreen test window draws nothing in a 3D view): the TOP 3D
     /// view's own renderer offscreen at the page's pixel size, then the page's bitmap over it (ParityLatticeSetupShots's
     /// method; the top view, since the workspace's own viewer sits under the Results page).
-    private func shot(_ h: AppBuildHost, _ name: String) throws {
+    private func shot(_ h: AppBuildHost, _ name: String) throws { try Self.shot3D(h, name) }
+
+    /// The same picture, for other hosted tests (step 22's sent shape on the Lattice stage, #362's 12-12 ask).
+    static func shot3D(_ h: AppBuildHost, _ name: String) throws {
         guard let dir = ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] else { return }
         h.pump(0.6)
         h.view.layoutSubtreeIfNeeded()

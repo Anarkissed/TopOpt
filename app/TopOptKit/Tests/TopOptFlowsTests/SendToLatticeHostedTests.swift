@@ -591,6 +591,9 @@ final class SendToLatticeHostedTests: XCTestCase {
         print("STOPGAP inside \(LatticeLayoutPreview.oldEngineBakeInside) latticed voxels \(LatticeLayoutPreview.oldEngineBakeLatticed) bakes \(LatticeLayoutPreview.oldEngineBakes)")
         XCTAssertEqual(LatticeLayoutPreview.oldEngineBakeMesh, shape, "★ laid in the SENT SHAPE, not the part as imported")
         XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ a lattice inside the shape (not empty)")
+        // ★ #362 (12-12), the reviewer's condition 2: one picture with the 3D drawn (APP_BUILD_SHOT_DIR), the sent shape on
+        // the Lattice STAGE with its lattice laid in, before any run
+        try CarvePickHostedTests.shot3D(h, "9_sent_shape_on_the_lattice_stage_3d.png")
         XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeInside, 0,
                              "★ an inside to fill: the banner's 'No lattice to show' line is not shown (LatticePreviewBanner)")
         // a setting changes: laid again, still in the shape
