@@ -149,6 +149,15 @@ public enum CarvePickWords {
         return known.isEmpty ? nil : known.joined(separator: ". ")
     }
 
+    /// ★ #362 12-12: a finish that lost a part adds "Loses a part" to the engine's reason when it is not there yet (a
+    /// strength reason still shows beside it).
+    static func reason(_ reason: String, lostParts: Int) -> String {
+        guard lostParts > 0 else { return reason }
+        let r = reason.trimmingCharacters(in: CharacterSet(charactersIn: ".").union(.whitespacesAndNewlines))
+        if r.components(separatedBy: ". ").contains(losesAPart) { return reason }
+        return r.isEmpty ? losesAPart : r + ". " + losesAPart
+    }
+
     private static func approved(_ reason: String) -> Bool {
         if [losesAPart, "Its strength check stopped early", "Print file has open edges"].contains(reason) { return true }
         let holds = #"^Holds [0-9]+(\.[0-9]+)?x; it needs [0-9]+(\.[0-9]+)?x$"#
@@ -345,7 +354,7 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
             if r.holds {
                 phase = .done
             } else {
-                phase = .failed(r.lostParts > 0 ? CarvePickWords.losesAPart : r.reason)
+                phase = .failed(CarvePickWords.reason(r.reason, lostParts: r.lostParts))
             }
             return r.holds
         } catch {

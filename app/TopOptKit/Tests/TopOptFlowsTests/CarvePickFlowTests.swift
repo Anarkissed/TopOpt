@@ -350,6 +350,15 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(CarvePickWords.failedText("Loses a part. the check read no material (the file was refused)"),
                        "Loses a part. Try the step before it.", "an unapproved sentence is left out")
         XCTAssertEqual(CarvePickWords.failedText("the solver stopped. carve: cannot write /x/y"), "Try the step before it.")
+        // ★ #362 12-12: a lost part adds "Loses a part" only when it is missing, so a strength reason still shows
+        XCTAssertEqual(CarvePickWords.reason("Holds 1.7x; it needs 2.0x", lostParts: 1), "Holds 1.7x; it needs 2.0x. Loses a part")
+        XCTAssertEqual(CarvePickWords.reason("Holds 1.7x; it needs 2.0x. Loses a part", lostParts: 2),
+                       "Holds 1.7x; it needs 2.0x. Loses a part", "already there: not twice")
+        XCTAssertEqual(CarvePickWords.reason("Loses a part", lostParts: 1), "Loses a part")
+        XCTAssertEqual(CarvePickWords.reason("", lostParts: 1), "Loses a part")
+        XCTAssertEqual(CarvePickWords.reason("Holds 1.7x; it needs 2.0x", lostParts: 0), "Holds 1.7x; it needs 2.0x")
+        XCTAssertEqual(CarvePickWords.failedText(CarvePickWords.reason("Holds 1.7x; it needs 2.0x", lostParts: 1)),
+                       "Holds 1.7x; it needs 2.0x. Loses a part. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Its strength check stopped early"),
                        "Its strength check stopped early. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Print file has open edges"), "Print file has open edges. Try the step before it.")
@@ -382,7 +391,10 @@ final class CarvePickFlowTests: XCTestCase {
         flow.runNames = ["run-fin1"]
         let ok = await flow.run(.finish(CarveFrameRef(run: "run-gd", start: 1, step: 4, round: nil)))
         XCTAssertFalse(ok)
-        XCTAssertEqual(flow.phase, .failed(CarvePickWords.losesAPart))
+        // ★ #362 12-12: the engine's reason is kept and "Loses a part" added; the pop-up shows only the approved reason
+        guard case let .failed(why) = flow.phase else { return XCTFail("a verdict: \(flow.phase)") }
+        XCTAssertTrue(why.hasSuffix(". " + CarvePickWords.losesAPart), why)
+        XCTAssertEqual(CarvePickWords.failedText(why), "Loses a part. Try the step before it.")
         XCTAssertEqual(flow.result?.lostParts, 1)
         XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish"], "Generative Design: finished, never redone")
         XCTAssertNil(store.job(run: "run-fin1"), "★ #362's review N10: a finish that does not pass leaves no run folder")
