@@ -527,12 +527,33 @@ struct AimPopupLayer: View {
         return shown
     }
 
-    /// His 9f on this framing: the angle about 75 pt from the round end (± 6 pt), clear of every touch target.
+    /// His 9f on this framing: the angle about its way from the round end (± 6 pt; `angleFromEnd`, his ruling H1: 75 pt on the
+    /// 13-inch iPad, scaled with the page), clear of every touch target.
     static func angleBeside(_ pl: Placed, metrics m: LoadGizmoMetrics) -> Bool {
-        let a = pl.marks.angle
-        return abs(hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y) - LoadGizmoMetrics.angleFromEnd) <= 6
+        let a = pl.marks.angle, t = atan2(a.y - pl.freeAt.y, a.x - pl.freeAt.x)
+        return abs(hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y) - Self.angleFromEnd(along: t, box: pl.angleBox, metrics: m)) <= 6
             && Self.targets(point: pl.at, base: pl.freeAt, metrics: m).clearance(a, pl.angleBox) >= LoadGizmoMath.targetGap
     }
+
+    /// ★ His ruling H1 (12-12): how far the angle sits from the round end, `t` its way (pt): `d`, by default the gizmo's
+    /// `angleFromEnd` — 75 pt on the 13-inch iPad, scaled with the page — stepped out only as far as its box (`box`, which
+    /// opens to a 44 pt target) needs to keep `endKeep` off the round end's 44 pt target, and no further.
+    static func angleFromEnd(along t: CGFloat, box: CGSize, metrics m: LoadGizmoMetrics, at d: CGFloat? = nil) -> CGFloat {
+        let want = d ?? m.angleFromEnd, u = CGVector(dx: cos(t), dy: sin(t))
+        func clear(_ r: CGFloat) -> Bool {
+            LoadGizmoMath.clearance(CGPoint(x: u.dx * r, y: u.dy * r), box, disc: .zero, DragHandle.size / 2) >= endKeep
+        }
+        guard !clear(want) else { return want }
+        // the box's near side `endKeep` off the target along `t` always clears it; between, the least way that does
+        var lo = want, hi = DragHandle.size / 2 + endKeep + LoadGizmoMath.half(box, along: t)
+        for _ in 0..<24 {
+            let mid = (lo + hi) / 2
+            if clear(mid) { hi = mid } else { lo = mid }
+        }
+        return hi
+    }
+    /// The gap a box beside the round end keeps from its 44 pt target (pt): the targets' gap, 2 pt more.
+    static let endKeep: CGFloat = LoadGizmoMath.targetGap + 2
 
     /// ★ (The independent review of round 3, finding 4) A number box as it opens in place, from its number and unit (pt): a
     /// little over its drawn size, never under — NumberField's face (the number at 14 pt, the unit at 12 pt, the ↕, 9 pt each
@@ -573,9 +594,9 @@ struct AimPopupLayer: View {
     /// screen: zoomed out round the same middle where it would read longer; zoomed in on the gizmo and the arrow where it would
     /// read shorter (the faces' middle then kept in sight as far as it can be).
     static let fitPad: CGFloat = 48
-    /// The room the arrow's round end needs from the canvas's edges (pt): the angle's way from it and its box. (Tied to H1: the
-    /// angle 75 pt from the round end on every iPad; were that to scale with the page, this would too.)
-    static let endRoom: CGFloat = LoadGizmoMetrics.angleFromEnd + 50
+    /// The room the arrow's round end needs from the canvas's edges (pt): the angle's way from it and its box — 125 pt on the
+    /// 13-inch iPad, scaled with the page as the angle's way is (his ruling H1; the review's N9).
+    static func endRoom(_ m: LoadGizmoMetrics) -> CGFloat { m.angleFromEnd + 50 * m.k }
     static func viewFit(_ focus: (lo: SIMD2<Float>, hi: SIMD2<Float>), point p2: SIMD2<Float>, arrow back: SIMD2<Float>, size: CGSize,
                         metrics m: LoadGizmoMetrics = .full) -> Fit {
         let end = p2 + back
@@ -613,7 +634,7 @@ struct AimPopupLayer: View {
     /// the canvas's edges, the gizmo's reach kept inside (never pushed further out than it was), the zoom unchanged. Everywhere
     /// else — a load on or near its faces, on every iPad, either way up — the framing is the fit's own.
     static func endClear(_ fit: Fit, end: SIMD2<Float>, point p2: SIMD2<Float>, size: CGSize, metrics m: LoadGizmoMetrics) -> Fit {
-        let e = fit.pt(end), g = fit.pt(p2), r = Self.endRoom, reach = m.reach
+        let e = fit.pt(end), g = fit.pt(p2), r = Self.endRoom(m), reach = m.reach
         /// The move along one axis (pt): the round end at `v`, the gizmo at `at`, the canvas `span` long.
         func move(_ v: CGFloat, _ at: CGFloat, _ span: CGFloat) -> CGFloat {
             let need: CGFloat = v < r ? r - v : (v > span - r ? span - r - v : 0)
@@ -946,7 +967,8 @@ struct AimPopupLayer: View {
     }
 
     /// Where the angle and the legs' lengths sit. ★ His 9f (and B1 of the review of 5817fcfb): the angle beside the arrow's round
-    /// end, about 75 pt from it on every screen (the leg's side first, then the other side, then straight on past the end), clear
+    /// end, about 75 pt from it on the 13-inch iPad and that scaled with the page on a smaller one (his ruling H1) (the leg's
+    /// side first, then the other side, then straight on past the end), clear
     /// of the arc as drawn; only where those are crowded, further out, beside the arrow, round the gizmo. As a box of `angleBox`
     /// (it opens in place), never on a touch target — the gizmo's or the round end's. Each length beside its leg — clear of the
     /// gizmo, the round end and the arrow, inside the view.
@@ -969,14 +991,14 @@ struct AimPopupLayer: View {
             return CGPoint(x: min(max(q.x, boxIn.minX), boxIn.maxX), y: min(max(q.y, boxIn.minY), boxIn.maxY))
         }
         let sg: CGFloat = arc.sweep < 0 ? -1 : 1
-        let toPoint = atan2(p.y - b.y, p.x - b.x), endR = DragHandle.size / 2 + LoadGizmoMath.targetGap + 2
+        let toPoint = atan2(p.y - b.y, p.x - b.x)
         let ways = [toPoint - sg * .pi / 2, toPoint + sg * .pi / 2]
         /// `d` from the round end, `t` its way — never so close that its box reaches the round end's target
         func beside(_ t: CGFloat, _ d: CGFloat) -> CGPoint {
-            let r = max(d, endR + LoadGizmoMath.half(angleBox, along: t))
+            let r = Self.angleFromEnd(along: t, box: angleBox, metrics: m, at: d)
             return CGPoint(x: b.x + cos(t) * r, y: b.y + sin(t) * r)
         }
-        let d0 = LoadGizmoMetrics.angleFromEnd
+        let d0 = m.angleFromEnd   // ★ his ruling H1: 75 pt on the 13-inch iPad, scaled with the page
         // first just past the leg, outside the angle, beside where the arc leaves it; then square to the arrow either side
         var byEnd = [CGFloat(0.7), 0.95].map { beside(arc.start - sg * $0, d0) }
         byEnd += ways.map { beside($0, d0) } + [beside(toPoint + .pi, d0)]
