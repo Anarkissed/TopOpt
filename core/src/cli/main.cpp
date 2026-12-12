@@ -81,6 +81,7 @@ int usage(const char* argv0) {
                "         --resume carries on the stopped run carve.run (stage 7 step 15); --cancel-at (TEST\n"
                "         ONLY) sets the cancel flag at that step's round, as the app's Cancel does\n"
                "       %s carve-state <runs DIR> <run ID>: STATE none|done|cancelled|failed|stopped\n"
+               "       %s carve-memory <job.json> [--resolution N]: MEMORY gb=G cubes=C grid=NXxNYxNZ (no solve)\n"
                "       %s analyze <job.json> [--mesh PATH] [--smooth S] "
                "[--no-min-feature] [--out DIR]\n"
                "              [--materials PATH] [--rules PATH]\n"
@@ -131,7 +132,7 @@ int usage(const char* argv0) {
                "--no-iteration-csv disables)\n"
                "  snapshots/*.f16    float16 density snapshots (opt-in "
                "--snapshots; ~10.8 MB each at 5.4M voxels)\n",
-               argv0, argv0, argv0, argv0, argv0, argv0, argv0);
+               argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
   std::fprintf(stderr,
                "       %s flexible <job.json> [--out DIR] [--flexible-materials PATH]\n"
                "         the FLEXIBLE stage's squish maths (a job with a \"flexible\"\n"
@@ -1131,6 +1132,28 @@ int main(int argc, char** argv) {
     if (argc != 4) return usage(argv[0]);
     std::printf("STATE %s\n", topopt::carve_run_state(argv[2], argv[3]).c_str());
     return 0;
+  }
+  // `carve-memory` — how much memory a carve of this job takes (carve.hpp carve_memory_estimate_gb; the measured
+  // rule, 12-12): the job's own grid at its resolution, or at --resolution N. No solve, nothing written. For the
+  // worker's check before a run. Prints `MEMORY gb=G cubes=C grid=NXxNYxNZ`.
+  if (argc >= 2 && std::string(argv[1]) == "carve-memory") {
+    if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--resolution")) return usage(argv[0]);
+    try {
+      topopt::JobDescription job = topopt::load_job_file(argv[2]);
+      if (argc == 5) {
+        char* end = nullptr;
+        const long r = std::strtol(argv[4], &end, 10);
+        if (end == argv[4] || *end != '\0' || r < 1 || r > 512) return usage(argv[0]);
+        job.resolution = static_cast<int>(r);
+      }
+      const topopt::CarveGridSize g = topopt::carve_grid_size(job, dirname_of(argv[2]));
+      std::printf("MEMORY gb=%.2f cubes=%lld grid=%dx%dx%d\n", topopt::carve_memory_gb_for_cubes(g.cubes), g.cubes,
+                  g.nx, g.ny, g.nz);
+      return 0;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "topopt-cli: carve-memory: %s\n", e.what());
+      return 1;
+    }
   }
   // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
   if (argc >= 2 && std::string(argv[1]) == "carve-finish")

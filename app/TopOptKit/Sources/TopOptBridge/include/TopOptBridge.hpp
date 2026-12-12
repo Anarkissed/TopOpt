@@ -988,10 +988,14 @@ CarveRunResult resume_carve_job(const std::string& job_path, const std::string& 
                                 BridgeError& err);
 // The performance cores (hw.perflevel0.physicalcpu; else the physical cores; at least 1): the carve's threads.
 int32_t carve_performance_threads();
-// About how much memory a carve run of this job takes, in GB (2^30 bytes): the worker's table (2.1 / 3.8 /
-// 9.0 GB at resolution 64 / 96 / 128, by cube count between), the job's root resolution. Its starts run one
-// after another, so they do not add. 0 and `err` set when the job does not read.
+// About how much memory a carve run of this job takes, in GB (2^30 bytes): the measured rule (carve.hpp
+// carve_memory_estimate_gb, 12-12) on the job's own grid at its root resolution, the part read from the job's
+// folder (no solve). Its starts run one after another, so they do not add. 0 and `err` set when the job does not
+// read or its part does not import.
 double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err);
+// The same rule when only the resolution is known: a cube-shaped grid (resolution^3 cubes). A slim part takes far
+// less, a part with a large design box can take more: prefer the job's own figure above.
+double carve_memory_estimate_gb_for_resolution(int32_t resolution);
 // A run's state from its files alone: "none", "done", "cancelled", "failed" or "stopped" (it was running and
 // nothing runs it now; it kept work to carry on from: resume_carve_job). Do not ask about a run this app is
 // running now. "" and `err` set only when the folder cannot be read.

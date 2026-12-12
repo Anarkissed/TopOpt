@@ -469,16 +469,43 @@ std::string carve_run_state(const std::string& runs_dir, const std::string& run)
   return "failed";
 }
 
-// THE WORKER'S MEMORY TABLE (carve.hpp; tools/topopt-worker/topopt_worker.py carve_run_memory_bytes, in GB).
+// THE MEASURED MEMORY RULE (carve.hpp; TOSurface 12-12, the table on #TOGroup). One carve run's peak footprint goes
+// with its grid's cubes, not with its resolution: the stand and the motor mount at 64 / 96 / 128 measured about
+// 0.15 GiB + 7.0 KiB a cube (within 8 % of every run; the finish lower than its carve every time). With a margin:
+// 0.25 GiB + 9 KiB a cube (at least 1.21x every measured run), and never under 0.5 GiB.
+double carve_memory_gb_for_cubes(long long cubes) {
+  const double kib = 9.0 * static_cast<double>(std::max(0LL, cubes));
+  return std::max(0.5, 0.25 + kib / (1024.0 * 1024.0));
+}
+
 double carve_memory_estimate_gb(int resolution) {
-  const int r = std::max(1, resolution);
-  const double cubes = static_cast<double>(r) * r * r;
-  if (r <= 64) return std::max(0.5, 2.1 * cubes / (64.0 * 64.0 * 64.0));
-  const double pr[3] = {64.0, 96.0, 128.0}, pm[3] = {2.1, 3.8, 9.0};
-  for (int q = 0; q < 2; ++q)
-    if (r <= pr[q + 1]) {
-      const double c0 = pr[q] * pr[q] * pr[q], c1 = pr[q + 1] * pr[q + 1] * pr[q + 1];
-      return pm[q] + (cubes - c0) / (c1 - c0) * (pm[q + 1] - pm[q]);
-    }
-  return 9.0 * cubes / (128.0 * 128.0 * 128.0);
+  const long long r = std::max(1, resolution);
+  return carve_memory_gb_for_cubes(r * r * r);
+}
+
+CarveGridSize carve_grid_size(const JobDescription& job_in, const std::string& job_dir) {
+  JobDescription job = job_in;
+  job.mode = "minimize_plastic";  // the root keys as the carve reads them (carve_mode_job, B2)
+  const bool model_is_mesh = part_format_for_path(job.model) != PartFormat::Step;
+  StepModel model;
+  try {
+    model = import_part_file_resolved(join_path(job_dir, job.model));
+  } catch (const PartError& e) {
+    throw JobError(std::string("cannot import model \"") + job.model + "\": " + e.what());
+  }
+  // carve_job's own setup, up to its grid: the materials only feed the gate diagnosis, never the grid.
+  const MaterialLibrary no_materials;
+  const JobSetup setup = build_job_setup(job, model, model_is_mesh, no_materials);
+  const SolvedDesignDomain domain = resolve_design_domain(setup.grid, setup.bcs, setup.options);
+  CarveGridSize g;
+  g.nx = domain.grid.nx;
+  g.ny = domain.grid.ny;
+  g.nz = domain.grid.nz;
+  g.cubes = static_cast<long long>(g.nx) * g.ny * g.nz;
+  g.spacing_mm = domain.grid.spacing;
+  return g;
+}
+
+double carve_memory_estimate_gb(const JobDescription& job, const std::string& job_dir) {
+  return carve_memory_gb_for_cubes(carve_grid_size(job, job_dir).cubes);
 }

@@ -350,9 +350,23 @@ CarveModeResult carve_mode_job(const JobDescription& job, const std::string& job
 // (run it again).
 std::string carve_run_state(const std::string& runs_dir, const std::string& run);
 
-// About how much memory one carve run takes at grid `resolution`, in GB of 2^30 bytes: the worker's own table
-// (tools/topopt-worker carve_run_memory_bytes; the stage 7 plan, section D: 2.1 / 3.8 / 9.0 GB at 64 / 96 / 128,
-// by cube count between). Starts run one after another, so they do not add.
+// HOW MUCH MEMORY ONE CARVE RUN TAKES, in GB of 2^30 bytes (TOSurface 12-12, measured): it goes with the grid's
+// cubes (nx*ny*nz after the design box pads the part's grid), not with the resolution: 0.25 GiB + 9 KiB a cube, at
+// least 0.5 GiB (the measured peak with a margin of at least 1.21x; the finish takes less than its carve). Its
+// starts run one after another, so they do not add.
+double carve_memory_gb_for_cubes(long long cubes);
+// The grid a carve of `job` runs on (carve_job's own setup up to its grid: the part imported from job_dir, no
+// solve). Throws JobError when the part does not import or the job does not set up.
+struct CarveGridSize {
+  int nx = 0, ny = 0, nz = 0;
+  long long cubes = 0;
+  double spacing_mm = 0.0;
+};
+CarveGridSize carve_grid_size(const JobDescription& job, const std::string& job_dir);
+// The job's own grid, at its root resolution: the figure to check before a run.
+double carve_memory_estimate_gb(const JobDescription& job, const std::string& job_dir);
+// When only the resolution is known: a cube-shaped grid (resolution^3 cubes). A part with a large design box can
+// pass it; a slim part takes far less. Prefer the job's own figure.
 double carve_memory_estimate_gb(int resolution);
 
 }  // namespace topopt

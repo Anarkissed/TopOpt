@@ -96,12 +96,18 @@ extension TopOptKit {
     /// The performance cores: the carve's threads.
     public static func carvePerformanceThreads() -> Int { Int(topoptbridge.carve_performance_threads()) }
 
-    /// About how much memory a carve run of this job takes, in GB (the worker's table, by the job's resolution).
+    /// About how much memory a carve run of this job takes, in GB: the engine's measured rule on the job's own grid
+    /// (the part beside the job; no solve).
     public static func carveMemoryEstimateGB(jobPath: String) throws -> Double {
         var err = topoptbridge.BridgeError()
         let gb = topoptbridge.carve_memory_estimate_gb(std.string(jobPath), &err)
         if !err.ok { throw TopOptError(message: String(err.message)) }
         return gb
+    }
+
+    /// The same rule when only the resolution is known: a cube-shaped grid. Prefer the job's own figure.
+    public static func carveMemoryEstimateGB(resolution: Int) -> Double {
+        topoptbridge.carve_memory_estimate_gb_for_resolution(Int32(resolution))
     }
 
     /// A run's state from its files alone: "none", "done", "cancelled", "failed" or "stopped" (only "stopped" carries
