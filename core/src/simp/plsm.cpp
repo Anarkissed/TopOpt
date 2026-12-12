@@ -1249,6 +1249,21 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // NET MOVE (PlsmOptions::settle_span > 1): the last settle_span counted shapes, oldest first, as
   // the design cells' occupancy (float, in the measure's cell order).
   const bool settle_net = settle_on && plsm.settle_span > 1;
+  // ★ THE CALM SURFACE WITH THE CAREFUL STEP END (stage 7, the sample study of 12-12, the coordinator's (4)):
+  // with the calm term on, plastic moves (not remove only) and the per-round settle stop (settled10), the
+  // re-fit is left out. The calm term reads phi across the skin (phi / |grad phi| over a band of 3 cubes),
+  // and between re-fits it bends phi's slope there; each re-fit puts the slope back to one, the calm push
+  // changes, and the skin moves again. On the bracket's careful step the skin itself (the cubes changing
+  // side of 0.5) moved 0.05-0.12 of a cube every round, most in the round after each re-fit, against the
+  // 0.0237 line, and the step ran to the 300-round cap (a re-fit every 10 rounds or half the move limit
+  // alike; the re-fit reported moving the skin 3.7 mm rms, 0.45 mm without the calm term). With no re-fit
+  // the same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
+  // only: the re-fit runs as written (the same bytes).
+  const bool calm_no_refit = calm_on && settle_on && !settle_net && !ro_on;
+  if (calm_no_refit)
+    std::fprintf(stderr,
+                 "[calm] the careful step end: no re-fit while the calm surface is on (each re-fit changes the "
+                 "calm term's push, and the skin would move again every few rounds)\n");
   std::deque<std::vector<float>> settle_net_ring;
   if (settle_net)
     std::fprintf(stderr,
@@ -2227,7 +2242,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // probe certifies (iteration 10, 20 ...) -- the one that ships -- is a freshly
     // re-normalised function (Wei 2018; research 3a candidate 3).
     const bool refit_now =
-        plsm.refit_every > 0 &&
+        plsm.refit_every > 0 && !calm_no_refit &&
         (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
     if (refit_now) {
       std::vector<double> ext = phi;  // phi carried across the drawn faces
