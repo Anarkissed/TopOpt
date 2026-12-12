@@ -1711,11 +1711,12 @@ public struct WorkspacePlaceholder: View {
                 } onChooseFlexible: {
                     project.lattice.flexible = .newSetup()   // Flexible (PR #362) H38': a new setup reads nothing in from Topology (his Img7)
                     showLatticeWizard = false   // Flexible (PR #362) H38: choosing Flexible lands on the Lattice page; the Squish page never opens by itself (his answer)
-                    model.persistCurrentProject()
+                    // ★ R2-B1: no save before the owner's setup is back — a save of a new setup on a version with a result made a new
+                    // empty version and asked to describe it; a send's splash on a Flexible project saves only to clear a sent shape
                     let restore = sendToLatticeHeld != nil ? flexibleBeforeSend : nil, dropShape = project.sentShape != nil
                     if let kept = restore { project.lattice.flexible = kept }   // ★ his 12-12: a send's splash on a Flexible project keeps its setup
                     if dropShape { project.sentShape = nil; leaveSentShapeOnStage() }   // ★ his 12-12: a Flexible version never holds a sent shape
-                    if restore != nil || dropShape { model.persistCurrentProject() }
+                    if restore == nil || dropShape { model.persistCurrentProject() }
                     sendToLatticeHeld = nil; sendToLatticeOpening = nil; flexibleBeforeSend = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
                 } onExit: {
                     // ★ his 12-12: a send's splash on a Flexible project leaves Flexible as it was (back on Topology)

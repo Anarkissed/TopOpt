@@ -43,7 +43,7 @@ final class SendToLatticeHostedTests: XCTestCase {
     var protectedFace: FaceID?
 
     func results(mac: Bool, field: Bool = false, typeChosen: Bool = true, protect: Bool = false, flexible: Bool = false,
-                 outcome given0: OptimizeOutcome? = nil,
+                 flexibleSetup: FlexibleStageSettings? = nil, outcome given0: OptimizeOutcome? = nil,
                  shape: ((ProjectModel) throws -> OptimizeOutcome)? = nil) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
@@ -52,7 +52,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         p.lattice.flexible = nil
         p.lattice.chooseLatticeType(.structural)
         if !typeChosen { p.lattice.clearLatticeType() }   // a project whose Lattice stage has not asked yet
-        if flexible { p.lattice.clearLatticeType(); p.lattice.flexible = .newSetup() }   // a Flexible project
+        if flexible { p.lattice.clearLatticeType(); p.lattice.flexible = flexibleSetup ?? .newSetup() }   // a Flexible project
         if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }   // no group pending
         if protect {   // Topology's Protect on a face of its own, before the kept job is built (so the kept job carries it)
             let used = Set(p.selection.groups.flatMap(\.faces))
@@ -444,6 +444,39 @@ final class SendToLatticeHostedTests: XCTestCase {
         try h.tap("latticeModeExit", "Exit without selection", settle: 2)
         XCTAssertNotNil(p.lattice.flexible, "★ Flexible stays as it was")
         XCTAssertNil(p.sentShape, "★ still no sent shape")
+    }
+
+    /// ★ The review's round 2 (R2-B1): on a Flexible project whose setup is NOT a new one, a send's splash answered with
+    /// Flexible keeps the owner's setup on the same version — no new version, no "describe" ask, no sent shape.
+    func testAFlexibleProjectsSendThenFlexibleOnTheSplashKeepsItsChangedSetupAndVersion() throws {
+        var changed = FlexibleStageSettings.newSetup()
+        changed.nozzleTempC = 231   // any stored setting that differs from a new setup
+        let (h, p) = try results(mac: true, flexible: true, flexibleSetup: changed)
+        XCTAssertNotEqual(p.lattice.flexible, .newSetup(), "premise: the setup is changed from a new one")
+        let old = p.id, filed = app.library.store.snapshot(id: old)?.lattice?.flexible
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "★ the splash asks which lattice")
+        try h.tap("latticeModeUse-flexible", "Use Flexible", settle: 2)
+        XCTAssertNil(h.frames.all["latticeModeModal"], "★ the splash is gone")
+        XCTAssertEqual(p.id, old, "★ no new version")
+        XCTAssertEqual(p.lattice.flexible, changed, "★ the owner's setup stays")
+        XCTAssertEqual(app.library.store.snapshot(id: old)?.lattice?.flexible, filed, "★ the version's file is as it was")
+        XCTAssertNil(p.sentShape, "★ no sent shape")
+        XCTAssertNil(app.library.store.snapshot(id: old)?.sentShape, "★ none on the version's file")
+        XCTAssertNil(app.library.store.loadSentShape(id: old), "★ no shape files")
+        XCTAssertFalse(AppPopups.shared.current?.title.hasSuffix(" made") ?? false,
+                       "★ no \"describe this version\" ask: \(AppPopups.shared.current?.title ?? "")")
+    }
+
+    /// (Check only, R2-B1's note) a send on a Flexible project answered with Structural: the version it came from still
+    /// holds its Flexible setup when read back from the store.
+    func testAFlexibleProjectsSendThenStructuralLeavesTheSourceVersionsFlexible() throws {
+        let (h, p) = try results(mac: true, flexible: true)
+        let old = p.id
+        try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+        XCTAssertNotNil(waitFor(h, "latticeModeModal"), "the splash")
+        try h.tap("latticeModeUse-structural", "Use Structural", settle: 2)
+        XCTAssertNotNil(app.library.store.snapshot(id: old)?.lattice?.flexible, "★ the source version keeps Flexible")
     }
 
     /// The sent shape is latticed by the older lattice maker (octet only): another type is refused on the button in the
