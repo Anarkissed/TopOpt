@@ -141,6 +141,7 @@ extension AppModel {
         let from = project.id
         guard let made = writeLibraryDraft(of: project, live: live, fresh: true) else { return nil }
         if keepPreview { LatticePreviewStore.copy(from: from, to: made.id, store: library.store) }
+        if project.sentShape != nil { library.store.copySentShape(from: from, to: made.id) }   // ★ his 12-11: its sent shape goes with it
         moveLive(project, to: made.id, modelFileName: live.modelFileName)
         library.refresh()
         VersionEditWatch.shared.rebase(project)   // the new version's own settings are its baseline now
