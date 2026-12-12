@@ -150,7 +150,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "topopt/plsm_basis.hpp"
@@ -244,13 +247,35 @@ inline double plsm_frac_grad_l1(int nx, int ny, int nz,
 // sample; the second is what a rigid offset of the level set moves phi by, so an
 // offset can be applied to the cache — or evaluated THROUGH it, which is what the
 // volume bisection does — without re-evaluating the basis.
+//
+// CARVE MEMORY (brief_carve_memory B3): SUM_i psi_i at a sample does not depend on alpha, and it takes very few
+// values (the basis' partition of unity, 1.5^3, give or take a few units in the last place, and its edges): about
+// 50 to 1,000 distinct values over millions of samples on every lattice measured. So it is worked out ONCE, by the
+// same sum in the same order as before, and kept as a 2-byte index into its distinct values (8 bytes a sample
+// before); more than 65,536 distinct values keeps the plain doubles. `psis[o]` reads the value either way.
+inline std::size_t g_plsm_psis_index_cap = 65536;  // TESTS ONLY lower it (the plain-doubles fallback)
+struct PlsmPsiSums {
+  std::vector<std::uint16_t> at;  // sample -> index into val
+  std::vector<double> val;        // the distinct values
+  std::vector<double> full;       // the values themselves, when they are too many to index
+  double operator[](std::size_t o) const { return full.empty() ? val[at[o]] : full[o]; }
+  std::size_t size() const { return full.empty() ? at.size() : full.size(); }
+  void clear() {
+    std::vector<std::uint16_t>().swap(at);
+    std::vector<double>().swap(val);
+    std::vector<double>().swap(full);
+  }
+};
+
 struct PlsmFracCache {
   int k = 0;
   std::size_t ncell = 0;                // ACTIVE cells sampled
   std::vector<int> cell;                // slot -> voxel index
   std::vector<int> slot;                // voxel index -> slot, or -1
   std::vector<double> phis;             // ncell * k^3, phi at the sample
-  std::vector<double> psis;             // ncell * k^3, SUM_i psi_i at the sample
+  PlsmPsiSums psis;                     // ncell * k^3, SUM_i psi_i at the sample (B3: an index, worked out once)
+  std::size_t psis_lattice = 0;         // the lattice psis was worked out on (its knot count; 0: not yet)
+  int psis_basis = -1;
   // ── the statistics, COUNTED rather than bounded
   std::size_t n_boundary = 0;           // cells with MIXED sample signs
   std::size_t n_full = 0, n_empty = 0;  // all samples in / all out
@@ -307,10 +332,93 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
       }
     C.ncell = C.cell.size();
     C.phis.assign(C.ncell * static_cast<std::size_t>(C.per_cell()), 0.0);
-    C.psis.assign(C.ncell * static_cast<std::size_t>(C.per_cell()), 0.0);
+    C.psis.clear();
+    C.psis_lattice = 0;
   }
   const int kk = C.per_cell();
   const double inv = 1.0 / static_cast<double>(k);
+  // B3: SUM psi at every sample, once (the sum below, as it always was, without alpha). Each thread indexes the
+  // values it meets; the tables are then joined (in value order) and every index moved to the joined table.
+  if (C.psis_lattice != L.count() || C.psis_basis != static_cast<int>(basis)) {
+    C.psis.clear();
+    C.psis.at.assign(C.ncell * static_cast<std::size_t>(kk), 0);
+    const int tn = std::max(1, threads);
+    std::vector<std::vector<double>> tval(static_cast<std::size_t>(tn));
+    std::vector<std::unordered_map<std::uint64_t, std::uint16_t>> tmap(static_cast<std::size_t>(tn));
+    std::vector<char> over(static_cast<std::size_t>(tn), 0);
+    auto bits = [](double d) {
+      std::uint64_t b;
+      std::memcpy(&b, &d, sizeof b);
+      return b;
+    };
+    auto sum_at = [&](std::size_t s, int r, int q, int p) {
+      const std::size_t v = static_cast<std::size_t>(C.cell[s]);
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int kz = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      const double z = kz + (r + 0.5) * inv - 0.5;
+      const double y = j + (q + 0.5) * inv - 0.5;
+      const double x = i + (p + 0.5) * inv - 0.5;
+      thread_local std::vector<int> idx;
+      thread_local std::vector<double> w;
+      idx.clear();
+      w.clear();
+      plsm_support_of(L, basis, x, y, z, idx, w);
+      double sw = 0.0;
+      for (std::size_t m = 0; m < idx.size(); ++m) sw += w[m];
+      return sw;
+    };
+    plsm_frac_parallel(C.ncell, tn, [&](std::size_t s, int tid) {
+      if (over[static_cast<std::size_t>(tid)]) return;
+      auto& mp = tmap[static_cast<std::size_t>(tid)];
+      auto& tv = tval[static_cast<std::size_t>(tid)];
+      std::size_t o = s * static_cast<std::size_t>(kk);
+      for (int r = 0; r < k; ++r)
+        for (int q = 0; q < k; ++q)
+          for (int p = 0; p < k; ++p, ++o) {
+            const double sw = sum_at(s, r, q, p);
+            auto it = mp.find(bits(sw));
+            if (it == mp.end()) {
+              if (tv.size() >= g_plsm_psis_index_cap) { over[static_cast<std::size_t>(tid)] = 1; return; }
+              it = mp.emplace(bits(sw), static_cast<std::uint16_t>(tv.size())).first;
+              tv.push_back(sw);
+            }
+            C.psis.at[o] = it->second;
+          }
+    });
+    bool too_many = false;
+    for (char c : over) too_many = too_many || c != 0;
+    std::vector<double> all;
+    for (const auto& tv : tval) all.insert(all.end(), tv.begin(), tv.end());
+    std::sort(all.begin(), all.end(), [&](double a, double b) { return bits(a) < bits(b); });
+    all.erase(std::unique(all.begin(), all.end(), [&](double a, double b) { return bits(a) == bits(b); }),
+              all.end());
+    if (all.size() > g_plsm_psis_index_cap) too_many = true;
+    if (!too_many) {
+      std::unordered_map<std::uint64_t, std::uint16_t> joined;
+      for (std::size_t g = 0; g < all.size(); ++g) joined.emplace(bits(all[g]), static_cast<std::uint16_t>(g));
+      std::vector<std::vector<std::uint16_t>> remap(static_cast<std::size_t>(tn));
+      for (int t = 0; t < tn; ++t)
+        for (double d : tval[static_cast<std::size_t>(t)]) remap[static_cast<std::size_t>(t)].push_back(joined[bits(d)]);
+      plsm_frac_parallel(C.ncell, tn, [&](std::size_t s, int tid) {
+        const auto& rm = remap[static_cast<std::size_t>(tid)];
+        const std::size_t o = s * static_cast<std::size_t>(kk);
+        for (int m = 0; m < kk; ++m) C.psis.at[o + m] = rm[C.psis.at[o + m]];
+      });
+      C.psis.val = std::move(all);
+    } else {
+      C.psis.clear();
+      C.psis.full.assign(C.ncell * static_cast<std::size_t>(kk), 0.0);
+      plsm_frac_parallel(C.ncell, tn, [&](std::size_t s, int) {
+        std::size_t o = s * static_cast<std::size_t>(kk);
+        for (int r = 0; r < k; ++r)
+          for (int q = 0; q < k; ++q)
+            for (int p = 0; p < k; ++p, ++o) C.psis.full[o] = sum_at(s, r, q, p);
+      });
+    }
+    C.psis_lattice = L.count();
+    C.psis_basis = static_cast<int>(basis);
+  }
 
   plsm_frac_parallel(C.ncell, threads, [&](std::size_t s, int) {
     const std::size_t v = static_cast<std::size_t>(C.cell[s]);
@@ -331,13 +439,9 @@ inline void plsm_frac_build(int nx, int ny, int nz, const PlsmKnotLattice& L,
           idx.clear();
           w.clear();
           plsm_support_of(L, basis, x, y, z, idx, w);
-          double sp = 0.0, sw = 0.0;
-          for (std::size_t m = 0; m < idx.size(); ++m) {
-            sp += alpha[static_cast<std::size_t>(idx[m])] * w[m];
-            sw += w[m];
-          }
+          double sp = 0.0;
+          for (std::size_t m = 0; m < idx.size(); ++m) sp += alpha[static_cast<std::size_t>(idx[m])] * w[m];
           C.phis[o] = sp;
-          C.psis[o] = sw;
         }
       }
     }

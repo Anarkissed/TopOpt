@@ -302,3 +302,10 @@ add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
 add_executable(test_plsm_psi_table tests/unit/test_plsm_psi_table.cpp)
 target_link_libraries(test_plsm_psi_table PRIVATE topopt)
 add_test(NAME plsm_psi_table COMMAND test_plsm_psi_table)
+
+# Carve memory, fix 3 (brief_carve_memory B3): SUM psi at the sub-cell samples worked out once and kept as an
+# index into its distinct values (plsm_frac.hpp PlsmPsiSums) gives every sample, fraction and shift of the old
+# per-build sum, byte for byte; the plain-doubles fallback too. Pure C++/std, seconds.
+add_executable(test_plsm_psis_index tests/unit/test_plsm_psis_index.cpp)
+target_link_libraries(test_plsm_psis_index PRIVATE topopt)
+add_test(NAME plsm_psis_index COMMAND test_plsm_psis_index)
