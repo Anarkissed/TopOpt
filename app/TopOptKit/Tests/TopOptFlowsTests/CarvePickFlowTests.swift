@@ -658,6 +658,35 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertTrue(runner.jobs.isEmpty, "never finished from the preview")
     }
 
+    /// #362 (12-12): once the final carve has ended, a frame it never reached will never be ready: the automatic flow ends
+    /// with "No shape passes" (said once; the hand-off ends) instead of waiting and finishing again on every open.
+    func testAlongsideWhoseFinalCarveEndedShortIsNoShapePasses() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let preview = track("run-path", [frame(0, step: 0, round: 10, end: true, grams: 90)])
+        let bar = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview)
+        let runner = StubPickRunner()
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        AppPopups.shared.current = nil
+        let r = await flow.autoPick(bar, tracks: [preview], finalEnded: true)
+        XCTAssertNil(r)
+        XCTAssertNotEqual(flow.phase, .waiting, "★ no wait for frames that will never come")
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle, "★ said as No shape passes")
+        XCTAssertTrue(runner.jobs.isEmpty, "never finished from the preview")
+    }
+
+    /// #362 (12-12): when the final carve has ended: its path ended, or its run is done, failed or cancelled (a stopped
+    /// run carries on, so it has not).
+    func testTheFinalCarveHasEndedWhenItsRunIsDoneFailedOrCancelled() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let url = store.runJSONURL(run: "run-final")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        XCTAssertFalse(CarveRun.finalEnded(nil, finalRun: nil, store: store), "no final carve: not ended")
+        for (state, ended) in [("running", false), ("stopped", false), ("done", true), ("failed", true), ("cancelled", true)] {
+            try JSONSerialization.data(withJSONObject: ["state": state]).write(to: url)
+            XCTAssertEqual(CarveRun.finalEnded(nil, finalRun: "run-final", store: store), ended, "state \(state)")
+        }
+    }
+
     /// #362 (12-11): a technical stop is tried again once per app open, then the shape waits for his own pick.
     func testATechnicalStopIsTriedOncePerOpen() async throws {
         let store = CarveFrameStore(projectID: id, store: projects)
