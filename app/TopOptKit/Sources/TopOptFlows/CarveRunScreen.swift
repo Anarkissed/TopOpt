@@ -62,8 +62,9 @@ public struct CarveRunScreen: View {
                                      run.selected = nil
                                      run.reload()
                                  },
-                                 onTryAnotherStart: { comingNext() },
-                                 onPick: { _, _ in comingNext() })
+                                 // ★ #362 (his 12-12): no placeholder pop-up. Picking is on the Results page (his 12-11) and
+                                 // trying another start comes with it (step 21): until then the running screen offers neither.
+                                 onTryAnotherStart: nil, onPick: nil)
                     .background(DSParts.publish("carveRunBar"))
                     .accessibilityIdentifier("carve-run-bar")
             }
@@ -112,6 +113,4 @@ public struct CarveRunScreen: View {
         .background(DSParts.publish("carveRunChip"))
         .accessibilityIdentifier("carve-run-chip")
     }
-
-    private func comingNext() { AppPopups.shared.show(CarveRunWords.nextStepTitle, CarveRunWords.nextStepText) }
 }

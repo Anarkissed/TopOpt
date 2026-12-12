@@ -35,7 +35,14 @@ final class LatticeStageTests: XCTestCase {
                          store: ProjectStore(rootDir: tempDir),
                          presetStore: PrintParamsPresetStore(rootDir: tempDir))
         m.loadMaterials(); m.newTopOpt(); m.selectMaterial("PLA")
-        XCTAssertTrue(m.importFile(atPath: Self.core("tests/fixtures/stl/cube_10mm.stl"), displayName: "Cube.stl"))
+        // ★ #362 (12-12): the cube is copied into this test's own temp folder and opened there, so its clearances sidecar
+        // (cube_10mm.stl.clearances.json, written beside the model) never lands in the repo's core/tests/fixtures. A fresh
+        // folder per build: no build reads another's sidecar.
+        let work = tempDir.appendingPathComponent("fixture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let cube = work.appendingPathComponent("cube_10mm.stl")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: Self.core("tests/fixtures/stl/cube_10mm.stl")), to: cube)
+        XCTAssertTrue(m.importFile(atPath: cube.path, displayName: "Cube.stl"))
         m.continueToWorkspace()
         let p = try XCTUnwrap(m.project)
         let anchor = p.selection.addGroup()

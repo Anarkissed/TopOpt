@@ -183,6 +183,62 @@ final class StandInCarveBridge: CarveBridge, @unchecked Sendable {
     func runState(runsDir: String, run: String) -> CarveRunState { state }
 }
 
+/// RED CONTROL only: a build with no carve in the app (the app itself has none since step 15 landed, and never shows a
+/// "comes later" line: #362, 12-12). Its runs fail with a test-only message.
+final class CarveBridgeNotLanded: CarveBridge, @unchecked Sendable {
+    var landed: Bool { false }
+    func runCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                     onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        throw TopOptError(message: "test stand-in: no carve in this build")
+    }
+    func resumeCarveJob(_ a: CarveBridgeArgs, onRound: @escaping (Int) -> Void,
+                        onFrame: @escaping (CarveBridgeFrameInfo) -> Void, cancel: UnsafePointer<Bool>) throws -> CarveBridgeResult {
+        throw TopOptError(message: "test stand-in: no carve in this build")
+    }
+    func performanceThreads() -> Int { CarveDevice.performanceCores }
+    func memoryEstimateGB(jobPath: String) -> Double? { nil }
+    func runState(runsDir: String, run: String) -> CarveRunState { .none }
+}
+
+// MARK: - the words of #362's 12-12 rulings (no view)
+
+@MainActor
+final class Stage7RunWordsTests: XCTestCase {
+    /// No "path" on screen: it is the carve. The Exact shape option, the finished line, the Picked step only pop-up and
+    /// Exact shape's (i), in his words.
+    func testTheCarveIsNeverAPathOnScreen() throws {
+        XCTAssertEqual(CarveRunWords.done, "Carve finished")
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyTitle, "Picked step only", "the title stays")
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyText, "Not enough memory to run the final carve alongside the preview, so "
+                       + "the shape you pick gets its final carve afterwards.")
+        let info = try XCTUnwrap(TOSettingsHelp.entry(.exactShape)?.info)
+        XCTAssertTrue(info.contains("Final carve alongside:"), info)
+        let said = [CarveRunWords.done, CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText, info,
+                    CarveRunWords.newVersionTitle("v2"), CarveRunWords.newVersionText(old: "v1", new: "v2")]
+            + ExactShape.allCases.map(\.title)
+        for w in said { XCTAssertFalse(w.lowercased().contains("path"), "★ no \"path\" on screen: \(w)") }
+    }
+
+    /// The two placeholders are gone from the app, words and call sites: nothing says a feature comes later.
+    func testNoPlaceholderIsLeftInTheApp() throws {
+        let dir = FlexibleHisProject.repoRoot.appendingPathComponent("app/TopOptKit/Sources/TopOptFlows")
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "swift" }
+        XCTAssertGreaterThan(files.count, 50, "the app's sources are read")
+        for f in files {
+            let s = try String(contentsOf: f, encoding: .utf8)
+            for gone in ["Coming next", "arrive with the next app update", "comes with the next engine",
+                         "nextStepTitle", "nextStepText", "comingNext", "CarveBridgeNotLanded"] {
+                XCTAssertFalse(s.contains(gone), "★ \(f.lastPathComponent) still has \"\(gone)\"")
+            }
+        }
+        let screen = try String(contentsOf: dir.appendingPathComponent("CarveRunScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(screen.contains("onTryAnotherStart: nil, onPick: nil"),
+                      "★ the running screen offers neither until step 21 wires them")
+    }
+}
+
 // MARK: - the job JSON (no view)
 
 @MainActor
@@ -237,7 +293,7 @@ final class Stage7RunJobTests: XCTestCase {
                               fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
         let j = try job(s, .balanced, margin: 2.0)
         let c = try XCTUnwrap(j["carve"] as? [String: Any])
-        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Whole path alongside")
+        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Final carve alongside")
         XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
         XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
         XCTAssertEqual(j["resolution"] as? Int, 96, "★ Balanced's grid")
@@ -340,6 +396,44 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         AppPopups.shared.close()        // ★ the flake: "Picking up where it stopped" stayed up over the next screen
         CarveResumeRecords.defaults = .standard
         try? FileManager.default.removeItem(at: root)
+    }
+
+    /// ★ #362 12-12: a failed carve opens release 29's centred failure pop-up (the approved catalogue's words), and the line
+    /// under the frame says its title; the engine's own text is only behind the pop-up's (i). The Mac (the worker's error
+    /// event and its block), the iPad (the engine's text, named as release 29 names it), and the app's own words as before.
+    func testAFailedCarveSaysReleaseTwentyNinesPopUpNeverTheRawLog() throws {
+        let id = try Step18Fixtures.version(store)
+        let fs = CarveFrameStore(projectID: id, store: store)
+        let raw = "[carve] the start's check refused: x\ntopopt-cli: carve_path: carve job: run run-a made no result: x"
+        // ── the Mac: the worker's error event (a CLI that wrote no report: the worker's stopped_unexpectedly block)
+        let ev: [String: Any] = ["type": "error", "returncode": 1, "message": raw, "code": "stopped_unexpectedly",
+                                 "failure": ["code": "stopped_unexpectedly", "title": "Run it once more",
+                                             "cause": "The run stopped before it could report why.",
+                                             "fix": "Run it again; if it stops again, send us the report.",
+                                             "show_me": false, "detail": "topopt-cli exited with code 1\n\n" + raw]]
+        let end = CarveRunEnd.workerError(ev)
+        XCTAssertEqual(end.message, raw, "RED CONTROL: the event's message is the raw log (today's line under the frame)")
+        let mac = CarveRun(job: Step18Fixtures.job(id), versionLabel: "v3", projectExact: .pickedStepOnly, store: fs)
+        mac.finish(end)
+        XCTAssertEqual(mac.statusLine, "Run it once more", "★ the pop-up's title, never the raw log")
+        XCTAssertEqual(AppPopups.recorded.last?.title, "Run it once more", "★ release 29's centred pop-up opened by itself")
+        XCTAssertEqual(AppPopups.recorded.last?.text, "The run stopped before it could report why.\n\nTry this: Run it again; "
+                       + "if it stops again, send us the report.")
+        XCTAssertTrue(AppPopups.shared.why?.text.contains(raw) == true, "★ the engine's words only behind its (i)")
+        AppPopups.shared.close()
+        // ── the iPad: the bridge refuses (the engine's text only): named as release 29's iPad run names it
+        let ipad = CarveRunCenter.shared.start(Step18Fixtures.job(id, run: "run-f"), versionLabel: "v3",
+                                               exact: .pickedStepOnly, runner: BridgeCarveRunner(bridge: CarveBridgeNotLanded()),
+                                               store: fs)
+        Step18Fixtures.waitUntil(10) { ipad.phase != .running }
+        XCTAssertEqual(ipad.statusLine, "Send us the report", "★ the catalogue's words for an engine text it does not name")
+        XCTAssertEqual(AppPopups.recorded.last?.title, "Send us the report")
+        XCTAssertFalse(ipad.statusLine.contains("test stand-in"), "★ no engine text on the screen")
+        AppPopups.shared.close()
+        // ── the app's own words (the Mac not answering: no block) stay as they were
+        let off = CarveRun(job: Step18Fixtures.job(id), versionLabel: "v3", projectExact: .pickedStepOnly, store: fs)
+        off.fail(RemoteRunError(RemoteRun.workerUnreachableMessage))
+        XCTAssertEqual(off.statusLine, RemoteRun.workerUnreachableMessage)
     }
 
     /// Progress counts rounds; every frame lands in the version and on the bar; the run ends done; the record goes.
@@ -518,6 +612,7 @@ final class Stage7RunVersioningTests: XCTestCase {
         XCTAssertEqual(app.library.version(p.id).map { "v\($0.number)" }, "v2", "★ v2, the next number")
         XCTAssertEqual(AppPopups.recorded.last?.title, "Now on v2", "★ named in a centred note")
         XCTAssertEqual(AppPopups.recorded.last?.text, CarveRunWords.newVersionText(old: "v1", new: "v2"))
+        XCTAssertEqual(AppPopups.recorded.last?.info, true, "★ #362 12-12: the app's info card (its (i) icon), not the warning")
         XCTAssertTrue(CarveFrameStore(projectID: p.id, store: store).runs().isEmpty, "★ the new version: a clear timeline")
         XCTAssertEqual(CarveFrameStore(projectID: v1, store: store).runs(), ["run-a"], "★ the old one keeps its frames")
         XCTAssertNil(p.carveSetup, "the new version has not run")
@@ -709,6 +804,16 @@ final class Stage7RunHostedTests: XCTestCase {
         _ = try h.onScreen("carveRunFrame", "★ its frame")
         _ = try h.onScreen("carveRunBar", "★ its timeline bar")
         _ = try h.onScreen("carveRunCancel", "★ Cancel")
+        // ★ #362 12-12: no placeholder. Picking is on the Results page (his 12-11), so the running screen has no Pick
+        XCTAssertNil(h.frames.all["carveTimelinePick"], "★ no Pick on the running screen")
+        // RED CONTROL: the same bar given a pick draws its Pick
+        let bar = try XCTUnwrap(run.bar)
+        let control = AppBuildHost(Step18Fixtures.Stage(content: CarveTimelineBar(
+            model: bar, selected: .constant(bar.path.frames.last?.index), showFinal: .constant(false), startPosition: 1,
+            startCount: 1, onSelectStart: { _ in }, onTryAnotherStart: {}, onPick: { _, _ in }).frame(width: 580)),
+            size: AppBuildHost.landscape13, test: self)
+        control.pump(0.3)
+        _ = try control.onScreen("carveTimelinePick", "RED CONTROL: a bar with a pick draws Pick")
         XCTAssertTrue(said.words.contains("Topology Optimization \u{00B7} v3"), "★ the run's name: \(said.words)")
         XCTAssertTrue(said.words.contains { $0.hasPrefix("Step ") && $0.contains("Round ") }, "★ progress counts rounds")
         let f = try h.onScreen("carveRunCancel", "Cancel")
@@ -739,8 +844,10 @@ final class Stage7RunHostedTests: XCTestCase {
         run.cancel()
         Step18Fixtures.waitUntil(10) { run.phase != .running }
         let notes = AppBuildHost(Step18Fixtures.Stage(content: Color.clear), size: AppBuildHost.landscape13, test: self)
-        AppPopups.shared.show(CarveRunWords.newVersionTitle("v4"), CarveRunWords.newVersionText(old: "v3", new: "v4"))
-        try Step18Fixtures.picture(notes, "new_version_note.png")
+        AppPopups.shared.help(CarveRunWords.newVersionTitle("v4"), CarveRunWords.newVersionText(old: "v3", new: "v4"))
+        try Step18Fixtures.picture(notes, "new_version_note.png")   // ★ #362 12-12: the app's info card
+        AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
+        try Step18Fixtures.picture(notes, "picked_step_only.png")
         AppPopups.shared.show(CarveRunWords.pickUpTitle, CarveRunWords.pickUpText)
         try Step18Fixtures.picture(notes, "picking_up_where_it_stopped.png")
         AppPopups.shared.close()
