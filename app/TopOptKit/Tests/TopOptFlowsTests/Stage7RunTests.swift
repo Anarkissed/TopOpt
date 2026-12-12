@@ -256,8 +256,11 @@ final class Stage7RunWordsTests: XCTestCase {
             }
         }
         let screen = try String(contentsOf: dir.appendingPathComponent("CarveRunScreen.swift"), encoding: .utf8)
-        XCTAssertTrue(screen.contains("onTryAnotherStart: nil, onPick: nil"),
-                      "★ the running screen offers neither until step 21 wires them")
+        // ★ step 21 wires both (never a placeholder): Try another start runs the real start, and Pick opens the Results page,
+        // with no Pick button at all where there is no Results page to open
+        XCTAssertTrue(screen.contains("onTryAnotherStart: { run.tryAnotherStart() }"), "★ step 21: the real Try another start")
+        XCTAssertTrue(screen.contains("onPick: onOpenResults.map { open in { _, _ in open() } }"),
+                      "★ step 21: Pick opens Results, and is absent without one")
     }
 }
 

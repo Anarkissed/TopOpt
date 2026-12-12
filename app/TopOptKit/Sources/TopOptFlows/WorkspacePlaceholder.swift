@@ -4500,6 +4500,12 @@ public struct WorkspacePlaceholder: View {
                 return (shape, whole > 0 ? min(1, max(0, mine / whole)) : 0)
             }).value
             guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
+            // ★ #362's round 2 (R1): replaceOutcome does nothing while this version's own run goes: wait for it, so the
+            // page only switches once the picked shape is the one Results shows
+            while project.run.phase == .running {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
+            }
             let margin = (r.margin ?? 0) / (knockdown > 0 ? knockdown : 1)
             var picked = OptimizeVariant(requestedVolumeFraction: made.share, achievedVolumeFraction: made.share,
                                          massGrams: r.grams ?? 0, supportVolumeVoxels: 0,

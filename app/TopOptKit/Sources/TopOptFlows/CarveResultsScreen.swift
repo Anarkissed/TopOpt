@@ -96,7 +96,8 @@ public struct CarveResultsScreen: View {
                 // ★ his 12-11 words: straight to Results; "Finishing carve" with its carving icon, the picked shape behind it
                 CarveFinishingWatch(flow: flow, store: run.store, engineMesh: $engineMesh, finishedMesh: $finishedMesh,
                                     holdSeconds: Self.morphSeconds + 0.3,
-                                    onEnd: { run.closePick() },
+                                    automatic: run.autoFlow === flow,
+                                    onEnd: { keep in run.closePick(keepHandOff: keep) },
                                     background: $finishingInBackground,
                                     onHolds: { r, m in onFinished?(flow, r, m) })
             }
@@ -354,7 +355,10 @@ struct CarveFinishingWatch: View {
     @Binding var engineMesh: ViewerMesh?
     @Binding var finishedMesh: ViewerMesh?
     let holdSeconds: Double
-    let onEnd: () -> Void
+    /// ★ #362's round 2 (R2): the automatic flow ("Optimize, then Lattice"), whose hand-off waits after a stop or a wait.
+    let automatic: Bool
+    /// Ends the pick; true keeps an automatic flow's hand-off for the next open (his Cancel never keeps it).
+    let onEnd: (_ keepHandOff: Bool) -> Void
     /// ★ his 12-11 words: "Run in the Background" minimises it to the top of the screen, as the optimize run's; a tap on
     /// the chip brings the card back. It keeps watching either way (the Results page opens when the shape is in).
     @Binding var background: Bool
@@ -379,7 +383,7 @@ struct CarveFinishingWatch: View {
                         .fixedSize()
                         .background(DSParts.publish("carveFinishingBackground"))
                         .accessibilityIdentifier("carve-finishing-background")
-                    PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { onEnd() }   // stops the finish: the path again
+                    PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { onEnd(false) }   // stops the finish: the path again
                         .fixedSize()
                         .background(DSParts.publish("carveFinishingCancel"))
                         .accessibilityIdentifier("carve-finishing-cancel")
@@ -438,7 +442,9 @@ struct CarveFinishingWatch: View {
         .task(id: "\(flow.phase)|\(flow.working)") {
             switch flow.phase {
             case .failed where flow.working: break
-            case .failed, .error, .cancelled: onEnd()
+            case .failed, .cancelled: onEnd(false)
+            case .error: onEnd(automatic)   // R2: the automatic flow tries once more on the next open
+            case .waiting where automatic && !flow.working: onEnd(true)   // R2: its hand-off waits for the final frames
             default: break
             }
         }

@@ -392,6 +392,7 @@ final class CarvePickFlowTests: XCTestCase {
         let ok = await flow.run(.redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 3, round: nil)))
         XCTAssertFalse(ok)
         XCTAssertEqual(flow.phase, .cancelled)
+        XCTAssertNil(store.job(run: "run-redo1"), "★ #362's round 2: a cancelled redo leaves no run folder")
         flow.say()
         XCTAssertNil(AppPopups.shared.current, "Close says nothing")
     }

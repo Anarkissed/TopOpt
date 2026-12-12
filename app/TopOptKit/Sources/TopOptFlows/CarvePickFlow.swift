@@ -147,7 +147,6 @@ public enum CarvePickWords {
     /// Send to Lattice could not read the finish's files (the technical text goes in the log).
     public static let latticeReadTitle = "Finish it once more"
     public static let latticeReadText = "Its files did not read back here. Pick the shape again, then Send to Lattice."
-    /// Export could not write its file.
 }
 
 /// The frame the "Picked" card shows (the automatic flow moves it to each frame it tries).
@@ -260,7 +259,9 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
             let round: Int? = (input["round"] as? NSNumber)?.intValue
             let same = (input["run"] as? String) == pick.run && (input["start"] as? NSNumber)?.intValue == pick.start
                 && (input["step"] as? NSNumber)?.intValue == pick.step && round == pick.round
-            if same, store.record(CarveRunStart(run: run, seed: pick.start)) != nil { return run }
+            // ★ #362's round 2: only a redo with a matched frame is reused (one without it is redone, never stuck)
+            if same, let rec = store.record(CarveRunStart(run: run, seed: pick.start)),
+               CarveFinishJobs.matched(redoRecord: rec, redoRun: run, start: pick.start) != nil { return run }
         }
         return nil
     }
