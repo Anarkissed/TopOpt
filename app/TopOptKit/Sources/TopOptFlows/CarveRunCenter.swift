@@ -29,7 +29,7 @@ public enum CarveRunWords {
     public static func progress(step: Int, steps: Int, round: Int) -> String {
         "Step \(step + 1) of \(steps) \u{00B7} Round \(round)"
     }
-    public static let done = "Path finished"
+    public static let done = "Carve finished"
     public static let cancelled = "Every frame so far is kept"
     public static let stopped = "Picks up at the next open"
     public static let runInBackground = "Run in background"
@@ -41,8 +41,8 @@ public enum CarveRunWords {
     }
     // ── the centred pop-ups ──
     public static let pickedStepOnlyTitle = "Picked step only"
-    public static let pickedStepOnlyText = "The careful path needs more free memory to run beside the preview, so this run "
-        + "redoes the step you pick."
+    public static let pickedStepOnlyText = "Not enough memory to run the final carve alongside the preview, so the shape "
+        + "you pick gets its final carve afterwards."
     public static let pickUpTitle = "Picking up where it stopped"
     public static let pickUpText = "iOS paused the run. It carries on from its last finished step."
     public static let memoryTitle = "Needs more memory"
@@ -54,8 +54,6 @@ public enum CarveRunWords {
     public static func newVersionText(old: String, new: String) -> String {
         "Your change made \(new), with a clear timeline. \(old) keeps its frames and its run."
     }
-    public static let nextStepTitle = "Coming next"
-    public static let nextStepText = "Picking a shape and trying another start arrive with the next app update."
 }
 
 // MARK: - one run
@@ -178,16 +176,35 @@ public final class CarveRun: ObservableObject, Identifiable {
         case .done: phase = .done
         case .cancelled: phase = .cancelled
         case .stopped: phase = .stopped
-        case .failed: phase = .failed(end.message ?? "The run stopped early.")
-        case .none: phase = .failed(end.message ?? "The run stopped early.")
+        case .failed, .none:
+            // ★ #362 12-12: release 29's centred failure pop-up (its approved words), never the engine's raw text: the
+            // worker's failure block, else the engine's text named as the iPad's run names it (behind the (i))
+            if let n = end.failure.flatMap({ $0.hasWords ? $0 : nil })
+                ?? end.message.map({ FailureNotice.fromEngineMessage($0, iPad: false) }) {
+                failed(n)
+            } else {
+                phase = .failed("The run stopped early.")
+            }
         }
         reload()
     }
 
     func fail(_ error: Error) {
-        phase = .failed((error as? RemoteRunError)?.message ?? (error as? TopOptError)?.message
-                        ?? error.localizedDescription)
+        if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+            failed(n)
+        } else if let e = error as? TopOptError {
+            failed(RunModel.onEngineFailure(e).notice)   // ★ #362 12-12: the iPad's engine refused: named as release 29 does
+        } else {
+            phase = .failed((error as? RemoteRunError)?.message ?? error.localizedDescription)   // the app's own words
+        }
         reload()
+    }
+
+    /// ★ #362 12-12: the run failed with a reason: release 29's centred pop-up opens by itself (his 11-29 yes), and the line
+    /// under the frame says the pop-up's title.
+    private func failed(_ n: FailureNotice) {
+        phase = .failed(n.title)
+        n.popUp()
     }
 
     func markResumed() { resumed = true }

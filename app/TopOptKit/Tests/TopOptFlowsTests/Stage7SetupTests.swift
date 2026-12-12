@@ -2,7 +2,7 @@
 //
 // Step 16, the Setup page: Process (Topology Optimization │ Generative Design), Starts to try (1-5, 3, Generative Design only),
 // Member size (Bold 8 mm │ Fine 4 mm), Round tube members (Off │ On), Full strength check (Step ends │ Every frame), Exact shape
-// (Picked step only │ Whole path alongside, Topology Optimization only); Quality's Balanced and Fine show their time as an
+// (Picked step only │ Final carve alongside, Topology Optimization only); Quality's Balanced and Fine show their time as an
 // estimate. The Plastic (Minimize │ Strengthen) and Generative rows are gone (his fork 2 pick b). Reset all and the project
 // fields cover the new rows. An old project keeps decoding `generative` and its Strengthen (`minimizePlastic: false`, the job's
 // `loads.redesign`): read, ignored, and it opens as Topology Optimization; a version that RAN with them keeps its label.
@@ -65,7 +65,7 @@ final class Stage7SetupTests: XCTestCase {
         XCTAssertEqual(MemberSize.allCases.map(\.title), ["Bold", "Fine"])
         XCTAssertEqual(MemberSize.allCases.map(\.mm), [8, 4], "Bold 8 mm, Fine 4 mm")
         XCTAssertEqual(StrengthCheckFrames.allCases.map(\.title), ["Step ends", "Every frame"])
-        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Whole path alongside"])
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
         XCTAssertEqual(ExactShape.allCases.map(\.rawValue), ["pick", "alongside"], "the plan's carve.exact values")
         let d = CarveSettings()
         XCTAssertEqual(d.process, .topologyOptimization)
@@ -159,7 +159,7 @@ final class Stage7SetupTests: XCTestCase {
                                                        exactShape: .wholePathAlongside))
         XCTAssertEqual(VersionChanges.between(snap(min: nil), fine).map(\.text),
                        ["Starts to try 3 → 5", "Member size: Fine", "Round tube members on", "Full strength check: Every frame",
-                        "Exact shape: Whole path alongside"], "★ each stage 7 row by its name")
+                        "Exact shape: Final carve alongside"], "★ each stage 7 row by its name")
     }
 
     /// Step 17's grep (plan: "A grep finds no 'Minimize plastic' or 'Redesign to strengthen' left in a new flow"): the words
@@ -358,7 +358,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertFalse(said.words.contains("Plastic"), "★ no Plastic row")
         XCTAssertFalse(said.words.contains("Generative"), "★ no Generative row")
         for words in ["Topology Optimization \u{2502} Generative Design", "Bold \u{2502} Fine", "Off \u{2502} On",
-                      "Step ends \u{2502} Every frame", "Picked step only \u{2502} Whole path alongside"] {
+                      "Step ends \u{2502} Every frame", "Picked step only \u{2502} Final carve alongside"] {
             XCTAssertTrue(said.words.contains(words), "★ the choices, word for word: \(words)")
         }
         XCTAssertTrue(said.words.contains("Process: Topology Optimization"), "★ Topology Optimization is chosen")
@@ -367,7 +367,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertEqual(p.carve.memberSize, .fine, "★ Member size: Fine")
         XCTAssertTrue(p.carve.roundTubes, "★ Round tube members: On")
         XCTAssertEqual(p.carve.fullCheck, .everyFrame, "★ Full strength check: Every frame")
-        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Exact shape: Whole path alongside")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Exact shape: Final carve alongside")
         // Generative Design: Starts to try comes, Exact shape goes
         try tapLast(h, .process)
         h.pump(0.5)

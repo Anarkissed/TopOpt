@@ -7,7 +7,7 @@
 //   * Member size: Bold (8 mm, what every test so far ran) │ Fine (4 mm).
 //   * Round tube members: Off │ On.
 //   * Full strength check: Step ends │ Every frame.
-//   * Exact shape (Topology Optimization only): Picked step only │ Whole path alongside.
+//   * Exact shape (Topology Optimization only): Picked step only │ Final carve alongside.
 //   * ★ Step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor (Topology Optimization only; Off │ On) in the main
 //     list, and the Finish section: Round tube members (moved into it) and Rounded edges (Floor only │ Every wall │ Off).
 //
@@ -77,7 +77,7 @@ public enum ExactShape: String, Codable, CaseIterable, Equatable, Hashable, Send
     public var title: String {
         switch self {
         case .pickedStepOnly: return "Picked step only"
-        case .wholePathAlongside: return "Whole path alongside"
+        case .wholePathAlongside: return "Final carve alongside"
         }
     }
 }
