@@ -296,3 +296,14 @@ if(ZLIB_FOUND)
   target_compile_definitions(test_to_carve_frames_read PRIVATE TOPOPT_HAVE_ZLIB)
 endif()
 add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
+
+# Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
+# frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
+# engine's own writer (to_carve_frames.inc). Under a second.
+add_executable(test_to_carve_frames_write tests/unit/test_to_carve_frames_write.cpp)
+target_link_libraries(test_to_carve_frames_write PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_write PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_write PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_write COMMAND test_to_carve_frames_write)

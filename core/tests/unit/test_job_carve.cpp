@@ -589,6 +589,40 @@ static void test_setup_fingerprint() {
                   .find(kSetup) == std::string::npos &&
               record_hash("x1") == record_hash("p5"),
           "a finish of that redo is accepted, the same setup_hash");
+    // Release 30: carrying on a stopped run whose setup changed is refused in the same words. p1's record is made to
+    // read as a stopped run ("running", with a step end kept in start0 to carry on from), and the job changes a load.
+    {
+      const fs::path rec = dir / "runs" / "p1" / "run.json";
+      std::ifstream in(rec);
+      std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+      in.close();
+      const std::size_t at = t.rfind("\"state\": \"failed\"");
+      if (at != std::string::npos) t.replace(at, 17, "\"state\": \"running\"");
+      std::ofstream(rec) << t;
+      std::error_code sec;
+      fs::create_directories(dir / "runs" / "p1" / "start0", sec);
+      std::ofstream(dir / "runs" / "p1" / "start0" / "resume.json") << "{}\n";
+      CHECK(topopt::carve_run_state(runs, "p1") == "stopped", "p1 reads as a stopped run");
+      std::string carry = path(R"({"run": "p1", "role": "preview"})");
+      carry.replace(carry.find("-100.0]"), 7, "-120.0]");
+      write("carry.json", carry);
+      std::string carried;
+      said.clear();
+      try {
+        topopt::CarveModeAsk ask;
+        ask.runs_dir = runs;
+        ask.resume = true;
+        (void)topopt::carve_mode_job(topopt::load_job_file((dir / "carry.json").string()), dir.string(),
+                                     topopt::MaterialLibrary{}, topopt::SettingsRules{}, ask);
+      } catch (const std::exception& e) {
+        said = topopt::carve_screen_sentence(e);
+        carried = e.what();
+      }
+      CHECK(carried.find("carry on: run p1 was made with setup " + hp) != std::string::npos,
+            "carrying on with a changed load is refused (the hashes stay in what(), for the log)");
+      CHECK(said == "The setup changed: run again",
+            "release 30: on screen it says \"The setup changed: run again\" (it said the engineer's text before)");
+    }
   }
   write("bracket.stl.faces", "{}");
   const std::string hf = topopt::job_setup_hash(a, dir.string(), false);
