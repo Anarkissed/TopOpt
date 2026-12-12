@@ -944,7 +944,9 @@ LatticeJobResult run_lattice_job(const std::string& job_path,
 // callback's turn); when it is true the round under way ends, the run's record says "cancelled", `cancelled` is
 // set and NOTHING is thrown (err stays ok). A finish is not cancelled part way (it ends in 1-4 minutes at Fast).
 // The solver runs on the performance cores only (carve_performance_threads). On failure returns an empty
-// result and sets `err`.
+// result and sets `err`: its `message` is ONE plain sentence for the screen (release 30, his words 12-12; core
+// carve_words.hpp): "The setup changed: run again", "Free space, then run again", else "The carve stopped early".
+// The technical reason goes to the bridge's log (and, for a core refusal, stays in bridge_last_refusal()).
 struct CarveFrameInfo {
   int32_t start_seed = 0;
   int32_t step = 0;

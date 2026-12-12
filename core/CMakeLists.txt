@@ -913,6 +913,11 @@ target_link_libraries(test_job_carve PRIVATE topopt)
 target_compile_definitions(test_job_carve PRIVATE
   DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
 add_test(NAME job_schema_carve COMMAND test_job_carve)
+# The carve's words on screen (release 30, his 12-12 answer; carve_words.hpp): the pick's reasons word for word, the
+# margin rounded down so a failing shape never reads as passing, a failed run's one sentence. Header only.
+add_executable(test_carve_words tests/unit/test_carve_words.cpp)
+target_link_libraries(test_carve_words PRIVATE topopt)
+add_test(NAME carve_words COMMAND test_carve_words)
 
 # Surface-resample smoothing (handoff 086). Pure C++/std (no OCCT, no Eigen, no
 # lib3mf): resample_field / marching_cubes_resampled live in the always-built

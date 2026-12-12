@@ -713,7 +713,11 @@ def run_job_thread(job):
     except OSError as e:
         log.write("meta", f"failed to launch topopt-cli: {e}")
         log.close()
-        job.emit({"type": "error", "message": f"failed to launch topopt-cli: {e}"})
+        if job.carve is not None:  # ★ release 30: a carve job's screen gets its one plain sentence; the log keeps why
+            job.emit({"type": "error", "message": CARVE_STOPPED_EARLY, "code": CARVE_FAILURE_CODE,
+                      "failure": carve_failure_block(CARVE_STOPPED_EARLY)})
+        else:
+            job.emit({"type": "error", "message": f"failed to launch topopt-cli: {e}"})
         if SCHED is not None:
             SCHED.on_finished(job)
         return
@@ -791,6 +795,25 @@ def run_job_thread(job):
                     failure = worker_failure(rc, stderr_text)
                     ev["failure"] = failure
                     ev["code"] = failure["code"]
+            if job.carve is not None:
+                # ★ RELEASE 30 (his words 12-12): a failed carve run (it writes no report.json) sends ONE plain
+                # sentence, the CLI's last "MESSAGE: " line, never the raw log; none (a crash): "The carve stopped
+                # early". It goes where the app reads a failed job's reason: the failure block's `title` (the centred
+                # pop-up, FailureNotice), its `code`, and the `message`. The whole stderr stays the log (worker.log).
+                said = carve_message_line(stderr_text)
+                if said is None and rc == -signal.SIGKILL:
+                    # Killed by macOS for memory, with no sentence: release 29's out_of_memory block exactly as before
+                    # (his approved pop-up: "Lower the detail level", its fix, "Run it again"); the message is its plain
+                    # cause, never the raw log.
+                    failure = worker_failure(rc, stderr_text)
+                    ev["failure"] = failure
+                    ev["code"] = failure["code"]
+                    ev["message"] = failure["cause"]
+                else:
+                    sentence = said or CARVE_STOPPED_EARLY
+                    ev["failure"] = carve_failure_block(sentence)
+                    ev["code"] = ev["failure"]["code"]
+                    ev["message"] = sentence
             job.emit(ev)
     finally:
         if SCHED is not None:
@@ -806,6 +829,39 @@ def run_job_thread(job):
 # /files/run.json, /files/start0/frames.bin, the result zip. Every FRAME line becomes one `frame` event, live.
 
 CARVE_MODES = ("carve_path", "carve_redo", "carve_finish")
+
+# ★ RELEASE 30 (his words 12-12): a failed carve job's message on screen. The CLI prints its one plain sentence last on
+# stderr as "MESSAGE: <sentence>" (core/include/topopt/carve_words.hpp, kCarveMessagePrefix; change the words there
+# first); with no such line (a crash) the worker sends CARVE_STOPPED_EARLY, core's kCarveStoppedEarly word for word.
+CARVE_MESSAGE_PREFIX = "MESSAGE: "
+CARVE_STOPPED_EARLY = "The carve stopped early"
+# The failure block's code for a failed carve (the app's CarveRunCenter.plainCarveStop names it the same).
+CARVE_FAILURE_CODE = "carve_stopped"
+
+
+def carve_message_line(stderr_text):
+    """The sentence on the CLI's LAST "MESSAGE: <sentence>" line on stderr; None when no such line came."""
+    for line in reversed((stderr_text or "").splitlines()):
+        if line.startswith(CARVE_MESSAGE_PREFIX):
+            sentence = line[len(CARVE_MESSAGE_PREFIX):].strip()
+            if sentence:
+                return sentence
+    return None
+
+
+def carve_failure_message(stderr_text):
+    """A failed carve job's one plain sentence for the screen: the CLI's last MESSAGE line, or "The carve stopped early"
+    when none came (the CLI crashed or was killed; a kill by macOS for memory keeps release 29's out_of_memory block)."""
+    return carve_message_line(stderr_text) or CARVE_STOPPED_EARLY
+
+
+def carve_failure_block(sentence):
+    """A failed carve job's `failure` block, the field the app reads for a failed job (FailureNotice.parse; release 29's
+    centred pop-up): the sentence is its `title`; no cause, no fix, no place, and no `detail` (his 12-12 yes: the sentence
+    as it is, with no raw log and no details; the log keeps everything)."""
+    return {"code": CARVE_FAILURE_CODE, "title": sentence, "cause": "", "fix": "", "show_me": False, "detail": ""}
+
+
 _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GB = 1024 ** 3
 

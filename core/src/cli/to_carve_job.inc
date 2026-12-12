@@ -134,7 +134,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   CarveRunRecord stopped;
   if (ask.resume) {
     if (mode != "carve_path")
-      throw JobError("carry on: only a path carries on (a " + mode + " is one piece of work: run it again)");
+      throw JobError("carry on: only a carve carries on (a " + mode + " is one piece of work: run it again)");
     const std::string was = carve_run_state(ask.runs_dir, c.run);
     if (was != "stopped")
       throw JobError("carry on: run " + c.run + " is " + (was == "none" ? std::string("not a run of this project") : was) +
@@ -156,7 +156,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
     in = carve_read_run_record(ask.runs_dir, c.input_run, "input.run");
     have_in = true;
     if (in.mode == "carve_finish")
-      throw JobError("\"input.run\" \"" + c.input_run + "\" is a finished result, not a frame of a path or a redo");
+      throw JobError("\"input.run\" \"" + c.input_run + "\" is a finished result, not a frame of a carve or a redo");
     if (std::find(in.seeds.begin(), in.seeds.end(), c.input_start) == in.seeds.end())
       throw JobError("\"input.start\" " + std::to_string(c.input_start) + ": run " + c.input_run +
                      " has no start with that seed (its seeds: " + carve_int_list(in.seeds) + ")");
@@ -186,7 +186,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
                          std::to_string(in.resolution_used) + ": \"Finish it\" / \"Keep it as it is\") is not in this "
                          "build: stage 7 step 12b is not on this branch yet");
         throw JobError("run " + c.input_run + " is a preview that ran on the full grid: finish a final frame (a "
-                       "final path's, or the redo of the picked step)");
+                       "final carve's, or the redo of the picked step)");
       }
       if (in.resolution_used != job.resolution)
         throw JobError("run " + c.input_run + " ran at resolution " + std::to_string(in.resolution_used) +
@@ -226,9 +226,11 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
     hashed.carve.rungs = rungs;
   }
   const std::string setup_hash = job_setup_hash(hashed, job_dir, soft_floor);
-  if (have_in && in.setup_hash != setup_hash)
-    throw JobError("the setup changed since this preview: run " + (c.preview_run.empty() ? c.input_run : c.preview_run) +
-                   " was made with setup " + in.setup_hash + ", this job's is " + setup_hash);
+  if (have_in && in.setup_hash != setup_hash)  // on screen: "The setup changed: run again" (carve_words.hpp)
+    throw CarveScreenError(kCarveSetupChanged,
+                           "the setup changed since this preview: run " +
+                               (c.preview_run.empty() ? c.input_run : c.preview_run) + " was made with setup " +
+                               in.setup_hash + ", this job's is " + setup_hash);
   if (ask.resume && (stopped.setup_hash != setup_hash || stopped.seeds != seeds))
     throw JobError("carry on: run " + c.run + " was made with setup " + stopped.setup_hash + " (seeds " +
                    carve_int_list(stopped.seeds) + "), this job's is " + setup_hash + " (seeds " + carve_int_list(seeds) +
@@ -257,6 +259,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
   struct StartState {
     int seed;
     std::string state = "waiting", reason, carve_json;
+    std::string sentence;  // a failed start's sentence on screen (carve_words.hpp carve_screen_sentence)
   };
   std::vector<StartState> starts;
   for (const int s : seeds) starts.push_back(StartState{s});
@@ -293,10 +296,12 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
     } catch (const JobError& e) {
       st.state = "failed";
       st.reason = e.what();
+      st.sentence = carve_screen_sentence(e);
       std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, e.what());
     } catch (const SolverStopped& e) {
       st.state = "failed";
       st.reason = std::string("the solver stopped: ") + e.what();
+      st.sentence = kCarveStoppedEarly;
       std::fprintf(stderr, "[carve job] run %s start %d: %s\n", c.run.c_str(), st.seed, st.reason.c_str());
     } catch (const CarveCancelled& e) {  // stage 7 step 15: the app's cancel; no later start runs
       st.state = "cancelled";
@@ -443,7 +448,10 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
               c.run.c_str(), mode.c_str(), process.c_str(), role.c_str(), run_state.c_str(), starts.size(),
               result.failed_starts, (redo || finish) ? (passes ? "1" : "0") : "-", setup_hash.c_str());
   std::fflush(stdout);
-  if (done == 0 && !cancelled) throw JobError("carve job: run " + c.run + " made no result: " + reason);
+  if (done == 0 && !cancelled)  // on screen: the first start's sentence, else "The carve stopped early" (carve_words.hpp)
+    throw CarveScreenError(starts.empty() || starts.front().sentence.empty() ? std::string(kCarveStoppedEarly)
+                                                                              : starts.front().sentence,
+                           "carve job: run " + c.run + " made no result: " + reason);
   return result;
 }
 

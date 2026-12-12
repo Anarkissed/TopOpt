@@ -1114,12 +1114,22 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const bool m_checked = (mf.flags & kFrameMarginChecked) != 0;
     const bool m_fails = m_end ? redo_end_fails : !(m_checked && mf.margin >= pass_mark);
     const bool m_breaks = m_end ? redo_end_breaks : mf.joined != 1;
-    std::string why;
-    if (m_fails)
-      why = m_checked ? "it holds " + std::to_string(mf.margin) + "x, under the pass mark " + std::to_string(pass_mark) + "x"
-                      : "its full check gave no reading" +
-                            (mf.check_refused.empty() ? std::string() : " (" + mf.check_refused + ")");
-    if (m_breaks) why += std::string(why.empty() ? "" : "; ") + "its kept parts are not all in one printed body";
+    // The reason on screen (carve_words.hpp, his words 12-12): "Holds 1.7x; it needs 2.0x", "Its strength check
+    // stopped early", "Loses a part", joined as sentences. The technical text (six decimals, the check's own words)
+    // goes to stderr only (the redo line below).
+    std::string why, why_log;
+    std::vector<std::string> said;
+    if (m_fails) {
+      why_log = m_checked ? "it holds " + std::to_string(mf.margin) + "x, under the pass mark " + std::to_string(pass_mark) + "x"
+                          : "its full check gave no reading" +
+                                (mf.check_refused.empty() ? std::string() : " (" + mf.check_refused + ")");
+      said.push_back(m_checked ? carve_holds_needs(mf.margin, pass_mark) : std::string(kCarveCheckStoppedEarly));
+    }
+    if (m_breaks) {
+      why_log += std::string(why_log.empty() ? "" : "; ") + "its kept parts are not all in one printed body";
+      said.push_back(kCarveLosesAPart);
+    }
+    why = carve_join_reasons(said);
     const bool passes = !m_fails && !m_breaks;
     auto num = [](double x) {
       char t[40];
@@ -1147,7 +1157,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                  opt.redo.input_run.c_str(), opt.redo.input_start, opt.redo.input_step,
                  opt.redo.input_round < 0 ? "its end" : ("round " + std::to_string(opt.redo.input_round)).c_str(),
                  opt.redo.picked_grams, opt.redo.picked_grams_is.c_str(), m_end ? "step's end" : "frame", mf.round,
-                 mf.margin, mf.grams, m_checked ? "checked" : "no full check", passes ? "PASSES" : ("DOES NOT PASS: " + why).c_str());
+                 mf.margin, mf.grams, m_checked ? "checked" : "no full check",
+                 passes ? "PASSES" : ("DOES NOT PASS: " + why_log + " (on screen: \"" + why + "\")").c_str());
     std::printf("REDO run=%s start=%d step=%d round=%s matched_round=%d matched_end=%d grams=%.1f margin=%.3f passes=%d\n",
                 opt.redo.input_run.c_str(), opt.redo.input_start, opt.redo.input_step,
                 opt.redo.input_round < 0 ? "end" : std::to_string(opt.redo.input_round).c_str(), mf.round, m_end ? 1 : 0,

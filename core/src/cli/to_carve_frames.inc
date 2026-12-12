@@ -328,13 +328,15 @@ class CarveFrameFile {
       std::filesystem::resize_file(path, resume_at, ec);
       if (ec) throw JobError("carve: resume: cannot cut the frames file " + path + " back: " + ec.message());
       out_.open(path, std::ios::binary | std::ios::in | std::ios::out);
-      if (!out_) throw JobError("carve: cannot write the frames file " + path);
+      if (!out_)  // on screen: "Free space, then run again" (carve_words.hpp)
+        throw CarveScreenError(kCarveFreeSpace, "carve: cannot write the frames file " + path);
       out_.seekp(static_cast<std::streamoff>(resume_at));
       at_ = resume_at;
       return;
     }
     out_.open(path, std::ios::binary | std::ios::trunc);
-    if (!out_) throw JobError("carve: cannot write the frames file " + path);
+    if (!out_)  // on screen: "Free space, then run again" (carve_words.hpp)
+      throw CarveScreenError(kCarveFreeSpace, "carve: cannot write the frames file " + path);
     out_.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
     out_.flush();
     at_ = b.size();

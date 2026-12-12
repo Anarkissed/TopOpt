@@ -52,6 +52,7 @@
 #include <string>
 #include <vector>
 
+#include "topopt/carve_words.hpp"  // the carve's words on screen (release 30, his 12-12 answer)
 #include "topopt/job.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/settings.hpp"

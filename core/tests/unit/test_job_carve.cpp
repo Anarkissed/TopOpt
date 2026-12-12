@@ -523,15 +523,18 @@ static void test_setup_fingerprint() {
   {
     const std::string runs = (dir / "runs").string();
     int n = 0;
+    std::string said;  // release 30: the last refusal's one sentence on screen (carve_words.hpp)
     auto run = [&](const std::string& text, const char* msg) {
       const std::string file = "job" + std::to_string(++n) + ".json";
       write(file, text);
+      said.clear();
       try {
         topopt::CarveModeAsk ask;
         ask.runs_dir = runs;
         (void)topopt::carve_mode_job(topopt::load_job_file((dir / file).string()), dir.string(),
                                      topopt::MaterialLibrary{}, topopt::SettingsRules{}, ask);
       } catch (const std::exception& e) {
+        said = topopt::carve_screen_sentence(e);
         return std::string(e.what());
       }
       std::fprintf(stderr, "FAIL: %s ran with no material\n", msg);
@@ -548,6 +551,8 @@ static void test_setup_fingerprint() {
     const std::string preview = path(R"({"run": "p1", "role": "preview"})");
     CHECK(run(preview, "the preview").find(kMaterial) != std::string::npos && record_hash("p1") == hp,
           "the preview's record is written with its setup_hash");
+    CHECK(said == "The carve stopped early",
+          "release 30: a run that made no result says \"The carve stopped early\" on screen (what() keeps the reason)");
     CHECK(run(path(R"({"run": "f1", "preview_run": "p1"})"), "its final").find(kMaterial) != std::string::npos &&
               record_hash("f1") == hp,
           "a preview and its final are accepted (the final runs; its record has the preview's setup_hash)");
@@ -560,6 +565,8 @@ static void test_setup_fingerprint() {
     const std::string why = run(changed, "a changed load");
     CHECK(why.find(kSetup + ": run p1 was made with setup " + hp) != std::string::npos,
           "a final with a changed load is refused: \"the setup changed since this preview\"");
+    CHECK(said == "The setup changed: run again",
+          "release 30: on screen it says \"The setup changed: run again\" (the hashes stay in what(), for the log)");
     std::error_code fec;
     CHECK(!fs::exists(dir / "runs" / "f3", fec), "the refused final wrote nothing");
     const std::string redo_in = R"(, "input": {"run": "p1", "step": 1})";
@@ -568,8 +575,10 @@ static void test_setup_fingerprint() {
           "the redo of the preview is accepted (its record has the preview's setup_hash)");
     std::string redo_changed = job("carve_redo", R"({"run": "r2"})", redo_in);
     redo_changed.replace(redo_changed.find("\"safety_margin\": 1.5"), 20, "\"safety_margin\": 2.0");
-    CHECK(run(redo_changed, "a redo, margin 2").find(kSetup) != std::string::npos,
-          "a redo with a changed safety margin is refused: \"the setup changed since this preview\"");
+    CHECK(run(redo_changed, "a redo, margin 2").find(kSetup) != std::string::npos &&
+              said == "The setup changed: run again",
+          "a redo with a changed safety margin is refused: \"the setup changed since this preview\" (on screen: "
+          "\"The setup changed: run again\")");
     const std::string rungs2 = path(R"({"run": "p5", "role": "preview", "rungs": [1, 0.9]})");
     (void)run(rungs2, "a 2-step preview");
     CHECK(run(job("carve_redo", R"({"run": "r5"})", R"(, "input": {"run": "p5", "step": 1})"), "its redo")

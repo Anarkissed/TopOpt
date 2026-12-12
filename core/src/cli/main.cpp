@@ -1384,9 +1384,12 @@ int main(int argc, char** argv) {
         return 0;
       } catch (const topopt::SolverStopped& e) {
         std::fprintf(stderr, "topopt-cli: %s: the solver stopped: %s\n", job.mode.c_str(), e.what());
+        // The one plain sentence on screen, LAST on stderr (carve_words.hpp; the worker sends only it).
+        std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::kCarveStoppedEarly);
         return 4;
       } catch (const std::exception& e) {
         std::fprintf(stderr, "topopt-cli: %s: %s\n", job.mode.c_str(), e.what());
+        std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::carve_screen_sentence(e).c_str());
         return 1;
       }
     }
@@ -1613,7 +1616,10 @@ int main(int argc, char** argv) {
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
     // A carve job (--runs, no --out) that failed before it ran writes no report.json into the working folder.
-    return report_failure(e, job_path, !runs_dir.empty() && !out_given ? std::string() : out_dir, stop_report,
-                          stop_model);
+    const int rc = report_failure(e, job_path, !runs_dir.empty() && !out_given ? std::string() : out_dir, stop_report,
+                                  stop_model);
+    // ... and its one plain sentence on screen, LAST on stderr (carve_words.hpp; the worker sends only it).
+    if (!runs_dir.empty()) std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::kCarveStoppedEarly);
+    return rc;
   }
 }
