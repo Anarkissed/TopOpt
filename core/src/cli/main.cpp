@@ -479,6 +479,13 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
     else if (arg == "--settle") { o.settle_cubes = std::atof(val.c_str()); settle_given = true; }
     else if (arg == "--settle-rounds") { o.settle_rounds = std::atoi(val.c_str()); settle_given = true; }
     else if (arg == "--settle-cap") { o.settle_cap = std::atoi(val.c_str()); settle_given = true; }
+    else if (arg == "--net-span") {  // TEST ONLY (CarveOptions::net_span): net10's span, 2 to 10
+      o.net_span = std::atoi(val.c_str());
+      if (o.net_span < 2 || o.net_span > 10) {
+        std::fprintf(stderr, "topopt-cli: carve: --net-span takes 2 to 10, not \"%s\"\n", val.c_str());
+        return 2;
+      }
+    }
     else if (arg == "--snap") { o.snap_every = std::atoi(val.c_str()); snap_given = true; }
     else if (arg == "--map-reuse") {  // stage 7 step 10b: on (the default), or off (TEST ONLY: today's solves)
       if (val != "on" && val != "off") {
