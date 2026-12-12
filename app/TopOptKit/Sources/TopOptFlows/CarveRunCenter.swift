@@ -280,9 +280,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         reload(runsChanged: true)
         if end.state == .done, let weak = CarveTooWeak.atTheFirstStep(store: store, run: job.run, seeds: job.seeds) {
             handOffPending = false   // nothing to hand on: the pop-up says why
-            weak.popUp(allowGrowth: CarveRunCenter.shared.onAllowGrowth.map { grow in { [weak self] in
-                if let self { _ = grow(self) }
-            } })
+            weak.popUp(allowGrowth: CarveRunCenter.shared.allowGrowth(for: job.projectID))   // ★ #362's B9: decided first
         } else if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
 
@@ -356,11 +354,19 @@ public final class CarveRunCenter: ObservableObject {
 
     /// ★ His 12-12 (too-weak option 3): "Allow growth here" for a carve whose first step already fails — the workspace's
     /// (a growth box around the part, then Setup), set with Send to Lattice under its token; it says whether it took it.
-    public private(set) var onAllowGrowth: ((CarveRun) -> Bool)?
+    /// `open`: the version the workspace has open now (read when a pop-up is about to show).
+    public private(set) var onAllowGrowth: (open: () -> UUID, grow: () -> Void)?
 
-    public func setAllowGrowth(token: UUID, _ grow: @escaping (CarveRun) -> Bool) {
+    public func setAllowGrowth(token: UUID, open: @escaping () -> UUID, _ grow: @escaping () -> Void) {
         guard sendToken == token else { return }
-        onAllowGrowth = grow
+        onAllowGrowth = (open, grow)
+    }
+
+    /// ★ #362's review B9: "Allow growth here" is offered only for a run of the version that is open (its growth box goes on
+    /// that version); a run of another version, or with no workspace up, gets Close alone.
+    public func allowGrowth(for project: UUID) -> (() -> Void)? {
+        guard let g = onAllowGrowth, g.open() == project else { return nil }
+        return g.grow
     }
 
     public func run(for project: UUID) -> CarveRun? { runs[project] }

@@ -847,7 +847,8 @@ final class CarvePickFlowTests: XCTestCase {
         let token = CarveRunCenter.shared.setSendToLattice { _, _ in false }
         defer { CarveRunCenter.shared.clearSendToLattice(token) }
         var grown = 0
-        CarveRunCenter.shared.setAllowGrowth(token: token) { _ in grown += 1; return true }
+        var open = vid
+        CarveRunCenter.shared.setAllowGrowth(token: token, open: { open }) { grown += 1 }
         let run = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
         run.startsThenLattice(true)
         AppPopups.shared.current = nil
@@ -859,6 +860,17 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(AppPopups.shared.action?.title, "Allow growth here")
         AppPopups.shared.action?.run()
         XCTAssertEqual(grown, 1, "★ the workspace's growth box, then Setup")
+        // ★ #362's B9: a run of another version (another one open) never offers a button that does nothing: Close alone
+        open = UUID()
+        let other = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        AppPopups.shared.current = nil
+        other.finish(CarveRunEnd(state: .done))
+        XCTAssertEqual(AppPopups.shared.current?.title, "Your part needs strengthening")
+        XCTAssertEqual(AppPopups.shared.action?.title, FailureNoticeWords.close, "★ Close alone")
+        XCTAssertNil(AppPopups.shared.second)
+        XCTAssertFalse(AppPopups.shared.dismissShown, "no second Close under it")
+        AppPopups.shared.action?.run()
+        XCTAssertEqual(grown, 1, "nothing grew")
         AppPopups.shared.current = nil
     }
 

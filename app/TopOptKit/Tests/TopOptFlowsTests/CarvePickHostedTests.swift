@@ -392,6 +392,20 @@ final class CarvePickHostedTests: XCTestCase {
         h11.pump(3)
         try shot(h11, "7_same_as_5_on_an_11inch.png")
     }
+
+    /// ★ #362's round 7: the carve's new pop-ups at 11", for a look (with TOPOPT_STEP18_PICS): a plain-sentence failure
+    /// (title + Close, no words under it), and "Your part needs strengthening" with and without "Allow growth here".
+    func testTheCarvesNewPopUpsPictured() throws {
+        let h = AppBuildHost(Step18Fixtures.Stage(content: Color.clear), size: AppBuildHost.landscape11, test: self)
+        defer { AppPopups.shared.current = nil }
+        try XCTUnwrap(CarveRun.plainCarveStop("The carve stopped early")).popUp()
+        XCTAssertEqual(AppPopups.shared.current?.text, "", "premise: no words under the title")
+        try Step18Fixtures.picture(h, "plain_sentence_failure.png")
+        CarveTooWeak(holds: 1.2, needs: 1.5).popUp(allowGrowth: {})
+        try Step18Fixtures.picture(h, "too_weak_carve_start.png")
+        CarveTooWeak(holds: 1.2, needs: 1.5).popUp(allowGrowth: nil)
+        try Step18Fixtures.picture(h, "too_weak_carve_start_close_only.png")
+    }
 }
 
 /// The stand-in engine for the path; a pick's finish writes the motor mount's finished file (or a frame's shape) with

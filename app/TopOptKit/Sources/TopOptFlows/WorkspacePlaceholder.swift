@@ -934,11 +934,7 @@ public struct WorkspacePlaceholder: View {
                     carveSendToken = CarveRunCenter.shared.setSendToLattice { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
                     // ★ his 12-12: a carve whose first step already fails offers "Allow growth here" (this version's run only)
                     if let t = carveSendToken {
-                        CarveRunCenter.shared.setAllowGrowth(token: t) { run in
-                            guard run.job.projectID == project.id else { return false }
-                            allowGrowthAndOpenSetup()
-                            return true
-                        }
+                        CarveRunCenter.shared.setAllowGrowth(token: t, open: { project.id }) { allowGrowthAndOpenSetup() }
                     }
                     CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
                     restoreCarveResults()   // ★ step 21: Results has the version's latest done carve path after a relaunch
