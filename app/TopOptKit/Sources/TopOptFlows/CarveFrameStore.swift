@@ -121,7 +121,8 @@ public struct CarveFrameStore {
             throw TopOptError(message: "this version is gone; the run's record is not kept")
         }
         try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
-        try JSONSerialization.data(withJSONObject: ["then_lattice": r.thenLattice, "hand_off_pending": r.handOffPending])
+        try JSONSerialization.data(withJSONObject: ["then_lattice": r.thenLattice, "hand_off_pending": r.handOffPending,
+                                                    "picked_step_only": r.pickedStepOnly])
             .write(to: url, options: .atomic)
     }
 
@@ -130,7 +131,8 @@ public struct CarveFrameStore {
         guard let data = try? Data(contentsOf: appRecordURL(run: run)),
               let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return CarveRunAppRecord() }
         return CarveRunAppRecord(thenLattice: (r["then_lattice"] as? Bool) ?? false,
-                                 handOffPending: (r["hand_off_pending"] as? Bool) ?? false)
+                                 handOffPending: (r["hand_off_pending"] as? Bool) ?? false,
+                                 pickedStepOnly: (r["picked_step_only"] as? Bool) ?? false)
     }
 
     /// The version's runs whose finished shape still waits to be sent to Lattice, the latest first (by its engine record's
@@ -236,7 +238,10 @@ public struct CarveRunAppRecord: Equatable, Sendable {
     /// The automatic flow has not sent its shape yet (set when the run ends; cleared on a send, when no shape passes, or
     /// on his Close).
     public var handOffPending = false
-    public init(thenLattice: Bool = false, handOffPending: Bool = false) {
-        self.thenLattice = thenLattice; self.handOffPending = handOffPending
+    /// ★ #362's round 4 (B6): "Final carve alongside" did not fit (the worker's note): this run is "Picked step only", as
+    /// his pop-up says, and stays so after a relaunch.
+    public var pickedStepOnly = false
+    public init(thenLattice: Bool = false, handOffPending: Bool = false, pickedStepOnly: Bool = false) {
+        self.thenLattice = thenLattice; self.handOffPending = handOffPending; self.pickedStepOnly = pickedStepOnly
     }
 }

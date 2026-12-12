@@ -685,6 +685,98 @@ final class CarvePickFlowTests: XCTestCase {
             try JSONSerialization.data(withJSONObject: ["state": state]).write(to: url)
             XCTAssertEqual(CarveRun.finalEnded(nil, finalRun: "run-final", store: store), ended, "state \(state)")
         }
+        // round 4: its path ended (whatever its record), and a done run with no final at all (B6)
+        let preview = track("run-path", [frame(0, step: 0, round: 10, end: true)])
+        let ended = CarveTimelineTrack(start: CarveRunStart(run: "run-final", seed: 0),
+                                       frames: [frame(0, step: 0, round: 10, end: true)], steps: 10, passMark: 1.5, ended: true)
+        let bar = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview,
+                                        carefulPath: ended)
+        try JSONSerialization.data(withJSONObject: ["state": "running"]).write(to: url)
+        XCTAssertTrue(CarveRun.finalEnded(bar, finalRun: "run-final", store: store), "★ its path ended")
+        XCTAssertTrue(CarveRun.finalEnded(nil, finalRun: nil, store: store, runDone: true), "★ B6: done, and no final ever")
+        XCTAssertFalse(CarveRun.finalEnded(nil, finalRun: nil, store: store, runDone: false), "still running: one may come")
+    }
+
+    /// #362's round 4 (B5): an ended final's unreachable frames are dropped BEFORE the three tries: with the final ended at
+    /// step 1 and lighter passing frames at steps 2-4 it never reached, the step-1 frame is finished (never "No shape
+    /// passes" while a reachable shape passes). RED: with the tries taken first, all three go to steps 4, 3 and 2.
+    func testAnEndedFinalsUnreachableFramesNeverUseUpTheTries() async throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let preview = track("run-path", [frame(0, step: 1, round: 10, end: true, grams: 90),
+                                         frame(1, step: 2, round: 20, end: true, grams: 80),
+                                         frame(2, step: 3, round: 30, end: true, grams: 70),
+                                         frame(3, step: 4, round: 40, end: true, grams: 60)])
+        let final = CarveTimelineTrack(start: CarveRunStart(run: "run-final", seed: 0),
+                                       frames: [frame(0, step: 0, round: 5, end: true), frame(1, step: 1, round: 15, end: true)],
+                                       steps: 10, passMark: 1.5, ended: true)
+        let bar = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview,
+                                        carefulPath: final)
+        let runner = StubPickRunner()
+        let flow = CarvePickFlow(template: try template(toPath()), store: store, runner: runner, choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1"]
+        AppPopups.shared.current = nil
+        let r = await flow.autoPick(bar, tracks: [preview], finalEnded: true)
+        XCTAssertNotNil(r, "★ the reachable step-1 shape is finished and passes")
+        XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish"])
+        let input = try XCTUnwrap(runner.jobs.first?["input"] as? [String: Any])
+        XCTAssertEqual(input["run"] as? String, "run-final", "★ from the final, never the preview")
+        XCTAssertEqual((input["step"] as? NSNumber)?.intValue, 1, "★ the step-1 frame")
+        XCTAssertNotEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle)
+    }
+
+    /// #362's round 4 (B6): "Final carve alongside" did not fit (the worker's note): the run is "Picked step only", as his
+    /// pop-up says, kept with the run, so a relaunch keeps it; and a done run with no final at all picks the same way.
+    func testARunWithNoFinalCarvePicksAsPickedStepOnly() throws {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let run = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .wholePathAlongside, store: store)
+        XCTAssertEqual(run.runExact, .wholePathAlongside, "running, a final may still start")
+        run.notePickedStepOnly()
+        XCTAssertEqual(run.runExact, .pickedStepOnly, "★ the note: Picked step only")
+        XCTAssertTrue(store.appRecord(run: "run-path").pickedStepOnly, "★ kept with the run (app.json)")
+        let reopened = CarveRun(job: run.job, versionLabel: "v1", projectExact: .wholePathAlongside, store: store)
+        XCTAssertEqual(reopened.runExact, .pickedStepOnly, "★ a relaunch keeps it")
+        // no note, the run done and no final ever: the bar is Picked step only, and a pick redoes the step
+        let other = CarveRun(job: try template(toPath()), versionLabel: "v1", projectExact: .wholePathAlongside,
+                             store: CarveFrameStore(projectID: UUID(), store: projects))
+        other.finish(CarveRunEnd(state: .done))
+        XCTAssertEqual(other.runExact, .pickedStepOnly, "★ done with no final")
+        let preview = track("run-path", [frame(0, step: 0, round: 10), frame(1, step: 0, round: 20, end: true)])
+        let bar = CarveRun.barModel(process: .topologyOptimization, projectExact: other.runExact, path: preview, careful: nil)
+        XCTAssertEqual(CarvePickPlan.of(bar, selected: 1, showFinal: false),
+                       .redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 0, round: nil)),
+                       "★ the pick redoes the step (never Not ready yet)")
+        // a final that ended short: a frame it never reached is redone too, never "Not ready yet" forever
+        let short = CarveTimelineTrack(start: CarveRunStart(run: "run-final", seed: 0), frames: [frame(0, step: 0, round: 5)],
+                                       steps: 10, passMark: 1.5, ended: true)
+        let along = CarveTimelineBarModel(process: .topologyOptimization, exact: .wholePathAlongside, path: preview,
+                                          carefulPath: short)
+        XCTAssertEqual(CarvePickPlan.of(along, selected: 1, showFinal: false), .waitForFinal, "a final still going: it waits")
+        XCTAssertEqual(CarvePickPlan.of(along, selected: 1, showFinal: false, finalEnded: true),
+                       .redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 0, round: nil)),
+                       "★ the final ended short of it: redone")
+    }
+
+    /// #362's round 4: startAutoPick's wiring, end to end. A run set to "Final carve alongside" whose final failed with no
+    /// frame in: its end ends the hand-off with "No shape passes", said once and kept (app.json), never a wait.
+    func testTheHandOffEndsOnceTheFinalCarveEndedShort() throws {
+        let vid = try Step18Fixtures.version(projects)
+        let store = CarveFrameStore(projectID: vid, store: projects)
+        CarveRunCenter.shared.reset()
+        defer { CarveRunCenter.shared.reset() }
+        let run = CarveRunCenter.shared.start(Step18Fixtures.job(vid), versionLabel: "v1", exact: .wholePathAlongside,
+                                              runner: BridgeCarveRunner(bridge: StandInCarveBridge(total: 6)), store: store)
+        run.thenLattice = true
+        run.noteFinal("run-final")   // the final started beside it, then failed with no frame in
+        let rec = store.runJSONURL(run: "run-final")
+        try FileManager.default.createDirectory(at: rec.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["state": "failed"]).write(to: rec)
+        AppPopups.shared.current = nil
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        XCTAssertEqual(run.phase, .done, "premise: the run is done")
+        Step18Fixtures.waitUntil(5) { !run.handOffPending }
+        XCTAssertFalse(run.handOffPending, "★ the hand-off ends")
+        XCTAssertFalse(store.appRecord(run: run.job.run).handOffPending, "★ and stays ended: never tried again on every open")
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.nonePassTitle, "★ said as No shape passes")
     }
 
     /// #362 (12-11): a technical stop is tried again once per app open, then the shape waits for his own pick.

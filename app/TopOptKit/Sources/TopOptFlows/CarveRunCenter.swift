@@ -135,11 +135,32 @@ public final class CarveRun: ObservableObject, Identifiable {
         let rec = store.appRecord(run: job.run)   // ★ step 21: a picked-up or reopened run keeps it (no didSet in init)
         self.thenLattice = rec.thenLattice
         self.handOffPending = rec.handOffPending
+        self.pickedStepOnly = rec.pickedStepOnly
+    }
+
+    /// ★ #362's round 4 (B6): "Final carve alongside" did not fit (the worker's note): a pick redoes the step, as his
+    /// pop-up says. Kept with the run (app.json).
+    public private(set) var pickedStepOnly = false
+
+    func notePickedStepOnly() {
+        guard !pickedStepOnly else { return }
+        pickedStepOnly = true
+        saveAppRecord()
+        reload()
+    }
+
+    /// The Exact shape this run's picks follow: the project's, except "Picked step only" when the final carve did not fit,
+    /// or when the run is done and no final ever started (#362's round 4, B6: never a bar waiting for a final that is not).
+    public var runExact: ExactShape {
+        if pickedStepOnly { return .pickedStepOnly }
+        if projectExact == .wholePathAlongside, finalRun == nil, phase == .done { return .pickedStepOnly }
+        return projectExact
     }
 
     private func saveAppRecord() {
         do {
-            try store.saveAppRecord(run: job.run, CarveRunAppRecord(thenLattice: thenLattice, handOffPending: handOffPending))
+            try store.saveAppRecord(run: job.run, CarveRunAppRecord(thenLattice: thenLattice, handOffPending: handOffPending,
+                                                                    pickedStepOnly: pickedStepOnly))
         } catch { NSLog("TopOpt carve: %@", "\(error)") }
     }
 
@@ -191,7 +212,7 @@ public final class CarveRun: ObservableObject, Identifiable {
         guard let track = CarveTimelineTrack.load(start, from: store) else { return }
         var careful: CarveTimelineTrack?
         if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: start.seed), from: store) }
-        bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful,
+        bar = Self.barModel(process: job.process, projectExact: runExact, path: track, careful: careful,
                             redone: redone)
         let count = track.frames.count
         if count < frameCount { frameCount = 0; image = nil; selected = nil; followed = nil }   // cut back (a carry-on)
@@ -319,6 +340,7 @@ public final class CarveRunCenter: ObservableObject {
                 Task { @MainActor in
                     switch n {
                     case .pickedStepOnly:
+                        run.notePickedStepOnly()   // ★ #362's round 4 (B6): as his pop-up says
                         AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
                     case .finalStarted(let r): run.noteFinal(r)
                     }
@@ -397,12 +419,12 @@ public final class CarveRunCenter: ObservableObject {
         return nil
     }
 
-    /// "Whole path alongside": the done final run whose engine record names `run` as its preview (the latest).
+    /// "Whole path alongside": the final run whose engine record names `run` as its preview (the latest), whatever its
+    /// state (#362's round 4, B6: a final that failed or was cancelled is still this run's final; `finalEnded` reads it).
     static func finalRun(of run: String, in store: CarveFrameStore) -> String? {
         store.runs().filter { other in
             guard let r = CarvePickFlow.record(store, run: other) else { return false }
             return (r["mode"] as? String) == "carve_path" && (r["preview_run"] as? String) == run
-                && (r["state"] as? String) == "done"
         }.max { store.recordDate($0) < store.recordDate($1) }
     }
 
