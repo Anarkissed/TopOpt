@@ -1363,7 +1363,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       refresh_frac_gradscale();
     }
     if (ro_on) {
-      if (ro_lim.empty()) ro_start_samples();
+      if (ro_lim.empty()) {
+        ro_start_samples();
+        // CARVE MEMORY (B6): the last step's samples are read; the state gets this step's at its end (below).
+        std::vector<double>().swap(plsm.remove_only->last_samples);
+      }
       ro_reach_now = false;
     }
     // Stage 6 (TOReview 11-28): under a volume-minimising hook the volume fraction sets
@@ -1612,6 +1616,12 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       settle_alpha = alpha;
       settle_last_iter = it;
       if (ro_on) ro_settle_lim = ro_lim;  // remove only: that iterate's own limited map (it ships)
+      // CARVE MEMORY (B6): from here on the settled iterate ships (settle_last_iter > 0), so the best and peak
+      // iterates' limited maps can no longer ship: they are not kept.
+      if (ro_on && settle_last_iter > 0) {
+        std::vector<double>().swap(ro_best_lim);
+        std::vector<double>().swap(ro_peak_lim);
+      }
       if (settle_net) {
         // NET MOVE (stage 7 step 5): this shape against the one settle_span counted iterations ago.
         const bool counts = ramp_ship_ok && calm_ship_ok;
@@ -1718,7 +1728,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       best_compliance = sc.compliance;
       if (calm_log) best_phi = phi;
       best_rho = rho;
-      if (ro_on) ro_best_lim = ro_lim;
+      if (ro_on && !(settle_on && settle_last_iter > 0)) ro_best_lim = ro_lim;  // B6: unless it cannot ship
       best_occ = occ;
       best_alpha = alpha;
       best_iter = it;
@@ -1805,7 +1815,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
           peak_margin = mp.margin;
           peak_iter = it;
           peak_rho = rho;
-          if (ro_on) ro_peak_lim = ro_lim;
+          if (ro_on && !(settle_on && settle_last_iter > 0)) ro_peak_lim = ro_lim;  // B6: unless it cannot ship
           if (calm_log) peak_phi = phi;
           peak_restart = false;
           peak_occ = occ;
@@ -2538,7 +2548,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   out.total_wall_s = steady_s() - t_run0;
   if (ro_on) {  // REMOVE ONLY: the limit carried to the next rung, and the rung's summary
     PlsmRemoveOnly& st = *plsm.remove_only;
-    st.last_samples = ro_lim;
+    st.last_samples = std::move(ro_lim);  // B6: moved (nothing reads ro_lim after the loop)
     st.last_cells = fcache.cell;
     st.last_grid = ro_lim_grid;
     st.k = fcache.k;
@@ -2762,7 +2772,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       : light_rule ? (ship_light ? light_occ : last_occ) : ship_peak ? peak_occ : best_occ;
   r.physical_density = ship_rho;
   if (ro_on) {  // REMOVE ONLY: the shipped iterate's own limited map, for the surface (level_surface.cpp)
-    out.limit_samples = ship_settled ? ro_settle_lim : ship_peak ? ro_peak_lim : ro_best_lim;
+    out.limit_samples = std::move(ship_settled ? ro_settle_lim : ship_peak ? ro_peak_lim : ro_best_lim);  // B6
     out.limit_slot = fcache.slot;
     out.limit_k = fcache.k;
   }
