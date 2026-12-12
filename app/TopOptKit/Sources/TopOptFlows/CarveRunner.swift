@@ -545,10 +545,10 @@ public enum CarveDevice {
         return ProcessInfo.processInfo.activeProcessorCount
     }
 
-    /// About how much one carve run takes (plan section D: 1.99-2.07 GB measured at Fast, 64; it grows with the cubes).
+    /// About how much one carve run takes when only the resolution is known: the engine's rule on a cube-shaped grid
+    /// (12-12, measured). Before Run the job's own figure is used (`CarveRunFlow.memoryNeedGB`).
     public static func estimateGB(resolution: Int) -> Double {
-        let r = Double(resolution) / 64
-        return 2.1 * r * r * r
+        TopOptKit.carveMemoryEstimateGB(resolution: resolution)
     }
 
     /// The memory this app may still use, or nil where the system does not say (the Mac).

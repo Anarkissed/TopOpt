@@ -423,7 +423,8 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 3), [.fast], "★ 3 GB: Fast only")
         XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 8), [.fast, .balanced])
         XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: nil), RunQuality.allCases)
-        XCTAssertEqual(CarveDevice.estimateGB(resolution: 64), 2.1, accuracy: 1e-9, "★ about 2 GB at Fast (plan section D)")
+        XCTAssertEqual(CarveDevice.estimateGB(resolution: 64), 2.5, accuracy: 1e-9,
+                       "★ a cube-shaped grid at Fast: 0.25 GB + 9 KB a cube (the engine's rule, 12-12)")
         XCTAssertFalse(CarveDevice.fits(needGB: 2.1, availableGB: 1.5))
         let id = try Step18Fixtures.version(store)
         let fs = CarveFrameStore(projectID: id, store: store)

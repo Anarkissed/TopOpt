@@ -810,20 +810,20 @@ _RUN_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 GB = 1024 ** 3
 
 
-def carve_run_memory_bytes(resolution):
-    """About how much memory one carve run takes at `resolution` (the stage 7 plan, section D; measured in step 0 on
-    the motor mount: Fast (64) 1.6-2.07 GB, Balanced (96) 3.8 GB; Fine (128) about 9 GB, an estimate), by cube count
-    between those points. The plan's "about 4 GB" for a Fast preview and final together."""
-    r = max(1, int(resolution))
-    cubes = float(r) ** 3
-    points = [(64, 2.1), (96, 3.8), (128, 9.0)]
-    if r <= 64:
-        return int(max(0.5, 2.1 * cubes / 64.0 ** 3) * GB)
-    for (r0, m0), (r1, m1) in zip(points, points[1:]):
-        if r <= r1:
-            t = (cubes - r0 ** 3) / float(r1 ** 3 - r0 ** 3)
-            return int((m0 + t * (m1 - m0)) * GB)
-    return int(9.0 * cubes / 128.0 ** 3 * GB)
+def carve_run_memory_bytes(job_path, resolution):
+    """How much memory one carve run of this job takes at grid `resolution`, in bytes: `topopt-cli carve-memory`
+    (carve.hpp carve_memory_estimate_gb; the measured rule on the job's own grid, padded to its design box, 12-12).
+    The rule lives in the CLI only. Returns (bytes, None), or (None, why) when the CLI does not say."""
+    try:
+        p = subprocess.run([CFG.cli, "carve-memory", job_path, "--resolution", str(int(resolution))],
+                           capture_output=True, text=True, timeout=600)
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
+        return None, "topopt-cli carve-memory: %s" % e
+    m = re.search(r"^MEMORY gb=([0-9.]+) ", p.stdout, re.M)
+    if p.returncode != 0 or not m:
+        lines = p.stderr.strip().splitlines()
+        return None, lines[-1] if lines else "topopt-cli carve-memory exited with code %s" % p.returncode
+    return int(float(m.group(1)) * GB), None
 
 
 def available_memory():
@@ -861,14 +861,23 @@ MEM_FLOOR = float(os.environ.get("TOPOPT_WORKER_MEM_FLOOR", "0.20"))
 
 def _alongside_gate(job, log):
     """"Whole path alongside": the preview and the final run together only when both fit (each run's memory by its
-    resolution, and MEM_FLOOR of the machine still free). Returns the plan with its numbers, or None after turning
+    own grid at its resolution, as `topopt-cli carve-memory` says, and MEM_FLOOR of the machine still free). Returns the plan with its numbers, or None after turning
     this preview into "Picked step only": its job.json says exact "pick" (so its record is true) and an
     `alongside` event says why, for the app to show."""
     plan = dict(job.alongside_plan)
-    need = carve_run_memory_bytes(plan["preview_resolution"]) + carve_run_memory_bytes(plan["final_resolution"])
+    # Both grids: the preview's and the final's, each the job's own at its resolution (the CLI's rule).
+    need, why = 0, None
+    for key in ("preview_resolution", "final_resolution"):
+        b, why = carve_run_memory_bytes(os.path.join(job.tmpdir, "job.json"), plan[key])
+        if b is None:
+            need = None
+            break
+        need += b
     free, total, how = available_memory()
+    if why is not None:  # the need is not known: not started, as when free memory cannot be read
+        free, how = None, why
     plan.update({"need_bytes": need, "free_bytes": free, "total_bytes": total})
-    if free is not None and total and free - need >= MEM_FLOOR * total:
+    if need is not None and free is not None and total and free - need >= MEM_FLOOR * total:
         log.write("meta", "alongside: both runs fit (%.1f GB of %.1f GB free, %s; need %.1f GB)"
                   % (free / GB, total / GB, how, need / GB))
         return plan

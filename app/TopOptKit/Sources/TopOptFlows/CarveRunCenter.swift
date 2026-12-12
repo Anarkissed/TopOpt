@@ -403,8 +403,8 @@ public enum CarveRunFlow {
         remote.map { WorkerCarveRunner(config: $0) } ?? BridgeCarveRunner()
     }
 
-    /// About how much memory the run needs on this device: the bridge's own estimate of the job (asked for, step 15), else
-    /// the plan's measured rule (about 2 GB at Fast, growing with the cubes).
+    /// About how much memory the run needs on this device: the bridge's own estimate of the job (its own grid), else the
+    /// engine's rule on a cube-shaped grid at the job's resolution.
     public static func memoryNeedGB(_ job: CarveRunJob, store: CarveFrameStore,
                                     bridge: CarveBridge = CarveBridges.current) -> Double {
         if bridge.landed, let args = try? BridgeCarveRunner.stage(job, store: store),

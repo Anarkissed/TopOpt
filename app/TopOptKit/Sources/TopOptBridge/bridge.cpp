@@ -30,6 +30,7 @@ extern "C" __attribute__((used)) const char* const topopt_bridge_vendored_core =
 #include <mutex>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <set>
 #include <stdexcept>
@@ -2310,9 +2311,15 @@ CarveRunResult resume_carve_job(const std::string& job_path, const std::string& 
 
 double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err) {
   return guarded_err("carve_memory_estimate_gb", err, [&]() -> double {
+    // The job's own grid (the part beside the job, as the app stages it), by the measured rule (12-12).
     const topopt::JobDescription job = topopt::load_job_file(job_path);
-    return topopt::carve_memory_estimate_gb(job.resolution);
+    const std::string dir = std::filesystem::path(job_path).parent_path().string();
+    return topopt::carve_memory_estimate_gb(job, dir.empty() ? std::string(".") : dir);
   });
+}
+
+double carve_memory_estimate_gb_for_resolution(int32_t resolution) {
+  return topopt::carve_memory_estimate_gb(static_cast<int>(resolution));
 }
 
 std::string carve_run_state(const std::string& runs_dir, const std::string& run, BridgeError& err) {
