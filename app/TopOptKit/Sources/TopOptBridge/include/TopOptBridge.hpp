@@ -1706,4 +1706,31 @@ bool lattice_algorithm_is_known(const std::string& name);
 // algorithm with the same property is handled without an app change.
 bool lattice_algorithm_allows_structural(const std::string& name);
 
+// ── ★ STAGE 7 STEP 20: A RUN'S FRAMES, LISTED AND MESHED (core carve_frames_read.hpp) ─────────────────────────
+// The carve writes every frame to the run's frames.bin as it is made. The app lists them and shows any one, meshed
+// at 0.5 by the engine's own marching cubes, so the app shows the surface the engine's read-back shows. A run that is
+// still going: list again for the frames written since. Display only: `watertight` is not measured (false).
+struct CarveFrameSummary {
+  int32_t step = 0;
+  int32_t round = 0;
+  uint32_t flags = 0;     // core CarveFrameReadFlag bits: 1 step end, 2 grams checked, 4 margin checked,
+                          // 8 margin about, 16 first split, 32 path end, 64 fails, 128 breaks
+  int32_t pieces = 0;
+  double share = 0.0;     // of the start's weight
+  double grams = -1.0;    // printed grams (-1 = none)
+  double margin = -1.0;   // strength, x the load (-1 = none)
+  double seconds = 0.0;   // since the carve began
+};
+struct CarveFramesListing {
+  std::vector<CarveFrameSummary> frames;   // in file order; a frame's index here is its index for carve_frame_mesh
+  int32_t nx = 0, ny = 0, nz = 0;
+  double spacing = 0.0;                    // mm
+};
+// Every frame written whole in `frames_path` (a run's frames.bin). On failure: empty, `err` says why.
+CarveFramesListing carve_frames_list(const std::string& frames_path, BridgeError& err);
+// Frame `index` meshed at 0.5: the frame as shown (`shown`: trimmed under his drawn faces; drawn_parts.stl goes
+// with it) or the design. The last few meshes are kept, so stepping back and forth costs nothing. On failure: an
+// empty mesh, `err` says why.
+ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, bool shown, BridgeError& err);
+
 }  // namespace topoptbridge
