@@ -100,9 +100,9 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(m.phase, .failed)
         XCTAssertEqual(m.failure, .trueLoads(.asDrawn(margin: 0.4498, required: 1.5)))
         XCTAssertEqual(m.failure?.title, "Your part needs strengthening")
-        XCTAssertEqual(m.failure?.message, "As drawn, your part holds 0.45× its load, and your safety margin asks for 1.50×. "
-                       + "With room to grow around it, the design can add plastic where the load runs. You can also "
-                       + "thicken it in your CAD.")
+        XCTAssertEqual(m.failure?.message, "Your part holds 0.45× its load. Your 1.50× safety margin is too high for it as it "
+                       + "is. Lower the margin, or give the design more material: allow growth around the part, or thicken it "
+                       + "in your CAD.", "★ his 12-12 approved words, word for word")
         // ★ stage 7 step 18 (plan section C, re-pinned on purpose): Strengthen is gone; the button opens Setup with the
         // Safety margin the report found
         // ★ his 12-12 "Agreed" (option 3): "Allow growth here" (the growth box, then Setup); "Raise the margin and run" is gone
@@ -110,9 +110,9 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertFalse(TrueLoadsFailure.noPath.offersAllowGrowth)
         XCTAssertEqual(TrueLoadsWords.allowGrowthButton, "Allow growth here")
         XCTAssertEqual(TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
-                       "Even the fullest shape it starts from holds 1.20× its load, and your safety margin asks for 1.50×. "
-                       + "With room to grow around it, the design can add plastic where the load runs. You can also thicken "
-                       + "it in your CAD.")
+                       "Your part holds 1.20× its load. Your 1.50× safety margin is too high for it as it is. Lower the "
+                       + "margin, or give the design more material: allow growth around the part, or thicken it in your CAD.",
+                       "★ his 12-12: one wording for both")
     }
 
     func testWithoutAsDrawnTheSheetIsTodays() {

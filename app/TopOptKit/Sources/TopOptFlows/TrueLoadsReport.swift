@@ -158,19 +158,15 @@ public enum TrueLoadsFailure: Equatable, Sendable {
 public enum TrueLoadsWords {
     // ── as drawn (A-05) ──
     public static let asDrawnTitle = "Your part needs strengthening"
-    /// ★ His 12-12 "Agreed" (option 3): room to grow, or thicken it in his CAD (never a raised margin).
+    /// ★ His 12-12 approved words (through #362), word for word: ONE wording for the drawn part's card and the carve's
+    /// pop-up. The margin is too high for the part as it is: lower it, or give the design more material.
     public static func asDrawnText(margin: Double, required: Double) -> String {
-        "As drawn, your part holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
-            + StrengthWords.x(required) + ". " + growthLine
+        "Your part holds " + StrengthWords.x(margin) + " its load. Your " + StrengthWords.x(required) + " safety margin is too "
+            + "high for it as it is. Lower the margin, or give the design more material: allow growth around the part, or "
+            + "thicken it in your CAD."
     }
-    /// ★ His 12-12: the same pop-up when a carve's FIRST step already fails (the carve never checks the drawn part: it
-    /// names its own start).
-    public static func carveStartText(margin: Double, required: Double) -> String {
-        "Even the fullest shape it starts from holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
-            + StrengthWords.x(required) + ". " + growthLine
-    }
-    static let growthLine = "With room to grow around it, the design can add plastic where the load runs. You can also "
-        + "thicken it in your CAD."
+    /// ★ His 12-12: the carve's pop-up (its FIRST step already fails) says the same words, with its start's own strength.
+    public static func carveStartText(margin: Double, required: Double) -> String { asDrawnText(margin: margin, required: required) }
     /// ★ His 12-12: the pop-up's button: the growth box around the part, then Setup ("Raise the margin and run" is gone).
     public static let allowGrowthButton = "Allow growth here"
 
