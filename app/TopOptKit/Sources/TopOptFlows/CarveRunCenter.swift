@@ -429,9 +429,75 @@ public enum CarveRunFlow {
         return CarveDevice.estimateGB(resolution: job.resolution)
     }
 
-    /// The Quality choices offered: on this iPad, only what fits its memory (Fast always).
-    public static func offeredQualities(onDevice: Bool, availableGB: Double? = CarveDevice.availableGB) -> [RunQuality] {
+    /// The Quality choices offered: on this iPad, only what fits its memory (Fast always). `needGB`: each Quality's figure,
+    /// the part's own grid once `CarveQualityMemory` has it (the cube-shaped figure until then).
+    public static func offeredQualities(onDevice: Bool, availableGB: Double? = CarveDevice.availableGB,
+                                        needGB: (RunQuality) -> Double = { CarveDevice.estimateGB(resolution: $0.resolution) })
+        -> [RunQuality] {
         guard onDevice, let a = availableGB else { return RunQuality.allCases }
-        return RunQuality.allCases.filter { $0 == .fast || CarveDevice.fits(needGB: CarveDevice.estimateGB(resolution: $0.resolution), availableGB: a) }
+        return RunQuality.allCases.filter { $0 == .fast || CarveDevice.fits(needGB: needGB($0), availableGB: a) }
+    }
+}
+
+/// ★ THE QUALITY LIST'S MEMORY FIGURES ON THIS IPAD (#362 12-12): each Quality's carve job on the part's own grid (the
+/// engine's measured rule, through the bridge), worked out off the main thread once per part, design box or settings
+/// change, and kept. Until they are ready the list uses the cube-shaped figure. A Mac and a remote run offer every
+/// Quality, so nothing is worked out there.
+@MainActor public final class CarveQualityMemory: ObservableObject {
+    public static let shared = CarveQualityMemory()
+    @Published public private(set) var figures: [RunQuality: Double] = [:]
+    public private(set) var key: String?
+    private var work: Task<Void, Never>?
+
+    public init() {}
+
+    /// The figure the list uses for `q`: the part's own once known, else the cube-shaped one.
+    public func needGB(_ q: RunQuality) -> Double { figures[q] ?? CarveDevice.estimateGB(resolution: q.resolution) }
+
+    /// Work the figures out for `request` with `settings`, unless they are already being worked out for `key` (its part,
+    /// design box and settings). `done` (tests) is called on the main thread with the figures kept.
+    public func refresh(key: String, request: RunRequest, settings: CarveSettings,
+                        bridge: CarveBridge = CarveBridges.current, done: (([RunQuality: Double]) -> Void)? = nil) {
+        guard key != self.key else { return }
+        self.key = key
+        figures = [:]
+        work?.cancel()
+        work = Task.detached(priority: .utility) {
+            var got: [RunQuality: Double] = [:]
+            for q in RunQuality.allCases where !Task.isCancelled {
+                if let gb = CarveQualityMemory.estimate(request, quality: q, settings: settings, bridge: bridge) { got[q] = gb }
+            }
+            let kept = got
+            await MainActor.run {
+                guard self.key == key, !Task.isCancelled else { return }
+                self.figures = kept
+                done?(kept)
+            }
+        }
+    }
+
+    /// One Quality's carve job (as Optimize would build it) in a scratch folder beside links to the part, and the
+    /// bridge's figure for it; nil when the job does not build or the bridge does not say.
+    nonisolated static func estimate(_ request: RunRequest, quality: RunQuality, settings: CarveSettings,
+                                     bridge: CarveBridge) -> Double? {
+        guard let base = try? RemoteRun.buildJobJSON(request),
+              let dict = try? JSONSerialization.jsonObject(with: base) as? [String: Any] else { return nil }
+        let job = CarveJob.build(base: dict, settings: settings, run: "memory", chosen: quality.resolution)
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("carve-memory-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let jobURL = dir.appendingPathComponent("job.json")
+            try CarveJob.data(job).write(to: jobURL)
+            let name = (request.modelPath as NSString).lastPathComponent
+            for (src, dst) in [(request.modelPath, name), (request.modelPath + ".faces", name + ".faces")]
+            where fm.fileExists(atPath: src) {
+                try fm.createSymbolicLink(atPath: dir.appendingPathComponent(dst).path, withDestinationPath: src)
+            }
+            return bridge.memoryEstimateGB(jobPath: jobURL.path)
+        } catch {
+            return nil
+        }
     }
 }

@@ -56,6 +56,9 @@ public struct WorkspacePlaceholder: View {
     /// discovered by Bonjour. Owned here so the choice + discovery live for the
     /// workspace session; nil `activeRemote` → the on-device bridge runner (unchanged).
     @StateObject private var compute = ComputeLocationModel()
+    /// ★ The Quality list's memory figures on this iPad: the part's own grid per Quality (#362 12-12), worked out off the
+    /// main thread once per part, design box or settings change.
+    @ObservedObject private var qualityMemory = CarveQualityMemory.shared
     /// The lattice viewer proxy (handoff 2026-07-28): shades the part surface by local
     /// lattice DENSITY instead of rendering the ~316k-triangle-and-up lattice mesh the
     /// device cannot hold. Off by default; when on, feeds the density tints into the
@@ -2481,6 +2484,19 @@ public struct WorkspacePlaceholder: View {
     private func fixTinyPiece(_ hit: TinyCutPiece.Hit) {
         tinyPiece = nil
         if project.surfaceMakeWhole(hit.piece).isEmpty { model.toast = TinyCutPiece.toast }
+    }
+
+    /// What the Quality list's memory figures depend on: the part, its design box and the carve settings. Nil where nothing
+    /// is worked out (a Mac, a remote run, no part).
+    private var qualityMemoryKey: String? {
+        guard !compute.wantsRemote, CarveDevice.availableGB != nil, let file = project.importedFile else { return nil }
+        return "\(file.path)|\(String(describing: project.designBox))|\(String(describing: project.carve))"
+    }
+
+    /// ★ #362 12-12: the Quality list's figures for this part, off the main thread (CarveQualityMemory).
+    private func refreshQualityMemory() {
+        guard let key = qualityMemoryKey, let request = model.makeRunRequest(lattice: false) else { return }
+        qualityMemory.refresh(key: key, request: request, settings: project.carve)
     }
 
     private var latticeRerunBinding: Binding<Bool> {
@@ -15780,7 +15796,8 @@ extension WorkspacePlaceholder {
         case .quality:
             Menu {
                 // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
-                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote), id: \.self) { q in
+                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
+                        id: \.self) { q in
                     // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
                     Button { project.quality = q } label: {
                         Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
@@ -15791,6 +15808,7 @@ extension WorkspacePlaceholder {
                            systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
             }
             .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .task(id: qualityMemoryKey) { refreshQualityMemory() }
         case .plate:
             Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
                 DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which

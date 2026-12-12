@@ -524,14 +524,39 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         let fs = CarveFrameStore(projectID: id, store: store)
         XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: StandInCarveBridge()), 1.0,
                        "★ the bridge's own estimate of the job")
-        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: CarveBridgeNotLanded()), 2.1,
-                       accuracy: 1e-9)
+        XCTAssertEqual(CarveRunFlow.memoryNeedGB(Step18Fixtures.job(id), store: fs, bridge: CarveBridgeNotLanded()), 2.5,
+                       accuracy: 1e-9, "no bridge: the cube-shaped figure at the job's 64")
         XCTAssertGreaterThan(CarveDevice.performanceCores, 0)
         XCTAssertFalse(CarveBridgeNotLanded().landed, "RED CONTROL: no carve in the app")
         XCTAssertTrue(CarveBridges.current is TopOptCarveBridge, "★ step 15 landed: the app's bridge is the real one")
         XCTAssertTrue(CarveBridges.current.landed, "★ … so this device runs the carve itself")
         XCTAssertEqual(CarveBridges.current.performanceThreads(), TopOptKit.carvePerformanceThreads())
         XCTAssertGreaterThan(CarveBridges.current.performanceThreads(), 0, "★ the performance cores")
+    }
+
+    /// ★ #362 12-12: the Quality list on this iPad uses the part's own grid once the bridge has worked it out (off the main
+    /// thread, kept per part, design box and settings); the cube-shaped figure until then.
+    func testTheQualityListUsesThePartsOwnGrid() async throws {
+        let m = CarveQualityMemory()
+        let r = RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
+                           rulesPath: Step18Fixtures.rulesPath, resolution: 64, projectName: "Cube", anchorFaceIDs: [1],
+                           loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+        XCTAssertEqual(m.needGB(.balanced), CarveDevice.estimateGB(resolution: 96), accuracy: 1e-9, "★ until ready: cube-shaped")
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 6, needGB: m.needGB), [.fast],
+                       "6 GB, cube-shaped figures (7.8 at Balanced): Fast only")
+        let got = expectation(description: "the part's own figures")
+        m.refresh(key: "cube|box|settings", request: r, settings: CarveSettings(), bridge: StandInCarveBridge()) { _ in
+            got.fulfill()
+        }
+        await fulfillment(of: [got], timeout: 60)
+        XCTAssertEqual(m.figures.count, RunQuality.allCases.count, "★ one figure per Quality, from the bridge")
+        XCTAssertEqual(m.needGB(.fine), 1.0, accuracy: 1e-9, "★ the bridge's figure for this part")
+        XCTAssertEqual(CarveRunFlow.offeredQualities(onDevice: true, availableGB: 6, needGB: m.needGB), RunQuality.allCases,
+                       "★ the same 6 GB: every Quality fits this part")
+        m.refresh(key: "cube|box|settings", request: r, settings: CarveSettings(), bridge: StandInCarveBridge())
+        XCTAssertEqual(m.figures.count, RunQuality.allCases.count, "★ the same key: kept, not worked out again")
+        m.refresh(key: "cube|other box|settings", request: r, settings: CarveSettings(), bridge: StandInCarveBridge())
+        XCTAssertTrue(m.figures.isEmpty, "★ a new design box: worked out again (cube-shaped meanwhile)")
     }
 }
 
