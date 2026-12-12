@@ -182,5 +182,6 @@ extension ForceModel {
     mutating func syncAims(live: Set<UUID>) {
         if let m = loadAims { let p = m.filter { live.contains($0.key) }; loadAims = p.isEmpty ? nil : p }
         if let s = loadFlips { let p = s.intersection(live); loadFlips = p.isEmpty ? nil : p }
+        if let m = loadPoints { let p = m.filter { live.contains($0.key) }; loadPoints = p.isEmpty ? nil : p }   // ★ release 30
     }
 }

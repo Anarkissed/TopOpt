@@ -3183,10 +3183,14 @@ public enum TopOptKit {
         /// what it emitted before the region layer existed.
         public let regionIDs: [Int]
         public let force: SIMD3<Double>
-        public init(faceIDs: [Int], force: SIMD3<Double>, regionIDs: [Int] = []) {
+        /// ★ Release 30, a load at a point (core's `loads.groups[i].point_offset_mm`, release 29): the force acts this far
+        /// (mm, model frame) from the middle of the group's faces. nil = on the faces: the job carries no key, byte-identical.
+        public let pointOffsetMM: SIMD3<Double>?
+        public init(faceIDs: [Int], force: SIMD3<Double>, regionIDs: [Int] = [], pointOffsetMM: SIMD3<Double>? = nil) {
             self.faceIDs = faceIDs
             self.regionIDs = regionIDs
             self.force = force
+            self.pointOffsetMM = pointOffsetMM
         }
     }
 

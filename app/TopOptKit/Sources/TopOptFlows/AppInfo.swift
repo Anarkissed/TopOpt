@@ -15,6 +15,8 @@ import TopOptDesign
 /// The drawn (i): the one glyph, size and colour. `lit` (an (i) whose card is open beside it) takes the accent.
 struct AppInfoGlyph: View {
     var lit = false
+    /// ★ His screen rule (12-11): the glyph scaled with its page (1: as designed).
+    var scale: CGFloat = 1
     /// The glyph's point size, everywhere.
     static let pointSize: CGFloat = 15
     static let symbol = "info.circle"
@@ -23,7 +25,7 @@ struct AppInfoGlyph: View {
 
     var body: some View {
         Image(systemName: lit ? Self.litSymbol : Self.symbol)
-            .font(.system(size: Self.pointSize, weight: .regular))
+            .font(.system(size: Self.pointSize * scale, weight: .regular))
             .foregroundStyle((lit ? DS.Color.accent : Self.colour).color)
             .accessibilityHidden(true)
     }
@@ -39,6 +41,8 @@ struct AppInfoButton: View {
     var label: String? = nil
     /// The accessibility identifier, where a caller's tests read one.
     var id: String? = nil
+    /// ★ His screen rule (12-11): the glyph scaled with its page (1: as designed); the target stays 44 pt.
+    var scale: CGFloat = 1
     /// An action the notification offers beside its words (e.g. "Mark as tested").
     var action: (title: String, run: () -> Void)? = nil
     /// More content under the words (built at the tap: a Flexible row's core detail).
@@ -54,7 +58,7 @@ struct AppInfoButton: View {
             Button {
                 if let tap { tap() } else { AppPopups.shared.help(title, text, action: action, extra: extra?()) }
             } label: {
-                AppInfoGlyph(lit: lit)
+                AppInfoGlyph(lit: lit, scale: scale)
                     .frame(width: Self.target, height: Self.target)
                     .contentShape(Rectangle())
                     .dsTouchPadding(pad)

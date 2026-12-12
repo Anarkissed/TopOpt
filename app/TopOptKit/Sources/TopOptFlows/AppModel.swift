@@ -34,6 +34,9 @@ public final class AppModel: ObservableObject {
     /// gravity + run), OWNED here so it survives navigation (M7.x-persist-a). Nil on
     /// Home before any project is opened.
     @Published public private(set) var project: ProjectModel?
+    /// ★ Release 30, load placement: the unit his last picked mesh was imported in (a STEP file: millimetres). A new part's
+    /// load wizard starts in it (`ForceModel.placeUnit`).
+    public private(set) var importUnit: PartUnit = .millimetres
     /// Live projects keyed by their `RecentProject.id`, so opening a recent within
     /// this launch restores the exact in-progress state rather than an empty one.
     var projectsById: [UUID: ProjectModel] = [:]   // ★ notes 11-23: internal (AppModel+Results)
@@ -735,6 +738,7 @@ public final class AppModel: ObservableObject {
     /// raises the unit question, because neither format carries a unit the core
     /// can trust.
     public func pickedFile(atPath path: String, displayName: String? = nil) {
+        importUnit = .millimetres   // ★ release 30: until a mesh's unit question says otherwise
         let name = displayName ?? (path as NSString).lastPathComponent
         let lower = path.lowercased()
         let isSTEP = lower.hasSuffix(".step") || lower.hasSuffix(".stp")
@@ -774,6 +778,7 @@ public final class AppModel: ObservableObject {
     @discardableResult
     public func resolveUnits(_ unit: PartUnit) -> Bool {
         guard let path = pendingUnitPath, let prompt = pendingUnitPrompt else { return false }
+        importUnit = unit   // ★ release 30: the load wizard starts in it
         pendingUnitPrompt = nil
         pendingUnitPath = nil
         // The ORIGINAL file's verdict: a rescale rewrites a clean, already-welded
@@ -951,6 +956,7 @@ public final class AppModel: ObservableObject {
         pm.minimizePlastic = minimizePlastic
         pm.quality = quality
         AppSettings.shared.apply(to: &pm.force)   // ★ B5 (Q12): the new part starts from the app's default margin
+        if importUnit != .millimetres { pm.force.setPlaceUnit(importUnit) }   // ★ release 30: the wizard starts in its unit
         projectsById[recent.id] = pm
         project = pm
         recentProjects.insert(recent, at: 0)

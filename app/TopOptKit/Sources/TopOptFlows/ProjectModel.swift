@@ -792,9 +792,7 @@ public final class ProjectModel: ObservableObject {
                 // out as (0, 0, −F) while the pre-flight, guessing +Y, said OK. Refused, it carries
                 // no load at all, and Optimize is blocked with the reason (`loadGroupDiagnoses`).
                 if case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f),
-                                       regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
         }
@@ -811,6 +809,43 @@ public final class ProjectModel: ObservableObject {
         return (anchors, loads, SIMD3<Double>(up), SIMD3<Double>(plate), anchorRegions)
     }
 
+    /// ★ Release 30, load placement (his 12-09 notes; core's load at a point, release 29): the job's entries for one load group.
+    /// No load moved off its faces: one entry, the group's sum (`loadDirection`), exactly as before. Otherwise the loads go by
+    /// where they act — the loads that share a place add up in one entry, a moved place carrying core's `point_offset_mm` — all
+    /// on the group's own faces (core shares each point's force and moment over them).
+    func loadGroupSpecs(_ g: SelectionGroup, total f: SIMD3<Float>) -> [TopOptKit.LoadGroupSpec] {
+        let faces = g.faces.map { Int(resolvedRunFaceID($0)) }, regions = runRegionIDs(g.regionIDs)
+        guard let parts = loadForceParts(g), parts.contains(where: { $0.offset != .zero }) else {
+            return [.init(faceIDs: faces, force: SIMD3<Double>(f), regionIDs: regions)]
+        }
+        var places: [SIMD3<Float>] = [], sums: [SIMD3<Float>] = []
+        for p in parts {
+            if let i = places.firstIndex(of: p.offset) { sums[i] += p.force } else { places.append(p.offset); sums.append(p.force) }
+        }
+        return zip(places, sums).map { o, s in
+            TopOptKit.LoadGroupSpec(faceIDs: faces, force: SIMD3<Double>(s), regionIDs: regions,
+                                    pointOffsetMM: o == .zero ? nil : SIMD3<Double>(o))
+        }
+    }
+
+    /// ★ Release 30: each of a group's loads, its own force (N, model frame) and the move it acts at; nil when refused.
+    func loadForceParts(_ g: SelectionGroup) -> [(force: SIMD3<Float>, offset: SIMD3<Float>)]? {
+        let ls = loads(of: g)
+        guard let first = ls.first, case let .load(direction, _) = force.kind(for: g.id) else { return nil }
+        func normal(_ d: LoadDirection, _ aim: LoadAim?) -> SIMD3<Float>? {
+            guard d != .gravity else { return SIMD3<Float>(0, 0, 1) }
+            if case .vector(let v) = loadNormalVerdict(g, d, aim: aim) { return v }
+            return nil
+        }
+        guard let n = normal(direction, force.aim(for: g.id)), let f0 = force.loadForceVectorModel(g.id, groupNormal: n) else { return nil }
+        var out: [(force: SIMD3<Float>, offset: SIMD3<Float>)] = [(f0, first.activeOffset)]
+        for (e, l) in zip(force.extraLoads(g.id), ls.dropFirst()) {
+            guard let en = normal(e.direction, e.aim), let ef = force.extraForceVectorModel(e, groupNormal: en) else { return nil }
+            out.append((ef, l.activeOffset))
+        }
+        return out
+    }
+
     /// ★ LOAD SCENARIOS — each scenario's ON anchors and its own loads, as `loadCase()` resolves them (job
     /// `loads.scenarios`). Empty with fewer than two scenarios, so the job stays exactly today's.
     public func scenarioWires(leavingOut: Set<UUID> = []) -> [LoadScenarioWire] {
@@ -825,8 +860,7 @@ public final class ProjectModel: ObservableObject {
                     anchors.append(contentsOf: g.faces.map { Int(resolvedRunFaceID($0)) })
                     anchorRegions.append(contentsOf: runRegionIDs(g.regionIDs))   // ★ B3: its switch now reaches core
                 } else if kind.isLoad, force.group(g.id, isIn: s.id), case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f), regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
             return LoadScenarioWire(name: s.name, anchorFaceIDs: anchors, loadGroups: loads, anchorRegionIDs: anchorRegions)
