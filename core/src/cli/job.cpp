@@ -14,6 +14,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -546,7 +548,457 @@ KeepRegion parse_oriented_keep_region(const JsonValue& kv, bool cylinder) {
   return k;
 }
 
+// ── THE CARVE'S KEYS (stage 7 step 9; stage-7-app-plan.md section B2) ───────────────────────────────────────
+//
+// Read in two passes. carve_refuse_root_keys runs right after the mode is read: the root keys a carve job does
+// not take, and the carve blocks on a job of another mode, are refused before any other block is read, so the
+// message names the real reason. parse_carve_keys runs at the end of the parse (it needs the resolution and the
+// design box): the carve, input and finish blocks, then the keys whose engine step is not on this branch yet,
+// refused last ("not in this build") so a wrong value is still told as wrong.
+
+bool is_carve_mode(const std::string& mode) {
+  return mode == "carve_path" || mode == "carve_redo" || mode == "carve_finish";
+}
+
+const char* const kTO = "topology_optimization";
+const char* const kGD = "generative_design";
+
+bool require_bool(const JsonValue& v, const std::string& name) {
+  if (v.type != JsonValue::Type::Bool) schema_fail("\"" + name + "\" must be a boolean");
+  return v.num != 0.0;
+}
+
+// A whole number in [lo, hi].
+int require_int_in(const JsonValue& v, const std::string& name, long lo, long hi) {
+  const double d = require_number(v, name);
+  if (d != std::floor(d) || d < static_cast<double>(lo) || d > static_cast<double>(hi))
+    schema_fail("\"" + name + "\" must be a whole number from " + std::to_string(lo) + " to " + std::to_string(hi));
+  return static_cast<int>(d);
+}
+
+// One of `allowed` (a string).
+std::string require_one_of(const JsonValue& v, const std::string& name, const std::vector<std::string>& allowed) {
+  const std::string s = require_string(v, name);
+  std::string list;
+  for (std::size_t i = 0; i < allowed.size(); ++i) {
+    if (s == allowed[i]) return s;
+    list += (i == 0 ? "" : i + 1 == allowed.size() ? " or " : ", ") + ("\"" + allowed[i] + "\"");
+  }
+  schema_fail("\"" + name + "\" must be " + list + " (got \"" + s + "\")");
+}
+
+// A run id (B2: carve.run, carve.preview_run, input.run): 1-64 of A-Z a-z 0-9 _ -, so it is a folder name on
+// every system and never a path.
+std::string require_run_id(const JsonValue& v, const std::string& name) {
+  const std::string s = require_string(v, name);
+  bool ok = !s.empty() && s.size() <= 64;
+  for (const char ch : s)
+    if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_' || ch == '-')) ok = false;
+  if (!ok) schema_fail("\"" + name + "\" must be 1-64 of A-Z a-z 0-9 _ - (got \"" + s + "\")");
+  return s;
+}
+
+// The root keys a carve job does not take, with why. Every other root key minimize_plastic takes keeps its
+// meaning (B2: model, material, resolution, loads, design_box, keep_outs, keep_regions, build_direction, plsm,
+// output, strength_settings; and the provenance and export keys source_format, build_orientation_report,
+// bake_build_orientation).
+void carve_refuse_root_keys(const JsonValue& root, const std::string& mode) {
+  const bool carve = is_carve_mode(mode);
+  if (!carve) {
+    for (const char* k : {"carve", "input", "finish"})
+      if (find_key(root, k) != nullptr)
+        schema_fail(std::string("\"") + k +
+                    "\" applies to the carve modes (carve_path, carve_redo, carve_finish) only (got mode \"" + mode +
+                    "\")");
+    return;
+  }
+  static const char* const kWhy[][2] = {
+      {"fixture_faces", "a carve job is a load case: its anchors are in \"loads\""},
+      {"gravity", "a carve job is a load case: its loads are in \"loads\""},
+      {"ladder", "the carve's weight steps are \"carve.rungs\""},
+      {"margin_stop", "the carve's pass mark is \"loads.safety_margin\""},
+      {"simp", "the carve runs the level set (\"plsm\") and stops each step by its own rule (\"carve.step_end\")"},
+      {"draft", "the carve's quick path is the preview (\"carve.role\": \"preview\")"},
+      {"warm_start", "each carve step starts from the design the step before ended on"},
+      {"semdot", "the carve runs the level set (\"plsm\")"},
+      {"lattice", "a carve result is latticed from its finished pick (stage 7 step 14), not by the carve"},
+      {"grading", "a carve result is latticed from its finished pick (stage 7 step 14), not by the carve"},
+      {"flexible", "Flexible is its own stage (topopt-cli flexible)"},
+      {"variant", "\"variant\" names a finished design for \"lattice_variant\""},
+      {"orientation_recheck", "\"orientation_recheck\" is an analyze job's"}};
+  for (const auto& kw : kWhy)
+    if (find_key(root, kw[0]) != nullptr)
+      schema_fail(std::string("\"") + kw[0] + "\" does not apply to " + mode + ": " + kw[1]);
+  const JsonValue* lv = find_key(root, "loads");
+  if (lv == nullptr)
+    schema_fail("a " + mode + " job takes a \"loads\" block: its anchors, its loads and its pass mark "
+                "(\"loads.safety_margin\")");
+  if (lv->type == JsonValue::Type::Object) {
+    if (find_key(*lv, "redesign") != nullptr)
+      schema_fail("\"loads.redesign\" does not apply to " + mode +
+                  ": the carve's process is \"carve.process\" (Strengthen is out, stage 7 section C)");
+    if (find_key(*lv, "generative") != nullptr)
+      schema_fail("\"loads.generative\" does not apply to " + mode +
+                  ": the carve's process is \"carve.process\" (the old Generative search is gone, stage 7 step 10)");
+  }
+  if (mode == "carve_path" && find_key(root, "input") != nullptr)
+    schema_fail("\"input\" applies to carve_redo and carve_finish only: a carve_path makes its own starts");
+  if (mode != "carve_finish" && find_key(root, "finish") != nullptr)
+    schema_fail("\"finish\" applies to carve_finish only: the Finish section changes only how a picked frame is "
+                "finished, never the run");
+}
+
+// THE SETUP TEXT (B2's fingerprint): canonical JSON, every object's keys in byte order, comment keys left out,
+// numbers as %.17g (exact), strings escaped as written.
+void canonical_json(const JsonValue& v, std::string& out) {
+  switch (v.type) {
+    case JsonValue::Type::Null:
+      out += "null";
+      return;
+    case JsonValue::Type::Bool:
+      out += v.num != 0.0 ? "true" : "false";
+      return;
+    case JsonValue::Type::Number: {
+      char b[40];
+      std::snprintf(b, sizeof(b), "%.17g", v.num);
+      out += b;
+      return;
+    }
+    case JsonValue::Type::String:
+      out += '"';
+      for (const char ch : v.str) {
+        if (ch == '"' || ch == '\\') {
+          out += '\\';
+          out += ch;
+        } else if (static_cast<unsigned char>(ch) < 0x20) {
+          char b[8];
+          std::snprintf(b, sizeof(b), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
+          out += b;
+        } else {
+          out += ch;
+        }
+      }
+      out += '"';
+      return;
+    case JsonValue::Type::Array:
+      out += '[';
+      for (std::size_t i = 0; i < v.arr.size(); ++i) {
+        if (i) out += ',';
+        canonical_json(v.arr[i], out);
+      }
+      out += ']';
+      return;
+    case JsonValue::Type::Object: {
+      std::vector<const std::pair<std::string, JsonValue>*> kv;
+      for (const auto& p : v.obj)
+        if (!is_comment_key(p.first)) kv.push_back(&p);
+      std::stable_sort(kv.begin(), kv.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+      out += '{';
+      for (std::size_t i = 0; i < kv.size(); ++i) {
+        if (i) out += ',';
+        JsonValue key;
+        key.type = JsonValue::Type::String;
+        key.str = kv[i]->first;
+        canonical_json(key, out);
+        out += ':';
+        canonical_json(kv[i]->second, out);
+      }
+      out += '}';
+      return;
+    }
+  }
+}
+
+void parse_carve_keys(const JsonValue& root, JobDescription& job) {
+  if (!is_carve_mode(job.mode)) return;
+  const std::string& mode = job.mode;
+  JobCarve& c = job.carve;
+  c.present = true;
+
+  // ── the carve block (every mode: carve.run names this job's output) ──
+  const JsonValue* cvp = find_key(root, "carve");
+  if (cvp == nullptr)
+    schema_fail("a " + mode + " job takes a \"carve\" block: \"carve.run\" names its output");
+  const JsonValue& cv = require_object(*cvp, "carve");
+  reject_unknown_keys(cv,
+                      {"run", "role", "preview_run", "process", "starts", "start_seeds", "check_frames",
+                       "soft_floor", "exact", "step_end", "rungs", "settle", "snap_every", "resolution_fallback"},
+                      "carve");
+  // B2: carve_redo may set carve.settle and carve.snap_every (and carve.soft_floor, which it takes from its run);
+  // carve_finish only carve.run. Every other carve key is refused there, and says why.
+  if (mode != "carve_path") {
+    const std::vector<std::string> ok = mode == "carve_redo"
+                                            ? std::vector<std::string>{"run", "settle", "snap_every", "soft_floor"}
+                                            : std::vector<std::string>{"run"};
+    for (const auto& kv : cv.obj) {
+      if (is_comment_key(kv.first) || std::find(ok.begin(), ok.end(), kv.first) != ok.end()) continue;
+      schema_fail("\"carve." + kv.first + "\" does not apply to " + mode +
+                  (mode == "carve_redo"
+                       ? std::string(": a redo takes its input run's process, starts and recipe; it may set only "
+                                     "carve.run, carve.settle and carve.snap_every")
+                       : std::string(": a finish takes its input run's setup; it may set only carve.run")));
+    }
+  }
+  c.run = require_run_id(require_key(cv, "run", "carve"), "carve.run");
+
+  if (mode == "carve_path") {
+    if (const JsonValue* v = find_key(cv, "role")) c.role = require_one_of(*v, "carve.role", {"preview", "final"});
+    if (const JsonValue* v = find_key(cv, "process")) c.process = require_one_of(*v, "carve.process", {kTO, kGD});
+    const bool to = c.process == kTO;
+    if (const JsonValue* v = find_key(cv, "preview_run")) {
+      if (c.role != "final")
+        schema_fail("\"carve.preview_run\" applies to a final (carve.role \"final\") only: a preview pairs with no run");
+      c.preview_run = require_run_id(*v, "carve.preview_run");
+      if (c.preview_run == c.run) schema_fail("\"carve.preview_run\" names this run itself (\"" + c.run + "\")");
+    }
+    // Starts: Generative Design only (Topology Optimization runs the main blob once).
+    const JsonValue* sv = find_key(cv, "starts");
+    const JsonValue* ssv = find_key(cv, "start_seeds");
+    for (const auto& kv : {std::make_pair("carve.starts", sv), std::make_pair("carve.start_seeds", ssv)})
+      if (kv.second != nullptr && to)
+        schema_fail(std::string("\"") + kv.first +
+                    "\" applies to generative_design only: topology_optimization runs the main blob once");
+    c.starts = to ? 1 : 3;
+    if (sv != nullptr) c.starts = require_int_in(*sv, "carve.starts", 1, 5);
+    c.start_seeds.clear();
+    if (ssv != nullptr) {
+      if (ssv->type != JsonValue::Type::Array) schema_fail("\"carve.start_seeds\" must be an array of whole numbers");
+      for (const JsonValue& e : ssv->arr) {
+        const int s = require_int_in(e, "carve.start_seeds entry", 0, 1000000);
+        if (std::find(c.start_seeds.begin(), c.start_seeds.end(), s) != c.start_seeds.end())
+          schema_fail("\"carve.start_seeds\" names seed " + std::to_string(s) + " twice");
+        c.start_seeds.push_back(s);
+      }
+      if (static_cast<int>(c.start_seeds.size()) != c.starts)
+        schema_fail("\"carve.start_seeds\" gives " + std::to_string(c.start_seeds.size()) + " seed(s) for " +
+                    std::to_string(c.starts) + " start(s) (\"carve.starts\"" + (sv ? "" : ", 3 when not stated") +
+                    "): one seed per start");
+    } else {
+      for (int s = 0; s < c.starts; ++s) c.start_seeds.push_back(s);
+    }
+    if (const JsonValue* v = find_key(cv, "check_frames"))
+      c.check_frames = require_one_of(*v, "carve.check_frames", {"step_ends", "every_frame"});
+    if (const JsonValue* v = find_key(cv, "exact")) {
+      if (!to)
+        schema_fail("\"carve.exact\" applies to topology_optimization only: a generative_design run is final as "
+                    "it goes");
+      c.exact = require_one_of(*v, "carve.exact", {"pick", "alongside"});
+    }
+    // The step rule: B2's spelling (preview10 is the engine's net10). Its default follows the role and process.
+    c.step_end = to ? (c.role == "preview" ? "preview10" : "settled10") : "quiet3";
+    if (const JsonValue* v = find_key(cv, "step_end")) {
+      c.step_end = require_one_of(*v, "carve.step_end", {"preview10", "settled10", "quiet3"});
+      c.step_end_stated = true;
+      if (to && c.step_end == "quiet3")
+        schema_fail("\"carve.step_end\" \"quiet3\" applies to generative_design only (topology_optimization: "
+                    "\"preview10\" or \"settled10\")");
+      if (!to && c.step_end == "preview10")
+        schema_fail("\"carve.step_end\" \"preview10\" applies to topology_optimization only (generative_design: "
+                    "\"quiet3\" or \"settled10\")");
+    }
+    c.rungs = carve_default_rungs();
+    if (const JsonValue* v = find_key(cv, "rungs")) {
+      if (v->type != JsonValue::Type::Array || v->arr.empty())
+        schema_fail("\"carve.rungs\" must be a non-empty array of numbers");
+      c.rungs.clear();
+      for (const JsonValue& e : v->arr) {
+        const double r = require_number(e, "carve.rungs entry");
+        if (!(r > 0.0) || r > 1.0) schema_fail("every \"carve.rungs\" entry must be in (0, 1]");
+        if (!c.rungs.empty() && !(r < c.rungs.back())) schema_fail("\"carve.rungs\" must be strictly falling");
+        c.rungs.push_back(r);
+      }
+      c.rungs_stated = true;
+    }
+    if (const JsonValue* v = find_key(cv, "resolution_fallback")) {
+      if (c.role != "preview")
+        schema_fail("\"carve.resolution_fallback\" applies to a preview (carve.role \"preview\") only: a final runs "
+                    "at its own resolution");
+      c.resolution_fallback = require_int_in(*v, "carve.resolution_fallback", 1, 512);
+      if (c.resolution_fallback <= job.resolution)
+        schema_fail("\"carve.resolution_fallback\" (" + std::to_string(c.resolution_fallback) +
+                    ") must be greater than the preview's \"resolution\" (" + std::to_string(job.resolution) + ")");
+    }
+  }
+  // carve_path and carve_redo: the soft floor, the settle limit, the frame spacing.
+  if (const JsonValue* v = find_key(cv, "soft_floor")) {
+    if (mode == "carve_path" && c.process != kTO)
+      schema_fail("\"carve.soft_floor\" applies to topology_optimization only (refused with generative_design)");
+    c.soft_floor = require_bool(*v, "carve.soft_floor");
+    c.soft_floor_stated = true;
+    if (c.soft_floor && !job.has_design_box)
+      schema_fail("\"carve.soft_floor\": true needs a \"design_box\": the soft floor is measured from the design "
+                  "box's faces");
+  }
+  if (const JsonValue* v = find_key(cv, "settle")) {
+    require_object(*v, "carve.settle");
+    reject_unknown_keys(*v, {"cubes", "rounds", "cap"}, "carve.settle");
+    c.settle_cubes = require_number(require_key(*v, "cubes", "carve.settle"), "carve.settle.cubes");
+    // B2 writes (0, 1]; the engine takes a share of a cube under 1 (carve_job), so 1 is refused here, not mid-run.
+    if (!(c.settle_cubes > 0.0) || !(c.settle_cubes < 1.0))
+      schema_fail("\"carve.settle.cubes\" is a share of one cube, above 0 and under 1");
+    c.settle_rounds = require_int_in(require_key(*v, "rounds", "carve.settle"), "carve.settle.rounds", 1, 100000);
+    c.settle_cap = require_int_in(require_key(*v, "cap", "carve.settle"), "carve.settle.cap", 1, 100000);
+    if (c.settle_cap < c.settle_rounds)
+      schema_fail("\"carve.settle.cap\" (" + std::to_string(c.settle_cap) + ") must be at least \"carve.settle.rounds\" (" +
+                  std::to_string(c.settle_rounds) + ")");
+    c.settle_stated = true;
+  }
+  if (const JsonValue* v = find_key(cv, "snap_every")) {
+    c.snap_every = require_int_in(*v, "carve.snap_every", 1, 50);
+    c.snap_every_stated = true;
+  }
+
+  // ── the input block (carve_redo, carve_finish): never a file path ──
+  if (mode != "carve_path") {
+    const JsonValue* ivp = find_key(root, "input");
+    if (ivp == nullptr)
+      schema_fail("a " + mode + " job takes an \"input\" block: the frame, named by run, start, step and round");
+    const JsonValue& iv = require_object(*ivp, "input");
+    reject_unknown_keys(iv, {"run", "start", "step", "round"}, "input");
+    c.input_run = require_run_id(require_key(iv, "run", "input"), "input.run");
+    if (c.input_run == c.run)
+      schema_fail("\"input.run\" and \"carve.run\" are both \"" + c.run + "\": a " + mode +
+                  " writes a new run beside its input");
+    if (const JsonValue* v = find_key(iv, "start")) c.input_start = require_int_in(*v, "input.start", 0, 1000000);
+    c.input_step = require_int_in(require_key(iv, "step", "input"), "input.step", 0, 1000000);
+    if (const JsonValue* v = find_key(iv, "round")) {
+      if (v->type == JsonValue::Type::String) {
+        if (v->str != "end") schema_fail("\"input.round\" must be a round (1 and up) or \"end\" (got \"" + v->str + "\")");
+        c.input_round = -1;
+      } else {
+        c.input_round = require_int_in(*v, "input.round", 1, 100000000);
+      }
+    }
+  }
+
+  // ── the finish block (carve_finish) ──
+  if (mode == "carve_finish") {
+    if (const JsonValue* fvp = find_key(root, "finish")) {
+      const JsonValue& fv = require_object(*fvp, "finish");
+      reject_unknown_keys(fv, {"keep_as_is", "grid_resolution", "tubes", "round_box", "mirror"}, "finish");
+      if (const JsonValue* v = find_key(fv, "keep_as_is")) c.keep_as_is = require_bool(*v, "finish.keep_as_is");
+      if (c.keep_as_is)
+        for (const char* k : {"grid_resolution", "tubes", "round_box"})
+          if (find_key(fv, k) != nullptr)
+            schema_fail(std::string("\"finish.") + k +
+                        "\" does not apply with \"finish.keep_as_is\": true (\"Keep it as it is\": no finer grid, "
+                        "smoothing, tubes or rounded edges)");
+      if (const JsonValue* v = find_key(fv, "grid_resolution"))
+        c.grid_resolution = require_int_in(*v, "finish.grid_resolution", 1, 512);
+      if (const JsonValue* v = find_key(fv, "tubes")) c.tubes = require_bool(*v, "finish.tubes");
+      if (const JsonValue* v = find_key(fv, "round_box"))
+        c.round_box = require_one_of(*v, "finish.round_box", {"floor", "walls", "off"});
+      if (const JsonValue* mv = find_key(fv, "mirror")) {
+        require_object(*mv, "finish.mirror");
+        reject_unknown_keys(*mv, {"plane", "keep"}, "finish.mirror");
+        c.mirror_plane = require_one_of(require_key(*mv, "plane", "finish.mirror"), "finish.mirror.plane", {"x", "y", "z"});
+        c.mirror_keep = require_one_of(require_key(*mv, "keep", "finish.mirror"), "finish.mirror.keep", {"low", "high"});
+        c.has_mirror = true;
+      }
+    }
+  }
+
+  // ── NOT IN THIS BUILD: the keys parse (every value above is checked), and the job is then refused, because the
+  // engine step that runs them is not on this branch yet. One place, so each line goes when its step lands. ──
+  auto not_in_build = [](const std::string& what, const std::string& step) {
+    schema_fail(what + " is not in this build: " + step + " is not on this branch yet");
+  };
+  if (c.soft_floor) not_in_build("\"carve.soft_floor\": true", "the soft floor (stage 7 step 10c)");
+  if (c.resolution_fallback > 0)
+    not_in_build("\"carve.resolution_fallback\"", "the preview's grid fallback (stage 7 step 12b)");
+  if (c.keep_as_is) not_in_build("\"finish.keep_as_is\": true", "\"Keep it as it is\" (stage 7 step 12b)");
+  if (c.grid_resolution > 0 && c.grid_resolution != job.resolution)
+    not_in_build("\"finish.grid_resolution\" other than the job's \"resolution\" (" + std::to_string(job.resolution) + ")",
+                 "moving a frame to another grid (\"Finish it\", stage 7 step 12b)");
+  if (c.has_mirror) not_in_build("\"finish.mirror\"", "Mirror (stage 7 step 13)");
+
+  // ── THE SETUP TEXT (B2): the root without mode, resolution, the carve block, input, finish and model ──
+  // (Reviewer's ruling on step 9: the carve part of the fingerprint is carve.process and the effective
+  // carve.rungs, fed by job_setup_hash; every other carve key is out.) "output" goes in without its per-run file
+  // names: report, mesh_prefix and mesh_format (the file's name, prefix and type; the carve reads none of them).
+  // Its smooth_factor and project_cad_faces stay in: they shape the file each step's full check reads
+  // (to_carve.inc, variant_export_model_mesh). No job key only changes speed (threads is a CLI flag, not a key).
+  JsonValue setup;
+  setup.type = JsonValue::Type::Object;
+  for (const auto& kv : root.obj) {
+    if (kv.first == "mode" || kv.first == "resolution" || kv.first == "carve" || kv.first == "input" ||
+        kv.first == "finish" || kv.first == "model")
+      continue;
+    if (kv.first == "output" && kv.second.type == JsonValue::Type::Object) {
+      JsonValue out;
+      out.type = JsonValue::Type::Object;
+      for (const auto& o : kv.second.obj)
+        if (o.first != "report" && o.first != "mesh_prefix" && o.first != "mesh_format") out.obj.push_back(o);
+      setup.obj.emplace_back(kv.first, out);
+      continue;
+    }
+    setup.obj.push_back(kv);
+  }
+  c.setup_text.clear();
+  canonical_json(setup, c.setup_text);
+}
+
 }  // namespace
+
+const std::vector<double>& carve_default_rungs() {
+  static const std::vector<double> kRungs = {1.0,  0.9,  0.8,  0.7,  0.6,  0.5,  0.45, 0.4,  0.35, 0.3,
+                                             0.25, 0.2,  0.15, 0.1,  0.05, 0.04, 0.03, 0.02, 0.01};
+  return kRungs;
+}
+
+std::string job_setup_hash(const JobDescription& job, const std::string& job_dir, bool soft_floor) {
+  // FNV-1a, 64 bits (design_store.hpp's fingerprint), over named fields, each ended by a newline: the setup text,
+  // the model's bytes, its face sidecar, the soft floor, and the carve part (reviewer's ruling on step 9):
+  // carve.process and the EFFECTIVE carve.rungs (the default list when none is given, so an absent key and the
+  // default list hash the same). Every other carve key is out: role, step_end (it follows the role, so a final
+  // always differs from its preview there), run, preview_run, starts, start_seeds (a final's seeds are their own
+  // check), check_frames, exact, settle, snap_every, resolution_fallback; and input and finish. A redo or a finish
+  // states neither process nor rungs: carve_mode_job hands this its input run's.
+  std::uint64_t h = 1469598103934665603ULL;
+  auto feed = [&h](const std::string& s) {
+    for (const char ch : s) {
+      h ^= static_cast<unsigned char>(ch);
+      h *= 1099511628211ULL;
+    }
+  };
+  auto file_digest = [](const std::string& path, bool* found) {
+    std::ifstream in(path, std::ios::binary);
+    *found = static_cast<bool>(in);
+    std::uint64_t f = 1469598103934665603ULL;
+    char buf[65536];
+    while (in) {
+      in.read(buf, sizeof(buf));
+      for (std::streamsize i = 0; i < in.gcount(); ++i) {
+        f ^= static_cast<unsigned char>(buf[i]);
+        f *= 1099511628211ULL;
+      }
+    }
+    char b[24];
+    std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(f));
+    return std::string(b);
+  };
+  const std::string model_path =
+      job.model.empty() || job.model[0] == '/' || job_dir.empty() ? job.model : job_dir + "/" + job.model;
+  bool have_model = false, have_faces = false;
+  const std::string model_digest = file_digest(model_path, &have_model);
+  if (!have_model) throw JobError("the setup fingerprint: cannot read the model \"" + model_path + "\"");
+  const std::string faces_digest = file_digest(model_path + ".faces", &have_faces);
+  feed("setup " + job.carve.setup_text + "\n");
+  feed("model " + model_digest + "\n");
+  feed("faces " + (have_faces ? faces_digest : std::string("none")) + "\n");
+  feed(std::string("carve.soft_floor ") + (soft_floor ? "true" : "false") + "\n");
+  feed("carve.process " + job.carve.process + "\n");
+  std::string rungs;
+  for (const double r : job.carve.rungs.empty() ? carve_default_rungs() : job.carve.rungs) {
+    char t[40];
+    std::snprintf(t, sizeof(t), "%.17g ", r);  // exact: two lists hash the same only when every double is equal
+    rungs += t;
+  }
+  feed("carve.rungs " + rungs + "\n");
+  char b[24];
+  std::snprintf(b, sizeof(b), "%016llx", static_cast<unsigned long long>(h));
+  return std::string(b);
+}
 
 JobDescription parse_job(const std::string& json_text, double safety_margin_floor) {
   // ★ TWO KEYS, ONE TYPE (reviewer, 2026-09-30). `lattice.topology` and
@@ -569,7 +1021,7 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
                        "build_direction", "build_orientation_report",
                        "bake_build_orientation", "variant", "semdot",
                        "plsm", "flexible", "orientation_recheck",
-                       "strength_settings"},
+                       "strength_settings", "carve", "input", "finish"},
                       "the job");
 
   JobDescription job;
@@ -589,14 +1041,18 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
   // 2026-08-02-lattice-a-variant added "lattice_variant", which lattices a
   // FINISHED variant of a completed run with NO optimization). The validation
   // stays STRICT: anything else is refused here, before any work.
+  // Stage 7 step 9 adds the carve's three (B2): "carve_path", "carve_redo" and "carve_finish".
   if (job.mode != "minimize_plastic" && job.mode != "analyze" &&
-      job.mode != "lattice_variant" && job.mode != "lattice_part")
+      job.mode != "lattice_variant" && job.mode != "lattice_part" && !is_carve_mode(job.mode))
     schema_fail(
         "\"mode\" must be \"minimize_plastic\", \"analyze\", "
-        "\"lattice_variant\" or \"lattice_part\" (got \"" +
+        "\"lattice_variant\", \"lattice_part\", \"carve_path\", \"carve_redo\" or "
+        "\"carve_finish\" (got \"" +
         job.mode + "\")");
   job.resolution = require_positive_int(
       require_key(root, "resolution", "the job"), "resolution");
+  // The carve's blocks only in its modes, and the root keys a carve job does not take (B2).
+  carve_refuse_root_keys(root, job.mode);
 
   // The run is in LOADCASE mode iff a "loads" block is present. In that mode the
   // anchors are the fixtures, the groups are the design load, and the production
@@ -3356,6 +3812,9 @@ JobDescription parse_job(const std::string& json_text, double safety_margin_floo
       schema_fail(std::string("flexible: ") + e.what());
     }
   }
+
+  // THE CARVE'S BLOCKS (stage 7 step 9; B2): carve, input and finish, with the resolution and the design box read.
+  parse_carve_keys(root, job);
 
   // CORE LIST item 50 — "Redesign to strengthen" rebuilds the part inside its design
   // box, so it needs both: the growth side of the checkbox and a box to build in.
