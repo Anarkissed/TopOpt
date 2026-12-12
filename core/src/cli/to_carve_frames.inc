@@ -306,10 +306,40 @@ void carve_put_f64(std::vector<unsigned char>& b, double v) {
 
 class CarveFrameFile {
  public:
-  CarveFrameFile(const std::string& path, const VoxelGrid& G, const std::vector<char>& keptm, const CarveTrim& trim)
+  // `resume_at` > 0 (stage 7 step 15, a stopped start carried on): the file is the stopped run's; its head must be the
+  // one this run would write (the same grid and trim zone), it is cut back to `resume_at` (the end of the last step
+  // end frame the stopped run recorded) and the frames carry on from there.
+  CarveFrameFile(const std::string& path, const VoxelGrid& G, const std::vector<char>& keptm, const CarveTrim& trim,
+                 std::uint64_t resume_at = 0)
       : path_(path), n_(G.voxel_count()), G_(G), keptm_(keptm), trim_(trim) {
+    const std::vector<unsigned char> b = head(G, trim);
+    if (resume_at > 0) {
+      std::vector<unsigned char> had(b.size());
+      {
+        std::ifstream in(path, std::ios::binary);
+        in.read(reinterpret_cast<char*>(had.data()), static_cast<std::streamsize>(had.size()));
+        if (!in || had != b)
+          throw JobError("carve: resume: the stopped run's frames file " + path + " is not this run's (its head differs)");
+      }
+      std::error_code ec;
+      const std::uint64_t size = std::filesystem::file_size(path, ec);
+      if (ec || size < resume_at || resume_at < b.size())
+        throw JobError("carve: resume: the stopped run's frames file " + path + " is shorter than its record");
+      std::filesystem::resize_file(path, resume_at, ec);
+      if (ec) throw JobError("carve: resume: cannot cut the frames file " + path + " back: " + ec.message());
+      out_.open(path, std::ios::binary | std::ios::in | std::ios::out);
+      if (!out_) throw JobError("carve: cannot write the frames file " + path);
+      out_.seekp(static_cast<std::streamoff>(resume_at));
+      at_ = resume_at;
+      return;
+    }
     out_.open(path, std::ios::binary | std::ios::trunc);
     if (!out_) throw JobError("carve: cannot write the frames file " + path);
+    out_.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
+    out_.flush();
+    at_ = b.size();
+  }
+  static std::vector<unsigned char> head(const VoxelGrid& G, const CarveTrim& trim) {
     std::vector<unsigned char> zb(trim.zone.size() * 4);
     if (!zb.empty()) std::memcpy(zb.data(), trim.zone.data(), zb.size());
     std::vector<unsigned char> zs;
@@ -330,9 +360,7 @@ class CarveFrameFile {
     carve_put_u32(b, static_cast<std::uint32_t>(zs.size()));
     carve_put_u32(b, 0);
     b.insert(b.end(), zs.begin(), zs.end());
-    out_.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
-    out_.flush();
-    at_ = b.size();
+    return b;
   }
   static bool compressed() {
 #ifdef TOPOPT_HAVE_ZLIB
