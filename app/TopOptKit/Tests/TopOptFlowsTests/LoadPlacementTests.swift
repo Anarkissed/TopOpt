@@ -561,7 +561,8 @@ final class LoadPlacementTests: XCTestCase {
                             }
                         } else {
                             at13 = (gizmo, edges)
-                            if deg == 30 { XCTAssertGreaterThanOrEqual(edges[3], 4, "\(what): the pad's bottom edge in view on the 13″") }
+                            // (at 90° the arrow lies along the faces, so the 13″ may frame the pad's bottom closer than 4 pt)
+                            if deg != 90 { XCTAssertGreaterThanOrEqual(edges[3], 4, "\(what): the pad's bottom edge in view on the 13″") }
                         }
                         checked += 1
                     }
