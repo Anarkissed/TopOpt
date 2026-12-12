@@ -538,10 +538,12 @@ final class LoadPlacementTests: XCTestCase {
     }
 
     /// The placing view's canvas (pt) on a screen: the card 0.9 of it, less its padding, its two rows above and the fields
-    /// column beside (LoadPlacementHostedTests checks this against the page).
+    /// column beside, all scaled evenly with the page (★ his screen rule) but the rows' 44 pt targets (LoadPlacementHostedTests
+    /// checks this against the page).
     static func wizardCanvas(_ screen: CGSize) -> CGSize {
-        let pad = 2 * DS.Space.xl, rows = 2 * (44 + 4) + 2 * DS.Space.m
-        return CGSize(width: screen.width * AimPopupLayer.share - pad - AimPopupLayer.fieldsWidth - DS.Space.m,
+        let k = LoadGizmoMetrics(screen: screen).k
+        let pad = 2 * DS.Space.xl * k, rows = 2 * (44 + 4 * k) + 2 * DS.Space.m * k
+        return CGSize(width: screen.width * AimPopupLayer.share - pad - AimPopupLayer.fieldsWidth * k - DS.Space.m * k,
                       height: screen.height * AimPopupLayer.share - pad - rows)
     }
 

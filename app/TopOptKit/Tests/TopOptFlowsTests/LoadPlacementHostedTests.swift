@@ -138,6 +138,17 @@ final class LoadPlacementHostedTests: XCTestCase {
             let sized = LoadPlacementTests.wizardCanvas(screen)
             XCTAssertEqual(canvas.width, sized.width, accuracy: 1.5, "\(screen): ★ the canvas LoadPlacementTests sweeps")
             XCTAssertEqual(canvas.height, sized.height, accuracy: 1.5, "\(screen): ★ the canvas LoadPlacementTests sweeps")
+            // ★ his screen rule: the fields column and the Done pill the 13-inch iPad's scaled evenly; their targets 44 pt
+            let k = LoadGizmoMetrics(screen: screen).k
+            let column = try h.onScreen("loadWizardFields", "\(screen): the fields column")
+            XCTAssertEqual(column.width, AimPopupLayer.fieldsWidth * k, accuracy: 1.5, "\(screen): ★ the fields column scales")
+            for f in ["angle", "x", "y", "z"] {
+                let row = try h.onScreen("loadWizardField-\(f)", "\(screen): the \(f) row")
+                XCTAssertGreaterThanOrEqual(row.height, 44 - 0.5, "\(screen): ★ the \(f) row a finger tall")
+            }
+            let done = try h.onScreen("aimDone", "\(screen): Done")
+            XCTAssertGreaterThanOrEqual(done.height, 44 - 0.5, "\(screen): ★ Done a finger tall")
+            XCTAssertGreaterThanOrEqual(done.width, 44, "\(screen): ★ Done a finger wide")
             for (state, deg, offset) in [("straight in", Float(0), SIMD3<Float>?.none), ("his 30°", 30, 12 * side.up + 10 * side.right)] {
                 try set(deg, offset)
                 h.pump(1.2)
@@ -341,61 +352,40 @@ final class LoadPlacementHostedTests: XCTestCase {
         AimPopups.shared.gizmoField = nil
     }
 
-    /// ★ The redesign (his 12-12: "re-make this but professionally"): each direction in the placing view at 11″ landscape, dark —
-    /// the four scenes of r3fix/after (straight in; straight in, its Right number open; turned 15°; his 30° load, its Left number
-    /// open) — and his 30° load again at 13″ (the even scaling: the same share of the view). Opt-in: LOADPLACE_REDESIGN=<dir>
-    /// (LOADPLACE_STYLES=studio,glass,dial to pick); each picture is the placing view's canvas, in <dir>/<direction>/.
-    func testRedesignPictures() throws {
-        guard let dir = ProcessInfo.processInfo.environment["LOADPLACE_REDESIGN"] else { throw XCTSkip("opt-in: LOADPLACE_REDESIGN") }
-        let picked = (ProcessInfo.processInfo.environment["LOADPLACE_STYLES"] ?? "").split(separator: ",")
-            .compactMap { LoadGizmoStyle(rawValue: String($0)) }
-        let before = AimPopupLayer.style
-        defer { AimPopupLayer.style = before }
-        for style in picked.isEmpty ? LoadGizmoStyle.allCases : picked {
-            AimPopupLayer.style = style
-            let out = (dir as NSString).appendingPathComponent(style.rawValue)
-            try redesignScenes(AppBuildHost.landscape11, out, all: true)
-            try redesignScenes(AppBuildHost.landscape13, out, all: false)
-        }
-    }
-
-    private func redesignScenes(_ size: CGSize, _ dir: String, all: Bool) throws {
-        let (h, p, top) = try page(size)
-        p.force.setDirection(top, .push)
-        let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
-        let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))
-        let side = LoadWizardView.left.side(up: -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1)))
-        func set(_ deg: Float, _ offset: SIMD3<Float>?) throws {
-            p.force.setAim(top, .vector(LoadWizardMath.direction(angle: deg, current: -n, straightIn: -n, side: side)))
-            p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: offset)
-        }
-        try set(0, nil)
-        p.selection.setActive(top)
-        AimPopups.shared.picked = top.uuidString
-        AimPopups.shared.view = .left
-        AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
-        let by = Date().addingTimeInterval(30)
-        while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
-        h.pump(1.5)
-        let canvas = try h.onScreen("aimCanvas", "the placing view")
-        if all {
-            try shot(h, dir, "1-straight-in.png", crop: canvas)
-            AimPopups.shared.gizmoField = .move(.right)
-            h.pump(1)
-            try shot(h, dir, "2-straight-in-right-number.png", crop: canvas)
-            AimPopups.shared.gizmoField = nil
-            try set(15, nil)
+    /// ★ The redesign (his 12-12: "re-make this but professionally"; his pick, the Dial): the placing view, dark — straight in, and
+    /// his 30° load with its Left number open — at 11″ and 13″ landscape (the even scaling: the whole card the same ratios). Opt-in:
+    /// LOADPLACE_FINAL=<dir>; each picture is the whole card (`aimPopup`), as <dir>/<11in|13in>-<scene>.png.
+    func testFinalPictures() throws {
+        guard let dir = ProcessInfo.processInfo.environment["LOADPLACE_FINAL"] else { throw XCTSkip("opt-in: LOADPLACE_FINAL") }
+        for (name, size) in [("11in", AppBuildHost.landscape11), ("13in", AppBuildHost.landscape13)] {
+            let (h, p, top) = try page(size)
+            p.force.setDirection(top, .push)
+            let tg = try XCTUnwrap(p.selection.groups.first { $0.id == top })
+            let n = try XCTUnwrap(p.loadArrowNormal(tg, aim: nil))
+            let side = LoadWizardView.left.side(up: -(p.force.gravity.map { simd_normalize($0) } ?? SIMD3<Float>(0, 0, -1)))
+            func set(_ deg: Float, _ offset: SIMD3<Float>?) throws {
+                p.force.setAim(top, .vector(LoadWizardMath.direction(angle: deg, current: -n, straightIn: -n, side: side)))
+                p.setLoadPoint(try XCTUnwrap(p.loads(of: tg).first), offset: offset)
+            }
+            try set(0, nil)
+            p.selection.setActive(top)
+            AimPopups.shared.picked = top.uuidString
+            AimPopups.shared.view = .left
+            AimPopups.shared.show(try XCTUnwrap(p.loads(of: tg).first))
+            let by = Date().addingTimeInterval(30)
+            while h.frames.all["loadGizmo-up"] == nil, Date() < by { h.pump(0.5) }
             h.pump(1.5)
-            try shot(h, dir, "3-turned-15.png", crop: canvas)
+            let card = try h.onScreen("aimPopup", "the placing view's card")
+            try shot(h, dir, "\(name)-1-straight-in.png", crop: card)
+            try set(30, 12 * side.up + 10 * side.right)
+            h.pump(1.5)
+            AimPopups.shared.gizmoField = .move(.left)
+            h.pump(1)
+            try shot(h, dir, "\(name)-2-30-left-number.png", crop: card)
+            AimPopups.shared.gizmoField = nil
+            AimPopups.shared.close()
+            h.pump(0.5)
         }
-        try set(30, 12 * side.up + 10 * side.right)
-        h.pump(1.5)
-        AimPopups.shared.gizmoField = .move(.left)
-        h.pump(1)
-        try shot(h, dir, all ? "4-30-left-number.png" : "5-13in-30-left-number.png", crop: canvas)
-        AimPopups.shared.gizmoField = nil
-        AimPopups.shared.close()
-        h.pump(0.5)
     }
 
     /// The page as he sees it: the part by the page's own renderer at the page's size, the page's chrome over it; `crop`, a part

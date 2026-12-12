@@ -603,18 +603,15 @@ public enum LoadGizmoHandle: Equatable, Sendable {
 /// ★ The redesign (his 12-12: "re-make this but professionally ... Use it as a *guide*"): the gizmo's look. The two lines through
 /// the middle and their arrowheads keep the colours of the model's axes they lie along (X red, Y green, Z blue, as the 3D gizmo's),
 /// the ring the colour of the axis the view looks along. The colours are tuned for the dark page (each as light as the others, none
-/// the load's own blue), and each axis also carries the 3D gizmo's glass: its dark body, its haze and its rim light
-/// (TransformGizmoMetal's shader, the same numbers).
+/// the load's own blue).
 public enum LoadGizmoLook {
     public struct Tint: Equatable, Sendable {
         /// The axis's colour: its lines, arrowheads and ring.
         public let core: RGBA
-        /// The 3D gizmo's glass in this axis's colour: its body, its haze and its rim light.
-        public let body: RGBA, haze: RGBA, rim: RGBA
     }
-    public static let x = Tint(core: RGBA(255, 99, 89), body: RGBA(38, 12, 13), haze: RGBA(219, 112, 107), rim: RGBA(255, 179, 173))
-    public static let y = Tint(core: RGBA(58, 214, 106), body: RGBA(13, 34, 16), haze: RGBA(117, 219, 128), rim: RGBA(179, 255, 189))
-    public static let z = Tint(core: RGBA(96, 168, 255), body: RGBA(10, 17, 34), haze: RGBA(87, 133, 219), rim: RGBA(153, 199, 255))
+    public static let x = Tint(core: RGBA(255, 99, 89))
+    public static let y = Tint(core: RGBA(58, 214, 106))
+    public static let z = Tint(core: RGBA(96, 168, 255))
 
     /// The tint of a direction in the model: its main axis's.
     public static func tint(_ v: SIMD3<Float>) -> Tint {
@@ -622,17 +619,6 @@ public enum LoadGizmoLook {
         if a.x >= a.y && a.x >= a.z { return x }
         return a.y >= a.z ? y : z
     }
-}
-
-/// ★ The redesign: three directions for him to pick from (the picture tests draw each); the one he picks stays, the others go.
-public enum LoadGizmoStyle: String, CaseIterable, Sendable {
-    /// Flat and precise: even hairline strokes, solid arrowheads, a white knob in the middle, the numbers on the app's value pills.
-    case studio
-    /// The main view's 3D gizmo, flattened: its liquid glass (dark tinted bodies, rim light, a top reflection), a glass hub.
-    case glass
-    /// An instrument: the ring a dial with a tick every 15° (its notches) and the load's mark on it, the arrowheads round buttons,
-    /// a reticle on the point.
-    case dial
 }
 
 /// ★ The redesign, his 9c (12-11: "a page looks IDENTICAL on every screen size; same ratios"): the gizmo's sizes on a screen — the

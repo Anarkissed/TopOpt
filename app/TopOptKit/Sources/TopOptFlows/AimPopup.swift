@@ -148,53 +148,60 @@ struct AimPopupLayer: View {
         return AimPopupCopy.title(g.name) + " \u{00B7} " + ExtraLoadCopy.title(i + 1)
     }
 
+    /// ★ His screen rule (12-11: "a page looks IDENTICAL on every screen size"): the whole card — its title row, its switches,
+    /// the fields column and the gizmo — is the 13-inch iPad's scaled evenly by `m.k` (the same ratios, text never bigger); every
+    /// touch target stays 44 pt at least (a row keeps its 44 pt height, so on a smaller iPad the rows sit a little further apart).
     @ViewBuilder private func card(_ g: SelectionGroup, _ l: GroupLoad, _ m: LoadGizmoMetrics) -> some View {
-        VStack(spacing: DS.Space.m) {
-            HStack(spacing: DS.Space.s) {
-                Text(title(g, l)).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
-                AppInfoButton(title: title(g, l), text: AimPopupCopy.info, label: "About placing a load")
-                Spacer(minLength: DS.Space.s)
-                switcher(PartUnit.allCases, title: { $0.short }, selected: unit, key: { "loadWizardUnit-\($0.short)" }) {
+        let k = m.k
+        VStack(spacing: DS.Space.m * k) {
+            HStack(spacing: DS.Space.s * k) {
+                Text(title(g, l)).font(.system(size: DS.TypeScale.title.size * k, weight: DS.TypeScale.title.weight))
+                    .tracking(DS.TypeScale.title.tracking * k).foregroundStyle(DS.Color.textPrimary.color).lineLimit(1)
+                AppInfoButton(title: title(g, l), text: AimPopupCopy.info, label: "About placing a load", scale: k)
+                Spacer(minLength: DS.Space.s * k)
+                switcher(PartUnit.allCases, title: { $0.short }, selected: unit, key: { "loadWizardUnit-\($0.short)" }, k: k) {
                     project.force.setPlaceUnit($0)
                 }
-                PillButton(AimPopupCopy.done) { popups.done() }
+                PillButton(AimPopupCopy.done, scale: k) { popups.done() }
                     .background(CornerPairStyle.publish("aimDone"))
                     .accessibilityIdentifier("aim-done")
             }
-            HStack(spacing: DS.Space.m) {
-                switcher(LoadWizardView.allCases, title: { $0.title }, selected: popups.view, key: { "loadWizardView-\($0.rawValue)" }) {
+            HStack(spacing: DS.Space.m * k) {
+                switcher(LoadWizardView.allCases, title: { $0.title }, selected: popups.view, key: { "loadWizardView-\($0.rawValue)" },
+                         k: k) {
                     popups.view = $0
                 }
-                Text(AimPopupCopy.caption).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
+                Text(AimPopupCopy.caption).font(.system(size: 13 * k)).foregroundStyle(DS.Color.textSecondary.color)
                 Spacer(minLength: 0)
             }
-            HStack(alignment: .top, spacing: DS.Space.m) {
+            HStack(alignment: .top, spacing: DS.Space.m * k) {
                 GeometryReader { c in canvas(g, l, size: c.size, m: m) }
-                    .background(RoundedRectangle(cornerRadius: 14).fill(Color.black.opacity(0.25)))
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .background(RoundedRectangle(cornerRadius: 14 * k).fill(Color.black.opacity(0.25)))
+                    .clipShape(RoundedRectangle(cornerRadius: 14 * k))
                     .background(CornerPairStyle.publish("aimCanvas"))
-                fields(g, l).frame(width: Self.fieldsWidth)
+                fields(g, l, k: k).frame(width: Self.fieldsWidth * k)
             }
         }
-        .padding(DS.Space.xl)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.panel).fill(Self.solid)   // ★ round 2: solid, nothing shows through
-            .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
+        .padding(DS.Space.xl * k)
+        .background(RoundedRectangle(cornerRadius: DS.Radius.panel * k).fill(Self.solid)   // ★ round 2: solid, nothing shows through
+            .overlay(RoundedRectangle(cornerRadius: DS.Radius.panel * k).strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
         .dsShadow(DS.Shadow.panel)
         .background(CornerPairStyle.publish("aimPopup"))
         .accessibilityIdentifier("aim-popup")
     }
 
-    /// A row of capsules, one on (Left / Right / Top; mm / in): 44 pt targets, each its own published frame.
+    /// A row of capsules, one on (Left / Right / Top; mm / in), scaled with the page (`k`): 44 pt targets, each its own published
+    /// frame.
     private func switcher<T: Hashable>(_ all: [T], title: @escaping (T) -> String, selected: T, key: @escaping (T) -> String,
-                                       pick: @escaping (T) -> Void) -> some View {
-        HStack(spacing: 2) {
+                                       k: CGFloat, pick: @escaping (T) -> Void) -> some View {
+        HStack(spacing: 2 * k) {
             ForEach(all, id: \.self) { v in
                 Button { pick(v) } label: {
-                    Text(title(v)).font(.system(size: 14, weight: .semibold))
+                    Text(title(v)).font(.system(size: 14 * k, weight: .semibold))
                         .foregroundStyle((v == selected ? DS.Color.textPrimary : DS.Color.textSecondary).color)
-                        .padding(.horizontal, DS.Space.l).frame(minWidth: 56, minHeight: 36)
+                        .padding(.horizontal, DS.Space.l * k).frame(minWidth: 56 * k, minHeight: 36 * k)
                         .background(Capsule().fill(v == selected ? DS.Color.fillSelected.color : Color.clear))
-                        .frame(minHeight: 44).contentShape(Rectangle())
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .background(CornerPairStyle.publish(key(v)))
@@ -202,41 +209,42 @@ struct AimPopupLayer: View {
                 .accessibilityIdentifier(key(v))
             }
         }
-        .padding(2)
-        .background(Capsule().fill(DS.Color.fillSubtle.color))
+        .padding(2 * k)
+        .background(Capsule().fill(DS.Color.fillSubtle.color).frame(height: (44 + 4) * k))   // the track as drawn, scaled
     }
 
     // MARK: the fields (his "exact rotation angles in degrees as well as changes in xyz positioning")
 
-    @ViewBuilder private func fields(_ g: SelectionGroup, _ l: GroupLoad) -> some View {
+    @ViewBuilder private func fields(_ g: SelectionGroup, _ l: GroupLoad, k: CGFloat) -> some View {
         let geo = geometry(g, l)
-        VStack(alignment: .leading, spacing: DS.Space.s) {
+        VStack(alignment: .leading, spacing: DS.Space.s * k) {
             if let geo {
                 fieldRow("Angle", key: "angle", value: Double(geo.angle.rounded()), unit: "\u{00B0}", step: 15, range: -180 ... 180,
-                         decimals: 0) { v in
+                         decimals: 0, k: k) { v in
                     guard let now = project.currentLoad(l), let side = drawn?.side,
                           let cur = project.loadArrowDirection(g, now) else { return }
                     project.setLoadAim(now, force: LoadWizardMath.direction(angle: Float(v), current: cur.dir,
                                                                             straightIn: geo.rest, side: side))
                 }
-                Text(AimPopupCopy.moveCaption).dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textSecondary.color)
-                    .padding(.top, DS.Space.s)
+                Text(AimPopupCopy.moveCaption).font(.system(size: DS.TypeScale.caption.size * k))
+                    .foregroundStyle(DS.Color.textSecondary.color)
+                    .padding(.top, DS.Space.s * k)
                 let span = Double(max(10, (project.viewerMesh?.bounds.radius ?? 100) * 4)) / unit.scaleToMM
                 ForEach(0..<3, id: \.self) { i in
                     fieldRow(["X", "Y", "Z"][i], key: ["x", "y", "z"][i], value: unit.shown(geo.offset[i]), unit: unit.short,
-                             step: Double(unit.notchMM) / unit.scaleToMM, range: -span ... span, decimals: unit.decimals) { v in
+                             step: Double(unit.notchMM) / unit.scaleToMM, range: -span ... span, decimals: unit.decimals, k: k) { v in
                         guard let now = project.currentLoad(l) else { return }
                         var o = now.activeOffset
                         o[i] = unit.mm(v)
                         place(g, now, offset: o)
                     }
                 }
-                HStack(spacing: DS.Space.xs) {
-                    Image(systemName: "ruler").font(.system(size: 12, weight: .semibold)).foregroundStyle(DS.Color.textTertiary.color)
-                    Text("Gap \(unit.text(geo.gap))").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textPrimary.color)
-                        .monospacedDigit()
+                HStack(spacing: DS.Space.xs * k) {
+                    Image(systemName: "ruler").font(.system(size: 12 * k, weight: .semibold)).foregroundStyle(DS.Color.textTertiary.color)
+                    Text("Gap \(unit.text(geo.gap))").font(.system(size: DS.TypeScale.caption.size * k))
+                        .foregroundStyle(DS.Color.textPrimary.color).monospacedDigit()
                 }
-                .padding(.top, DS.Space.s)
+                .padding(.top, DS.Space.s * k)
                 .background(CornerPairStyle.publish("loadWizardGap"))
             }
             Spacer(minLength: 0)
@@ -245,17 +253,17 @@ struct AimPopupLayer: View {
     }
 
     private func fieldRow(_ title: String, key: String, value: Double, unit: String, step: Double, range: ClosedRange<Double>,
-                          decimals: Int, commit: @escaping (Double) -> Void) -> some View {
-        HStack(spacing: DS.Space.s) {
-            Text(title).dsStyle(DS.TypeScale.caption).fontWeight(.bold).foregroundStyle(DS.Color.textPrimary.color)
-                .frame(width: 48, alignment: .leading)
+                          decimals: Int, k: CGFloat, commit: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: DS.Space.s * k) {
+            Text(title).font(.system(size: DS.TypeScale.caption.size * k, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
+                .frame(width: 48 * k, alignment: .leading)
             Spacer(minLength: 0)
             NumberField(key: "loadWizard-\(key)", title: title,
                         spec: FlexNumberSpec(value: min(max(value, range.lowerBound), range.upperBound), unit: unit, step: step,
                                              range: range, decimals: decimals),
-                        allowsNegative: true, onCommit: commit)
+                        allowsNegative: true, scale: k, onCommit: commit)
         }
-        .frame(minHeight: 44)
+        .frame(minHeight: 44)   // a finger's row on every iPad
         .background(CornerPairStyle.publish("loadWizardField-\(key)"))
     }
 
@@ -363,9 +371,6 @@ struct AimPopupLayer: View {
     /// starts, sits this far from its tip on every iPad and at every zoom, so the legs' lengths are the load's own.
     private var arrowLength: Float { LoadArrow3D.length(forRadius: project.viewerMesh?.bounds.radius ?? 50) }
 
-    /// ★ The redesign: the direction drawn — the picture tests draw each; the one he picks stays.
-    static var style: LoadGizmoStyle = .studio
-
     @ViewBuilder private func canvas(_ g: SelectionGroup, _ l: GroupLoad, size: CGSize, m: LoadGizmoMetrics) -> some View {
         if let d = drawn, d.key == sideKey(l), let geo = geometry(g, l) {
             let p2 = d.side.project(geo.point)
@@ -376,7 +381,6 @@ struct AimPopupLayer: View {
             let at = placed.at, freeAt = placed.freeAt, facesAt = placed.facesAt, cornerAt = placed.cornerAt
             let tints = (across: LoadGizmoLook.tint(d.side.right), up: LoadGizmoLook.tint(d.side.up), ring: LoadGizmoLook.tint(d.side.look))
             let moveAxis: LoadGizmoAxis? = { if case .move(let a)? = popups.gizmoField { return a }; return nil }()
-            let style = Self.style
             let loadShade = shade(g, l)
             ZStack(alignment: .topLeading) {
                 Canvas { ctx, _ in
@@ -389,17 +393,17 @@ struct AimPopupLayer: View {
                     Self.facesMark(ctx, at: facesAt, colour: g.color.color, k: m.k)
                     Self.notches(ctx, drag: drag, at: at, radius: hypot(freeAt.x - at.x, freeAt.y - at.y),
                                  notchPoints: CGFloat(unit.notchMM * fit.scale), side: d.side, fit: fit, m: m)
-                    Self.protractorArc(ctx, base: freeAt, arc: arc, lit: popups.gizmoField == .angle, style: style, shade: loadShade, m: m)
+                    Self.protractorArc(ctx, base: freeAt, arc: arc, lit: popups.gizmoField == .angle, m: m)
                 }
                 .allowsHitTesting(false)
                 // ★ his triangle: from the arrow's round end to the middle of its faces (it moves with the load)
-                LoadBlueprintLines(point: freeAt, corner: cornerAt, faces: facesAt, look: Self.annotation(style, shade: loadShade, k: m.k))
+                LoadBlueprintLines(point: freeAt, corner: cornerAt, faces: facesAt, look: Self.annotation(k: m.k))
                     .allowsHitTesting(false)
                 Canvas { ctx, _ in   // ★ the gizmo under the load's arrow; its handles (views) over both
                     Self.drawGizmo(ctx, at: at, across: tints.across, up: tints.up, ring: tints.ring,
-                                   ringLit: { if case .ring? = drag { return true }; return false }(), style: style, m: m)
+                                   ringLit: { if case .ring? = drag { return true }; return false }(), m: m)
                     Self.drawArrow(ctx, from: geo.tipAtPoint ? freeAt : at, to: geo.tipAtPoint ? at : freeAt, color: loadShade,
-                                   tipInset: geo.tipAtPoint ? (style == .dial ? 19 : 15) * m.k : Self.knob(m) / 2 + 2 * m.k, style: style, m: m)
+                                   tipInset: geo.tipAtPoint ? 19 * m.k : Self.knob(m) / 2 + 2 * m.k, m: m)
                 }
                 .allowsHitTesting(false)
                 if hypot(cornerAt.x - freeAt.x, cornerAt.y - freeAt.y) > 24, tri.upLeg > 0.05 {
@@ -575,7 +579,7 @@ struct AimPopupLayer: View {
 
     /// The arrow's round end: drag it to turn the load (no rotate glyph: his "The rotation icon should not exist").
     private func turnHandle(at p: CGPoint, shade: RGBA, m: LoadGizmoMetrics, drag move: @escaping (CGPoint, Bool) -> Void) -> some View {
-        Self.roundEnd(shade: shade, lit: { if case .turn? = drag { return true }; return false }(), style: Self.style, m: m)
+        Self.roundEnd(shade: shade, lit: { if case .turn? = drag { return true }; return false }(), m: m)
             .frame(width: DragHandle.size, height: DragHandle.size)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
@@ -591,7 +595,7 @@ struct AimPopupLayer: View {
     /// ★ Round 3 (his drawing): the gizmo's middle: drag it to move the load anywhere in the view.
     private func moveHandle(at p: CGPoint, m: LoadGizmoMetrics, drag move: @escaping (CGPoint, CGPoint, Bool) -> Void) -> some View {
         let lit: Bool = { if case .move? = drag { return true }; return false }()
-        return Self.middle(lit: lit, style: Self.style, m: m)
+        return Self.middle(lit: lit, m: m)
             .frame(width: 2 * m.dotHit, height: 2 * m.dotHit)
             .contentShape(Circle())
             .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named(Self.space))
@@ -740,7 +744,8 @@ struct AimPopupLayer: View {
     /// The canvas behind the gizmo (the card's fill under its 25 % black), for fills that must not show what is under them.
     static let canvasFill = RGBA(24, 24, 29)
 
-    // MARK: ★ The redesign's drawing (his 12-12: "re-make this but professionally ... DO IT WAAAYYYY BETTER"): three directions
+    // MARK: ★ The redesign's drawing (his 12-12: "re-make this but professionally ... DO IT WAAAYYYY BETTER"): the Dial, his pick
+    // (12-12, "Use this one"): an instrument — a ring with a tick every 15°, round chevron buttons, a crosshair on the point
 
     static func circle(_ c: CGPoint, _ r: CGFloat) -> Path { Path(ellipseIn: CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r)) }
     static func seg(_ a: CGPoint, _ b: CGPoint) -> Path { var p = Path(); p.move(to: a); p.addLine(to: b); return p }
@@ -766,196 +771,90 @@ struct AimPopupLayer: View {
         ctx.stroke(p, with: .color(colour), style: StrokeStyle(lineWidth: 1.75 * k, lineCap: .round))
     }
 
-    /// The gizmo under its handles: the two lines through the middle out to the arrowheads, the ring. The arrowheads, the middle
-    /// and the round end are their own views (their touch targets), drawn over this and the load's arrow.
+    /// The gizmo under its handles: the dial — a neutral band with a tick every 15° (the turn's notches), its rim in the colour
+    /// of the axis it turns about — and thin lines out to the arrowheads' round buttons. The arrowheads, the middle and the round
+    /// end are their own views (their touch targets), drawn over this and the load's arrow.
     static func drawGizmo(_ ctx: GraphicsContext, at c: CGPoint, across: LoadGizmoLook.Tint, up: LoadGizmoLook.Tint,
-                          ring: LoadGizmoLook.Tint, ringLit: Bool, style: LoadGizmoStyle = .studio, m: LoadGizmoMetrics = .full) {
+                          ring: LoadGizmoLook.Tint, ringLit: Bool, m: LoadGizmoMetrics = .full) {
         let k = m.k
         func pt(_ v: CGVector, _ r: CGFloat) -> CGPoint { CGPoint(x: c.x + v.dx * r, y: c.y + v.dy * r) }
         func tint(_ a: LoadGizmoAxis) -> LoadGizmoLook.Tint { a.isAcross ? across : up }
         let mid = (m.ringOuter + m.ringInner) / 2, band = m.ringOuter - m.ringInner
-        let armTo = m.headCentre - m.head / 2 + 1.5 * k
-        switch style {
-        case .studio:
-            // a quiet lens inside the ring, hairlines through it to the point, one crisp ring, two crisp arms
-            ctx.fill(circle(c, m.ringOuter), with: .color(canvasFill.opacity(0.72).color))
-            ctx.fill(circle(c, m.ringOuter), with: .color(.black.opacity(0.22)))
-            for a in LoadGizmoAxis.allCases {
-                ctx.stroke(seg(pt(a.screen, m.dot + 4 * k), pt(a.screen, m.ringOuter)),
-                           with: .color(tint(a).core.opacity(0.5).color), style: StrokeStyle(lineWidth: 1.25 * k, lineCap: .round))
-            }
-            if ringLit { ctx.stroke(circle(c, mid), with: .color(ring.core.opacity(0.22).color), lineWidth: band) }
-            ctx.stroke(circle(c, mid), with: .color(casing), lineWidth: (ringLit ? 4 : 3) * k + 2.5 * k)
-            ctx.stroke(circle(c, mid), with: .color(ring.core.color), lineWidth: (ringLit ? 4 : 3) * k)
-            for a in LoadGizmoAxis.allCases {
-                let s = seg(pt(a.screen, m.ringOuter + 3 * k), pt(a.screen, armTo))
-                ctx.stroke(s, with: .color(casing), style: StrokeStyle(lineWidth: m.line + 2.5 * k, lineCap: .round))
-                ctx.stroke(s, with: .color(tint(a).core.color), style: StrokeStyle(lineWidth: m.line, lineCap: .round))
-            }
-        case .glass:
-            // the 3D gizmo's glass: dark tinted bodies, a bright rim light, a top reflection; a dark glass lens inside the ring
-            ctx.fill(circle(c, m.ringInner), with: .color(RGBA(6, 8, 14, 0.62).color))
-            ctx.stroke(circle(c, m.ringInner - 0.5 * k), with: .color(.white.opacity(0.10)), lineWidth: 1 * k)
-            for a in LoadGizmoAxis.allCases {
-                let t = tint(a), w = 7 * k
-                let from = pt(a.screen, m.ringOuter - 2 * k), to = pt(a.screen, armTo)
-                let rect = CGRect(x: min(from.x, to.x) - (a.isAcross ? 0 : w / 2), y: min(from.y, to.y) - (a.isAcross ? w / 2 : 0),
-                                  width: a.isAcross ? abs(to.x - from.x) : w, height: a.isAcross ? w : abs(to.y - from.y))
-                let capsule = Path(roundedRect: rect, cornerRadius: w / 2)
-                let lightSide = a.isAcross ? CGPoint(x: rect.midX, y: rect.minY) : CGPoint(x: rect.minX, y: rect.midY)
-                let darkSide = a.isAcross ? CGPoint(x: rect.midX, y: rect.maxY) : CGPoint(x: rect.maxX, y: rect.midY)
-                ctx.fill(capsule, with: .linearGradient(Gradient(colors: [mix(t.core, white, 0.25).color, mix(t.body, t.core, 0.5).color]),
-                                                        startPoint: lightSide, endPoint: darkSide))
-                ctx.stroke(capsule, with: .color(t.rim.opacity(0.85).color), lineWidth: 1 * k)
-                let n = a.isAcross ? CGVector(dx: 0, dy: -w * 0.18) : CGVector(dx: -w * 0.18, dy: 0)   // the light from the top left
-                ctx.stroke(seg(CGPoint(x: from.x + n.dx, y: from.y + n.dy), CGPoint(x: to.x + n.dx - a.screen.dx * 3 * k,
-                                                                                    y: to.y + n.dy - a.screen.dy * 3 * k)),
-                           with: .color(.white.opacity(0.32)), style: StrokeStyle(lineWidth: 1 * k, lineCap: .round))
-            }
-            if ringLit { ctx.stroke(circle(c, mid), with: .color(ring.rim.opacity(0.35).color), lineWidth: band + 8 * k) }
-            ctx.stroke(circle(c, mid), with: .linearGradient(Gradient(colors: [mix(ring.core, white, ringLit ? 0.35 : 0.18).color,
-                                                                               mix(ring.body, ring.core, ringLit ? 0.7 : 0.5).color]),
-                                                             startPoint: CGPoint(x: c.x, y: c.y - m.ringOuter),
-                                                             endPoint: CGPoint(x: c.x, y: c.y + m.ringOuter)), lineWidth: band)
-            ctx.stroke(circle(c, m.ringOuter - 0.6 * k), with: .color(ring.rim.opacity(0.95).color), lineWidth: 1.25 * k)
-            ctx.stroke(circle(c, m.ringInner + 0.6 * k), with: .color(ring.rim.opacity(0.5).color), lineWidth: 1 * k)
-            var refl = Path()
-            refl.addArc(center: c, radius: mid + band * 0.12, startAngle: .degrees(200), endAngle: .degrees(320), clockwise: false)
-            ctx.stroke(refl, with: .color(.white.opacity(0.34)), style: StrokeStyle(lineWidth: band * 0.26, lineCap: .round))
-        case .dial:
-            // an instrument: a neutral dial with a tick every 15° (the turn's notches) and its rim in the colour of the axis it
-            // turns about; thin arms out to round buttons
-            ctx.fill(circle(c, m.ringInner), with: .color(.black.opacity(0.34)))
-            ctx.stroke(circle(c, mid), with: .color(DS.Color.textPrimary.opacity(ringLit ? 0.16 : 0.08).color), lineWidth: band)
-            ctx.stroke(circle(c, m.ringInner), with: .color(DS.Color.textPrimary.opacity(0.16).color), lineWidth: 1 * k)
-            var minor = Path(), major = Path()
-            for i in 0..<24 where i % 6 != 0 {   // not under the arms
-                let t = CGFloat(i) * .pi / 12, long = i % 3 == 0
-                let r0 = m.ringOuter - (long ? 9 : 5.5) * k, r1 = m.ringOuter - 2 * k
-                var p = Path()
-                p.move(to: CGPoint(x: c.x + cos(t) * r0, y: c.y + sin(t) * r0)); p.addLine(to: CGPoint(x: c.x + cos(t) * r1, y: c.y + sin(t) * r1))
-                if long { major.addPath(p) } else { minor.addPath(p) }
-            }
-            ctx.stroke(minor, with: .color(DS.Color.textPrimary.opacity(0.42).color), style: StrokeStyle(lineWidth: 1.25 * k, lineCap: .round))
-            ctx.stroke(major, with: .color(DS.Color.textPrimary.opacity(0.75).color), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
-            ctx.stroke(circle(c, m.ringOuter), with: .color(casing), lineWidth: (ringLit ? 3.5 : 2.5) * k + 2 * k)
-            ctx.stroke(circle(c, m.ringOuter), with: .color(ring.core.color), lineWidth: (ringLit ? 3.5 : 2.5) * k)
-            for a in LoadGizmoAxis.allCases {
-                let s = seg(pt(a.screen, m.ringOuter + 3 * k), pt(a.screen, m.headCentre - Self.button(m) - 2 * k))
-                ctx.stroke(s, with: .color(tint(a).core.opacity(0.8).color), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
-                ctx.stroke(seg(pt(a.screen, m.dot + 4 * k), pt(a.screen, m.ringInner - 3 * k)),
-                           with: .color(tint(a).core.opacity(0.45).color), style: StrokeStyle(lineWidth: 1 * k, lineCap: .round))
-            }
+        ctx.fill(circle(c, m.ringInner), with: .color(.black.opacity(0.34)))
+        ctx.stroke(circle(c, mid), with: .color(DS.Color.textPrimary.opacity(ringLit ? 0.16 : 0.08).color), lineWidth: band)
+        ctx.stroke(circle(c, m.ringInner), with: .color(DS.Color.textPrimary.opacity(0.16).color), lineWidth: 1 * k)
+        var minor = Path(), major = Path()
+        for i in 0..<24 where i % 6 != 0 {   // not under the arms
+            let t = CGFloat(i) * .pi / 12, long = i % 3 == 0
+            let r0 = m.ringOuter - (long ? 9 : 5.5) * k, r1 = m.ringOuter - 2 * k
+            var p = Path()
+            p.move(to: CGPoint(x: c.x + cos(t) * r0, y: c.y + sin(t) * r0)); p.addLine(to: CGPoint(x: c.x + cos(t) * r1, y: c.y + sin(t) * r1))
+            if long { major.addPath(p) } else { minor.addPath(p) }
+        }
+        ctx.stroke(minor, with: .color(DS.Color.textPrimary.opacity(0.42).color), style: StrokeStyle(lineWidth: 1.25 * k, lineCap: .round))
+        ctx.stroke(major, with: .color(DS.Color.textPrimary.opacity(0.75).color), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
+        ctx.stroke(circle(c, m.ringOuter), with: .color(casing), lineWidth: (ringLit ? 3.5 : 2.5) * k + 2 * k)
+        ctx.stroke(circle(c, m.ringOuter), with: .color(ring.core.color), lineWidth: (ringLit ? 3.5 : 2.5) * k)
+        for a in LoadGizmoAxis.allCases {
+            let s = seg(pt(a.screen, m.ringOuter + 3 * k), pt(a.screen, m.headCentre - Self.button(m) - 2 * k))
+            ctx.stroke(s, with: .color(tint(a).core.opacity(0.8).color), style: StrokeStyle(lineWidth: 1.5 * k, lineCap: .round))
+            ctx.stroke(seg(pt(a.screen, m.dot + 4 * k), pt(a.screen, m.ringInner - 3 * k)),
+                       with: .color(tint(a).core.opacity(0.45).color), style: StrokeStyle(lineWidth: 1 * k, lineCap: .round))
         }
     }
 
     /// The Dial's arrowhead buttons (radius, pt).
     static func button(_ m: LoadGizmoMetrics) -> CGFloat { 15 * m.k }
 
-    /// An arrowhead, drawn in its 44 pt target (centred on the target; the drawn head sits `headCentre` from the point).
+    /// An arrowhead, drawn in its 44 pt target (centred on the target; the drawn head sits `headCentre` from the point): a round
+    /// button in its axis's colour with a chevron pointing its way.
     struct Head: View {
-        let axis: LoadGizmoAxis, tint: LoadGizmoLook.Tint, on: Bool, style: LoadGizmoStyle, m: LoadGizmoMetrics
+        let axis: LoadGizmoAxis, tint: LoadGizmoLook.Tint, on: Bool, m: LoadGizmoMetrics
 
         var body: some View {
             Canvas { ctx, size in
                 let c = CGPoint(x: size.width / 2, y: size.height / 2), w = axis.screen, k = m.k
                 let o = m.headCentre - m.radius   // the drawn head's middle, along its line from the target's
                 let hc = CGPoint(x: c.x + w.dx * o, y: c.y + w.dy * o)
-                switch style {
-                case .studio, .glass:
-                    let shape = LoadGizmoHeadShape(way: w, metrics: m).path(in: CGRect(origin: .zero, size: size))
-                    let tipP = CGPoint(x: hc.x + w.dx * m.head / 2, y: hc.y + w.dy * m.head / 2)
-                    let baseP = CGPoint(x: hc.x - w.dx * m.head / 2, y: hc.y - w.dy * m.head / 2)
-                    if style == .studio {
-                        let fill = on ? AimPopupLayer.mix(tint.core, AimPopupLayer.white, 0.22) : tint.core
-                        ctx.stroke(shape, with: .color(AimPopupLayer.casing), style: StrokeStyle(lineWidth: 4 * k, lineJoin: .round))
-                        ctx.fill(shape, with: .color(fill.color))
-                        ctx.stroke(shape, with: .color(fill.color), style: StrokeStyle(lineWidth: 1.5 * k, lineJoin: .round))
-                        if on { ctx.stroke(shape, with: .color(.white), style: StrokeStyle(lineWidth: 2 * k, lineJoin: .round)) }
-                    } else {
-                        if on { ctx.stroke(shape, with: .color(tint.rim.opacity(0.4).color), style: StrokeStyle(lineWidth: 8 * k, lineJoin: .round)) }
-                        let deep = AimPopupLayer.mix(tint.body, tint.core, on ? 0.75 : 0.55)
-                        ctx.fill(shape, with: .linearGradient(Gradient(colors: [AimPopupLayer.mix(tint.core, AimPopupLayer.white, 0.3).color, deep.color]),
-                                                              startPoint: tipP, endPoint: baseP))
-                        ctx.stroke(shape, with: .color((on ? AimPopupLayer.white : tint.rim).opacity(0.95).color),
-                                   style: StrokeStyle(lineWidth: 1.25 * k, lineJoin: .round))
-                    }
-                case .dial:
-                    let r = AimPopupLayer.button(m)
-                    let disc = AimPopupLayer.circle(hc, r)
-                    ctx.fill(disc, with: .color(AimPopupLayer.mix(AimPopupLayer.canvasFill, tint.core, on ? 0.42 : 0.16).color))
-                    ctx.stroke(disc, with: .color(on ? .white : tint.core.color), lineWidth: (on ? 2 : 1.5) * k)
-                    let n = CGVector(dx: -w.dy, dy: w.dx), a = 5.5 * k, b = 3 * k
-                    var chev = Path()
-                    chev.move(to: CGPoint(x: hc.x - w.dx * b + n.dx * a, y: hc.y - w.dy * b + n.dy * a))
-                    chev.addLine(to: CGPoint(x: hc.x + w.dx * b, y: hc.y + w.dy * b))
-                    chev.addLine(to: CGPoint(x: hc.x - w.dx * b - n.dx * a, y: hc.y - w.dy * b - n.dy * a))
-                    ctx.stroke(chev, with: .color(on ? .white : tint.core.color), style: StrokeStyle(lineWidth: 2.25 * k, lineCap: .round, lineJoin: .round))
-                }
+                let r = AimPopupLayer.button(m)
+                let disc = AimPopupLayer.circle(hc, r)
+                ctx.fill(disc, with: .color(AimPopupLayer.mix(AimPopupLayer.canvasFill, tint.core, on ? 0.42 : 0.16).color))
+                ctx.stroke(disc, with: .color(on ? .white : tint.core.color), lineWidth: (on ? 2 : 1.5) * k)
+                let n = CGVector(dx: -w.dy, dy: w.dx), a = 5.5 * k, b = 3 * k
+                var chev = Path()
+                chev.move(to: CGPoint(x: hc.x - w.dx * b + n.dx * a, y: hc.y - w.dy * b + n.dy * a))
+                chev.addLine(to: CGPoint(x: hc.x + w.dx * b, y: hc.y + w.dy * b))
+                chev.addLine(to: CGPoint(x: hc.x - w.dx * b - n.dx * a, y: hc.y - w.dy * b - n.dy * a))
+                ctx.stroke(chev, with: .color(on ? .white : tint.core.color), style: StrokeStyle(lineWidth: 2.25 * k, lineCap: .round, lineJoin: .round))
             }
         }
     }
 
-    /// The gizmo's middle — drag it to move the load anywhere: a white knob (Studio), the 3D gizmo's glass hub (Glass), a reticle
-    /// on the point (Dial).
-    static func middle(lit: Bool, style: LoadGizmoStyle, m: LoadGizmoMetrics) -> some View {
+    /// The gizmo's middle — drag it to move the load anywhere: a crosshair on the point.
+    static func middle(lit: Bool, m: LoadGizmoMetrics) -> some View {
         Canvas { ctx, size in
-            let c = CGPoint(x: size.width / 2, y: size.height / 2), k = m.k, r = m.dot * (lit ? 1.12 : 1)
-            switch style {
-            case .studio:
-                var shadow = ctx
-                shadow.addFilter(.shadow(color: .black.opacity(0.5), radius: 2.5 * k, x: 0, y: 1 * k))
-                shadow.fill(circle(c, r), with: .color(DS.Color.textPrimary.color))
-                ctx.stroke(circle(c, r - 0.5), with: .color(.black.opacity(0.22)), lineWidth: 1)
-                if lit { ctx.stroke(circle(c, r + 3.5 * k), with: .color(DS.Color.accent.color), lineWidth: 2.5 * k) }
-            case .glass:
-                let z = LoadGizmoLook.z
-                if lit { ctx.fill(circle(c, r + 5 * k), with: .color(z.rim.opacity(0.35).color)) }
-                ctx.fill(circle(c, r), with: .radialGradient(Gradient(colors: [mix(z.rim, white, 0.35).color, z.haze.color, mix(z.body, z.haze, 0.35).color]),
-                                                            center: CGPoint(x: c.x - r * 0.35, y: c.y - r * 0.4), startRadius: 0, endRadius: r * 1.45))
-                ctx.stroke(circle(c, r - 0.6 * k), with: .color(z.rim.opacity(0.95).color), lineWidth: 1.25 * k)
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r * 0.62, y: c.y - r * 0.68, width: r * 0.62, height: r * 0.4)),
-                         with: .color(.white.opacity(0.7)))
-            case .dial:
-                let ink = lit ? DS.Color.accent.color : DS.Color.textPrimary.color
-                ctx.fill(circle(c, 10.5 * k), with: .color(.black.opacity(0.35)))
-                ctx.stroke(circle(c, 9 * k), with: .color(casing), lineWidth: 4.5 * k)
-                ctx.stroke(circle(c, 9 * k), with: .color(ink), lineWidth: 2 * k)
-                var ticks = Path()
-                for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    ticks.move(to: CGPoint(x: c.x + dx * 12.5 * k, y: c.y + dy * 12.5 * k))
-                    ticks.addLine(to: CGPoint(x: c.x + dx * 17 * k, y: c.y + dy * 17 * k))
-                }
-                ctx.stroke(ticks, with: .color(ink), style: StrokeStyle(lineWidth: 2 * k, lineCap: .round))
-                ctx.fill(circle(c, 2.5 * k), with: .color(ink))
+            let c = CGPoint(x: size.width / 2, y: size.height / 2), k = m.k
+            let ink = lit ? DS.Color.accent.color : DS.Color.textPrimary.color
+            ctx.fill(circle(c, 10.5 * k), with: .color(.black.opacity(0.35)))
+            ctx.stroke(circle(c, 9 * k), with: .color(casing), lineWidth: 4.5 * k)
+            ctx.stroke(circle(c, 9 * k), with: .color(ink), lineWidth: 2 * k)
+            var ticks = Path()
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                ticks.move(to: CGPoint(x: c.x + dx * 12.5 * k, y: c.y + dy * 12.5 * k))
+                ticks.addLine(to: CGPoint(x: c.x + dx * 17 * k, y: c.y + dy * 17 * k))
             }
+            ctx.stroke(ticks, with: .color(ink), style: StrokeStyle(lineWidth: 2 * k, lineCap: .round))
+            ctx.fill(circle(c, 2.5 * k), with: .color(ink))
         }
     }
 
-    /// The arrow's round end — drag it to turn the load: the app's handle (a disc in the load's shade, a white rim), the 3D
-    /// gizmo's glass in the load's shade (Glass), a ring with a dot (Dial).
-    static func roundEnd(shade: RGBA, lit: Bool, style: LoadGizmoStyle, m: LoadGizmoMetrics) -> some View {
+    /// The arrow's round end — drag it to turn the load: a ring in the load's shade with a dot.
+    static func roundEnd(shade: RGBA, lit: Bool, m: LoadGizmoMetrics) -> some View {
         Canvas { ctx, size in
             let c = CGPoint(x: size.width / 2, y: size.height / 2), k = m.k, r = knob(m) / 2 * (lit ? 1.12 : 1)
-            switch style {
-            case .studio:
-                var shadow = ctx
-                shadow.addFilter(.shadow(color: .black.opacity(0.5), radius: 3 * k, x: 0, y: 1 * k))
-                shadow.fill(circle(c, r), with: .color(shade.color))
-                ctx.stroke(circle(c, r - 1.25 * k), with: .color(.white.opacity(0.92)), lineWidth: 2.5 * k)
-            case .glass:
-                if lit { ctx.fill(circle(c, r + 5 * k), with: .color(mix(shade, white, 0.5).opacity(0.35).color)) }
-                ctx.fill(circle(c, r), with: .radialGradient(Gradient(colors: [mix(shade, white, 0.55).color, shade.color,
-                                                                              mix(shade, RGBA(0, 0, 0), 0.45).color]),
-                                                            center: CGPoint(x: c.x - r * 0.35, y: c.y - r * 0.4), startRadius: 0, endRadius: r * 1.45))
-                ctx.stroke(circle(c, r - 0.6 * k), with: .color(mix(shade, white, 0.6).color), lineWidth: 1.25 * k)
-                ctx.fill(Path(ellipseIn: CGRect(x: c.x - r * 0.62, y: c.y - r * 0.68, width: r * 0.62, height: r * 0.4)),
-                         with: .color(.white.opacity(0.7)))
-            case .dial:
-                ctx.fill(circle(c, r), with: .color(mix(canvasFill, shade, lit ? 0.45 : 0.22).color))
-                ctx.stroke(circle(c, r - 1.25 * k), with: .color(lit ? .white : shade.color), lineWidth: 2.5 * k)
-                ctx.fill(circle(c, 3.5 * k), with: .color(shade.color))
-            }
+            ctx.fill(circle(c, r), with: .color(mix(canvasFill, shade, lit ? 0.45 : 0.22).color))
+            ctx.stroke(circle(c, r - 1.25 * k), with: .color(lit ? .white : shade.color), lineWidth: 2.5 * k)
+            ctx.fill(circle(c, 3.5 * k), with: .color(shade.color))
         }
     }
 
@@ -965,56 +864,37 @@ struct AimPopupLayer: View {
     }
 
     /// ★ His protractor (his-triangle-dashed-arc.png): a dashed arc centred on the arrow's round end, from the straight-in leg round
-    /// to the arrow (dashed in every direction: the (i) text says so). ★ The redesign: drawn close round the round end, where its
-    /// angle sits (his 9f), as a drawing's angle is.
+    /// to the arrow (dashed: the (i) text says so), a tick every 15° as the turn clicks. ★ The redesign: drawn close round the round
+    /// end, where its angle sits (his 9f), as a drawing's angle is.
     static func protractorArc(_ ctx: GraphicsContext, base b: CGPoint, arc: (radius: CGFloat, start: CGFloat, sweep: CGFloat), lit: Bool,
-                              style: LoadGizmoStyle = .studio, shade: RGBA = DS.Color.Role.load, m: LoadGizmoMetrics = .full) {
+                              m: LoadGizmoMetrics = .full) {
         guard arc.radius > 1, abs(arc.sweep) > 0.005 else { return }
         let k = m.k, r = arcRadius(arc, m: m)
         var p = Path()
         p.addArc(center: b, radius: r, startAngle: .radians(Double(arc.start)), endAngle: .radians(Double(arc.start + arc.sweep)),
                  clockwise: arc.sweep < 0)
-        let look = annotation(style, shade: shade, k: k)
-        switch style {
-        case .studio:
-            ctx.stroke(p, with: .color(DS.Color.textPrimary.opacity(lit ? 1 : 0.85).color),
-                       style: StrokeStyle(lineWidth: (lit ? 2.25 : 1.75) * k, lineCap: .round, dash: [5 * k, 3.5 * k]))
-        case .glass:
-            ctx.stroke(p, with: .color(look.colour.opacity(lit ? 1 : 0.9)),
-                       style: StrokeStyle(lineWidth: (lit ? 2.25 : 1.75) * k, lineCap: .round, dash: [6 * k, 4 * k]))
-        case .dial:
-            ctx.stroke(p, with: .color(DS.Color.textPrimary.opacity(lit ? 1 : 0.8).color),
-                       style: StrokeStyle(lineWidth: (lit ? 2 : 1.5) * k, lineCap: .round, dash: [5 * k, 3.5 * k]))
-            var ticks = Path()   // a tick every 15°, as the turn clicks
-            let n = Int((abs(arc.sweep) * 180 / .pi / 15).rounded(.down))
-            if n > 0 {
-                for i in 0...n {
-                    let t = arc.start + (arc.sweep < 0 ? -1 : 1) * CGFloat(i) * .pi / 12
-                    ticks.move(to: CGPoint(x: b.x + cos(t) * (r - 3 * k), y: b.y + sin(t) * (r - 3 * k)))
-                    ticks.addLine(to: CGPoint(x: b.x + cos(t) * (r + 3 * k), y: b.y + sin(t) * (r + 3 * k)))
-                }
+        ctx.stroke(p, with: .color(DS.Color.textPrimary.opacity(lit ? 1 : 0.8).color),
+                   style: StrokeStyle(lineWidth: (lit ? 2 : 1.5) * k, lineCap: .round, dash: [5 * k, 3.5 * k]))
+        var ticks = Path()
+        let n = Int((abs(arc.sweep) * 180 / .pi / 15).rounded(.down))
+        if n > 0 {
+            for i in 0...n {
+                let t = arc.start + (arc.sweep < 0 ? -1 : 1) * CGFloat(i) * .pi / 12
+                ticks.move(to: CGPoint(x: b.x + cos(t) * (r - 3 * k), y: b.y + sin(t) * (r - 3 * k)))
+                ticks.addLine(to: CGPoint(x: b.x + cos(t) * (r + 3 * k), y: b.y + sin(t) * (r + 3 * k)))
             }
-            ctx.stroke(ticks, with: .color(look.colour), style: StrokeStyle(lineWidth: 1.25 * k, lineCap: .round))
         }
+        ctx.stroke(ticks, with: .color(annotation(k: k).colour), style: StrokeStyle(lineWidth: 1.25 * k, lineCap: .round))
     }
 
-    /// ★ The redesign: how the triangle and the arc are drawn — quiet lines under the gizmo, never in the gizmo's colours.
+    /// ★ The redesign: how the triangle and the arc are drawn — quiet neutral lines under the gizmo, never in the gizmo's colours,
+    /// each leg's ends marked as a drawing's dimension is.
     struct Annotation {
         let colour: Color, slant: Color, width: CGFloat, dash: [CGFloat], dots: [CGFloat], ends: Bool
     }
-    static func annotation(_ style: LoadGizmoStyle, shade: RGBA, k: CGFloat) -> Annotation {
-        switch style {
-        case .studio:
-            return Annotation(colour: DS.Color.textPrimary.opacity(0.6).color, slant: DS.Color.textPrimary.opacity(0.38).color,
-                              width: 1.25 * k, dash: [5 * k, 4 * k], dots: [0.01, 4.5 * k], ends: false)
-        case .glass:
-            let light = mix(shade, white, 0.5)
-            return Annotation(colour: light.opacity(0.85).color, slant: light.opacity(0.55).color,
-                              width: 1.5 * k, dash: [7 * k, 5 * k], dots: [0.01, 5 * k], ends: false)
-        case .dial:
-            return Annotation(colour: DS.Color.textPrimary.opacity(0.6).color, slant: DS.Color.textPrimary.opacity(0.38).color,
-                              width: 1.25 * k, dash: [5 * k, 4 * k], dots: [0.01, 4.5 * k], ends: true)
-        }
+    static func annotation(k: CGFloat) -> Annotation {
+        Annotation(colour: DS.Color.textPrimary.opacity(0.6).color, slant: DS.Color.textPrimary.opacity(0.38).color,
+                   width: 1.25 * k, dash: [5 * k, 4 * k], dots: [0.01, 4.5 * k], ends: true)
     }
 
     /// Where the angle and the legs' lengths sit. ★ His 9f (and B1 of the review of 5817fcfb): the angle beside the arrow's round
@@ -1142,34 +1022,30 @@ struct AimPopupLayer: View {
         return String(format: "%.\(unit.decimals)f %@", r == 0 ? 0 : r, unit.short)
     }
 
-    /// ★ The redesign: a number on the canvas — the app's value pill (as DragHandle's number), scaled with the page; the one that
-    /// opens to be typed (the angle) wears the accent on its edge.
-    static func chip(_ text: String, tappable: Bool, style: LoadGizmoStyle, m: LoadGizmoMetrics) -> some View {
+    /// ★ The redesign: a number on the canvas — monospaced on a dark pill, scaled with the page; the one that opens to be typed
+    /// (the angle) wears the accent on its edge.
+    static func chip(_ text: String, tappable: Bool, m: LoadGizmoMetrics) -> some View {
         let k = m.k
-        let font: Font = style == .dial ? .system(size: 12.5 * k, weight: .semibold, design: .monospaced)
-                                        : .system(size: 13 * k, weight: .semibold)
-        let edge: AnyShapeStyle = tappable ? AnyShapeStyle(DS.Color.accent.opacity(0.95).color)
-            : style == .glass ? AnyShapeStyle(LinearGradient(colors: [.white.opacity(0.34), .white.opacity(0.07)], startPoint: .top, endPoint: .bottom))
-            : AnyShapeStyle(DS.Color.strokeStrong.color)
         let shape = RoundedRectangle(cornerRadius: 9 * k, style: .continuous)
-        return Text(text).font(font).monospacedDigit()
+        return Text(text).font(.system(size: 12.5 * k, weight: .semibold, design: .monospaced)).monospacedDigit()
             .foregroundStyle(DS.Color.textPrimary.color)
             .padding(.horizontal, 9 * k).padding(.vertical, 4.5 * k)
             .frame(minWidth: 42 * k)
-            .background(shape.fill((style == .glass ? RGBA(30, 31, 38, 0.96) : RGBA(20, 20, 26, 0.96)).color))
-            .overlay(shape.strokeBorder(edge, lineWidth: (tappable ? 1.25 : 1) * k))
+            .background(shape.fill(RGBA(20, 20, 26, 0.96).color))
+            .overlay(shape.strokeBorder((tappable ? DS.Color.accent.opacity(0.95) : DS.Color.strokeStrong).color,
+                                        lineWidth: (tappable ? 1.25 : 1) * k))
             .fixedSize()
     }
 
     /// A leg's length, beside it.
     private func legLabel(_ mm: Float, key: String, m: LoadGizmoMetrics) -> some View {
-        Self.chip(unit.text(mm), tappable: false, style: Self.style, m: m)
+        Self.chip(unit.text(mm), tappable: false, m: m)
             .background(CornerPairStyle.publish("loadWizardLeg-\(key)"))
             .allowsHitTesting(false)
     }
 
     private func gizmoNumber(_ text: String, key: String, m: LoadGizmoMetrics) -> some View {
-        Self.chip(text, tappable: false, style: Self.style, m: m)
+        Self.chip(text, tappable: false, m: m)
             .background(CornerPairStyle.publish("loadGizmoNumber-\(key)"))
             .allowsHitTesting(false)
     }
@@ -1184,7 +1060,7 @@ struct AimPopupLayer: View {
                             side: AimSide, fit: Fit, point p2: SIMD2<Float>, m: LoadGizmoMetrics) -> some View {
         let on: Bool = popups.gizmoField == .move(a) || { if case .axis(_, let x, _, _, _)? = drag { return x == a }; return false }()
         return Button { openField(.move(a)) } label: {
-            Head(axis: a, tint: tint, on: on, style: Self.style, m: m)
+            Head(axis: a, tint: tint, on: on, m: m)
                 .frame(width: 2 * m.headHit, height: 2 * m.headHit).contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -1215,7 +1091,7 @@ struct AimPopupLayer: View {
                         side: side)
         } else {
             Button { openField(.angle) } label: {
-                Self.chip("\(Int(geo.angle.rounded()))\u{00B0}", tappable: true, style: Self.style, m: m)
+                Self.chip("\(Int(geo.angle.rounded()))\u{00B0}", tappable: true, m: m)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1270,9 +1146,9 @@ struct AimPopupLayer: View {
     }
 
     /// The load's arrow from `a` (tail) to `b` (its point): an even shaft and a crisp head, its tip `tipInset` short of `b` (so it
-    /// points at the knob there, never under it). The Glass direction adds its rim light.
+    /// points at the handle there, never under it).
     static func drawArrow(_ ctx: GraphicsContext, from a: CGPoint, to b0: CGPoint, color: RGBA, tipInset: CGFloat = 0,
-                          style: LoadGizmoStyle = .studio, m: LoadGizmoMetrics = .full) {
+                          m: LoadGizmoMetrics = .full) {
         let k = m.k
         let dx = b0.x - a.x, dy = b0.y - a.y
         let len0 = max(1, hypot(dx, dy))
@@ -1293,18 +1169,13 @@ struct AimPopupLayer: View {
         ctx.stroke(path, with: .color(casing), style: StrokeStyle(lineWidth: 2.5 * k, lineJoin: .round))
         ctx.fill(path, with: .color(color.color))
         ctx.stroke(path, with: .color(color.color), style: StrokeStyle(lineWidth: 1 * k, lineJoin: .round))
-        if style == .glass {
-            ctx.stroke(path, with: .color(mix(color, white, 0.55).opacity(0.8).color), style: StrokeStyle(lineWidth: 1 * k, lineJoin: .round))
-            ctx.stroke(seg(CGPoint(x: a.x + px * w * 0.35, y: a.y + py * w * 0.35), CGPoint(x: hb.x + px * w * 0.35, y: hb.y + py * w * 0.35)),
-                       with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 1 * k, lineCap: .round))
-        }
     }
 }
 
 /// ★ His blueprint lines (round 3: from the arrow's round end, `point` here): the up / down leg, the leg along the faces, the
 /// right-angle square at their inside corner and the slant, dashed and dotted, drifting gently (a slow sway of each line and a
-/// slow march of its dashes); still with Reduce Motion. ★ The redesign: quiet, thin and neutral (`look`), under the gizmo; the
-/// Dial direction marks each leg's ends as a drawing's dimension does.
+/// slow march of its dashes); still with Reduce Motion. ★ The redesign: quiet, thin and neutral (`look`), under the gizmo, each
+/// leg's ends marked as a drawing's dimension is.
 struct LoadBlueprintLines: View {
     let point: CGPoint, corner: CGPoint, faces: CGPoint
     let look: AimPopupLayer.Annotation
