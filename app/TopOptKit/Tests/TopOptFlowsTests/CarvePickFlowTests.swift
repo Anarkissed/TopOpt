@@ -336,9 +336,16 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(flow.phase, .failed("the redone step holds 1.31x, under 1.50x"))
         XCTAssertEqual(runner.jobs.count, 1, "no finish")
         XCTAssertNil(flow.result)
-        // ★ #362's review N4: his words only on screen, never the engine's reason (that goes to the log)
+        // ★ #362's review N4 + his 12-12 decision (A): only his four reasons are shown; raw engine text goes to the log
         XCTAssertEqual(CarvePickWords.failedText("the redone step holds 1.31x, under 1.50x"), "Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("it holds 1.734512x, under the pass mark 2.000000x"), "Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText(""), "Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x"), "Holds 1.7x; it needs 2.0x. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText(CarvePickWords.losesAPart), "Loses a part. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Its strength check stopped early"),
+                       "Its strength check stopped early. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Print file has open edges"), "Print file has open edges. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x /tmp/x"), "Try the step before it.", "never more")
         XCTAssertNotNil(store.job(run: "run-redo1"), "★ N10: a completed redo stays, even when its step does not pass")
     }
 

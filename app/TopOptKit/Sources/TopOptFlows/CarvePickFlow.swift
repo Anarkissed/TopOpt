@@ -133,9 +133,18 @@ public enum CarvePickWords {
     public static let waitTitle = "Not ready yet"
     public static let waitText = "Its exact shape is still on its way. Pick it when its part of the bar turns blue."
     public static let failedTitle = "This shape does not pass"
-    /// ★ #362's review N4: his words only, never the engine's reason (that goes to the log).
+    /// ★ His 12-12 decision (TOSolver's entry 5, A): the pop-up shows the reason only in one of his four approved forms;
+    /// anything else from the engine (a raw number, a code) goes to the log only (#362's review N4).
     public static func failedText(_ reason: String) -> String {
-        reason == losesAPart ? "\(losesAPart). Try the step before it." : "Try the step before it."
+        shownReason(reason).map { "\($0). Try the step before it." } ?? "Try the step before it."
+    }
+
+    /// His approved reasons: "Holds 1.7x; it needs 2.0x", "Its strength check stopped early", "Loses a part", "Print file
+    /// has open edges". Nil for anything else.
+    static func shownReason(_ reason: String) -> String? {
+        if [losesAPart, "Its strength check stopped early", "Print file has open edges"].contains(reason) { return reason }
+        let holds = #"^Holds [0-9]+(\.[0-9]+)?x; it needs [0-9]+(\.[0-9]+)?x$"#
+        return reason.range(of: holds, options: .regularExpression) != nil ? reason : nil
     }
     public static let nonePassTitle = "No shape passes"
     public static let nonePassText = "None of the shapes so far passes the Safety margin, so nothing was sent to Lattice."
