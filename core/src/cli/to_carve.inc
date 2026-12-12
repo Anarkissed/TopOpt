@@ -424,8 +424,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // is its own reference: the steps are shares of its own weight.
   std::vector<double> made_start;
   std::string fill_name = opt.fill, ref_name = opt.ref;
+  bool start_one_part_holds_both = false;  // the settle's first reason (below)
   if (opt.start_seed >= 0) {
     const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, opt, out_dir);
+    start_one_part_holds_both = st.anchor_and_load_in_one_part;
     if (opt.start_only) {
       CarveJobResult result;
       result.summary_path = st.json_path;
@@ -587,6 +589,29 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                "step whose last round is in two or more pieces before the rejoin is marked as the split\n",
                pass_mark);
   json += ", \"pass_mark\": " + std::to_string(pass_mark);
+  // ★ THE SETTLE (12-12, his "it can't stop at first step regardless of the settings"; the brief's "a first step
+  // that is not judged until the start has settled"). A RANDOM start (seed 1 and up) of a remove-only run
+  // (Generative Design) is made of the kept parts and routes between them. Where one kept part holds both an anchor
+  // and a load (the shelf bracket: both plates kept), no route joins them through the design space and the start
+  // is the kept part swollen, with no brace (0.46x to 0.80x at 40 N, under the pass mark before any step); and any
+  // random start whose own check is under the pass mark cannot be helped by removing plastic. Such a start SETTLES
+  // first: its first step runs as Topology Optimization (plastic moves, to that step's weight) with the careful
+  // step end (settled10), so the start meets its loads before it is judged; remove only holds from that step's end
+  // on. Every other start, and every main blob, runs exactly as before (same bytes).
+  const bool settle_first = opt.remove_only && !redo && opt.start_seed >= 1 &&
+                            (start_one_part_holds_both || !(start_margin >= pass_mark));
+  if (settle_first)
+    std::fprintf(stderr,
+                 "[carve] the settle: this random start %s, so its first step runs as Topology Optimization (plastic "
+                 "moves; step end settled10) and remove only holds from that step's end on\n",
+                 start_one_part_holds_both ? "has a kept part holding both an anchor and a load (no route joins them)"
+                                           : "is under the pass mark before its first step");
+  if (opt.remove_only && opt.start_seed >= 1)
+    json += std::string(", \"settle_first\": ") + (settle_first ? "true" : "false") +
+            (settle_first ? std::string(", \"settle_why\": \"") +
+                                (start_one_part_holds_both ? "one kept part holds an anchor and a load"
+                                                           : "the start is under the pass mark") + "\""
+                          : std::string());
   // THE FULL STRENGTH CHECK (step 8; carve.hpp, CarveCheckFrames): at each step's end always; with "every_frame"
   // also every frame, on its own surface, as it is written.
   const bool check_every = opt.check_frames == CarveCheckFrames::EveryFrame;
@@ -617,7 +642,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     resumed.resumed_at.push_back(static_cast<int>(resumed.next));
   }
   // REMOVE ONLY (PlsmOptions::remove_only): one limit carried through every iteration of every step.
-  if (opt.remove_only) {
+  const bool settle_now = settle_first && !opt.resume;  // a carried-on start is past its first step
+  if (opt.remove_only && !settle_now) {
     o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();
     const std::string state_in = opt.resume ? resumed.state_path : opt.resume_state;
     if (!state_in.empty()) {
@@ -634,6 +660,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                  "[carve] remove only: every iteration's shape map stays inside the one before it (no material "
                  "where the previous iteration had none), from the start through every rung; kept parts as they "
                  "are\n");
+    json += ", \"remove_only\": true";
+  } else if (opt.remove_only) {
+    std::fprintf(stderr, "[carve] remove only: from the end of the first step (the settle) through every later rung; "
+                         "kept parts as they are\n");
     json += ", \"remove_only\": true";
   }
   // A carried-on start writes its own (the stopped run's stay as they were).
@@ -833,7 +863,27 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // The check below re-runs the job's setup, which re-pins the solver's threads: --threads again.
     if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
     const auto t0 = std::chrono::steady_clock::now();
+    const bool settling = settle_now && r == 0;
+    // the settle's own step end, then the run's again
+    const double rule_cubes = o.plsm.settle_cubes;
+    const int rule_rounds = o.plsm.settle_rounds, rule_span = o.plsm.settle_span, rule_cap = o.plsm.max_iterations;
+    if (settling) {
+      o.plsm.settle_cubes = opt.settle_cubes;
+      o.plsm.settle_rounds = opt.settle_rounds;
+      o.plsm.settle_span = PlsmOptions{}.settle_span;
+      o.plsm.max_iterations = opt.settle_cap;
+      std::fprintf(stderr, "[carve] the settle: step %zu as Topology Optimization, ending once the skin moves under "
+                           "%.4f of a cube per iteration for %d iterations in a row (at most %d)\n",
+                   rs, opt.settle_cubes, opt.settle_rounds, opt.settle_cap);
+    }
     MinimizePlasticResult res = minimize_plastic(setup.grid, material, job.material, setup.bcs, rules, o);
+    if (settling) {
+      o.plsm.settle_cubes = rule_cubes;
+      o.plsm.settle_rounds = rule_rounds;
+      o.plsm.settle_span = rule_span;
+      o.plsm.max_iterations = rule_cap;
+      o.plsm.remove_only = std::make_shared<PlsmRemoveOnly>();  // its limit: the next step's seed fit (this end)
+    }
     const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (res.cancelled) throw CarveCancelled("carve: cancelled in step " + std::to_string(rs));
     if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(rs) + " made no design");
