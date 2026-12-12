@@ -158,9 +158,6 @@ struct CarveOptions {
   double settle_cubes = 0.023717;
   int settle_rounds = 10;
   int settle_cap = 300;
-  // TEST ONLY (the dev door's --net-span; the sample study's time cut, research rank 3): net10 measures the net move
-  // over this many counted rounds, under this many x settle_cubes. 10 is net10 itself; the job path never sets it.
-  int net_span = 10;
 
   // The run's folder (`<runs>/<run>/`): his drawn parts are written there once per run. Empty: the output
   // folder itself.

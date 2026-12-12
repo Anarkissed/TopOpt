@@ -154,22 +154,6 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
     }
     case CarveStepEnd::Net10: {
       // The net move over 10 counted rounds (PlsmOptions::settle_span), under 10 x the limit, once.
-      if (opt.net_span != 10) {  // TEST ONLY: the dev door's --net-span (CarveOptions::net_span)
-        const double net = opt.settle_cubes * static_cast<double>(opt.net_span);
-        o.plsm.settle_cubes = net;
-        o.plsm.settle_rounds = 1;
-        o.plsm.settle_span = opt.net_span;
-        o.plsm.max_iterations = opt.settle_cap;
-        std::fprintf(stderr,
-                     "[carve] step end net10 with --net-span %d (TEST ONLY): a step ends once the shape is within "
-                     "%.4f of a cube (%.4f mm, %d x %.4f) of the shape %d counted iterations earlier; at most %d "
-                     "iterations a step\n",
-                     opt.net_span, net, net * h, opt.net_span, opt.settle_cubes, opt.net_span, opt.settle_cap);
-        json += ", \"settle_cubes\": " + std::to_string(net) + ", \"settle_mm\": " + std::to_string(net * h) +
-                ", \"settle_rounds\": 1, \"settle_span\": " + std::to_string(opt.net_span) +
-                ", \"settle_cap\": " + std::to_string(opt.settle_cap);
-        return;
-      }
       const double net = opt.settle_cubes * 10.0;
       o.plsm.settle_cubes = net;
       o.plsm.settle_rounds = 1;
