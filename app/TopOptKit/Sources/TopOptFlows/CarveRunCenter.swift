@@ -125,6 +125,8 @@ public final class CarveRun: ObservableObject, Identifiable {
     private var reloadedAfterCarryOn = false
     /// The frame the bar last followed (the latest), so a frame he chose himself stays chosen.
     private var followed: Int?
+    /// ★ His 12-12 (a): the picture shows the path's start (its first step failed), not its latest frame.
+    private var pictureAtStart = false
 
     init(job: CarveRunJob, versionLabel: String, projectExact: ExactShape, store: CarveFrameStore) {
         self.job = job
@@ -233,11 +235,17 @@ public final class CarveRun: ObservableObject, Identifiable {
                             redone: redone)
         let count = track.frames.count
         if count < frameCount { frameCount = 0; image = nil; selected = nil; followed = nil }   // cut back (a carry-on)
-        guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
+        guard count > frameCount || image == nil || track.opensAtStart != pictureAtStart, let last = track.frames.last else {
+            frameCount = max(frameCount, count); return
+        }
         frameCount = count
-        if selected == nil || selected == followed { selected = last.index }   // follows the run until he looks back
+        // follows the run until he looks back; ★ his 12-12 (a): a path whose first step failed opens on its start, in the
+        // bar and in the picture
+        let shown = track.opensAtStart ? track.frames[0].index : last.index
+        pictureAtStart = track.opensAtStart
+        if selected == nil || selected == followed { selected = shown }
         followed = last.index
-        if let mesh = try? store.mesh(start, frame: last.index) {
+        if let mesh = try? store.mesh(start, frame: shown) {
             let vm = ViewerMesh(vertices: mesh.vertices, indices: mesh.indices, faceIDs: [], smoothShaded: true)
             if let img = MeshThumbnail.cgImage(for: vm, size: 720, transparent: true) {
                 image = img
@@ -280,6 +288,8 @@ public final class CarveRun: ObservableObject, Identifiable {
         reload(runsChanged: true)
         if end.state == .done, let weak = CarveTooWeak.atTheFirstStep(store: store, run: job.run, seeds: job.seeds) {
             handOffPending = false   // nothing to hand on: the pop-up says why
+            // ★ his 12-12 (a): behind it, the start shape the pop-up names, with its own checked numbers
+            if let path = bar?.path, path.opensAtStart { selected = path.frames[0].index; showFinal = false }
             weak.popUp(allowGrowth: CarveRunCenter.shared.allowGrowth(for: job.projectID))   // ★ #362's B9: decided first
         } else if end.state == .done, thenLattice { startAutoPick() }   // ★ step 21: Optimize, then Lattice
     }
@@ -739,17 +749,25 @@ struct CarveTooWeak: Equatable {
     static func atTheFirstStep(store: CarveFrameStore, run: String, seeds: [Int]) -> CarveTooWeak? {
         var holds = -Double.infinity, needs = 0.0
         for seed in seeds.isEmpty ? [0] : seeds {
-            guard let data = try? Data(contentsOf: store.carveJSONURL(CarveRunStart(run: run, seed: seed))),
-                  let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let end = doc["path_end"] as? [String: Any],
-                  (end["rung"] as? NSNumber)?.intValue == 0,
-                  (end["why"] as? String)?.contains("fails") == true,
-                  let start = (doc["start_margin"] as? NSNumber)?.doubleValue, start >= 0,
-                  let mark = (doc["pass_mark"] as? NSNumber)?.doubleValue, start < mark else { return nil }
-            holds = max(holds, start)
-            needs = max(needs, mark)
+            guard let s = startOf(CarveRunStart(run: run, seed: seed), store: store) else { return nil }
+            holds = max(holds, s.holds)
+            needs = max(needs, s.needs)
         }
         return CarveTooWeak(holds: holds, needs: needs)
+    }
+
+    /// One start whose path ended at its FIRST step, failing, below the pass mark: its start's own checked numbers
+    /// (carve.json's `start_margin`, and `start_printed_grams` when the engine wrote it). Nil for every other start.
+    static func startOf(_ start: CarveRunStart, store: CarveFrameStore) -> (holds: Double, needs: Double, grams: Double?)? {
+        guard let data = try? Data(contentsOf: store.carveJSONURL(start)),
+              let doc = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let end = doc["path_end"] as? [String: Any],
+              (end["rung"] as? NSNumber)?.intValue == 0,
+              (end["why"] as? String)?.contains("fails") == true,
+              let holds = (doc["start_margin"] as? NSNumber)?.doubleValue, holds >= 0,
+              let mark = (doc["pass_mark"] as? NSNumber)?.doubleValue, holds < mark else { return nil }
+        let grams = (doc["start_printed_grams"] as? NSNumber)?.doubleValue
+        return (holds, mark, grams.flatMap { $0 > 0 ? $0 : nil })
     }
 
     /// The centred pop-up: "Your part needs strengthening", its carve words, "Allow growth here" (when a workspace takes it)

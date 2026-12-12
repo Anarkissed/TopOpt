@@ -393,6 +393,38 @@ final class CarvePickHostedTests: XCTestCase {
         try shot(h11, "7_same_as_5_on_an_11inch.png")
     }
 
+    /// ★ His 12-12 decided (a), "show the start shape with its real numbers": a carve whose first step failed. Behind
+    /// "Your part needs strengthening", the run panel shows the start (its picture and the bar on frame 0), with the
+    /// engine's own check of the start (carve.json's start_margin and start_printed_grams), not the failed step's end.
+    func testAFirstStepFailShowsTheStartBehindThePopUp() throws {
+        let (r, p, store) = try project()
+        let cr = try doneRun(p, store: store, generative: false)
+        let s0 = CarveRunStart(run: "run-standin", seed: 0)
+        let f0 = try XCTUnwrap(cr.bar?.path.frames.first, "premise: the path's frames")
+        var doc = (try? Data(contentsOf: store.carveJSONURL(s0)))
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] } ?? [:]
+        doc["start_margin"] = 1.2
+        doc["pass_mark"] = 1.5
+        doc["start_printed_grams"] = ((f0.grams ?? 40) + 4).rounded()   // a checked number, not frame 0's estimate
+        doc["path_end"] = ["rung": 0, "why": "fails"] as [String: Any]
+        try JSONSerialization.data(withJSONObject: doc).write(to: store.carveJSONURL(s0))
+        let h = AppBuildHost(Step18Fixtures.Stage(content: WorkspacePlaceholder(model: r.app, project: p)),
+                             size: AppBuildHost.moreSpace, test: self)
+        h.pump(3)
+        cr.selected = cr.bar?.path.frames.last?.index   // following the run, as it ends
+        AppPopups.shared.current = nil
+        cr.finish(CarveRunEnd(state: .done))
+        h.pump(2)
+        XCTAssertEqual(AppPopups.shared.current?.title, "Your part needs strengthening", "premise: the pop-up")
+        let shown = try XCTUnwrap(cr.bar?.shown(selected: cr.selected, final: cr.showFinal)?.frame)
+        XCTAssertEqual(shown.index, f0.index, "★ behind it: the start")
+        XCTAssertEqual(shown.margin, 1.2, "★ the pop-up's number")
+        XCTAssertTrue(shown.marginChecked)
+        XCTAssertEqual(shown.grams, doc["start_printed_grams"] as? Double)
+        _ = try h.onScreen("carveRunFrame", "the run panel's picture")
+        try shot(h, "8_first_step_fails_the_start_behind_the_popup.png")
+    }
+
     /// ★ #362's round 7: the carve's new pop-ups at 11", for a look (with TOPOPT_STEP18_PICS): a plain-sentence failure
     /// (title + Close, no words under it), and "Your part needs strengthening" with and without "Allow growth here".
     func testTheCarvesNewPopUpsPictured() throws {

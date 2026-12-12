@@ -272,7 +272,9 @@ public struct CarveResultsScreen: View {
         if s.run == run.job.run { run.shownSeed = s.seed }
         run.selected = nil
         run.reload()
-        if run.selected == nil { run.selected = run.bar?.path.frames.last?.index }   // the new start's latest frame, shown
+        if run.selected == nil, let path = run.bar?.path {   // the new start's latest frame, shown (★ his 12-12 (a): its start
+            run.selected = path.opensAtStart ? path.frames.first?.index : path.frames.last?.index   // when its first step failed)
+        }
     }
 
     private func viewButton(_ title: String, _ id: String) -> some View {

@@ -894,6 +894,73 @@ final class CarvePickFlowTests: XCTestCase {
         AppPopups.shared.current = nil
     }
 
+    /// ★ His 12-12 decided (a), "show the start shape with its real numbers": a path whose first step failed opens on its
+    /// start (frame 0), in the bar and the picture, and that frame's Holds and grams are carve.json's `start_margin` and
+    /// `start_printed_grams` (checked), the pop-up's numbers; every other path is as before.
+    func testAFirstStepFailOpensOnTheStartWithItsCheckedNumbers() throws {
+        let vid = try Step18Fixtures.version(projects)
+        let store = CarveFrameStore(projectID: vid, store: projects)
+        let s0 = CarveRunStart(run: "run-standin", seed: 0)
+        try FileManager.default.createDirectory(at: store.startDir(s0), withIntermediateDirectories: true)
+        try Step18Fixtures.frames(4).write(to: store.framesURL(s0))   // frame 0 the start (about 3.2x), 1 step 1's end
+        func record(rung: Int, why: String, grams: Double? = 30) throws {
+            var doc: [String: Any] = ["start_margin": 1.2, "pass_mark": 1.5, "path_end": ["rung": rung, "why": why]]
+            if let grams { doc["start_printed_grams"] = grams }
+            try JSONSerialization.data(withJSONObject: doc).write(to: store.carveJSONURL(s0))
+        }
+        // a path that failed later: frame 0 as the engine wrote it, the page on the latest frame
+        try record(rung: 1, why: "fails")
+        var t = try XCTUnwrap(CarveTimelineTrack.load(s0, from: store))
+        XCTAssertFalse(t.opensAtStart)
+        XCTAssertEqual(t.frames[0].margin, 3.2)
+        XCTAssertFalse(t.frames[0].marginChecked, "frame 0's own estimate")
+        CarveRunCenter.shared.reset()
+        defer { CarveRunCenter.shared.reset(); AppPopups.shared.current = nil }
+        let run = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        run.reload()
+        XCTAssertEqual(run.selected, t.frames.last?.index, "follows the run to its latest frame")
+        // the first step failed: the start, with the engine's own check of it
+        try record(rung: 0, why: "fails")
+        t = try XCTUnwrap(CarveTimelineTrack.load(s0, from: store))
+        XCTAssertTrue(t.opensAtStart)
+        let f0 = t.frames[0]
+        XCTAssertEqual(f0.margin, 1.2)
+        XCTAssertTrue(f0.marginChecked)
+        XCTAssertEqual(f0.grams, 30)
+        XCTAssertTrue(f0.gramsChecked)
+        XCTAssertTrue(f0.flags.contains(.marginChecked))
+        XCTAssertFalse(f0.flags.contains(.marginAbout))
+        XCTAssertEqual(Array(t.frames.dropFirst()), Array(try XCTUnwrap(CarveTimelineTrack.load(s0, from: store)).frames.dropFirst()))
+        XCTAssertEqual(t.frames[1].margin, 3.2, "★ only the start changes")
+        XCTAssertEqual(CarveResultsWords.holds(f0), "Holds 1.2\u{00D7} the load (checked)", "★ his words, the pop-up's number")
+        XCTAssertTrue(CarveResultsWords.grams(f0)?.hasPrefix("30 g printed") == true, "checked: no \"about\"")
+        XCTAssertEqual(CarveResultsWords.title(f0, of: t), "The start, before any carving")
+        run.finish(CarveRunEnd(state: .done))
+        XCTAssertEqual(AppPopups.shared.current?.title, "Your part needs strengthening", "premise: the pop-up")
+        XCTAssertEqual(run.selected, f0.index, "★ behind the pop-up: the start, not the failed step's end")
+        XCTAssertEqual(run.bar?.shown(selected: run.selected, final: run.showFinal)?.frame, f0)
+        // he looks elsewhere: his choice stays; a page opened again (a fresh run object) opens on the start
+        run.selected = t.frames[2].index
+        run.reload()
+        XCTAssertEqual(run.selected, t.frames[2].index, "his own choice stays")
+        let again = CarveRun(job: Step18Fixtures.job(vid), versionLabel: "v1", projectExact: .pickedStepOnly, store: store)
+        again.restoreDone(finalRun: nil)
+        XCTAssertEqual(again.selected, f0.index, "★ opened again: the start")
+        // no grams written: frame 0's own (an estimate), the strength still the check's
+        try record(rung: 0, why: "fails", grams: nil)
+        t = try XCTUnwrap(CarveTimelineTrack.load(s0, from: store))
+        XCTAssertEqual(t.frames[0].grams, 12.5)
+        XCTAssertFalse(t.frames[0].gramsChecked)
+        XCTAssertEqual(t.frames[0].margin, 1.2)
+        // a start that passes, or a later rung, or a break alone: unchanged
+        for (rung, why) in [(0, "breaks"), (0, "ladder"), (2, "fails")] {
+            try record(rung: rung, why: why)
+            let u = try XCTUnwrap(CarveTimelineTrack.load(s0, from: store))
+            XCTAssertFalse(u.opensAtStart, "\(rung) \(why)")
+            XCTAssertEqual(u.frames[0].margin, 3.2, "\(rung) \(why)")
+        }
+    }
+
     /// ★ His 12-12 yes (TOSolver's entry 5, B): a failed carve shows the engine's one plain sentence as it is, in the
     /// centred pop-up, with no raw log; anything else is named as release 29 does (never the raw text as the title).
     func testAFailedCarveShowsTheEnginesPlainSentence() throws {
