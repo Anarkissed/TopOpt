@@ -1257,6 +1257,7 @@ class MgMapKeeper {
     double ms_built = 0.0;          // wall in the solves that built one (the build, and what keeping it needs), ms
     int redone = 0;
     int unusable = 0;
+    int set_aside = 0;  // kept maps dropped as a solve outside the keeper's scope began (MgMapAsideScope)
   };
   Counts counts() const;
   struct Impl;
@@ -1285,6 +1286,24 @@ class MgMapKeepScope {
   int built_ = 0;
   bool on_ = false;
   MgMapKeepScope* prev_ = nullptr;
+};
+
+// CARVE MEMORY (brief_carve_memory B2): THE KEPT MAP SET ASIDE WHILE ANOTHER SOLVER RUNS. The carve's memory peaks
+// where a second, complete solver (the margin probe's, every few rounds; a frame's own estimate, every 5 rounds) is
+// built while the kept map sits idle beside it. While an MgMapAsideScope lives, a matrix-free solve that is not one
+// of the keeper's own (no MgMapKeepScope on its thread, and none of the keeper's open on any thread) first drops the
+// kept map, so the two never sit side by side. The next state solve then builds a fresh map, which is the kept map
+// byte for byte (MgMapKeeper above): the same bytes, at one map build's time for each time it is set aside. Null:
+// nothing changes. One scope at a time (they do not nest).
+class MgMapAsideScope {
+ public:
+  explicit MgMapAsideScope(MgMapKeeper* keeper);
+  ~MgMapAsideScope();
+  MgMapAsideScope(const MgMapAsideScope&) = delete;
+  MgMapAsideScope& operator=(const MgMapAsideScope&) = delete;
+
+ private:
+  bool on_ = false;
 };
 
 // Enable the GALERKIN BLOCK CACHE in the matrix-free multigrid's coarse-operator
