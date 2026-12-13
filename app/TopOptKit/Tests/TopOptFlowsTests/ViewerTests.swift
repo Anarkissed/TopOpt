@@ -133,7 +133,8 @@ final class ViewerTests: XCTestCase {
     func testSmoothFlatBufferMatchesFlatPositionsButUsesSmoothNormals() {
         let verts = Self.cubeVerts, tris = Self.cubeTris
         let flat = MeshGeometry.flatShaded(vertices: verts, indices: tris)
-        let smooth = MeshGeometry.flatShadedSmooth(vertices: verts, indices: tris)
+        // ★ Release 30: with no crease (180°) — the old smooth path; the crease angle is ViewerCreaseTests'.
+        let smooth = MeshGeometry.flatShadedSmooth(vertices: verts, indices: tris, creaseDegrees: 180)
         // Same unshared-vertex layout: identical count and byte-identical positions
         // in the same order (so per-flat-vertex tint/flex/id buffers stay aligned).
         XCTAssertEqual(smooth.vertexCount, flat.vertexCount)
@@ -160,7 +161,8 @@ final class ViewerTests: XCTestCase {
     func testSmoothShadedViewerMeshLeavesGeometryUnchanged() {
         let verts = Self.cubeVerts, tris = Self.cubeTris
         let flatMesh = ViewerMesh(vertices: verts, indices: tris, faceIDs: [])
-        let smoothMesh = ViewerMesh(vertices: verts, indices: tris, faceIDs: [], smoothShaded: true)
+        // ★ Release 30: with no crease (180°), so the cube's corners average (the crease angle is ViewerCreaseTests').
+        let smoothMesh = ViewerMesh(vertices: verts, indices: tris, faceIDs: [], smoothShaded: true, creaseDegrees: 180)
         // Display-only: positions, indices and bounds (the exported/printed geometry
         // proxy) are identical; only the render buffer's normals change.
         XCTAssertEqual(smoothMesh.positions, flatMesh.positions)
