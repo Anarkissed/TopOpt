@@ -153,7 +153,7 @@ final class TOSampleRecipeTests: XCTestCase {
 
     /// mkjob.py's sample job, restated (TOSolver 12-13): tools/to-settings-sample/job.json + resolution 32 + force
     /// [0, 0, -54] + mode carve_path + the 5 plsm keys + the carve block (TO: role preview, exact pick; GD: role final,
-    /// starts and seeds) + the rungs.
+    /// starts and seeds) + the rungs; and carve.snap_every 1 (his 12-10 pick, via 362: a frame every round).
     private func mkjob(_ process: DesignProcess, seeds: [Int] = [0, 1, 2], run: String = "r",
                        pushSmooth: Double = 8, calm: [String: Any]? = nil) throws -> NSDictionary {
         let data = try Data(contentsOf: Self.toolsDir.appendingPathComponent("job.json"))
@@ -171,7 +171,7 @@ final class TOSampleRecipeTests: XCTestCase {
         j["mode"] = "carve_path"
         var carve: [String: Any] = ["run": run, "process": process.rawValue,
                                     "role": process == .topologyOptimization ? "preview" : "final",
-                                    "check_frames": "step_ends"]
+                                    "check_frames": "step_ends", "snap_every": 1]
         if process == .topologyOptimization {
             carve["exact"] = "pick"
             carve["rungs"] = [0.35, 0.29, 0.25, 0.21, 0.18, 0.155, 0.135, 0.12, 0.112, 0.105, 0.098, 0.092, 0.085, 0.08,
@@ -236,6 +236,15 @@ final class TOSampleRecipeTests: XCTestCase {
                      "Soft floor is Topology Optimization's only")
     }
 
+    /// ★ His 12-10 pick (via 362): a frame every round, in both processes (the engine's default is 5).
+    func testAFrameEveryRound() throws {
+        XCTAssertEqual(TOSampleRecipe.snapEvery, 1)
+        for p in DesignProcess.allCases {
+            XCTAssertEqual((try built(CarveSettings(process: p))["carve"] as? [String: Any])?["snap_every"] as? Int, 1,
+                           "carve.snap_every 1 (\(p.rawValue))")
+        }
+    }
+
     func testNoSafetyMarginKeyTheCarveGoesTo150() throws {
         let j = try built(CarveSettings())
         XCTAssertNil((j["loads"] as? [String: Any])?["safety_margin"], "★ the path always ends at the 150 % stop")
@@ -258,7 +267,11 @@ final class TOSampleRecipeTests: XCTestCase {
         }
         func ref(_ name: String) throws -> NSDictionary {
             let d = try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent("\(name)/job.json"))
-            return try XCTUnwrap(try JSONSerialization.jsonObject(with: d) as? NSDictionary)
+            var j = try XCTUnwrap(try JSONSerialization.jsonObject(with: d) as? [String: Any])
+            var carve = try XCTUnwrap(j["carve"] as? [String: Any])
+            carve["snap_every"] = 1   // the one key added to his runs' jobs since: his 12-10 pick (a frame every round)
+            j["carve"] = carve
+            return j as NSDictionary
         }
         XCTAssertEqual(try built(CarveSettings()), try ref("l_to_def_TX"))
         XCTAssertEqual(try built(CarveSettings(process: .generativeDesign, starts: 5)), try ref("l_gd_def_GX"))

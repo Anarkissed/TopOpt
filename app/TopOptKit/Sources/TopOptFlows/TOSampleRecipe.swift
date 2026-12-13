@@ -11,6 +11,8 @@
 //     margin_probe_every 0;
 //   * the sample's OWN weight steps (carve.rungs): TX for Topology Optimization (17 steps), GX for Generative Design (26),
 //     shares of each start's own weight;
+//   * a frame every round (carve.snap_every 1, his 12-10 pick, via 362; the engine's default is 5): on the Mac a frame
+//     every 0.3-0.4 s instead of about every 2.7 s. A redo takes it from the carve (B2);
 //   * everything else as CarveJob.build sends a project's run (process, role, seeds = "Starts to try", soft floor), with
 //     "check_frames" "step_ends" and "exact" "pick" always (plan 1, section 1: Exact shape and Full strength check don't
 //     apply to the sample, which checks every step), and Calm surface from the project (plsm.calm);
@@ -27,6 +29,8 @@ public enum TOSampleRecipe {
     /// His quick plsm keys (the 12-10 live runs, mkjob.py). `push_smooth_mm` is Member size's (Bold 8, Fine 4).
     public static let quickPlsm: [String: Any] = ["enabled": true, "mma_asymptote_boxes": 4.0, "weight_ramp_steps": 10,
                                                   "push_smooth_mm": 8.0, "margin_probe_every": 0]
+    /// A frame every this many rounds (carve.snap_every): 1, every round (his 12-10 pick, via 362).
+    public static let snapEvery = 1
     /// TX: Topology Optimization's weight steps (TOSolver 12-12, final 12-13 on the start fix: stops 7/5/4 at 54 N).
     public static let topologyRungs: [Double] = [0.35, 0.29, 0.25, 0.21, 0.18, 0.155, 0.135, 0.12, 0.112, 0.105, 0.098,
                                                  0.092, 0.085, 0.08, 0.07, 0.06, 0.05]
@@ -76,7 +80,11 @@ public enum TOSampleRecipe {
             b["loads"] = loads
         }
         let s = runSettings(settings)
-        return CarveJob.buildSample(base: b, settings: s, run: run, grid: grid, rungs: rungs(s.process))
+        var job = CarveJob.buildSample(base: b, settings: s, run: run, grid: grid, rungs: rungs(s.process))
+        var carve = job["carve"] as? [String: Any] ?? [:]
+        carve["snap_every"] = snapEvery
+        job["carve"] = carve
+        return job
     }
 
     /// The same from the bundled base; nil when the app's sample files are missing.

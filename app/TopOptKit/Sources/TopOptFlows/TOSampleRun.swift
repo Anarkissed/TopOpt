@@ -124,6 +124,8 @@ public final class TOSampleRun: ObservableObject {
     private var finishOrder: [TOSampleFinishKey] = []
     private var finishRunning: TOSampleFinishKey?
     private var finishCancel: CarveCancel?
+    /// A live read of the carving versions is under way off the main actor / frames came meanwhile (one more read).
+    private var reading = false, readAgain = false
 
     /// Every sample model alive (a real Optimize stops them all).
     private static var live: [WeakSample] = []
@@ -254,8 +256,39 @@ public final class TOSampleRun: ObservableObject {
         guard gen == generation, phase == .running, e.run == run else { return }
         round = e.round
         carvingSeed = e.startSeed
-        reload(done: false)
-        scheduleFinishes()
+        readLive()
+    }
+
+    /// The versions still carving, read again OFF the main actor: a frame every round (snap_every 1) comes every
+    /// 0.3-0.4 s, and the engine's frame listing shares one lock with frame meshing (bridge.cpp's frames cache), so a
+    /// read on the main actor could wait for a mesh. The listing itself is incremental (the engine keeps a reader per
+    /// frames.bin and reads only the records written since; no frame is decoded). One read at a time; frames that come
+    /// meanwhile get one more read after it. The carve's end reads everything once more (pathEnded).
+    private func readLive() {
+        if reading { readAgain = true; return }
+        guard phase == .running, let r = run else { return }
+        let todo = versions.filter { !$0.ended }.map { (number: $0.number, seed: $0.seed, start: $0.start) }
+        guard !todo.isEmpty else { return }
+        reading = true
+        let gen = generation, store = self.store, reader = self.reader
+        Task.detached { [weak self] in
+            let read = todo.map { TOSampleStops.version(number: $0.number, seed: $0.seed, run: r, read: reader(store, $0.start)) }
+            await self?.liveRead(read, gen: gen)
+        }
+    }
+
+    private func liveRead(_ read: [TOSampleVersion], gen: Int) {
+        reading = false
+        if gen == generation, phase == .running {
+            for n in read {
+                if let i = versions.firstIndex(where: { $0.seed == n.seed }), !versions[i].ended { versions[i] = n }
+            }
+            scheduleFinishes()
+        }
+        if readAgain {
+            readAgain = false
+            readLive()
+        }
     }
 
     func pathEnded(_ end: Result<CarveRunEnd, Error>, run ended: String, gen: Int) {
