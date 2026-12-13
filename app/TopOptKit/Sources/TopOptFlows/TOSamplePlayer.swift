@@ -34,6 +34,8 @@ final class TOSampleShapes: ObservableObject {
     @Published fileprivate(set) var meshes: [Int: ViewerMesh] = [:]
     /// The views drawn: one per version, at least one.
     @Published fileprivate(set) var count = 1
+    /// ★ His 12-13 ruling (30): the versions whose shape shown now fails his margin, drawn greyed (TOSamplePlayer.failsMargin).
+    @Published fileprivate(set) var failing: Set<Int> = []
 }
 
 /// What the player reads: each version's frames so far, and the shape at a place along them. The app's is the engine's files
@@ -58,13 +60,13 @@ final class TOSamplePlayer: ObservableObject {
     /// The shapes the 3D layer draws.
     let shapes = TOSampleShapes()
     /// Each version's frames so far.
-    @Published private(set) var tracks: [TOSampleTrack] = []
+    @Published private(set) var tracks: [TOSampleTrack] = [] { didSet { noteFailing() } }
     /// Each version's place along its carve (TOSampleMotion.position).
-    @Published private(set) var positions: [Double] = []
+    @Published private(set) var positions: [Double] = [] { didSet { noteFailing() } }
     /// The stop button selected (one across both rows); nil before the first carve.
-    @Published private(set) var selected: TOSampleStop?
+    @Published private(set) var selected: TOSampleStop? { didSet { noteFailing() } }
     /// The run's state, as the adapter hands it over.
-    @Published private(set) var screen = TOSampleScreen()
+    @Published private(set) var screen = TOSampleScreen() { didSet { noteFailing() } }
 
     private let source: TOSampleSource
     private var motions: [TOSampleMotion] = []
@@ -191,6 +193,7 @@ final class TOSamplePlayer: ObservableObject {
             remesh(i)
             if meshing.contains(i) { busy = true }
         }
+        noteFailing()   // (a glide's end leaves the place where it was and stops the motion: the stop's own numbers)
         return busy
     }
 
@@ -326,6 +329,21 @@ final class TOSamplePlayer: ObservableObject {
             }
         }
         return (tracks[i].holds(at: at), tracks[i].grams(at: at))
+    }
+
+    /// ★ His 12-13 ruling (30), option (a): the carve plays on past his stop with no pause and glides back to it; while a
+    /// version shows a step that holds less than the margin its own line needs ("Holds 1.41× · needs 1.5×"), its model is
+    /// greyed and the line says "Fails your margin". Back on his stop, neither. The same numbers as the line, so the two
+    /// never disagree (Holds is rounded down: 1.497 reads "Holds 1.49×" and fails).
+    func failsMargin(_ i: Int) -> Bool {
+        guard let h = numbers(i).holds else { return false }
+        return h < TOSampleStage.needs(selected, userMargin: screen.userMargin) - 1e-9
+    }
+
+    /// The greyed versions, refreshed whenever what is shown changes (a place, a read, a press, the run's state).
+    private func noteFailing() {
+        let f = Set(screen.reels.indices.filter { failsMargin($0) })
+        if shapes.failing != f { shapes.failing = f }
     }
 
     /// ★ Review 10: how far the carve is from his own stop, 0…1 (the thin bar under "Carving your sample"), over EVERY

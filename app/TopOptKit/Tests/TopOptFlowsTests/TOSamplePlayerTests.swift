@@ -219,6 +219,43 @@ final class TOSamplePlayerTests: XCTestCase {
 
     // MARK: 4. his margin changes while settled; the listing
 
+    /// ★ His 12-13 ruling (30), option (a): the live carve plays on past his stop with no pause; while it shows the step that
+    /// fails his margin the model is greyed and the line says "Fails your margin"; back on his stop, neither.
+    func testAStepPastHisStopIsGreyedUntilItGlidesBack() async {
+        let (p, _) = await player()
+        p.manualClock = true
+        p.update(screen("a", stop: nil, carving: true, ended: false))   // his stop's shape not called yet
+        await p.settled()
+        var now = 0.0, greyBefore = false
+        for _ in 0 ..< 3000 where (p.positions.first ?? -1) < 8 - 1e-9 {
+            p.tick(now: now); now += 1.0 / 60
+            if (p.positions.first ?? -1) < 8 - 1e-9, !p.shapes.failing.isEmpty { greyBefore = true }
+        }
+        await p.settled()
+        XCTAssertEqual(p.positions.first ?? 0, 8, accuracy: 1e-9, "premise: the live carve played on to the newest step")
+        XCTAssertFalse(greyBefore, "★ a step that holds his margin (2.8x, 2.0x) is never greyed on the way")
+        XCTAssertEqual(p.numbers(0).holds, 1.4)
+        XCTAssertTrue(p.failsMargin(0), "★ 1.4x against his 1.5x: the step past his stop fails")
+        XCTAssertEqual(p.shapes.failing, [0], "★ its model is greyed")
+        // RED CONTROL: the same step against a margin it holds is neither
+        var held = screen("a", stop: nil, carving: true, ended: false)
+        held.userMargin = 1.4
+        held.goals[.margin(1.4)] = [.onItsWay]
+        p.update(held)
+        XCTAssertFalse(p.failsMargin(0), "RED CONTROL: Holds 1.40x · needs 1.4x holds")
+        XCTAssertEqual(p.shapes.failing, [], "RED CONTROL: not greyed")
+        // his stop lands: the sample glides back to it, and the grey and the note go
+        p.update(screen("a", stop: 8, carving: true, ended: false))
+        XCTAssertTrue(p.failsMargin(0), "premise: back at his 150 %, still on the failing step")
+        p.update(screen("a", stop: 6, carving: true, ended: false))
+        for _ in 0 ..< 400 { p.tick(now: now); now += 1.0 / 60 }
+        await p.settled()
+        XCTAssertEqual(p.positions.first ?? 0, 6, accuracy: 1e-9, "premise: glided back to his stop")
+        XCTAssertFalse(p.failsMargin(0), "★ his stop holds 2.0x: no note")
+        XCTAssertEqual(p.shapes.failing, [], "★ and no grey")
+        XCTAssertEqual(TOSampleWords.failsMargin, "Fails your margin", "★ his words")
+    }
+
     func testAMarginChangeWhileSettledFollowsHisNewStop() async {
         let (p, _) = await player()
         p.manualClock = true

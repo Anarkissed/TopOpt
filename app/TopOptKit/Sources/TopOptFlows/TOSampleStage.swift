@@ -129,24 +129,51 @@ struct TOSampleStage: View {
     @ViewBuilder func numbers(_ i: Int, big: Bool) -> some View {
         let n = player.numbers(i)
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 0) {
-                if let h = n.holds {
-                    Text(TOSampleWords.holds(h)).font(.system(size: big ? 21 : 17, weight: .bold))
-                        .foregroundStyle(DS.Color.textPrimary.color)
-                        .accessibilityIdentifier("to-sample-holds-\(i)")
-                    Text(" \u{00B7} " + TOSampleWords.needs(Self.needs(player.selected, userMargin: state.userMargin)))
-                        .font(.system(size: big ? 19 : 15))
-                        .foregroundStyle(DS.Color.textSecondary.color)
+            if let h = n.holds {
+                if player.failsMargin(i) {
+                    // ★ his 12-13 ruling (30): on the same line, after "needs"; a Generative Design panel too narrow for the
+                    // whole line puts it under (Topology's line is never narrowed: it always fits whole)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(alignment: .firstTextBaseline, spacing: 0) { holdsLine(i, h, big: big); failsNote(i, big: big, dot: true) }
+                        VStack(alignment: .leading, spacing: 2) { holdsLine(i, h, big: big); failsNote(i, big: big, dot: false) }
+                    }
                 } else {
-                    Text(" ").font(.system(size: big ? 21 : 17, weight: .bold))
+                    holdsLine(i, h, big: big)
                 }
+            } else {
+                Text(" ").font(.system(size: big ? 21 : 17, weight: .bold))
             }
             Text(n.grams.map(TOSampleWords.printed) ?? " ").font(.system(size: big ? 15 : 13))
                 .foregroundStyle(DS.Color.textSecondary.color).monospacedDigit()
                 .accessibilityIdentifier("to-sample-grams-\(i)")
         }
-        .fixedSize()
+        .fixedSize(horizontal: big, vertical: true)
         .background(DSParts.publish("toSampleNumbers-\(i)"))
+    }
+
+    /// "Holds 1.54× · needs 1.5×".
+    private func holdsLine(_ i: Int, _ h: Double, big: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            Text(TOSampleWords.holds(h)).font(.system(size: big ? 21 : 17, weight: .bold))
+                .foregroundStyle(DS.Color.textPrimary.color)
+                .accessibilityIdentifier("to-sample-holds-\(i)")
+            Text(" \u{00B7} " + TOSampleWords.needs(Self.needs(player.selected, userMargin: state.userMargin)))
+                .font(.system(size: big ? 19 : 15))
+                .foregroundStyle(DS.Color.textSecondary.color)
+        }
+        .fixedSize()
+    }
+
+    /// "Fails your margin", in the carve Results bar's red for the path's failing end (CarveTimelineBar's end mark).
+    private func failsNote(_ i: Int, big: Bool, dot: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            if dot { Text(" \u{00B7} ").font(.system(size: big ? 19 : 15)).foregroundStyle(DS.Color.textSecondary.color) }
+            Text(TOSampleWords.failsMargin).font(.system(size: big ? 19 : 15, weight: .semibold))
+                .foregroundStyle(DS.Color.danger.color)
+                .accessibilityIdentifier("to-sample-fails-\(i)")
+                .background(DSParts.publish("toSampleFails-\(i)"))
+        }
+        .fixedSize()
     }
 
     /// The margin "needs" names (plan 2's approved mocks, review 6): a pressed margin stop's own ("Holds 1.82× · needs
@@ -642,13 +669,22 @@ struct TOSampleScene: View {
         .accessibilityIdentifier("to-sample-scene")
     }
 
-    /// One version's 3D view: its shape, and the marks when they are on.
+    /// One version's 3D view: its shape (greyed while it fails his margin), and the marks when they are on.
     private func version(_ i: Int) -> some View {
         MetalMeshView(mesh: shapes.meshes[i], camera: camera,
+                      stressTints: shapes.failing.contains(i) ? Self.greyed(shapes.meshes[i]) : nil,
                       designBox: view.marks ? TOSampleMarks.designBox : nil,
                       clearanceVolumes: view.marks ? TOSampleMarks.volumes : [])
             .loadArrows(view.marks ? Self.arrows(camera.camera.eye) : (nil, 0))
             .accessibilityIdentifier("to-sample-view-\(i)")
+    }
+
+    /// ★ His 12-13 ruling (30): a step that fails his margin is drawn greyed — the whole shape one flat grey (the colour
+    /// channel's albedo, lit and shaded as the clay is), about half the clay's brightness, so it reads as set aside.
+    static let failingGrey = SIMD4<Float>(0.40, 0.40, 0.42, 1)
+    static func greyed(_ mesh: ViewerMesh?) -> [SIMD4<Float>]? {
+        guard let n = mesh?.flat.vertexCount, n > 0 else { return nil }
+        return [SIMD4<Float>](repeating: failingGrey, count: n)
     }
 
     static func arrows(_ eye: SIMD3<Float>) -> (faces: [Float]?, key: Int) {

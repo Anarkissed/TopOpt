@@ -534,6 +534,38 @@ final class TOSampleScreenHostedTests: XCTestCase {
         try shot(h, "to_13_too_high.png")
     }
 
+    // MARK: 3b. the step past his stop (his 12-13 ruling 30)
+
+    /// ★ His 12-13 ruling (30), option (a): while the live carve shows the step past his stop that fails his margin, the
+    /// model is greyed and "Fails your margin" stands on the sample's own numbers line, after "needs"; nothing on the panel,
+    /// no bottom note. When it glides back to his stop, both go. Pictures on the 13-inch and the 11-inch.
+    func testAStepPastHisStopIsGreyedAndSaysItFails() async throws {
+        guard let frames = Self.toFrames else { throw XCTSkip("TOSAMPLE_FRAMES not set") }
+        for (size, name) in [(AppBuildHost.landscape13, "13"), (AppBuildHost.landscape11, "11")] {
+            let h = try setupPage(size)
+            var s = try Self.screen([frames], drawn: Self.drawn(frames), carving: true)
+            s.goals[.margin(1.5)] = [.onItsWay]   // the carve has gone past where his stop lands; that shape not called yet
+            await feed(h, s)
+            let p = TOSamplePlayer.shared
+            let x = try XCTUnwrap(p.numbers(0).holds)
+            XCTAssertLessThan(x, 1.5, "premise: the newest step fails his 150 % (\(x))")
+            XCTAssertEqual(p.shapes.failing, [0], "★ \(name)\": its model is greyed")
+            let note = try h.onScreen("toSampleFails-0", "★ \(name)\": Fails your margin")
+            let line = try h.onScreen("toSampleNumbers-0", "the numbers line")
+            let panel = try h.onScreen("toSettingsPanel", "the panel")
+            XCTAssertLessThan(note.minY - line.minY, 0.4 * line.height, "★ \(name)\": on the Holds line (\(note.integral) in \(line.integral))")
+            XCTAssertGreaterThan(note.minX, line.minX + 0.4 * line.width, "★ \(name)\": after needs (\(note.integral) in \(line.integral))")
+            XCTAssertFalse(note.intersects(panel), "★ nothing on the panel")
+            try shot(h, "to_\(name)_fails.png")
+            // his stop's shape is called: the sample glides back to it, and the grey and the note go
+            await feed(h, try Self.screen([frames], drawn: Self.drawn(frames)))
+            let y = try XCTUnwrap(p.numbers(0).holds)
+            XCTAssertGreaterThanOrEqual(y, 1.5, "premise: his stop holds his margin (\(y))")
+            XCTAssertEqual(p.shapes.failing, [], "★ \(name)\": back on his stop, no grey")
+            XCTAssertNil(h.frames.all["toSampleFails-0"], "★ \(name)\": and no note")
+        }
+    }
+
     // MARK: 4. carving, and Generative Design's versions
 
     func testPicturesCarvingAndGenerativeDesign() async throws {

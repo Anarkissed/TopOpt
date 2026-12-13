@@ -40,6 +40,9 @@ public enum TOSampleWords {
     /// "Holds 2.92×" (the carve Results page's format, two decimals as plan 2 draws it). ★ Rounded DOWN (review 19): a shape
     /// that fails never reads as passing ("Holds 1.50× · needs 1.5×" for 1.497 was rounded up past the line).
     public static func holds(_ x: Double) -> String { String(format: "Holds %.2f\u{00D7}", (x * 100 + 1e-7).rounded(.down) / 100) }
+    /// ★ His 12-13 ruling (30): beside "Holds 1.41× · needs 1.5×" while the sample shows a step that fails his margin (the
+    /// live carve's step past his stop, before it glides back), its model greyed.
+    public static let failsMargin = "Fails your margin"
     /// "needs 1.5×", "needs 1.75×", "needs 2×".
     public static func needs(_ m: Double) -> String { "needs " + times(m) }
     /// "26.7 g printed".
