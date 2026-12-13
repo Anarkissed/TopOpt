@@ -497,22 +497,7 @@ const char* finish_kind_words(const char* k) {
   return std::string(k) == "anchor" ? "screw or anchor area" : std::string(k) == "load" ? "load area" : "kept part";
 }
 
-// ── THE CHECK'S CODE (his decision via #362, 12-12; release 30; carve_words.hpp section 3) ─────────────────────────
-// Why a refused check gave no reading, from the exception's TYPE (never its words): std::bad_alloc out_of_memory; a
-// file or folder the check could not write (JobWriteError: write_text_file, analyze's output folder; FieldsWriteError:
-// fields.bin; a file system error; a full disk as a system error) free_space; the part giving the check nothing to
-// hold (JobShapeError: fixture faces tagged no voxels) check_shape_unusable; anything else engine_fault. A check that
-// returns with no printed grams is check_shape_unusable by its own result (below, in the passes).
-const char* finish_check_code(const std::exception& e) {
-  if (dynamic_cast<const std::bad_alloc*>(&e) != nullptr) return kCarveCheckOutOfMemory;
-  if (dynamic_cast<const JobWriteError*>(&e) != nullptr || dynamic_cast<const FieldsWriteError*>(&e) != nullptr ||
-      dynamic_cast<const std::filesystem::filesystem_error*>(&e) != nullptr)
-    return kCarveCheckFreeSpace;
-  if (const auto* s = dynamic_cast<const std::system_error*>(&e))
-    if (s->code() == std::errc::no_space_on_device) return kCarveCheckFreeSpace;
-  if (dynamic_cast<const JobShapeError*>(&e) != nullptr) return kCarveCheckShapeUnusable;
-  return kCarveCheckEngineFault;
-}
+// THE CHECK'S CODE: finish_check_code (to_carve.inc, beside the carve's own check; the redo's pick reads it too).
 
 }  // namespace
 

@@ -223,6 +223,10 @@ struct CarveOptions {
   const std::atomic<bool>* cancel = nullptr;
   std::function<void(const CarveFrameEvent&)> on_frame;
   std::function<void(int step, int round)> on_round;
+  // TEST ONLY (test_carve_redo_check_code): called in place of every full check's analyze_job (a step's end and, with
+  // check_frames "every_frame", each frame); its result or its throw is the check's, so a test can give each
+  // check_code its cause on the redo path. Empty: the check itself.
+  std::function<AnalyzeJobResult()> check_stand_in;
 
   // ── THE PREVIEW'S GRID (stage 7 step 12b; to_carve_grid.inc) ──
   // `carve.role`: recorded in carve.json; only a preview may take a fallback.
@@ -304,7 +308,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
 // whose printed grams are nearest the picked frame's when those were checked (every redone frame then gets its own
 // full check, step 8, so its grams are measured), else the one whose weight share is nearest (the run's "about"
 // grams read 3-4 % under the check), ties to the nearest round. The matched frame is checked; `passes` is false, with the reason, when it holds under the
-// job's safety margin or its kept parts are not all in one printed body. Writes to
+// job's safety margin or its kept parts are not all in one printed body. When the matched frame's full check gives
+// no reading, the redo's record says why in "check_code" (right after "reason"; absent when the check read), decided
+// as the finish's is (carve_words.hpp section 3; release 30, the reviewer 12-13): "free_space" (the reason is "Free
+// space, then run again" alone), "out_of_memory", "check_shape_unusable" or "engine_fault" (no strength sentence);
+// passes is then false. Writes to
 // `<runs_dir>/<run_id>/start<input.start>/`: the redone step's files (rung<k>.*, numbered as the path's step k),
 // its frames, and carve.json with mode "carve_redo", preview_run = input.run, the input, the match and passes;
 // one `REDO ...` line on stdout. His drawn parts are the input run's (not written again).
@@ -320,6 +328,8 @@ struct CarveRedoAsk {
   const std::atomic<bool>* cancel = nullptr;
   std::function<void(const CarveFrameEvent&)> on_frame;
   std::function<void(int step, int round)> on_round;
+  // TEST ONLY (test_carve_redo_check_code): CarveOptions::check_stand_in for the redone step's checks.
+  std::function<AnalyzeJobResult()> check_stand_in;
 };
 CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                               const SettingsRules& rules, const CarveRedoAsk& ask);
@@ -454,6 +464,8 @@ struct CarveModeAsk {
   std::function<void(int start_seed, int step, int round)> on_round;
   // TEST ONLY (test_carve_check_code): a carve_finish's CarveFinishAsk::check_stand_in.
   std::function<AnalyzeJobResult()> finish_check_stand_in;
+  // TEST ONLY (test_carve_redo_check_code): a carve_redo's CarveRedoAsk::check_stand_in.
+  std::function<AnalyzeJobResult()> redo_check_stand_in;
 };
 struct CarveModeResult {
   std::string run_json;                // <runs>/<carve.run>/run.json

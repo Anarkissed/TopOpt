@@ -409,6 +409,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       r.cancel = ask.cancel;
       r.on_frame = ask.on_frame;
       r.on_round = round_for(c.input_start);
+      r.check_stand_in = ask.redo_check_stand_in;  // TEST ONLY (empty: the check itself)
       return carve_redo_job(job, job_dir, materials, rules, r);
     });
   } else {
