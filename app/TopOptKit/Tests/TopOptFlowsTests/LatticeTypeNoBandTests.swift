@@ -51,11 +51,11 @@ final class LatticeTypeNoBandTests: XCTestCase {
         XCTAssertTrue(o.certifiable)
     }
 
-    /// The variant page's Optimize line leads with core's words, not the app's generator line
-    /// (wrong for BCCZ, which core neither builds nor certifies).
+    /// ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): the variant page's Optimize line (core's words
+    /// first) went with the page's Optimize; neither order is left in its model.
     func testOptimizeSaysCoresWordsFirst() throws {
         let page = try src("LatticePageModel.swift")
-        XCTAssertTrue(page.contains("let why = b.topologyReason ?? b.generatableReason ?? b.cellReason"))
+        XCTAssertFalse(page.contains("let why = b.topologyReason ?? b.generatableReason ?? b.cellReason"))
         XCTAssertFalse(page.contains("let why = b.generatableReason ?? b.topologyReason"))
     }
 

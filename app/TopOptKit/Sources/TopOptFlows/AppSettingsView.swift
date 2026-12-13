@@ -232,6 +232,7 @@ struct AppSettingsView: View {
             .sheet(isPresented: $strengthOpen) {
                 StrengthCheckPage(settings: strength) { strengthOpen = false }
                     .frame(minWidth: 700, minHeight: 640)
+                    .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
             }
     }
 
@@ -242,7 +243,8 @@ struct AppSettingsView: View {
                 .padding(.top, 3)
             VStack(alignment: .leading, spacing: DS.Space.s) {
                 row("Units") {
-                    SegmentedGlass(WeightUnit.allCases.map { .init($0, $0.label) }, selection: $settings.units, small: true)
+                    SegmentedGlass(WeightUnit.allCases.map { .init($0, $0.label) }, selection: $settings.units, small: true,
+                                   fingerWide: true)   // ★ his 12-12 (10a): as the Settings panel's Units
                         .background(publish("appSettingsUnits"))
                         .accessibilityIdentifier("app-settings-units")
                 }

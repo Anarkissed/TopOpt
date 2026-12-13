@@ -202,7 +202,8 @@ struct LibraryDetailsTable: View {
             // ★ notes30 (362's review): a load on bare vines has no valid margin — its words in both rows
             ("Strength margin", { i in summary(i).map { $0.marginWords ?? String(format: "%.2f (needs more than 1)", $0.worstCaseMargin) } ?? "—" }),
             ("Verdict", { i in summary(i).map { $0.marginWords ?? ($0.accepted ? "Strong enough" : "Not strong enough") } ?? "—" }),
-            ("Goal", { i in (library.snapshots[i.folder]?.minimizePlastic ?? true) ? "Minimize plastic" : "Strengthen" }),
+            // ★ stage 7 step 17: the Process in full; an old version keeps the label it was made with
+            ("Goal", { i in library.snapshots[i.folder].map(VersionProcessWords.words) ?? DesignProcess.topologyOptimization.title }),
             ("Resolution", { i in "\((library.snapshots[i.folder]?.quality ?? .fast).resolution)" }),
             ("Material", { i in library.snapshots[i.folder]?.material ?? "—" }),
             ("Saved", { i in library.snapshots[i.folder]?.savedAt.formatted(date: .abbreviated, time: .shortened) ?? "—" }),

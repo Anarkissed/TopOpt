@@ -22,6 +22,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 #include "topopt/face_region.hpp"
@@ -92,6 +93,62 @@ std::vector<NodeArea> face_node_areas(const VoxelGrid& grid,
 // Throws std::invalid_argument when no piece found a solid voxel.
 std::vector<NodalLoad> face_traction_loads(const std::vector<NodeArea>& areas,
                                            Vec3 total_force);
+
+// A LOAD AT A POINT (release 28; his yes 12-01, TOReview's ruling 12-01 02:30Z;
+// docs/design/to-rebuild/stages/stage-5-object-here-research.md, option 1): the
+// force F acts at `point` (mm, the model frame the grid sits in) and is carried by
+// the drawn face's nodes, shared by geometry (an RBE3-like distributing load; it
+// adds no stiffness):
+//   * the force, by node area, exactly as face_traction_loads (same expression,
+//     same order: with the point at the area centroid the loads are that
+//     function's, bit for bit);
+//   * the moment M = (point - c) x F about the area-weighted centroid c, as
+//     w_i (a x r_i), r_i = node_i - c, where J a = M and
+//     J = sum_i w_i (|r_i|^2 I - r_i r_i^T) (the area's polar second moment).
+// The node forces sum to F, and their moments about `point` sum to zero.
+// `point_is_move`: `point` is a MOVE from the centroid (the job's form: his move
+// from the centre of the picked faces), so a zero move is exactly today's loads.
+struct PointLoadShare {
+  Vec3 point;         // mm, where the load acts (centroid + move when given a move)
+  Vec3 centroid;      // mm, area-weighted centroid of the nodes
+  Vec3 moment;        // N mm, (point - centroid) x F
+  Vec3 spin;          // a (1/mm^2 x N): node i's moment force is w_i (a x r_i)
+  Vec3 force;         // N, F
+  double total_area = 0.0;  // mm^2, the nodes' total
+};
+
+// Thrown when the nodes cannot carry the moment: J has a direction of (near) zero
+// stiffness (the nodes lie along one line, or at one node) and the moment turns
+// about it. `what()` is the plain reason; the caller words it for the job.
+struct PointLoadUncarried : std::invalid_argument {
+  using std::invalid_argument::invalid_argument;
+};
+
+// J's eigenvalues at or below kPointLoadRankTol x the largest are "no stiffness";
+// a moment whose part along such a direction exceeds kPointLoadMomentTol x |M| is
+// refused. Exactly collinear nodes give ~1e-16; a one-voxel strip 100 voxels long
+// gives ~3e-4, and is carried.
+inline constexpr double kPointLoadRankTol = 1e-9;
+inline constexpr double kPointLoadMomentTol = 1e-9;
+
+std::vector<NodalLoad> face_point_loads(const VoxelGrid& grid,
+                                        const std::vector<NodeArea>& areas,
+                                        Vec3 total_force, Vec3 point,
+                                        PointLoadShare* share = nullptr,
+                                        bool point_is_move = false);
+
+// What one part of the patch (its own node areas, e.g. one picked face) receives
+// from a point load already shared over the whole patch: the net force, its part
+// along the outward normal (normal_n > 0 pulls the face away from the part), and
+// the sum of the outward parts of the nodes that pull (pull_n >= 0; a bore loaded
+// sideways pulls on one side even when its net is zero).
+struct PointLoadPart {
+  Vec3 force;            // N
+  double normal_n = 0.0;  // N, + = outward (a pull)
+  double pull_n = 0.0;    // N, the pulling nodes' outward parts
+};
+PointLoadPart point_load_part(const VoxelGrid& grid, const std::vector<NodeArea>& part,
+                              const PointLoadShare& share);
 
 // Anchor, clamp form: every node that carries at least `min_area_fraction` of a
 // full cell-face (spacing^2) is held in all three directions. A corner node of a

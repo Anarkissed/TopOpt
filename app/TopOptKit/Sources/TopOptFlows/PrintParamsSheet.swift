@@ -111,7 +111,7 @@ public struct PrintParamsSheet: View {
                 Text("Print Parameters").dsStyle(DS.TypeScale.title)
                 Text(project.paramsLocked
                      ? "Fixed for this project. Create a new project to print at different settings."
-                     : "Set once for this project — the optimizer accounts for how the part will actually print.")
+                     : "Set once for this project — the run accounts for how the part will actually print.")
                     .dsStyle(DS.TypeScale.subhead)
                     .foregroundStyle(DS.Color.textTertiary.color)
                     .fixedSize(horizontal: false, vertical: true)

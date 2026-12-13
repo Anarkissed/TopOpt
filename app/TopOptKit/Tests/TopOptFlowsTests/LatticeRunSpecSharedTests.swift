@@ -161,7 +161,13 @@ final class LatticeRunSpecSharedTests: XCTestCase {
         let app = try src("AppModel.swift"), ws = try src("WorkspacePlaceholder.swift")
         // ★ RE-PINNED (UI-Notes B3 slice 1, 5b5f6bd0, ledger O3): still the one builder; Topology's Optimize topology sends none
         XCTAssertTrue(app.contains("let latticeSpec = withLattice ? project.latticeRunSpec(emission: emission) : nil"))
-        XCTAssertTrue(app.contains("let emission = project.latticeJobRegions()"), "one emission (ruling 2)")
+        // ★ RE-PINNED (release 29 item 1): the one emission is built from the lattice groups' own regions (`main`), which
+        // Topology's own Optimize reads alone for its protections (LatticeProtectionFollowsSlabTests says why)
+        // ★ RE-PINNED (release 29, the reviewer's fork 2, 12-09): still one emission per request — Topology's own Optimize that
+        // carries the lattice reads release 28's (`topologyLatticeJobRegions`, its bytes pinned by LatticeProtectForksTests)
+        XCTAssertTrue(app.contains(
+            "let emission = topologyRun ? project.topologyLatticeJobRegions(main: main) : project.latticeJobRegions(main: main)"),
+            "one emission (ruling 2)")
         XCTAssertFalse(app.contains("LatticeAutoPosture.applied("), "the recipe moved")
         XCTAssertFalse(app.contains(".runSpec("), "the recipe moved")
         XCTAssertTrue(ws.contains("guard let spec = project.latticeRunSpec(emission: emission),"), "the variant's job")

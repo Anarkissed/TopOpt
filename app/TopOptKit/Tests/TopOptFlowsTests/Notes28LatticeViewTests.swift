@@ -328,8 +328,9 @@ final class Notes28BedFromBelowTests: XCTestCase {
     }
 
     /// ★ From under the bed it is a see-through tinted plate in front of the part, as Bambu Studio draws its plate: every part
-    /// pixel is seen THROUGH it (tinted, its own shading kept), the backdrop behind the bed is the plate too, and its grid is on
-    /// it — against the RED CONTROL, the stage as it was (`controlNoUnderGrid`). From above, not one pixel changes.
+    /// pixel is seen THROUGH it (tinted, its own shading kept), the backdrop behind the bed is the plate too (★ release 29: no
+    /// grid lines on it, testFromBelowNoGridLineIsDrawnAndFromAboveTheGridShows) — against the RED CONTROL, the stage as it was
+    /// (`controlNoUnderGrid`). From above, not one pixel changes.
     func testFromBelowTheBedIsASeeThroughPlateInFrontOfThePart() throws {
         let r = try renderer()
         defer { MeshRenderer.controlNoUnderGrid = false }
@@ -395,6 +396,57 @@ final class Notes28BedFromBelowTests: XCTestCase {
         print(String(format: "NOTES28 BELOW part way (weight %.2f at elevation %.3f): mean change %.1f against %.1f under", w, e, some, full))
         XCTAssertGreaterThan(some, 0.1 * full, "★ part way under, part of the plate")
         XCTAssertLessThan(some, 0.9 * full, "★ …not all of it: it fades in as he turns")
+    }
+
+    /// ★ Release 29 (the reviewer 12-09: "when the camera looks from below the plate, hide the floor grid so it is not drawn
+    /// across the part"): from under the bed no grid line is drawn, at any view under it — not over the part, not on the plate
+    /// around it (the plate's see-through tint stays); back above, the grid is as it was. A line is a sharp step between two
+    /// neighbouring pixels in what the stage adds to the picture, where the part's own picture is smooth. CONTROL: from above,
+    /// the same measure finds the floor's grid (before and after the views from below).
+    func testFromBelowNoGridLineIsDrawnAndFromAboveTheGridShows() throws {
+        let r = try renderer()
+        let n = 256
+        func lines(azimuth: Float, elevation: Float) throws -> (floor: Int, part: Int) {
+            r.camera.setOrientation(azimuth: azimuth, elevation: elevation)
+            let f = try XCTUnwrap(r.renderOffscreen(size: n, stage: true))
+            let plain = try XCTUnwrap(r.renderOffscreen(size: n, stage: false))
+            func luma(_ b: [UInt8], _ i: Int) -> Double { 0.299 * Double(b[i + 2]) + 0.587 * Double(b[i + 1]) + 0.114 * Double(b[i]) }
+            let isPart = stride(from: 0, to: plain.count, by: 4).map { plain[$0] > 8 || plain[$0 + 1] > 8 || plain[$0 + 2] > 8 }
+            // within 3 pixels of the part's outline (either side): neither floor nor part, for this measure
+            func nearEdge(_ x: Int, _ y: Int) -> Bool {
+                let me = isPart[y * n + x]
+                for dy in -3...3 { for dx in -3...3 {
+                    let xx = x + dx, yy = y + dy
+                    if xx >= 0, yy >= 0, xx < n, yy < n, isPart[yy * n + xx] != me { return true }
+                }}
+                return false
+            }
+            var floor = 0, part = 0
+            for y in 0..<n {
+                for x in 0..<(n - 1) where !nearEdge(x, y) && !nearEdge(x + 1, y) {
+                    let i = 4 * (y * n + x), j = i + 4
+                    guard abs(luma(plain, j) - luma(plain, i)) <= 2 else { continue }   // the part's own edges and shading steps
+                    let step = abs((luma(f, j) - luma(plain, j)) - (luma(f, i) - luma(plain, i)))
+                    if step > 6 { if isPart[y * n + x] { part += 1 } else { floor += 1 } }
+                }
+            }
+            return (floor, part)
+        }
+        let above = try lines(azimuth: 0.5, elevation: 0.6)
+        XCTAssertGreaterThan(above.floor, 50, "control: from above, the measure finds the floor's grid")
+        for (az, el) in [(0.5, -0.35), (0.5, -0.6), (2.0, -0.6), (-1.2, -1.2)] as [(Float, Float)] {
+            let below = try lines(azimuth: az, elevation: el)
+            print("R29 FROM BELOW (az \(az), el \(el)): grid steps on the floor \(below.floor), over the part \(below.part); "
+                  + "from above \(above.floor)")
+            XCTAssertTrue(r.stageEyeBelowFloorForTesting(aspect: 1), "premise: under the bed (az \(az), el \(el))")
+            XCTAssertEqual(below.part, 0, "★ no grid line drawn across the part (az \(az), el \(el))")
+            XCTAssertEqual(below.floor, 0, "★ nor on the plate around it (az \(az), el \(el))")
+        }
+        let again = try lines(azimuth: 0.5, elevation: 0.6)
+        XCTAssertEqual(again.floor, above.floor, "★ back above, the grid as it was")
+        let src = MeshRenderer.stageShaderSourceForTesting
+        XCTAssertTrue(src.contains("float a = lines * fade * graze * (1.0 - U.below);"),
+                      "★ the backdrop's own grid: none at any view under the bed (not only once the plate has faded in)")
     }
 }
 

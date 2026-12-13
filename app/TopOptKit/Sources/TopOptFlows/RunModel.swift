@@ -273,6 +273,11 @@ public struct RunRequest: Equatable, Sendable {
     /// The same request, asking a different question of core. A COPY rather than
     /// an in-place edit, so a request already handed to a runner cannot change
     /// mode underneath it.
+    /// ★ #362 (12-11): the Lattice stage's run on a shape Send to Lattice sent — its result is the Lattice stage's (`RunModel`
+    /// sets Topology's aside as a print file's run does). false on every other run.
+    public var onSentShape = false
+    public func onSentShapeRun() -> RunRequest { var copy = self; copy.onSentShape = true; return copy }
+
     public func withJobMode(_ mode: String) -> RunRequest {
         var copy = self
         copy.jobMode = mode
@@ -534,6 +539,10 @@ public enum RunFailure: Equatable, Sendable {
     /// as drawn is too weak (the pop-up offers Strengthen), it is too small for the nozzle, or the last version tried cut
     /// the load's path to every anchor. Only when its key is in the report (each is absent unless core's switch is on).
     case trueLoads(TrueLoadsFailure)
+    /// ★ TO stage 5, section 7 (his yes 2026-11-29, "Yes, opens by itself"): core's one reason, in its words (FailureNotice):
+    /// a run that ended on an error (the worker's error event, the iPad's bridge), or every version refused for a reason the
+    /// catalogue words (the LAST refused version's block). RunScreen draws its own pop-up (FailureNoticeCard).
+    case notice(FailureNotice)
 
     /// The strength-margin minimum every accepted variant must clear (core
     /// `MinimizePlasticOptions.margin_stop` default / ROADMAP M5.3).
@@ -545,7 +554,7 @@ public enum RunFailure: Equatable, Sendable {
     /// NAMES the grace it actually waited (an honest guard admits its own timeout) and
     /// points at "Keep waiting" for a run that may simply need longer.
     public static func stalledDuringSetup(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. This can happen "
       + "on a dense load scenario or a fine resolution — try the Fast resolution or a "
       + "simpler load scenario, then run again. If you think it just needs longer, tap "
@@ -557,7 +566,7 @@ public enum RunFailure: Equatable, Sendable {
     /// work on a much larger expanded grid — so when the stalled run used one, point
     /// the user straight at it (turning it off is the reliable workaround today).
     public static func stalledWithDesignBox(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. The growth space "
       + "(Allow growth here) makes this much more likely — try turning it off or making it "
       + "smaller, or use the Fast resolution, then run again. If you think it just "
@@ -577,16 +586,17 @@ public enum RunFailure: Equatable, Sendable {
     /// Substituted for an EMPTY core diagnostic so a genuine failure never renders
     /// a blank sheet (some core throws carry no `what()` text on device).
     public static let unknownSolverError =
-        "The optimizer stopped with an unspecified error. Please try again, or try "
+        "The run stopped with an unspecified error. Please try again, or try "
       + "a coarser resolution."
 
     /// Sheet headline.
     public var title: String {
         switch self {
-        case .solver: return "Optimization couldn’t finish"
+        case .solver: return "The run couldn’t finish"
         case .allRejectedOnMargin: return "Not strong enough to print"
         case .allRefusedAtFinalCheck: return "No print file passed the final check"
         case .trueLoads(let f): return f.title
+        case .notice(let n): return n.title
         }
     }
 
@@ -610,6 +620,8 @@ public enum RunFailure: Equatable, Sendable {
             return body
         case .trueLoads(let f):
             return f.message
+        case .notice(let n):
+            return n.cause + (n.fix.isEmpty ? "" : "\n\n" + FailureNoticeWords.tryThis + " " + n.fix)
         }
     }
 
@@ -963,7 +975,7 @@ public final class RunModel: ObservableObject {
     /// stream in (progressive results), then replaced by the authoritative final
     /// outcome when the run resolves. `@Published` so the results screen grows live.
     @Published public private(set) var outcome: OptimizeOutcome? {
-        didSet { outcomeIsPrintFile = LatticeSavedResult.isPrintFile(outcome) }   // ★ notes25: read once, not on every look
+        didSet { outcomeIsPrintFile = LatticeSavedResult.opensInLattice(outcome) }   // ★ #362: the Lattice stage's (a sent shape's too)   // ★ notes25: read once, not on every look
     }
 
     /// ★ notes25 (his iPad notes 11-23, Img 4/5: "The results tab should ONLY be in the Lattice stage so that I can ALSO run TO
@@ -974,7 +986,7 @@ public final class RunModel: ObservableObject {
     /// pair; a run that produced nothing puts them back exactly as they were. `outcome` stays the LAST run's (results.plist);
     /// this one is saved beside it (ProjectStore.otherResultsURL).
     @Published public private(set) var otherOutcome: OptimizeOutcome? {
-        didSet { otherIsPrintFile = LatticeSavedResult.isPrintFile(otherOutcome) }
+        didSet { otherIsPrintFile = LatticeSavedResult.opensInLattice(otherOutcome) }   // ★ #362
     }
     /// `outcome` is a print file's (the Lattice stage's), read once as it is set.
     public private(set) var outcomeIsPrintFile = false
@@ -1309,6 +1321,8 @@ public final class RunModel: ObservableObject {
                                     _ onVariant: @escaping (OptimizeOutcome) -> Void) throws -> OptimizeOutcome {
         // ★ Core's receipts name the core this app links (#358): stated once, before a run.
         CoreBuildIdentity.state()
+        // ★ TO stage 5, section 7: the iPad's run says its failure in the same pop-up as the Mac's (`onEngineFailure` below)
+        do {
         // ★ THE MODE DECIDES WHICH RUN THIS IS (maintainer, 2026-08-17). Routed
         // HERE, at the one on-device entry point every caller already goes
         // through, so a lattice request cannot reach the optimizer by taking a
@@ -1365,6 +1379,18 @@ public final class RunModel: ObservableObject {
             materialsPath: request.materialsPath, rulesPath: request.rulesPath,
             resolution: request.resolution, calmWeight: calm.weight, calmLengthMM: calm.lengthMM,
             progress: progress, onVariant: onVariant)
+        } catch let e as TopOptError {
+            throw onEngineFailure(e)
+        }
+    }
+
+    /// ★ TO stage 5, section 7: the engine refused the iPad's run. The bridge hands back core's text only (its guard; the
+    /// `failure` block is the CLI's), so the notice is named from that text (FailureNotice.fromEngineMessage) — the same
+    /// centred pop-up the Mac's run opens, the engine's words behind its (i).
+    static func onEngineFailure(_ e: TopOptError) -> FailureNoticeError {
+        let words = e.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        let said = words.isEmpty ? RunFailure.unknownSolverError : words
+        return FailureNoticeError(FailureNotice.fromEngineMessage(said), message: said)
     }
 
     // MARK: - Lifecycle
@@ -1399,7 +1425,7 @@ public final class RunModel: ObservableObject {
         canKeepWaiting = false
         waitingForFlexible = false   // ★ notes29
         // ★ notes25: the other stage's result steps aside (never retired by this run); this run's own stage's comes forward
-        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode)
+        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode || request.onSentShape)   // ★ #362
         // AJ1: HOLD the finished run's variants rather than dropping them. `outcome`
         // still has to be cleared (streamed variants append to it), but a run that
         // ends up producing nothing puts these back — see `preservedOutcome`.
@@ -1613,6 +1639,31 @@ public final class RunModel: ObservableObject {
         restorePreservedOutcome()
     }
 
+    /// ★ TO stage 5, section 7: the failure pop-up raised again (the "Show me" marker's tap): the same notice, as it was. Only
+    /// while no run is going; Close puts everything back exactly as the first Close did.
+    public func showAgain(_ n: FailureNotice) {
+        guard phase != .running else { return }
+        canKeepWaiting = false
+        failureShowsOnButton = false
+        failure = .notice(n)
+        phase = .failed
+    }
+
+    /// ★ TO stage 5, section 7: when every version is refused, the notice the pop-up says, in order —
+    ///   1. release 29 (F1): a Strengthen run whose part as drawn was refused before its solve (it is not held: the reference
+    ///      has no grams), "Anchor this part", never a mass of 0;
+    ///   2. the LAST refused version's own reason, when the catalogue words it.
+    /// nil: today's sheets ("Not strong enough to print", the final check, the nozzle, "Your part needs strengthening").
+    static func refusedNotice(_ reportJSON: Data?) -> FailureNotice? {
+        guard let d = reportJSON, let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        if let s = StrengthenReport.decode(r["strengthen"] as? [String: Any]), s.asDrawnRefused,
+           let n = FailureNotice.of(code: "not_held") {
+            return n
+        }
+        guard let n = FailureNotice.lastRefused(report: r), n.hasWords else { return nil }
+        return n
+    }
+
     /// Put the last completed run's results back when a run ended without producing
     /// any of its own (bar AJ1). A run that produced nothing — refused at pre-flight,
     /// thrown, cancelled before the first variant — must never destroy the run that
@@ -1728,8 +1779,10 @@ public final class RunModel: ObservableObject {
         // both build outcomes that do not know where they ran).
         let machine = SolvingMachine.dispatched(remote: remote, workerName: dispatchedWorkerName)
         func stamp(_ o: OptimizeOutcome) -> OptimizeOutcome {
-            o.withTiming(o.timing ?? (remote ? nil : localTiming))
+            let s = o.withTiming(o.timing ?? (remote ? nil : localTiming))
              .withSolvedBy(machine.recordedName)
+            // ★ his 12-11: the Lattice stage's run on a sent shape — its result is the Lattice stage's
+            return request.onSentShape ? s.latticeReportMarkedOnSentShape() : s
         }
         switch result {
         case .success(let o):
@@ -1768,7 +1821,12 @@ public final class RunModel: ObservableObject {
                 let worst = terminal?.worstCaseMargin ?? 0
                 // ★ R-07: when the final check on the print files refused the versions that were strong enough, say THAT,
                 // naming each as it was on screen (`shown`, from the streamed outcome this final one replaced).
-                if let b = o.reportJSON.flatMap(RunReportBlocks.decode(reportJSON:)), !FinalCheckWords.refused(b).isEmpty {
+                if let n = Self.refusedNotice(o.reportJSON) {
+                    // ★ TO stage 5, section 7: the last refused version's own reason, in its words, in place of "Not strong
+                    // enough to print" (which read 0.00× for a version refused for any other reason). A code the catalogue
+                    // does not word (not strong enough, the final check, ...) keeps today's sheets below.
+                    failure = .notice(n)
+                } else if let b = o.reportJSON.flatMap(RunReportBlocks.decode(reportJSON:)), !FinalCheckWords.refused(b).isEmpty {
                     let refused = FinalCheckWords.refused(b)
                     let lastRefused = terminal.map { t in refused.contains { abs($0.volumeFraction - t.requestedVolumeFraction) < 1e-6 } } ?? true
                     failure = .allRefusedAtFinalCheck(
@@ -1806,6 +1864,16 @@ public final class RunModel: ObservableObject {
                 progress = nil
                 phase = .succeeded
                 outcome = outcome.map(stamp)
+            } else if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+                // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"; it replaces B1/O1's button line for a
+                // failure the engine names): the ONE centred pop-up, in plain words — the engine's own text only behind its
+                // (i). An error with no notice (the Mac unreachable, a file that would not fetch) keeps the button line below.
+                diag("run failed: \(n.code): \(n.detail.isEmpty ? n.cause : n.detail)")
+                outcome = nil
+                failure = .notice(n)
+                lastEngineFailureText = n.detail.isEmpty ? n.cause : n.detail
+                lastEngineError = error
+                phase = .failed
             } else {
                 // Surface the core diagnostic — os_log it first so the reason is in
                 // the device log even before the sheet renders, and never leave the
@@ -1854,9 +1922,9 @@ public final class RunModel: ObservableObject {
             let n = outcome?.acceptedCount ?? 0
             return "\(request.projectName): \(n) result\(n == 1 ? "" : "s") ready"
         case .cancelled:
-            return "\(request.projectName): optimization cancelled"
+            return "\(request.projectName): run cancelled"
         case .failed:
-            return "\(request.projectName): optimization couldn’t finish"
+            return "\(request.projectName): the run couldn’t finish"
         default:
             return request.projectName
         }

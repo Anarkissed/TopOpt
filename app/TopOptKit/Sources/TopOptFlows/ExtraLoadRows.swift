@@ -9,7 +9,7 @@ struct ExtraLoadRows: View {
     let group: SelectionGroup
     let canEdit: Bool
     /// ★ §6: opens the aim pop-up for one load (nil: the first load); nil when there is none to open.
-    var aim: ((UUID?) -> Void)? = nil
+    var aim: ((UUID?, Bool) -> Void)? = nil   // (its load, and whether it becomes an Aim load at once: the menu's "Aim")
 
     private var force: ForceModel { project.force }
 
@@ -19,7 +19,7 @@ struct ExtraLoadRows: View {
                 block(e, index: i + 1)
             }
             HStack(spacing: DS.Space.s) {
-                Button { project.force.addExtraLoad(group.id) } label: {
+                Button { ExtraLoadRows.added(project, group.id) } label: {
                     Label(ExtraLoadCopy.add, systemImage: "plus").font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(DS.Color.accent.color)
                         .frame(minHeight: 44).contentShape(Rectangle())
@@ -56,6 +56,8 @@ struct ExtraLoadRows: View {
                 .accessibilityIdentifier("load-extra-trash-\(e.id.uuidString)")
             }
             .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .onTapGesture { AimPopups.shared.picked = group.id.uuidString + "-" + e.id.uuidString }   // ★ release 30: the list picks too
             HStack(spacing: DS.Space.s) {
                 Text("Kind").dsStyle(DS.TypeScale.caption).fontWeight(.bold).foregroundStyle(DS.Color.textPrimary.color)
                 Spacer(minLength: DS.Space.s)
@@ -63,7 +65,7 @@ struct ExtraLoadRows: View {
                     ForEach(LoadDirection.allCases, id: \.self) { d in
                         Button {
                             project.force.setExtraDirection(g, e.id, d)
-                            if d != .gravity, e.direction == .gravity { aim?(e.id) }   // ★ §6: made Push or Pull, the aim opens
+                            if d != .gravity, e.direction == .gravity { aim?(e.id, false) }   // ★ §6: made Push or Pull, the aim opens
                         } label: {
                             Text(d.title).dsStyle(DS.TypeScale.caption).fontWeight(.bold)
                                 .foregroundStyle((d == e.direction ? DS.Color.textPrimary : DS.Color.textSecondary).color)
@@ -104,7 +106,7 @@ struct ExtraLoadRows: View {
                     let choices = LoadAimCopy.choices(kind: e.direction)
                     Button(choices[0]) { project.force.setExtraAim(g, e.id, nil) }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { project.force.setExtraAim(g, e.id, .axis(i)) } }
-                    if let aim { Button(LoadAimCopy.aim) { aim(e.id) } }   // ★ §6: the aim pop-up
+                    if let aim { Button(LoadAimCopy.aim) { aim(e.id, true) } }   // ★ §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { project.force.extraLoads(g).first { $0.id == e.id }?.flipped ?? false },
                                                                     set: { project.force.setExtraFlipped(g, e.id, $0) }))
@@ -114,5 +116,16 @@ struct ExtraLoadRows: View {
         }
         .overlay(alignment: .top) { Rectangle().fill(DS.Color.strokeSubtle.color).frame(height: 1) }
         .background(CornerPairStyle.publish("loadExtra-\(e.id.uuidString)"))
+        .id(Self.scrollID(e.id))
+    }
+
+    /// ★ Release 30: a further load's block, for the list to bring to its middle.
+    static func scrollID(_ id: UUID) -> String { "loadExtra-\(id.uuidString)" }
+
+    /// ★ Release 30 (his "+" note, img 1): a load added — picked, and its block brought to the middle of the Selections list.
+    @MainActor static func added(_ project: ProjectModel, _ group: UUID) {
+        guard let id = project.force.addExtraLoad(group) else { return }
+        AimPopups.shared.picked = group.uuidString + "-" + id.uuidString
+        SelectionsScroll.shared.centre(scrollID(id))
     }
 }

@@ -35,6 +35,7 @@
 #include "topopt/fea.hpp"  // SolverStopped (the solver's safety net)
 #include "topopt/job.hpp"
 #include "topopt/carve.hpp"  // `carve` subcommand (stage 7 step 1)
+#include "topopt/carve_design.hpp"  // `carve-design-check` subcommand (stage 7 step 14)
 #include "topopt/lattice_layout_file.hpp"  // `lattice-file` subcommand
 #include "topopt/lattice_file_strength.hpp"  // its strength check (Install 3, V4)
 #include "topopt/lattice_sample.hpp"  // `lattice-sample` subcommand
@@ -74,6 +75,14 @@ int usage(const char* argv0) {
                "              [--no-iteration-csv] [--snapshots] "
                "[--snapshot-every N] [--snapshot-cap N]\n"
                "              [--threads N]\n"
+               "         a carve job (mode carve_path, carve_redo or carve_finish; stage 7 step 9):\n"
+               "         run <job.json> --runs DIR [--threads N] [--materials PATH] [--rules PATH]\n"
+               "              [--resume] [--cancel-at STEP:ROUND]:\n"
+               "         its files under DIR/<carve.run>/ (run.json, start<seed>/), FRAME lines as made;\n"
+               "         --resume carries on the stopped run carve.run (stage 7 step 15); --cancel-at (TEST\n"
+               "         ONLY) sets the cancel flag at that step's round, as the app's Cancel does\n"
+               "       %s carve-state <runs DIR> <run ID>: STATE none|done|cancelled|failed|stopped\n"
+               "       %s carve-memory <job.json> [--resolution N]: MEMORY gb=G cubes=C grid=NXxNYxNZ (no solve)\n"
                "       %s analyze <job.json> [--mesh PATH] [--smooth S] "
                "[--no-min-feature] [--out DIR]\n"
                "              [--materials PATH] [--rules PATH]\n"
@@ -124,7 +133,7 @@ int usage(const char* argv0) {
                "--no-iteration-csv disables)\n"
                "  snapshots/*.f16    float16 density snapshots (opt-in "
                "--snapshots; ~10.8 MB each at 5.4M voxels)\n",
-               argv0, argv0, argv0, argv0, argv0, argv0);
+               argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
   std::fprintf(stderr,
                "       %s flexible <job.json> [--out DIR] [--flexible-materials PATH]\n"
                "         the FLEXIBLE stage's squish maths (a job with a \"flexible\"\n"
@@ -385,12 +394,21 @@ int run_analyze(int argc, char** argv, const std::string& materials_default,
                   s.min_feature_limited ? "  [constraint STOPPED smoothing]" : "");
       std::printf("  smoothed mesh: %s\n", r.smoothed_mesh_path.c_str());
     }
-    std::printf("  peak stress: %.4g MPa   worst-case margin: %.4g "
-                "(required %.4g)\n",
-                a.max_von_mises, a.margin.worst_case, r.margin_required);
+    // NOT HELD (release 29, F1): refused before the solve, there is no stress to print.
+    const bool not_solved = !r.not_held.empty() && r.fields_path.empty();
+    if (not_solved)
+      std::printf("  peak stress: none (no solve run)   required margin %.4g\n",
+                  r.margin_required);
+    else
+      std::printf("  peak stress: %.4g MPa   worst-case margin: %.4g "
+                  "(required %.4g)\n",
+                  a.max_von_mises, a.margin.worst_case, r.margin_required);
     std::printf("  load case: %s\n",
                 job.loads.present ? "declared external load" : "self-weight");
-    std::printf("  verdict: %s\n", a.accepted ? "ACCEPTED" : "REJECTED");
+    if (!r.not_held.empty())
+      std::printf("  verdict: REJECTED (%s)\n", r.not_held.c_str());
+    else
+      std::printf("  verdict: %s\n", a.accepted ? "ACCEPTED" : "REJECTED");
     std::printf("  voxel mass: %.4g g", r.voxel_mass_grams);
     if (r.analyzed_mesh)
       std::printf("   mesh mass: %.4g g", r.mesh_mass_grams);
@@ -634,6 +652,8 @@ int run_carve(int argc, char** argv, const std::string& materials_default,
 //   --input-run RUN [--input-start K] --input-step S [--input-round end]   input.run / start / step / round
 //   [--finish-tubes on|off] [--finish-round-box floor|walls|off] [--finish-grid-resolution N] [--finish-keep-as-is]
 //   [--threads N] [--keep-stages] (TEST ONLY: each stage's own file written too)
+//   [--finish-no-thin] (TEST ONLY: the weld's input not thinned first, for comparisons)
+//   [--finish-whole-weld] (TEST ONLY: the whole file welded as before, not near the keep regions only)
 // Exit 0 = finished (passes or not: carve.json and the FINISH line say), 1 = refused or failed, 2 = usage.
 int run_carve_finish(int argc, char** argv, const std::string& materials_default, const std::string& rules_default) {
   if (argc < 3) return usage(argv[0]);
@@ -652,6 +672,8 @@ int run_carve_finish(int argc, char** argv, const std::string& materials_default
     const std::string arg = argv[i];
     if (arg == "--finish-keep-as-is") { ask.keep_as_is = true; continue; }
     if (arg == "--keep-stages") { ask.keep_stages = true; continue; }  // TEST ONLY
+    if (arg == "--finish-no-thin") { ask.no_thin = true; continue; }  // TEST ONLY
+    if (arg == "--finish-whole-weld") { ask.whole_weld = true; continue; }  // TEST ONLY
     if (i + 1 >= argc) { bad = true; break; }
     const std::string val = argv[++i];
     long k = 0;
@@ -769,6 +791,37 @@ int run_preflight(int argc, char** argv, const std::string& materials_default) {
 
 // `lattice-variant` subcommand — LATTICE A FINISHED VARIANT (task
 // 2026-08-02-lattice-a-variant). Returns the process exit code.
+// `carve-design-check` subcommand -- A FRESH CHECK OF A STORED PICK (carve_design.hpp; stage 7 step 14, a dev door):
+//   carve-design-check <job.json> --design <design.bin> --out DIR [--materials P]
+// The stored design gets the finish's own check again; its fields.bin (+ scenario_fields.bin) go to DIR and one
+// DESIGN-CHECK line (recorded and checked margins) to stdout. Exit 0 = checked, 1 = refused or failed, 2 = usage.
+int run_carve_design_check(int argc, char** argv, const std::string& materials_default) {
+  if (argc < 3) return usage(argv[0]);
+  const std::string job_path = argv[2];
+  std::string materials_path = materials_default, design, out_dir;
+  for (int i = 3; i < argc; ++i) {
+    const std::string arg = argv[i];
+    if (i + 1 >= argc) return usage(argv[0]);
+    if (arg == "--design") design = argv[++i];
+    else if (arg == "--out") out_dir = argv[++i];
+    else if (arg == "--materials") materials_path = argv[++i];
+    else return usage(argv[0]);
+  }
+  if (design.empty() || out_dir.empty()) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: takes <job.json> --design <design.bin> --out DIR\n");
+    return 2;
+  }
+  try {
+    const topopt::JobDescription job = topopt::load_job_file(job_path);
+    const topopt::MaterialLibrary materials = topopt::load_materials_file(materials_path);
+    topopt::carve_design_check_job(job, dirname_of(job_path), materials, design, out_dir);
+    return 0;
+  } catch (const std::exception& e) {
+    std::fprintf(stderr, "topopt-cli: carve-design-check: %s\n", e.what());
+    return 1;
+  }
+}
+
 int run_lattice_variant(int argc, char** argv,
                         const std::string& materials_default,
                         const std::string& rules_default) {
@@ -1148,9 +1201,40 @@ int main(int argc, char** argv) {
   // `carve` — the carve (carve.hpp; stage 7 step 1, a dev door): nothing in `run` reaches it.
   if (argc >= 2 && std::string(argv[1]) == "carve")
     return run_carve(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-state` — a carve run's state from its files alone (carve.hpp carve_run_state; stage 7 step 15).
+  if (argc >= 2 && std::string(argv[1]) == "carve-state") {
+    if (argc != 4) return usage(argv[0]);
+    std::printf("STATE %s\n", topopt::carve_run_state(argv[2], argv[3]).c_str());
+    return 0;
+  }
+  // `carve-memory` — how much memory a carve of this job takes (carve.hpp carve_memory_estimate_gb; the measured
+  // rule, 12-12): the job's own grid at its resolution, or at --resolution N. No solve, nothing written. For the
+  // worker's check before a run. Prints `MEMORY gb=G cubes=C grid=NXxNYxNZ`.
+  if (argc >= 2 && std::string(argv[1]) == "carve-memory") {
+    if (argc != 3 && !(argc == 5 && std::string(argv[3]) == "--resolution")) return usage(argv[0]);
+    try {
+      topopt::JobDescription job = topopt::load_job_file(argv[2]);
+      if (argc == 5) {
+        char* end = nullptr;
+        const long r = std::strtol(argv[4], &end, 10);
+        if (end == argv[4] || *end != '\0' || r < 1 || r > 512) return usage(argv[0]);
+        job.resolution = static_cast<int>(r);
+      }
+      const topopt::CarveGridSize g = topopt::carve_grid_size(job, dirname_of(argv[2]));
+      std::printf("MEMORY gb=%.2f cubes=%lld grid=%dx%dx%d\n", topopt::carve_memory_gb_for_cubes(g.cubes), g.cubes,
+                  g.nx, g.ny, g.nz);
+      return 0;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "topopt-cli: carve-memory: %s\n", e.what());
+      return 1;
+    }
+  }
   // `carve-finish` — the finish on the pick (carve.hpp; stage 7 step 12, a dev door).
   if (argc >= 2 && std::string(argv[1]) == "carve-finish")
     return run_carve_finish(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS, TOPOPT_CLI_DEFAULT_RULES);
+  // `carve-design-check` — a fresh check of a stored pick's design.bin (stage 7 step 14, a dev door).
+  if (argc >= 2 && std::string(argv[1]) == "carve-design-check")
+    return run_carve_design_check(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS);
   // `lattice-variant` — lattice a FINISHED variant, no optimization at all.
   if (argc >= 2 && std::string(argv[1]) == "lattice-variant")
     return run_lattice_variant(argc, argv, TOPOPT_CLI_DEFAULT_MATERIALS,
@@ -1230,33 +1314,54 @@ int main(int argc, char** argv) {
   // because a run that pins every performance core makes the machine unusable
   // for the hours it takes, and "wait until tonight" is not a setting.
   int threads = 0;
+  // THE CARVE'S JOB MODES (stage 7 step 9; B2): a carve_path / carve_redo / carve_finish job runs with
+  // --runs DIR, the project's runs folder (its files under DIR/<carve.run>/), never --out.
+  std::string runs_dir;
+  bool out_given = false, observability_given = false;
+  // Stage 7 step 15: carry on a stopped carve run; TEST ONLY: cancel it at a step's round.
+  bool carve_resume = false;
+  int cancel_step = -1, cancel_round = -1;
   for (int i = 3; i < argc; ++i) {
     const std::string arg = argv[i];
     // Value-less flags first.
+    if (arg == "--resume") {
+      carve_resume = true;
+      continue;
+    }
     if (arg == "--no-iteration-csv") {
       obs.iteration_csv = false;
+      observability_given = true;
       continue;
     }
     if (arg == "--snapshots") {
       obs.density_snapshots = true;
+      observability_given = true;
       continue;
     }
     // Every remaining flag takes a value.
     if (i + 1 >= argc) return usage(argv[0]);
     if (arg == "--out") {
       out_dir = argv[++i];
+      out_given = true;
+    } else if (arg == "--runs") {
+      runs_dir = argv[++i];
     } else if (arg == "--materials") {
       materials_path = argv[++i];
     } else if (arg == "--rules") {
       rules_path = argv[++i];
     } else if (arg == "--snapshot-every") {
       obs.snapshot_every = std::atoi(argv[++i]);
+      observability_given = true;
       if (obs.snapshot_every < 1) return usage(argv[0]);
     } else if (arg == "--snapshot-cap") {
       obs.snapshot_cap = std::atoi(argv[++i]);
+      observability_given = true;
     } else if (arg == "--threads") {
       threads = std::atoi(argv[++i]);
       if (threads < 1) return usage(argv[0]);
+    } else if (arg == "--cancel-at") {
+      if (std::sscanf(argv[++i], "%d:%d", &cancel_step, &cancel_round) != 2 || cancel_step < 0 || cancel_round < 1)
+        return usage(argv[0]);
     } else {
       return usage(argv[0]);
     }
@@ -1304,6 +1409,51 @@ int main(int argc, char** argv) {
         topopt::load_materials_file(materials_path);
     const topopt::SettingsRules rules =
         topopt::load_settings_rules_file(rules_path);
+
+    // ── THE CARVE'S JOB MODES (stage 7 step 9; carve.hpp carve_mode_job; B2) ──
+    // The same carve the `carve` and `carve-finish` dev doors run, the keys mapped one to one; the FRAME,
+    // REDO and FINISH lines are printed as they are made. Its files go to --runs DIR, never --out.
+    if (job.carve.present || !runs_dir.empty()) {
+      if (!job.carve.present) {
+        std::fprintf(stderr, "topopt-cli run: --runs is for a carve job (mode carve_path, carve_redo or "
+                             "carve_finish); this job's mode is \"%s\" (give --out)\n", job.mode.c_str());
+        return 2;
+      }
+      if (runs_dir.empty() || out_given || observability_given) {
+        std::fprintf(stderr, "topopt-cli run: a %s job takes --runs DIR (the project's runs folder; its files "
+                             "go to DIR/<carve.run>/), and may set --threads, --materials and --rules; not --out "
+                             "or the run's observability flags\n", job.mode.c_str());
+        return 2;
+      }
+      try {
+        topopt::CarveModeAsk ask;
+        ask.runs_dir = runs_dir;
+        ask.threads = threads;
+        ask.resume = carve_resume;
+        // TEST ONLY (--cancel-at): the flag set from the round callback, as the app's Cancel sets it.
+        static std::atomic<bool> cancel_flag{false};
+        if (cancel_step >= 0) {
+          ask.cancel = &cancel_flag;
+          ask.on_round = [cancel_step, cancel_round](int, int step, int round) {
+            if (step == cancel_step && round >= cancel_round) cancel_flag.store(true);
+          };
+        }
+        const topopt::CarveModeResult r =
+            topopt::carve_mode_job(job, dirname_of(job_path), materials, rules, ask);
+        std::printf("carve: record %s%s%s\n", r.run_json.c_str(), r.cancelled ? " (cancelled)" : "",
+                    r.resumed ? " (carried on)" : "");
+        return 0;
+      } catch (const topopt::SolverStopped& e) {
+        std::fprintf(stderr, "topopt-cli: %s: the solver stopped: %s\n", job.mode.c_str(), e.what());
+        // The one plain sentence on screen, LAST on stderr (carve_words.hpp; the worker sends only it).
+        std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::kCarveStoppedEarly);
+        return 4;
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "topopt-cli: %s: %s\n", job.mode.c_str(), e.what());
+        std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::carve_screen_sentence(e).c_str());
+        return 1;
+      }
+    }
 
     // emit_progress = true: stream PROGRESS/VARIANT checkpoint lines to stdout and
     // export each accepted variant as it completes, so a wrapper (the LAN worker,
@@ -1390,9 +1540,22 @@ int main(int argc, char** argv) {
           v.accepted ? "accepted"
           : v.report.rejection_reason == topopt::kAnchorDetachedReason
               ? "rejected (anchored piece detached: see the WARNING above)"
+          // Release 29 (F1/F2): a version the finish check refused as not held.
+          : v.report.rejection_reason.find("not held: ") != std::string::npos
+              ? ("rejected (" + v.report.rejection_reason + ")").c_str()
               : "rejected (below margin_stop)");
       // CORE LIST item 41 — a file carrying more than one body, or dropped specks.
-      if (v.report.bodies_reported && v.accepted)
+      // Release 29 (C): a bodies block that is there only for the dropped list (a grid
+      // with no Fixture or no Load voxel keeps the largest body, and v3 counts no speck)
+      // says the pieces dropped, not "0 loose speck(s)"; every other block as before.
+      const bool bodies_before = v.report.bodies_exported > 1 || v.report.specks_dropped > 0 ||
+                                 v.report.anchored_pieces_lost > 0 || v.report.bridges > 0;
+      const long long pieces_dropped =
+          static_cast<long long>(v.report.dropped_pieces.size()) + v.report.dropped_more_count;
+      if (v.report.bodies_reported && v.accepted && !bodies_before && pieces_dropped > 0)
+        std::printf("        %d bodies exported, %lld piece(s) dropped\n",
+                    v.report.bodies_exported, pieces_dropped);
+      if (v.report.bodies_reported && v.accepted && bodies_before)
         std::printf("        %d bodies exported, %d loose speck(s) dropped "
                     "(%lld voxels)%s\n",
                     v.report.bodies_exported, v.report.specks_dropped,
@@ -1513,6 +1676,11 @@ int main(int argc, char** argv) {
     return report_solver_stopped(e, job_path, out_dir, stop_report, stop_model);
   } catch (const std::exception& e) {
     std::fprintf(stderr, "topopt-cli: %s\n", e.what());
-    return report_failure(e, job_path, out_dir, stop_report, stop_model);
+    // A carve job (--runs, no --out) that failed before it ran writes no report.json into the working folder.
+    const int rc = report_failure(e, job_path, !runs_dir.empty() && !out_given ? std::string() : out_dir, stop_report,
+                                  stop_model);
+    // ... and its one plain sentence on screen, LAST on stderr (carve_words.hpp; the worker sends only it).
+    if (!runs_dir.empty()) std::fprintf(stderr, "%s%s\n", topopt::kCarveMessagePrefix, topopt::kCarveStoppedEarly);
+    return rc;
   }
 }

@@ -218,7 +218,7 @@ public enum LoadCasePreflight {
             return nil
         }
         if !undirected.isEmpty {
-            return .block("Can’t optimize — " + undirected.joined(separator: " "))
+            return .block("Can’t run — " + undirected.joined(separator: " "))
         }
         let dead = diagnoses.filter { $0.health.isDead }
         if dead.isEmpty { return .allow }
@@ -249,7 +249,7 @@ public enum LoadCasePreflight {
         var fix = "Increase the resolution (Balanced or Fine)"
         if anyTooSmall { fix += ", pick a larger face" }
         if anyZero { fix += ", set a non-zero weight" }
-        return "Can’t optimize — \(why): \(names). \(fix), then run again."
+        return "Can’t run — \(why): \(names). \(fix), then run again."
     }
 
     /// The partial-dead warn copy: proceed, but flag the dead group(s).
@@ -257,7 +257,7 @@ public enum LoadCasePreflight {
                             qualityTitle: String, spacingMM: Double) -> String {
         let names = dead.map { "“\($0.label)”" }.joined(separator: ", ")
         let plural = dead.count > 1
-        return "Optimizing without \(names): th\(plural ? "ose loads" : "at load") may not "
+        return "Running without \(names): th\(plural ? "ose loads" : "at load") may not "
              + "register at \(spacingPhrase(qualityTitle, spacingMM)). Use Balanced or Fine, "
              + "or a larger face, to include \(plural ? "them" : "it")."
     }

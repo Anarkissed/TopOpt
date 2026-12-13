@@ -135,8 +135,10 @@ final class FlexibleR7U21HookTests: XCTestCase {
         // (44 pt targets on Browse and the material menu, and the frames the sweep reads) each carry "★ B10" and come out too.
         dropLine(containing: "★ B10")
         XCTAssertFalse(s.contains("flexDraft"), "★ no other line reads the draft")
-        XCTAssertEqual(s.components(separatedBy: "\n").count, 251, "★ today's 250 lines (and the last newline)")
+        // re-pinned by stage 7 step 16 (2026-12-07, his fork 2 pick b): the Minimize plastic toggle left the sheet (its body
+        // line, the blank after it and its 33-line view; a 2-line note took its place): 250 → 217 lines, Quality follows the material.
+        XCTAssertEqual(s.components(separatedBy: "\n").count, 218, "★ today's 217 lines (and the last newline)")
         XCTAssertTrue(s.contains("\n            fileRow.padding(.top, DS.Space.xl3)\n\n            Text(\"PRINT PROCESS\")\n"))
-        XCTAssertTrue(s.contains("                .padding(.top, DS.Space.xl2)\n" + Self.todaysSegments.dropLast() + "\n            .padding(.top, DS.Space.sm)\n\n            materialDropdown.padding(.top, DS.Space.l)\n\n            minimizePlasticRow.padding(.top, DS.Space.l)\n"))
+        XCTAssertTrue(s.contains("                .padding(.top, DS.Space.xl2)\n" + Self.todaysSegments.dropLast() + "\n            .padding(.top, DS.Space.sm)\n\n            materialDropdown.padding(.top, DS.Space.l)\n\n            qualityPicker.padding(.top, DS.Space.l)\n"))
     }
 }

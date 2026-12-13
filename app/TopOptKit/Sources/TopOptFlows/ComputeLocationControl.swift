@@ -46,6 +46,7 @@ struct ComputeLocationControl: View {
         .onAppear { compute.startBrowsing() }
         .sheet(isPresented: $showPicker) {
             ComputeLocationSheet(compute: compute)
+                .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
         }
     }
 

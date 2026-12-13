@@ -534,6 +534,8 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   std::uint64_t f_off = 0;
   std::uint32_t f_bytes = 0;
   bool step_made = false, frame_found = false;
+  double step_target = 0.0;  // the step's own target and rounds, for the design.bin variant (step 14)
+  int step_rounds = 0;
   // STEP 12B: the input run's role and grid (a run from before step 12b records neither: a final on the job's grid)
   std::string in_role = "final";
   int in_res = job_asked.resolution;
@@ -544,6 +546,8 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     for (const fj::Value& r : fj::as_array(fj::require(doc, "rungs", cj_path), "rungs").arr) {
       if (fj::as_int(fj::require(r, "rung", cj_path), "rung") != k) continue;
       step_made = true;
+      step_target = fj::as_number(fj::require(r, "target", cj_path), "target");
+      step_rounds = fj::as_int(fj::require(r, "iterations", cj_path), "iterations");
       if (mid) continue;
       target_g = fj::as_number(fj::require(r, "printed_grams", cj_path), "printed_grams");
       step_margin = fj::as_number(fj::require(r, "check_margin", cj_path), "check_margin");
@@ -726,7 +730,9 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     si.shell_mm = outer + (o.wall_loops - 1) * o.wall_line_width_mm;
   }
   if (o.infill_percent > 0.0 && o.infill_percent <= 100.0) si.infill = o.infill_percent / 100.0;
-  const fine::Space S = fine::make_space(raw, std::move(si));
+  // THE FINISH'S MEMORY DIET (12-11): S is not const so that a map is given back once its last reader is done (the
+  // passes read S through a const reference and never a map given back; each drop below names its readers)
+  fine::Space S = fine::make_space(raw, std::move(si));
   const fine::Grid& Gf = S.G;
   std::fprintf(stderr,
                "[finish] fine grid %d x %d x %d at %.3f mm (a quarter of the %.3f mm cube); exact zone: %d bolt Keep "
@@ -772,49 +778,81 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     p1 = fine::tube_reskin(S, p0, &r);
     reps.push_back({"tubes", r});
     // the wall cut reads the re-skin's FILE back (its exact distance), as the Python's chain read tube_reskin's file
-    p1 = fine::mesh_sdf(fine::mesh_tets(p1, Gf), Gf);
+    const TriangleMesh t1 = fine::mesh_tets(p1, Gf);
+    fine::Field().swap(p1);  // the diet: the mesh holds it now
+    p1 = fine::mesh_sdf(t1, Gf);
   }
   auto stage_file = [&](const char* name, const fine::Field& f) {  // TEST ONLY (--keep-stages)
     if (ask.keep_stages) write_stl_file(join_path(out_dir, std::string("stage_") + name + ".stl"), fine::mesh_tets(f, Gf));
   };
   stage_file("rejoined", p0);
   if (ask.tubes) stage_file("tubes", p1);
+  if (ask.tubes) fine::Field().swap(p0);  // the diet: with the re-skin on, its file is the wall cut's input; p0 is not read again
   const fine::Field& in_cut = ask.tubes ? p1 : p0;
   // 4 L1 and the exact wall cut; 5 Rounded edges. The last pass is the one run again to match the grams.
-  const fine::WallCut wall(S, in_cut, !ask.keep_as_is);
+  auto wall = std::make_unique<const fine::WallCut>(S, in_cut, !ask.keep_as_is);
+  std::vector<char>().swap(S.Nf);  // the diet: the forbidden cubes are read by the wall cut's let-in only (its constructor)
   const bool round = !ask.keep_as_is && ask.round_box != "off" && S.in.has_box;
   const double R = S.in.has_box ? fine::round_box_mm(S.in.box) : 0.0;
   json += ", \"round_mm\": " + json_num(round ? R : 0.0) + "}";
   std::unique_ptr<fine::RoundBox> rbox;
   fine::Field p2;
   auto last_pass = [&](double factor, fine::PassReport* r) -> fine::Field {
-    if (!round) return wall.run(factor, r);
+    if (!round) return wall->run(factor, r);
     return rbox->run(factor, r);
   };
   if (round) {
     fine::PassReport r;
-    p2 = wall.run(1.0, &r);
+    p2 = wall->run(1.0, &r);
     reps.push_back({"wall_cut", r});
     stage_file("wall_cut", p2);
+    // the diet: the wall cut is not run again (Rounded edges is the last pass): its maps, its input and the exact
+    // shapes (read by the wall cut's run only; Rounded edges reads the zone, the box, the kept cubes) given back
+    wall.reset();
+    fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(S.phiX);
     // Rounded edges read the wall cut's FILE back (its exact distance), as the Python's test (a) read the finished
     // file: the pull and the round offset a true distance, so a thin skin does not open
-    p2 = fine::mesh_sdf(fine::mesh_tets(p2, Gf), Gf);
+    {
+      const TriangleMesh t2 = fine::mesh_tets(p2, Gf);
+      fine::Field().swap(p2);  // the diet: the mesh holds it now
+      p2 = fine::mesh_sdf(t2, Gf);
+    }
     rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
   }
   // E1's chain: his keep regions as drawn, his Keep clears cut exactly, welded as written; not clean -> the fine grid
   std::shared_ptr<const KeepClearCut> cut_once;
   const RunFinish fin = make_run_finish(job, o, &model, G, &cut_once);
-  auto weld = [&](const fine::Field& phi, std::string* note) {
-    TriangleMesh m = fine::mesh_tets(phi, Gf);
+  auto weld = [&](TriangleMesh m, std::string* note) {  // m: the pass's map meshed (fine::mesh_tets)
     const double vox = h * h * h;
-    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped
-    if (fin.part != nullptr && !job.keep_regions.empty())
-      m = keep_regions_exact(m, *fin.part, job.keep_regions, vox, h / fine::kUp);
+    // THE THIN MESH (his 12-11 decisions "Let's do both. Weld locally and a thin mesh", "Gentle"; plan-weld.md): the
+    // file thinned first, within 0.007 mm (RMS to its planes) and 0.035 mm both ways, so the weld holds a quarter of
+    // it or less. TEST ONLY --finish-no-thin keeps the file as meshed.
+    // THE WELD'S ZONE AS MESHED (run_job.cpp WeldZone): within 0.11 mm (kFuse, the joint's slab) plus 0.2 mm and two
+    // fine cells of the surfaces his keep regions and Keep clears cut along, the file is not thinned, so the weld's
+    // booleans cut the same triangles as before (a thinned surface under his part's kFuse lip moved it 0.05 mm on the
+    // motor mount).
+    if (!ask.no_thin) {
+      ThinStats ts;
+      ThinOptions to;
+      const WeldZone zone = weld_zone(job.keep_regions, fin.keep_clears,
+                                      fin.keep_clear_cut != nullptr && fin.keep_clear_cut->any, 0.31 + 2.0 * Gf.s);
+      if (!zone.prims.empty()) to.fixed = [&zone](const Vec3& p) { return zone.near(p); };
+      m = thin_mesh(std::move(m), to, &ts);
+      std::fprintf(stderr, "[finish] thin mesh: %lld -> %lld triangles (%.1f %%) in %d tile(s), %lld locked, %lld kept near "
+                   "the keep regions and Keep clears, %lld crease points; the furthest moved vertex %.4f mm from the old "
+                   "surface, the furthest old point %.4f mm from the new; %.1f s\n",
+                   ts.triangles_in, ts.triangles_out, ts.triangles_in > 0 ? 100.0 * ts.triangles_out / ts.triangles_in : 0.0,
+                   ts.tiles, ts.locked, ts.fixed, ts.crease_points, ts.max_vertex_off_mm, ts.max_original_off_mm, ts.seconds);
+    }
+    // ONE BODY (12-10): the design let into his kept part where it meets it; a loose skin under a fine cell dropped.
+    // THE LOCAL WELD (12-11, plan-weld.md): only near the keep regions and Keep clears (weld_near_keeps), the whole
+    // file as before when the stitched file is not clean or has more bodies (said on stderr). TEST ONLY
+    // --finish-whole-weld welds the whole file.
     double cut = 0.0;
-    if (fin.part != nullptr && fin.keep_clear_cut != nullptr)
-      m = keep_clear_exact(m, *fin.keep_clear_cut, *fin.part, fin.keep_clears, job.keep_regions, vox, &cut,
-                           fin.ctx.min_thickness_mm);
-    m = weld_as_written(m);
+    std::string how;
+    m = finish_weld_file(std::move(m), fin.part, job.keep_regions, fin.keep_clear_cut.get(), fin.keep_clears, vox,
+                         h / fine::kUp, fin.ctx.min_thickness_mm, !ask.whole_weld, &cut, &how);
+    if (!how.empty()) std::fprintf(stderr, "[finish] weld: %s\n", how.c_str());
     const WrittenAudit w = audit_as_written(m);
     char buf[320];
     if (w.non_manifold_edges || w.non_manifold_vertices || w.boundary_edges) {
@@ -834,7 +872,7 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   // 8 the grams: the last pass at factor 1, then aimed at the check's miss (at most three passes)
   const std::string fin_stl = join_path(out_dir, "finished.stl"), chk_dir = join_path(out_dir, "finished_check");
   double f_prev = 0.0, g_prev = 0.0, factor = 1.0;
-  fine::Field phi;
+  std::vector<double> cf;  // the finished shape's coarse fill (below), taken from each pass's map before it is meshed
   fine::PassReport last_r;
   std::string weld_note;
   CarveCheck chk;
@@ -843,13 +881,23 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   int pass_n = 0;
   for (; pass_n < 3; ++pass_n) {
     last_r = fine::PassReport{};
-    phi = last_pass(factor, &last_r);
-    file = weld(phi, &weld_note);
-    write_stl_file(fin_stl, file);
-    if (ask.keep_stages) {  // TEST ONLY: each pass's field before the weld, and its welded file
-      stage_file(("pass" + std::to_string(pass_n + 1)).c_str(), phi);
-      write_stl_file(join_path(out_dir, "stage_pass" + std::to_string(pass_n + 1) + "_welded.stl"), file);
+    // THE FINISH'S MEMORY DIET (12-11): the pass's map is read twice, by its coarse fill and by the mesher; it is given
+    // back before the weld and the check (neither reads it). So are Rounded edges' own maps (ext, phiR, wround: 12 bytes
+    // a fine cell), made again from the same inputs, the same numbers, if the grams want another pass
+    TriangleMesh m0;
+    {
+      if (round && !rbox) rbox = std::make_unique<fine::RoundBox>(S, p2, ask.round_box == "walls", R);
+      const fine::Field phi = last_pass(factor, &last_r);
+      cf = fine::coarse_fill(phi, Gf);
+      m0 = fine::mesh_tets(phi, Gf);
+      // TEST ONLY (--keep-stages): each pass's field before the weld (read here, while the diet still holds it)
+      if (ask.keep_stages) stage_file(("pass" + std::to_string(pass_n + 1)).c_str(), phi);
     }
+    if (round) rbox.reset();
+    file = weld(std::move(m0), &weld_note);
+    write_stl_file(fin_stl, file);
+    if (ask.keep_stages)  // TEST ONLY: and its welded file
+      write_stl_file(join_path(out_dir, "stage_pass" + std::to_string(pass_n + 1) + "_welded.stl"), file);
     std::filesystem::remove_all(chk_dir, ec);
     {
       const auto t0 = std::chrono::steady_clock::now();
@@ -886,36 +934,85 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   }
   if (pass_n == 3) pass_n = 2;
   reps.push_back({round ? "rounded_edges" : "wall_cut", last_r});
+  // the diet: no fine map is read after the passes (the file, its check and design.bin read the file)
+  wall.reset(), rbox.reset();
+  fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(p2);
+  fine::Field().swap(S.dk), fine::Field().swap(S.phiZ), fine::Field().swap(S.phiX), fine::Field().swap(S.phiDB);
+  std::vector<char>().swap(S.K);
+  std::vector<float>().swap(S.wLook);  // step 12b's hold weight: read by the passes' softening only
   // 7 the file check on every kept part
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
-  std::string reason;
+  // The reason on screen (carve_words.hpp, his words 12-12), joined as sentences: the strength ("Holds 1.6x; it needs
+  // 2.0x", or "Its strength check stopped early"), then "Loses a part", then "Print file has open edges". The
+  // technical text (each kept part, the check's own words) goes to stderr only (`reason_log`, below).
+  std::string reason_log;
+  std::vector<std::string> said;
   for (const FinishPart& p : fc.parts) {
     if (p.joined) continue;
     char buf[320];
-    std::snprintf(buf, sizeof buf, "%sa %s (kept part %d, %zu cubes, at %.1f, %.1f, %.1f mm) is %s the file", reason.empty() ? "" : "; ",
+    std::snprintf(buf, sizeof buf, "%sa %s (kept part %d, %zu cubes, at %.1f, %.1f, %.1f mm) is %s the file", reason_log.empty() ? "" : "; ",
                   finish_kind_words(p.kind), p.id, p.cubes, p.centre.x, p.centre.y, p.centre.z,
                   p.present ? "apart from the body in" : "missing from");
-    reason += buf;
+    reason_log += buf;
   }
-  if (!chk.refused.empty()) reason += std::string(reason.empty() ? "" : "; ") + chk.refused;
-  else if (chk.margin < pass_mark) {
+  const bool loses = !reason_log.empty();
+  if (!chk.refused.empty()) {
+    reason_log += std::string(reason_log.empty() ? "" : "; ") + chk.refused;
+    said.push_back(kCarveCheckStoppedEarly);
+  } else if (chk.margin < pass_mark) {
     char buf[160];
-    std::snprintf(buf, sizeof buf, "%sthe check reads %.2fx, under the job's safety margin %.2fx", reason.empty() ? "" : "; ",
+    std::snprintf(buf, sizeof buf, "%sthe check reads %.2fx, under the job's safety margin %.2fx", reason_log.empty() ? "" : "; ",
                   chk.margin, pass_mark);
-    reason += buf;
+    reason_log += buf;
+    said.push_back(carve_holds_needs(chk.margin, pass_mark));
   }
-  if (!clean) reason += std::string(reason.empty() ? "" : "; ") + "the file is not one clean solid";
+  if (loses) said.push_back(kCarveLosesAPart);
+  if (!clean) {
+    reason_log += std::string(reason_log.empty() ? "" : "; ") + "the file is not one clean solid";
+    said.push_back(kCarveOpenEdges);
+  }
+  const std::string reason = carve_join_reasons(said);
   const bool passes = reason.empty();
+  if (!passes) std::fprintf(stderr, "[finish] does not pass: %s (on screen: \"%s\")\n", reason_log.c_str(), reason.c_str());
   // the coarse fill of the finished shape (the app's own drawing of it, and a later run's start)
   {
-    const std::vector<double> cf = fine::coarse_fill(phi, Gf);
     const std::string fp = join_path(out_dir, "finished.fill.f64");
     std::ofstream(fp, std::ios::binary).write(reinterpret_cast<const char*>(cf.data()), static_cast<std::streamsize>(cf.size() * sizeof(double)));
     char side[256];
     std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n", G.origin.x,
                   G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
     std::ofstream(fp + ".json") << side;
+    // the finished file as a design.bin variant on the solve grid, its own check made as lattice_variant_job remakes
+    // it, and that check's fields beside it (step 14, to_carve_design.inc)
+    const CarveDesignWrite dw = carve_write_design(out_dir, setup, domain, materials.at(job.material), file, clean,
+                                                   step_target, step_rounds);
+    const char* beside = dw.fields_files.empty()      ? "no fields"
+                         : dw.fields_files.size() > 1 ? "fields.bin, scenario_fields.bin"
+                                                      : "fields.bin";
+    if (dw.written) {
+      std::fprintf(stderr, "[finish] design.bin: the finished file on the solve grid (a cube in by its centre) as one "
+                   "variant, its own check %.3fx solid (%.3fx gated, %s), printed share %.4f, fingerprint %llu; "
+                   "%.1f s\n", dw.margin, dw.margin_effective, dw.accepted ? "accepted" : "not accepted", dw.achieved,
+                   static_cast<unsigned long long>(dw.fingerprint), dw.seconds);
+      std::fprintf(stderr, "[finish] design.bin's gate: load path %s, the mark %.3fx; anchor cubes held %lld of %lld, "
+                   "load cubes held %lld of %lld; beside it: %s\n", dw.load_path_ok ? "joined" : "NOT joined",
+                   dw.margin_stop, dw.anchors_in, dw.anchors, dw.loads_in, dw.loads, beside);
+    } else {
+      std::fprintf(stderr, "[finish] design.bin: not written: %s\n", dw.refused.c_str());
+    }
+    json += ",\n  \"design\": {\"file\": " + json_str(dw.written ? "design.bin" : "") + ", \"fields\": " +
+            json_str(dw.fields_files.empty() ? "" : dw.fields_files[0]) + ", \"scenario_fields\": " +
+            json_str(dw.fields_files.size() > 1 ? dw.fields_files[1] : "") + ", \"refused\": " +
+            json_str(dw.refused) + ", \"fingerprint\": \"" + std::to_string(dw.fingerprint) + "\", \"margin\": " +
+            json_num(dw.margin) + ", \"margin_effective\": " + json_num(dw.margin_effective) + ", \"accepted\": " +
+            (dw.accepted ? "true" : "false") + ", \"requested\": " + json_num(dw.requested) + ", \"achieved\": " +
+            json_num(dw.achieved) + ", \"peak_mpa\": " + json_num(dw.peak_mpa) + ", \"load_path_ok\": " +
+            (dw.load_path_ok ? "true" : "false") + ", \"margin_stop\": " + json_num(dw.margin_stop) +
+            ", \"anchor_cubes\": [" + std::to_string(dw.anchors_in) + ", " + std::to_string(dw.anchors) +
+            "], \"load_cubes\": [" + std::to_string(dw.loads_in) + ", " + std::to_string(dw.loads) +
+            "], \"seconds\": " +
+            json_num(dw.seconds) + "}";
   }
   // ── THE RECORD ──
   json += ",\n  \"rejoin\": [";

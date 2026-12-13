@@ -42,6 +42,16 @@ public enum LayerShear: Equatable, Sendable {
     /// Whether interlayer failure is a low concern (the green, checkmarked state).
     public var isLow: Bool { self == .low }
 
+    /// ★ #362 (12-11): an interlayer margin as a core report states it. Core writes the key always and null only for a margin
+    /// that is not finite — infinite, when no tension crosses the layers (core/src/settings/report.cpp:31 and :635; the print
+    /// file's top-level `margin_interlayer`, core/src/cli/run_job.cpp:12959 and :13835) — so a PRESENT null reads infinite
+    /// (stated: layers won't split) and a MISSING key reads 0 (unstated).
+    public static func statedMargin(_ d: [String: Any]?, key: String) -> Double {
+        guard let v = d?[key] else { return 0 }
+        if v is NSNull { return .infinity }
+        return (v as? NSNumber)?.doubleValue ?? 0
+    }
+
     /// Classify from the interlayer margin. A non-finite margin means the layer
     /// planes carry ~no tension (unbounded safety) → Low.
     public static func classify(interlayerMargin m: Double) -> LayerShear {
@@ -888,6 +898,9 @@ public final class ResultsModel: ObservableObject {
     public private(set) var trueLoads = TrueLoadsReport()
     /// ★ TO rebuild: a pad's face or cut piece by its plain name (the workspace's `ProjectModel.padPlaceName`); nil → "A face".
     public var placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)?
+    /// ★ Release 29 (the reviewer's 12-09 B): true the first time a result's note (`DroppedPiecesWords.seenKey`) shows on this
+    /// version, kept in its project file (`AppModel.firstSight(ofNote:in:)`); nil (previews, tests): while the app is open.
+    public var firstSight: (@MainActor (String) -> Bool)?
     public private(set) var reportBlocks: RunReportBlocks?   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — the strengthen cards + bodies (RedesignToStrengthen.swift)
 
     /// THE HEADLINE OF A GROWTH RUN: how much plastic the SELECTED variant adds and
@@ -1120,7 +1133,7 @@ public final class ResultsModel: ObservableObject {
             // reports which it was (run_info lattice_export.frozen_latticed /
             // frozen_kept_solid). Say "frozen", not "frozen solid".
             let base = "Protection on \(face): preserved (\(vox) of the face's skin kept as it was — "
-                     + "the optimizer could not reshape it)."
+                     + "the run could not reshape it)."
             if p.thinnerThanDepth {
                 return base + " The face's own material was thinner than the depth, "
                      + "so it froze what exists — no more."
@@ -1173,7 +1186,7 @@ public final class ResultsModel: ObservableObject {
         if !hasStress { missing.append("the stress overlay") }
         if !hasFlex { missing.append("flex/deflection and the load-path overlay") }
         if (selectedVariant?.massGrams ?? 0) <= 0 { missing.append("mass") }
-        if !hasHistory { missing.append("the optimization playback") }
+        if !hasHistory { missing.append("the run’s playback") }
         guard !missing.isEmpty else { return nil }
         // Grammatical list: "a" / "a and b" / "a, b and c".
         let joined: String
@@ -1185,7 +1198,7 @@ public final class ResultsModel: ObservableObject {
         let head = joined.prefix(1).uppercased() + joined.dropFirst()
         let verb = missing.count == 1 ? "is" : "are"
         let neg = missing.count == 1 ? "isn’t" : "aren’t"
-        return "This result was optimized on your Mac. \(head) \(verb) computed there "
+        return "This result was made on your Mac. \(head) \(verb) computed there "
              + "and \(neg) available for a LAN run in this build — the geometry, savings, "
              + "orientation and safety margins are."
     }
@@ -1448,6 +1461,13 @@ public final class ResultsModel: ObservableObject {
     public func piecesFlag(_ tab: ResultVariantVM) -> StrengthenText.PiecesFlag? {
         guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
         return StrengthenText.piecesFlag(printedFraction: accepted[tab.variantIndex].printedFraction, in: b)
+    }
+    /// ★ Release 29 (C, D): the pieces the export of the accepted variant `tab` dropped, or that a kept part joins (its row
+    /// matched as the pieces flag's: by printed fraction); nil: none, or a latticed tab.
+    public func droppedPieces(_ tab: ResultVariantVM) -> DroppedPieces? {
+        guard tab.latticeAlternative == nil, accepted.indices.contains(tab.variantIndex), let b = reportBlocks else { return nil }
+        let pf = accepted[tab.variantIndex].printedFraction
+        return b.rows.first { $0.accepted && abs($0.printedFraction - pf) < 1e-4 }?.bodies?.pieces
     }
     public func isBridged(_ tab: ResultVariantVM) -> Bool { tab.latticeAlternative == nil && accepted.indices.contains(tab.variantIndex) && reportBlocks.map { StrengthenText.isBridged(printedFraction: accepted[tab.variantIndex].printedFraction, in: $0) } == true }   // Flexible (PR #362) H56f: redesign to strengthen (overnight plan 2026-10-25) — bodies.bridges > 0
 
@@ -3030,7 +3050,10 @@ public final class ResultsModel: ObservableObject {
                 orientationSummary: orientationSummary(tiltDegrees: tilt, supportCm3: cm3,
                                                        supportLabel: supportLabel,
                                                        remote: !hasScalars),
-                layerShear: LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
+                // ★ #362 (12-11): an interlayer margin of exactly 0 is UNSTATED — core's is (knockdown × yield) / tension, both
+                // checked > 0, so it is never 0 (no tension is infinite); 0 is only a reader's default. Unknown ("n/a", no
+                // check), never "Layers may split"; every stated number classifies as before.
+                layerShear: v.interlayerMargin == 0 ? .unknown : LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
                 maxStressMPa: v.maxStressMPa,
                 // ★ release 26 (his 11-29, "one number"): core's margin_effective when the run carried it; else today's
                 // raw x knockdown (a lattice print file passes knockdown 1 and shows core's governing margin instead)

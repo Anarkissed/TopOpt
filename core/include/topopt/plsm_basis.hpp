@@ -206,6 +206,12 @@ struct PlsmCsr {
   std::vector<double> val;
   std::size_t rows = 0, cols = 0;
   std::size_t nnz() const { return val.size(); }
+  // Row r's entries in their stored order, f(column, value): the one way the fits below read a table, so the same
+  // code reads a stored table and one worked out when needed (PlsmPsiTable).
+  template <typename F>
+  void for_row(std::size_t r, F&& f) const {
+    for (std::size_t p = row[r]; p < row[r + 1]; ++p) f(col[p], val[p]);
+  }
 };
 
 inline int plsm_hw_threads(int want) {
@@ -426,6 +432,171 @@ inline void plsm_spmv(const PlsmCsr& M, const std::vector<double>& x,
   });
 }
 
+// ── ★ CARVE MEMORY (brief_carve_memory B1): THE TABLE WORKED OUT WHEN NEEDED ──
+// `plsm_build_A` stores one row per voxel of the whole grid (empty voxels too), and `plsm_transpose` stores it again:
+// about 12 bytes per entry twice, 43-64 entries a row (1-1.5 KiB per cube). For the cubic B-spline every entry is a
+// product of three one-axis weights, wz * wy * wx, on the knot lattice (plsm_support_of), so only the one-axis
+// weights are kept (a few numbers per grid line) and each entry is made again when it is read: the SAME expression on
+// the SAME numbers, so the SAME double, met in the SAME order (a row: its knots as plsm_support_of lists them; a
+// column: its voxels rising, as plsm_transpose lists them). Every sum over a row is then the stored table's sum,
+// byte for byte (test_plsm_psi_table). The radial bases are not products: their table is stored, as today.
+struct PlsmAxisWeights {
+  std::vector<int> off, knot;   // voxel coordinate t: its knots knot[off[t] .. off[t+1]), rising
+  std::vector<double> w;        // and their one-axis weights
+  std::vector<int> toff, vox;   // knot a: its voxel coordinates vox[toff[a] .. toff[a+1]), rising
+  std::vector<double> tw;       // and the same weights
+  std::size_t bytes() const {
+    return (off.capacity() + knot.capacity() + toff.capacity() + vox.capacity()) * sizeof(int) +
+           (w.capacity() + tw.capacity()) * sizeof(double);
+  }
+};
+
+// One axis of plsm_support_of's B-spline loops, for every voxel coordinate 0 .. n-1 of the axis: the knot range
+// [a0, a1] and each knot's weight plsm_bspline3((x - u(a)) / d), with x the coordinate as plsm_build_A hands it in.
+template <typename U>
+PlsmAxisWeights plsm_axis_weights(int n, int m, double d, double r, int pad, U&& u) {
+  PlsmAxisWeights A;
+  A.off.assign(static_cast<std::size_t>(n) + 1, 0);
+  for (int t = 0; t < n; ++t) {
+    const double x = t;
+    const int a0 = std::max(0, static_cast<int>(std::ceil((x - r) / d)) + pad);
+    const int a1 = std::min(m - 1, static_cast<int>(std::floor((x + r) / d)) + pad);
+    for (int a = a0; a <= a1; ++a) {
+      A.knot.push_back(a);
+      A.w.push_back(plsm_bspline3((x - u(a)) / d));
+    }
+    A.off[static_cast<std::size_t>(t) + 1] = static_cast<int>(A.knot.size());
+  }
+  A.toff.assign(static_cast<std::size_t>(m) + 1, 0);
+  for (int a : A.knot) ++A.toff[static_cast<std::size_t>(a) + 1];
+  for (int a = 0; a < m; ++a) A.toff[static_cast<std::size_t>(a) + 1] += A.toff[static_cast<std::size_t>(a)];
+  A.vox.assign(A.knot.size(), 0);
+  A.tw.assign(A.knot.size(), 0.0);
+  std::vector<int> head(A.toff.begin(), A.toff.end() - 1);
+  for (int t = 0; t < n; ++t)
+    for (int p = A.off[static_cast<std::size_t>(t)]; p < A.off[static_cast<std::size_t>(t) + 1]; ++p) {
+      const std::size_t a = static_cast<std::size_t>(A.knot[static_cast<std::size_t>(p)]);
+      A.vox[static_cast<std::size_t>(head[a])] = t;
+      A.tw[static_cast<std::size_t>(head[a])] = A.w[static_cast<std::size_t>(p)];
+      ++head[a];
+    }
+  return A;
+}
+
+// Psi (voxels x knots) and Psi^T without storing either, for the B-spline; stored (today's two tables) for the
+// radial bases. `A()` and `At()` read like the two PlsmCsr they replace: rows, cols, for_row, plsm_spmv and the fits.
+class PlsmPsiTable {
+ public:
+  PlsmPsiTable(int nx, int ny, int nz, const PlsmKnotLattice& L, PlsmBasisKind b, int threads)
+      : nx_(nx), ny_(ny), nz_(nz), mx_(L.mx), my_(L.my), mz_(L.mz), separable_(b == PlsmBasisKind::BSpline3) {
+    if (separable_) {
+      X_ = plsm_axis_weights(nx, L.mx, L.dx, L.rx, L.padx, [&](int a) { return L.ux(a); });
+      Y_ = plsm_axis_weights(ny, L.my, L.dy, L.ry, L.pady, [&](int a) { return L.uy(a); });
+      Z_ = plsm_axis_weights(nz, L.mz, L.dz, L.rz, L.padz, [&](int a) { return L.uz(a); });
+    } else {
+      A_ = plsm_build_A(nx, ny, nz, L, b, threads);
+      At_ = plsm_transpose(A_, threads);
+    }
+  }
+  bool stored() const { return !separable_; }
+  std::size_t bytes() const {
+    return separable_ ? X_.bytes() + Y_.bytes() + Z_.bytes()
+                      : (A_.row.capacity() + At_.row.capacity()) * sizeof(std::size_t) +
+                            (A_.col.capacity() + At_.col.capacity()) * sizeof(int) +
+                            (A_.val.capacity() + At_.val.capacity()) * sizeof(double);
+  }
+
+  // One of the two tables: `trans` false is Psi (a row per voxel), true is Psi^T (a row per knot).
+  struct View {
+    const PlsmPsiTable* t = nullptr;
+    bool trans = false;
+    std::size_t rows = 0, cols = 0;
+    template <typename F>
+    void for_row(std::size_t r, F&& f) const {
+      if (!t->separable_) {
+        (trans ? t->At_ : t->A_).for_row(r, f);
+        return;
+      }
+      trans ? t->knot_row(r, f) : t->voxel_row(r, f);
+    }
+  };
+  View A() const {
+    const std::size_t nv = static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_) * static_cast<std::size_t>(nz_);
+    const std::size_t nk = static_cast<std::size_t>(mx_) * static_cast<std::size_t>(my_) * static_cast<std::size_t>(mz_);
+    return View{this, false, nv, nk};
+  }
+  View At() const {
+    const View a = A();
+    return View{this, true, a.cols, a.rows};
+  }
+
+ private:
+  // Voxel v's knots, as plsm_support_of lists them (z, then y, then x, each rising; a zero weight skipped) with
+  // plsm_support_of's own value: wz * wy * wx.
+  template <typename F>
+  void voxel_row(std::size_t v, F& f) const {
+    const int i = static_cast<int>(v % static_cast<std::size_t>(nx_));
+    const int j = static_cast<int>((v / static_cast<std::size_t>(nx_)) % static_cast<std::size_t>(ny_));
+    const int k = static_cast<int>(v / (static_cast<std::size_t>(nx_) * static_cast<std::size_t>(ny_)));
+    for (int pz = Z_.off[static_cast<std::size_t>(k)]; pz < Z_.off[static_cast<std::size_t>(k) + 1]; ++pz) {
+      const double wz = Z_.w[static_cast<std::size_t>(pz)];
+      if (wz == 0.0) continue;
+      const std::size_t c = static_cast<std::size_t>(Z_.knot[static_cast<std::size_t>(pz)]);
+      for (int py = Y_.off[static_cast<std::size_t>(j)]; py < Y_.off[static_cast<std::size_t>(j) + 1]; ++py) {
+        const double wy = Y_.w[static_cast<std::size_t>(py)];
+        if (wy == 0.0) continue;
+        const std::size_t bb = static_cast<std::size_t>(Y_.knot[static_cast<std::size_t>(py)]);
+        const double wzy = wz * wy;
+        const std::size_t base = static_cast<std::size_t>(mx_) * (bb + static_cast<std::size_t>(my_) * c);
+        for (int px = X_.off[static_cast<std::size_t>(i)]; px < X_.off[static_cast<std::size_t>(i) + 1]; ++px) {
+          const double val = wzy * X_.w[static_cast<std::size_t>(px)];
+          if (val == 0.0) continue;
+          f(static_cast<int>(static_cast<std::size_t>(X_.knot[static_cast<std::size_t>(px)]) + base), val);
+        }
+      }
+    }
+  }
+  // Knot r's voxels, rising (plsm_transpose's order), each with its voxel row's own value.
+  template <typename F>
+  void knot_row(std::size_t r, F& f) const {
+    const int a = static_cast<int>(r % static_cast<std::size_t>(mx_));
+    const int b = static_cast<int>((r / static_cast<std::size_t>(mx_)) % static_cast<std::size_t>(my_));
+    const int c = static_cast<int>(r / (static_cast<std::size_t>(mx_) * static_cast<std::size_t>(my_)));
+    for (int pz = Z_.toff[static_cast<std::size_t>(c)]; pz < Z_.toff[static_cast<std::size_t>(c) + 1]; ++pz) {
+      const double wz = Z_.tw[static_cast<std::size_t>(pz)];
+      if (wz == 0.0) continue;
+      const std::size_t k = static_cast<std::size_t>(Z_.vox[static_cast<std::size_t>(pz)]);
+      for (int py = Y_.toff[static_cast<std::size_t>(b)]; py < Y_.toff[static_cast<std::size_t>(b) + 1]; ++py) {
+        const double wy = Y_.tw[static_cast<std::size_t>(py)];
+        if (wy == 0.0) continue;
+        const std::size_t j = static_cast<std::size_t>(Y_.vox[static_cast<std::size_t>(py)]);
+        const double wzy = wz * wy;
+        const std::size_t base = static_cast<std::size_t>(nx_) * (j + static_cast<std::size_t>(ny_) * k);
+        for (int px = X_.toff[static_cast<std::size_t>(a)]; px < X_.toff[static_cast<std::size_t>(a) + 1]; ++px) {
+          const double val = wzy * X_.tw[static_cast<std::size_t>(px)];
+          if (val == 0.0) continue;
+          f(static_cast<int>(static_cast<std::size_t>(X_.vox[static_cast<std::size_t>(px)]) + base), val);
+        }
+      }
+    }
+  }
+
+  int nx_, ny_, nz_, mx_, my_, mz_;
+  bool separable_;
+  PlsmAxisWeights X_, Y_, Z_;
+  PlsmCsr A_, At_;  // the radial bases only
+};
+using PlsmPsiView = PlsmPsiTable::View;
+
+// y = M x for a table worked out when needed: plsm_spmv's sum, row by row, in the row's own order.
+inline void plsm_spmv(const PlsmPsiView& M, const std::vector<double>& x, std::vector<double>& y, int threads) {
+  plsm_parallel_for(M.rows, threads, [&](std::size_t r) {
+    double s = 0.0;
+    M.for_row(r, [&](int c, double v) { s += v * x[static_cast<std::size_t>(c)]; });
+    y[r] = s;
+  });
+}
+
 inline double plsm_dot(const std::vector<double>& a, const std::vector<double>& b) {
   // Serial and in one order, so a fit is reproducible run to run. The vectors
   // here are 10³-10⁵ long; this is not where the time goes.
@@ -453,7 +624,8 @@ struct PlsmFitResult {
 // of zero. A re-fit's target is the current design re-normalised, so the current
 // coefficients are already close: the solve then reaches its tolerance in a fraction
 // of the iterations (from zero it stopped at the 2,000 cap on his parts).
-inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
+template <typename MA, typename MT>
+inline PlsmFitResult plsm_solve_normal(const MA& A, const MT& At,
                                        const std::vector<double>& rhs_f,
                                        const std::vector<double>& w, double lambda,
                                        int max_iters, double tol, int threads,
@@ -476,8 +648,7 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
   std::vector<double> diag(m, 0.0);
   for (std::size_t r = 0; r < At.rows; ++r) {
     double s = 0.0;
-    for (std::size_t p = At.row[r]; p < At.row[r + 1]; ++p)
-      s += At.val[p] * At.val[p] * w[static_cast<std::size_t>(At.col[p])];
+    At.for_row(r, [&](int c, double v) { s += v * v * w[static_cast<std::size_t>(c)]; });
     diag[r] = s + lambda;
   }
   for (std::size_t i = 0; i < m; ++i)
@@ -540,7 +711,8 @@ inline PlsmFitResult plsm_solve_normal(const PlsmCsr& A, const PlsmCsr& At,
 // checked. Everything is serial and in a fixed order: the same bytes at any thread
 // count. The stopping rule is plsm_solve_normal's (the recursive residual against
 // tol * |b|, b over all knots).
-inline PlsmFitResult plsm_solve_normal_ic(const PlsmCsr& A, const PlsmCsr& At,
+template <typename MA, typename MT>
+inline PlsmFitResult plsm_solve_normal_ic(const MA& A, const MT& At,
                                           const std::vector<double>& rhs_f,
                                           const std::vector<double>& w, double lambda,
                                           int max_iters, double tol, int threads,
@@ -570,11 +742,11 @@ inline PlsmFitResult plsm_solve_normal_ic(const PlsmCsr& A, const PlsmCsr& At,
   int hw = 0;
   for (std::size_t v = 0; v < A.rows; ++v) {
     int lo[3] = {1 << 30, 1 << 30, 1 << 30}, hi[3] = {-1, -1, -1};
-    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
+    A.for_row(v, [&](int col, double) {
       int c3[3];
-      coord(A.col[p], c3[0], c3[1], c3[2]);
+      coord(col, c3[0], c3[1], c3[2]);
       for (int d = 0; d < 3; ++d) { lo[d] = std::min(lo[d], c3[d]); hi[d] = std::max(hi[d], c3[d]); }
-    }
+    });
     for (int d = 0; d < 3; ++d) if (hi[d] >= lo[d]) hw = std::max(hw, hi[d] - lo[d]);
   }
   // The stencil's linear offsets order like its index only when each axis is longer
@@ -591,20 +763,28 @@ inline PlsmFitResult plsm_solve_normal_ic(const PlsmCsr& A, const PlsmCsr& At,
     off[static_cast<std::size_t>(o)] = (o % S - hw) + mx * ((o / S) % S - hw + my * (o / (S * S) - hw));
   // N = A^T W A + lambda I on the free knots, row i = knot[i], column = stencil offset.
   std::vector<double> N(f * static_cast<std::size_t>(S3), 0.0);
+  std::vector<int> rcol;  // one row of A, in its own order
+  std::vector<double> rval;
   for (std::size_t v = 0; v < A.rows; ++v) {
     const double wv = w[v];
     if (wv == 0.0) continue;
-    for (std::size_t p = A.row[v]; p < A.row[v + 1]; ++p) {
-      const int ip = ci[static_cast<std::size_t>(A.col[p])];
+    rcol.clear();
+    rval.clear();
+    A.for_row(v, [&](int col, double val) {
+      rcol.push_back(col);
+      rval.push_back(val);
+    });
+    for (std::size_t p = 0; p < rcol.size(); ++p) {
+      const int ip = ci[static_cast<std::size_t>(rcol[p])];
       if (ip < 0) continue;
       int ai, bi, cc;
-      coord(A.col[p], ai, bi, cc);
+      coord(rcol[p], ai, bi, cc);
       double* row = &N[static_cast<std::size_t>(ip) * S3];
-      for (std::size_t q = A.row[v]; q < A.row[v + 1]; ++q) {
-        if (ci[static_cast<std::size_t>(A.col[q])] < 0) continue;
+      for (std::size_t q = 0; q < rcol.size(); ++q) {
+        if (ci[static_cast<std::size_t>(rcol[q])] < 0) continue;
         int aj, bj, cj;
-        coord(A.col[q], aj, bj, cj);
-        row[oidx(aj - ai, bj - bi, cj - cc)] += wv * A.val[p] * A.val[q];
+        coord(rcol[q], aj, bj, cj);
+        row[oidx(aj - ai, bj - bi, cj - cc)] += wv * rval[p] * rval[q];
       }
     }
   }

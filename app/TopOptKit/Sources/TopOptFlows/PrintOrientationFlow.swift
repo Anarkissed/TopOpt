@@ -233,6 +233,8 @@ public final class PrintOrientationFlow: ObservableObject {
                 guard let self, !flag.cancelled else { return }
                 LatticeMacMake.idleTimer(disabled: false)
                 self.phase = .proposed
+                // ★ TO stage 5 section 7 / release 29 (F1): core's own reason (not held: "Anchor this part"), in its words
+                if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords { n.popUp(); return }
                 AppPopups.shared.show(PrintOrientationWords.failedTitle, PrintOrientationWords.failedText(Self.plain(error)),
                                       log: "\(error)")
             }

@@ -1138,6 +1138,7 @@ int file_loose_pieces(const VoxelGrid& g, const std::vector<char>& occ) {
 
 std::string finish_verdict_reason(const FinishRecheck& r) {
   if (!r.ran) return "";
+  if (!r.not_held.empty()) return r.not_held;  // release 29, F1: before "did not converge"
   if (r.non_convergent) return "After finishing, the strength check on the file did not converge";
   auto x = [](double v) {
     char b[32];

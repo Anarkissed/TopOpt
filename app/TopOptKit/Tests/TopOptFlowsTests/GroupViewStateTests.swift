@@ -112,7 +112,7 @@ final class GroupViewEnforcementTests: XCTestCase {
         let src = try source()
         XCTAssertTrue(src.contains(".filter { !project.groupView.isHidden($0.groupID) }"),
                       "★ no primitive is drawn for a hidden group")
-        XCTAssertTrue(src.contains("for g in selection.groups where !project.groupView.isHidden(g.id)"),
+        XCTAssertTrue(src.contains("for g in selection.groups where !latticeColoursOnly && !project.groupView.isHidden(g.id)"),
                       "★ and no role colour")
         XCTAssertTrue(src.contains("&& !project.groupView.isHidden(g.id) {"),
                       "★ …including the protect crosshatch, which rides on them")

@@ -313,11 +313,22 @@ struct PrintedBody {
 };
 struct PrintedBodies {
   bool decidable = false;
+  // Release 29 (F2): the grid tags at least one Load / Fixture voxel. With no Load
+  // voxel and at least one Fixture voxel, the carrying bodies are the ANCHORED ones (a
+  // piece is held only when it reaches an anchor).
+  bool any_load = false;
+  bool any_anchor = false;
   std::vector<int> body_of_voxel;   // grid-indexed body id, -1 where not printed
   std::vector<PrintedBody> bodies;  // in order of each body's lowest voxel index
 };
 PrintedBodies printed_bodies(const VoxelGrid& grid,
                              const std::vector<double>& density, double iso);
+// Release 29 (F2): true when the grid tags no Load voxel, tags at least one Fixture
+// voxel, and no printed body holds one: the design reaches no anchor, so nothing of it
+// is held ("not held: the part reaches no anchor"). False whenever a Load voxel is
+// tagged, and whenever no Fixture voxel is (anchors that are not Fixture-tagged: both
+// keep today's rule).
+bool printed_bodies_none_held(const PrintedBodies& bodies);
 
 // The shells of a marching-cubes mesh of `grid`'s field (the solve grid's own, or a
 // finer resample of it) that the EXPORT keeps: for every carrying body, the largest
@@ -329,9 +340,19 @@ PrintedBodies printed_bodies(const VoxelGrid& grid,
 // `same_as_largest` is true when the kept set is the single largest shell (or the
 // field is not decidable), and `mesh` is then keep_largest_component(raw) byte for
 // byte, so every one-body part exports exactly what it exported before.
+//
+// Release 29 (F2): with NO Load voxel in the grid and at least one Fixture voxel (a
+// self-weight job), the carrying bodies are the bodies holding a Fixture voxel, each
+// kept as above by the vertex vote, and the specks are every other body; the old
+// single-largest-shell rule is gone there. When no body holds a Fixture voxel,
+// `none_held` is set and `mesh` stays the largest shell, as before, for the callers
+// that only read the mesh; the finish check refuses that version (finish_and_recheck:
+// "not held: the part reaches no anchor"). With Load voxels, or with no Fixture voxel
+// at all, nothing changed.
 struct BodyShells {
   TriangleMesh mesh;
   bool same_as_largest = true;
+  bool none_held = false;        // release 29 (F2): see above
   int bodies_exported = 0;       // carrying bodies with a shell in `mesh`
   int bodies_without_shell = 0;  // carrying bodies no shell was assigned to
   int specks_dropped = 0;        // bodies holding neither a load nor an anchor
@@ -414,6 +435,10 @@ struct V3Report {
   int bodies_exported = 1;
   int specks_dropped = 0;
   long long speck_voxels = 0;
+  // Release 29 (R3): carrying_body_shells' none-held status for this field (Fixture
+  // voxels, no Load voxel, no printed body holding a Fixture voxel). The smooth_factor
+  // 1 export hands it to FinishBlock::none_held, as the other routes do.
+  bool none_held = false;
   const TriangleMesh& exported_mesh() const {
     return export_mesh.triangles.empty() ? mesh : export_mesh;
   }

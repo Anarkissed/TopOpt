@@ -20,9 +20,11 @@ public struct RunScreen: View {
     var onRetry: () -> Void
     /// ★ T5: the version this run makes ("v8"), for the card's overline "OPTIMIZING V8"; nil off the Library.
     var version: String? = nil
-    /// ★ TO rebuild A-05 (agreed 2026-11-25): the too-weak-as-drawn pop-up's Strengthen — the setup's own Strengthen, then
-    /// the run. nil: the pop-up offers Close alone.
-    var onStrengthen: (() -> Void)? = nil
+    /// ★ His 12-12 (too-weak option 3): the too-weak-as-drawn pop-up's "Allow growth here" — the growth box around the part,
+    /// then Setup. nil: the pop-up offers Close alone.
+    var onAllowGrowth: (() -> Void)? = nil
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" — the workspace lights the place on the part. nil: no Show me.
+    var onShowMe: ((FailureNotice) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     /// ★ notes29: Reduce Motion, or Settings › Skip all animations.
@@ -33,13 +35,15 @@ public struct RunScreen: View {
     @ObservedObject private var mac = LatticeMacMake.shared
 
     public init(model: RunModel, materialName: String, resolution: Int,
-                onRetry: @escaping () -> Void = {}, version: String? = nil, onStrengthen: (() -> Void)? = nil) {
+                onRetry: @escaping () -> Void = {}, version: String? = nil, onAllowGrowth: (() -> Void)? = nil,
+                onShowMe: ((FailureNotice) -> Void)? = nil) {
         self.model = model
         self.materialName = materialName
         self.resolution = resolution
         self.onRetry = onRetry
         self.version = version
-        self.onStrengthen = onStrengthen
+        self.onAllowGrowth = onAllowGrowth
+        self.onShowMe = onShowMe
     }
 
     public var body: some View {
@@ -143,8 +147,30 @@ public struct RunScreen: View {
 
     // MARK: - Failure sheet (design-consistent, not an alert)
 
+    /// ★ His 12-13: "Your part needs strengthening" (the drawn part too weak) has the same orange warning icon as the carve's.
+    /// ★ #362's round 14 (B11): only that one; the nozzle cards ("Try a 0.4 mm nozzle", "Try resin printing") and "The load
+    /// lost its path" keep the red one (he never ruled on them).
+    static func orangeIcon(_ failure: RunFailure) -> Bool {
+        if case .trueLoads(.asDrawn) = failure { return true }
+        return false
+    }
+
     @ViewBuilder private var failureSheet: some View {
-        if let failure = model.failure, !model.failureShowsOnButton {   // ★ B1 (O1): engine text is a line on the button, not this card
+        if case .notice(let n) = model.failure {
+            // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"): the ONE centred pop-up for a failure
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
+                    .ignoresSafeArea()
+                    .onTapGesture { model.dismissFailure() }
+                FailureNoticeCard(
+                    notice: n,
+                    showMe: n.offersShowMe ? onShowMe.map { show in { model.dismissFailure(); show(n) } } : nil,
+                    runAgain: n.offersRunAgain ? { model.dismissFailure(); onRetry() } : nil,
+                    close: { model.dismissFailure() })
+                    .background(CornerPairStyle.publish("runFailureSheet"))   // B1: hosted tests see whether a card is up
+                    .transition(.scale(scale: 0.97).combined(with: .opacity))
+            }
+        } else if let failure = model.failure, !model.failureShowsOnButton {   // ★ B1 (O1): engine text is a line on the button, not this card
             ZStack {
                 Rectangle().fill(.ultraThinMaterial).overlay(DS.Color.scrim.color)
                     .ignoresSafeArea()
@@ -154,7 +180,8 @@ public struct RunScreen: View {
                     VStack(spacing: DS.Space.m) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(DS.Color.danger.color)
+                            // ★ his 12-13: "Your part needs strengthening" has the same orange warning icon as the carve's
+                            .foregroundStyle(Self.orangeIcon(failure) ? DS.Color.warning.color : DS.Color.danger.color)
                             .padding(.bottom, DS.Space.xs)
 
                         Text(failure.title)
@@ -174,24 +201,24 @@ public struct RunScreen: View {
                         }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — (the margin line)
                         if let blocks { RunReportCardsView(blocks: blocks) }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — the versions' cards + item 47's line
 
-                        HStack(spacing: DS.Space.m) {
-                            PillButton("Close", style: .secondary) { model.dismissFailure() }
+                        PopupButtons(spacing: DS.Space.m) {   // ★ his 12-13: two side by side (Close left), three stacked
                             if let t = trueLoads {
                                 // ★ TO rebuild: the same job again would say the same, so no Try Again; the too-weak
-                                // pop-up offers Strengthen (A-05)
-                                if t.offersStrengthen, let strengthen = onStrengthen {
-                                    PillButton(TrueLoadsWords.strengthenButton) { model.dismissFailure(); strengthen() }
-                                        .background(CornerPairStyle.publish("runFailureStrengthen"))
-                                        .accessibilityIdentifier("run-failure-strengthen")
+                                // pop-up offers "Allow growth here" (his 12-12)
+                                if t.offersAllowGrowth, let grow = onAllowGrowth {
+                                    PillButton(TrueLoadsWords.allowGrowthButton) { model.dismissFailure(); grow() }
+                                        .background(CornerPairStyle.publish("runFailureAllowGrowth"))
+                                        .accessibilityIdentifier("run-failure-allow-growth")
                                 }
                             } else {
                             // A stall didn't cancel the background solve — offer to let
                             // it keep running (an honest guard admits its own timeout).
+                            PillButton("Try Again") { model.dismissFailure(); onRetry() }
                             if model.canKeepWaiting {
                                 PillButton("Keep waiting", style: .secondary) { model.keepWaiting() }
                             }
-                            PillButton("Try Again") { model.dismissFailure(); onRetry() }
                             }
+                            PillButton("Close", style: .secondary) { model.dismissFailure() }
                         }
                         .padding(.top, DS.Space.s)
                     }

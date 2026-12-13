@@ -35,7 +35,14 @@ final class LatticeStageTests: XCTestCase {
                          store: ProjectStore(rootDir: tempDir),
                          presetStore: PrintParamsPresetStore(rootDir: tempDir))
         m.loadMaterials(); m.newTopOpt(); m.selectMaterial("PLA")
-        XCTAssertTrue(m.importFile(atPath: Self.core("tests/fixtures/stl/cube_10mm.stl"), displayName: "Cube.stl"))
+        // ★ #362 (12-12): the cube is copied into this test's own temp folder and opened there, so its clearances sidecar
+        // (cube_10mm.stl.clearances.json, written beside the model) never lands in the repo's core/tests/fixtures. A fresh
+        // folder per build: no build reads another's sidecar.
+        let work = tempDir.appendingPathComponent("fixture-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let cube = work.appendingPathComponent("cube_10mm.stl")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: Self.core("tests/fixtures/stl/cube_10mm.stl")), to: cube)
+        XCTAssertTrue(m.importFile(atPath: cube.path, displayName: "Cube.stl"))
         m.continueToWorkspace()
         let p = try XCTUnwrap(m.project)
         let anchor = p.selection.addGroup()
@@ -178,7 +185,8 @@ final class LatticeStageTests: XCTestCase {
         XCTAssertTrue(cap.contains("title: LatticeStageMenu.title(typeInUse: mode)"))
         XCTAssertTrue(cap.contains("changeType: { askChangeLatticeType() }"))   // ★ RE-PINNED (B3): nothing latticed just switches
         XCTAssertTrue(cap.contains(".onDeleteStage { deleteLatticeStageAsk = true }"))
-        XCTAssertTrue(cap.contains("editFaces: { openEditFaces() }"), "✂ and the menu reach Edit faces (B5: the mode closes Cells)")
+        // ★ RE-PINNED (step 22, his 12-11): on a sent shape (no faces) ✂ opens nothing
+        XCTAssertTrue(cap.contains("editFaces: { if !sentShapeUp { openEditFaces() } }"), "✂ and the menu reach Edit faces (B5: the mode closes Cells)")
         XCTAssertFalse(ws.contains("LatticeStageModeChip(mode: mode) { showLatticeModeSheet = true }"),
                        "the identity row's type chip is gone: the capsule names it")
         XCTAssertNil(LatticeStageCopy.builtOn(achievedVolumeFraction: nil))   // ★ RE-PINNED (B2, note 20, Q3 (c)): no "on the part"
@@ -396,7 +404,9 @@ final class LatticeStageTests: XCTestCase {
         // ★ RE-PINNED (UI-Notes B3, #362's condition 1): it READS the Optimize card (and waits while it is up), never raises it
         XCTAssertFalse(req.contains("pendingReplacement = "), "not the Optimize card")
         XCTAssertFalse(req.contains("startRun()"))
-        let start = try Self.member(ws, "private func startLatticeRequest() {", 400)
+        // ★ RE-PINNED (step 22, his 12-11): its first line sends a sent shape's run to the lattice_variant path, so the window is wider
+        let start = try Self.member(ws, "private func startLatticeRequest() {", 600)
+        XCTAssertTrue(start.contains("if sentShapeUp, canLatticeThis { startRelatticeRun(); return }"))
         XCTAssertTrue(start.contains("model.makeLatticeRunRequest()") && start.contains("run.start(request)"))
         XCTAssertFalse(start.contains("startRun()"))
         XCTAssertTrue(try Self.member(ws, "func saveAsNewProjectForLattice() {", 300)

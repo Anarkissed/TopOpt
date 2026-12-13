@@ -57,6 +57,8 @@ public struct ResultsScreen: View {
     /// the lattice page with THIS variant's own von Mises field as the demand field
     /// (auto density with no sim — bar B6's variants entry). Invoked with the
     /// selected variant's index. nil hides the affordance.
+    /// ★ Release 30, stage 7 step 22: it is "Send to Lattice" now (the workspace's `sendToLattice`), a TEMPORARY button
+    /// beside Details (`sendToLatticeButton`) until step 21's results screen takes it.
     var onLattice: ((Int) -> Void)?
     /// THE ENTRY GATE (task 2026-08-03-variant-entry-gating-and-retention, AJ2; ★ B4: Smooth's went with its page).
     /// Given a variant index, whether "Lattice" may be tapped for it and,
@@ -186,12 +188,15 @@ public struct ResultsScreen: View {
                 topLeftBlock: AnyView? = nil,
                 resultsModel: ResultsModel? = nil,
                 takeOpenOn: (() -> Int?)? = nil,
-                version: String? = nil, pickedVariant: Int? = nil, onPick: ((Int) -> Void)? = nil,
+                version: String? = nil, pickedVariant: Int? = nil, onBackToPath: (() -> Void)? = nil,
+                onPick: ((Int) -> Void)? = nil,
                 printOrientation: ResultsPrintOrientation? = nil,
                 printUp: SIMD3<Float>? = nil, chosenFace: Bool = false,
                 orientation: PrintOrientationHost? = nil,
                 placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)? = nil,   // ★ TO rebuild: a pad's face by its plain name
-                certify: OrganicCertifyCard? = nil) {
+                firstSight: (@MainActor (String) -> Bool)? = nil,   // ★ release 29 (12-09 B): a note seen, kept in the version
+                certify: OrganicCertifyCard? = nil,
+                flexible: Bool = false) {
         // `resultsModel` is a TEST SEAM (the M7 /app/ house style — the run is tested
         // through an injected scheduler / runner / notifier the same way). The screen
         // owns its ResultsModel as a @StateObject, so a test hosting this view has no
@@ -206,6 +211,7 @@ public struct ResultsScreen: View {
             loadLocations: loadLocations,
             loadDirections: loadDirections, anchorPoints: anchorPoints, solidWallMM: solidWallMM)
             if let placeName { m.placeName = placeName }
+            if let firstSight { m.firstSight = firstSight }
             return m
         }())
         self.liveOutcome = outcome
@@ -225,9 +231,11 @@ public struct ResultsScreen: View {
         self.scenarioLoads = scenarioLoads
         self.loadSurfacePoints = loadSurfacePoints
         self.version = version; self.pickedVariant = pickedVariant; self.onPick = onPick
+        self.onBackToPath = onBackToPath
         self.takeOpenOn = takeOpenOn
         self.printOrientation = printOrientation
         self.certify = certify
+        self.flexible = flexible
         // ★ notes27: one reference (WorkspaceBodySizeTests: Results' own size has 16 bytes of room)
         self.printSource = printUp == nil && orientation == nil ? nil
             : ResultsPrintSource(up: printUp, chosenFace: chosenFace, host: orientation)
@@ -271,6 +279,8 @@ public struct ResultsScreen: View {
 
     /// ★ Organic cut 2 (his certify wizard, 11-19): the open pop-up (the workspace keeps the walk); nil: none.
     let certify: OrganicCertifyCard?
+    /// ★ #362 (12-11): a Flexible version — its Checks header as today (`LibraryTileWords.isFlexible`).
+    let flexible: Bool
     @StateObject private var spotMemo = OrganicSpotPaintMemo()
 
     /// ★ notes27 (his 11-24: "You can colour the struts without the stress map on when the "Strengthened" row is selected and
@@ -309,6 +319,8 @@ public struct ResultsScreen: View {
     /// ★ B4 (app-map §3.5): the version's name ("v7"), the accepted variant he picked, and Pick this (accepted-variant index).
     let version: String?
     let pickedVariant: Int?
+    /// ★ step 21 (his 12-11 words, "Place it in the '^' menu"): a picked carve shape's way back to its path.
+    let onBackToPath: (() -> Void)?
     let onPick: ((Int) -> Void)?
 
     /// The merge trigger, and the ONLY safe way to hand the fresh outcome to the
@@ -356,7 +368,8 @@ public struct ResultsScreen: View {
                           loadFlowKey: loadFlowKey,
                           loadFlowGuides: loadFlowGuides,
                           bodyAlpha: bodyAlpha,
-                          spotFaces: certifyPaint?.outline, spotKey: certifyPaint?.key ?? 0)
+                          // ★ release 29 (C): where pieces of this version fell off, boxed (the certify wizard's outline first)
+                          spotFaces: certifyPaint?.outline ?? droppedPaint?.faces, spotKey: certifyPaint?.key ?? droppedPaint?.key ?? 0)
                 .loadMotion(ramp: loadRamp, patch: motion?.patch)   // ★ notes25: Bend / Break run the load
                 .loadLight(loadLight)   // ★ notes26 (C5): Load paths' light, emitted and haloed
                 // ★ tap-to-explore, the Lattice key's process (his iPad 2026-10-27): while the key is open a tap on the
@@ -453,7 +466,7 @@ public struct ResultsScreen: View {
         }
         // ★ his ask 2026-10-27: the Scenario menu changes the views — the picked scenario's own fields, from rest
         .onChange(of: scenarioPick) { p in model.viewScenario = p; stressProbe = nil; applyMotion(layers.motion) }
-        .onChange(of: model.selectedIndex) { _ in stressProbe = nil }
+        .onChange(of: model.selectedIndex) { _ in stressProbe = nil; sayPieces() }   // ★ release 29 (C, D)
         // ★ one at a time: opening the key folds Checks and closes Details; opening either minimises the key
         .onChange(of: stressKeyMinimized) { m in
             if !m { withAnimation(DS.Motion.sheetIn) { checksOpen = false; detailsOpen = false } }
@@ -500,6 +513,7 @@ public struct ResultsScreen: View {
             // A variant streamed in (or the final outcome landed) — merge it. Merge
             // `trigger.outcome`, NEVER `self.liveOutcome`: see `MergeTrigger`.
             model.update(from: trigger.outcome)
+            sayPieces()   // ★ release 29 (C, D): the final report names what fell off
         }
         .onAppear {
             // HOW A LATTICED VARIANT REACHES ITS MESH (task 2026-08-07-lattice-
@@ -522,11 +536,12 @@ public struct ResultsScreen: View {
             if let v = takeOpenOn?(), let t = model.tabs.first(where: { $0.variantIndex == v && !$0.isLatticed }) { model.select(t.index) }
             model.stressOn = layers.stress
             applyMotion(nil)
+            sayPieces()   // ★ release 29 (C, D)
         }
         .sheet(isPresented: Binding(
             get: { if case .ready = videoExport.state { return true } else { return false } },
             set: { if !$0 { videoExport.reset() } })) {
-            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]) }
+            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: a video that couldn't be saved says so in the corner's danger line — `exportFailureLine`)
         // The real STL export share sheet (EXPORT task): AirDrop / Files / Mail via
@@ -535,7 +550,7 @@ public struct ResultsScreen: View {
         .sheet(isPresented: Binding(
             get: { !stlExportURLs.isEmpty },
             set: { if !$0 { stlExportURLs = [] } })) {
-            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs) }
+            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: an STL that couldn't be exported says so in the corner's danger line — `exportFailureLine`)
     }
@@ -712,7 +727,7 @@ public struct ResultsScreen: View {
                 } else {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small).tint(DS.Color.accent.color)
-                        Text("Optimizing more results…").dsStyle(DS.TypeScale.footnote)
+                        Text("Making more results…").dsStyle(DS.TypeScale.footnote)
                             .fontWeight(.semibold).foregroundStyle(DS.Color.textSecondary.color)
                     }
                     .padding(.vertical, DS.Space.s).padding(.horizontal, DS.Space.l)
@@ -1435,6 +1450,40 @@ public struct ResultsScreen: View {
                                     answer: model.latticeAnswer,   // ★ notes25 C3: a print file's one strength line
                                     printing: printing)   // ★ notes27: how it prints, in his words
                 .map { model.withStrengthenedLegend($0) }   // ★ notes27: its legend when its struts are lit
+            + piecesCheck   // ★ release 29 (C, D): pieces that fell off, or that a kept part joins
+    }
+
+    // MARK: ★ release 29 (C, D; his ruling 12-08: no refusal by share — he decides by picking the version or not)
+
+    /// The selected version's dropped and joined pieces (its report's `bodies`); nil: none.
+    private var selectedPieces: DroppedPieces? { model.selected.flatMap { model.droppedPieces($0) } }
+
+    /// The centred note for them: where each fell off, in plain words, along the part's up as it is drawn.
+    private var piecesNote: DroppedPiecesWords.Note? {
+        guard let p = selectedPieces, let mesh = viewerMesh, !mesh.bounds.isEmpty else { return nil }
+        let up = SIMD3<Double>(printSettle.inverse.act(SIMD3<Float>(0, 1, 0)))
+        return DroppedPiecesWords.note(p, partMin: SIMD3<Double>(mesh.bounds.min), partMax: SIMD3<Double>(mesh.bounds.max), up: up)
+    }
+
+    /// What fell off, boxed on the version's 3D view (always, while it is shown: no setting).
+    private var droppedPaint: FailureSpotPaint.Drawing? {
+        guard let p = selectedPieces, !p.dropped.isEmpty, let mesh = viewerMesh, !mesh.bounds.isEmpty else { return nil }
+        return FailureSpotPaint.drawing(boxes: p.boxes, partDiagonal: simd_length(mesh.bounds.max - mesh.bounds.min))
+    }
+
+    /// Its row among the checks: the title, the grams in all, the note behind its (i), the pieces lit when it opens.
+    private var piecesCheck: [ResultsCheck] {
+        guard let p = selectedPieces, let n = piecesNote else { return [] }
+        return [DroppedPiecesWords.check(p, note: n)]
+    }
+
+    /// The note opens by itself the first time a version with pieces is shown — once each, kept in the version's project file
+    /// (★ release 29, the reviewer's 12-09 B: a note he closed stays closed after a restart; another version says its own).
+    private func sayPieces() {
+        guard let p = selectedPieces, let n = piecesNote, let tab = model.selected else { return }
+        let key = DroppedPiecesWords.seenKey(variant: tab.variantIndex, p)
+        guard model.firstSight?(key) ?? DroppedPiecesWords.firstTime("\(model.projectName)·\(version ?? "")·" + key) else { return }
+        AppPopups.shared.help(n.title, n.text)
     }
 
     /// Bottom left: the streaming pill, a latticed version's mesh state, then the Versions panel.
@@ -1478,6 +1527,7 @@ public struct ResultsScreen: View {
                 withAnimation(DS.Motion.sheetIn) { detailsOpen.toggle() }
             }
             .accessibilityIdentifier("results-details")
+            sendToLatticeButton
         } run: {
             let line = exportLine
             // ★ notes30 (his 11-27): a print file's line is "Turn on manual supports", its (i) beside the button says where
@@ -1505,6 +1555,28 @@ public struct ResultsScreen: View {
         }
     }
 
+    /// ★ RELEASE 30, STAGE 7 STEP 22 — TEMPORARY (step 21's results screen moves it): "Send to Lattice" on the PICKED shape
+    /// (Pick this; `pickedVariant`), its (i) beside it. ★ His 12-10 words: grey until a shape is picked
+    /// (`SendToLatticeRule`). It sends that shape to the Lattice stage (`onLattice`, the workspace's `sendToLattice`), whose
+    /// own gate says, in a centred pop-up, why one can't go yet. Absent with no `onLattice` (the Lattice stage's own Results).
+    @ViewBuilder private var sendToLatticeButton: some View {
+        if let send = onLattice {
+            let picked = pickedVariant.flatMap { v in model.tabs.first { $0.variantIndex == v && !$0.isLatticed } }
+            let on = SendToLatticeRule.enabled(shapePicked: picked != nil)
+            HStack(spacing: 0) {
+                DSGlassButton(SendToLatticeCopy.title, systemImage: "square.grid.3x3.fill", key: "resultsSendToLattice") {
+                    if on, let p = picked { send(p.variantIndex) }
+                }
+                .disabled(!on)
+                .opacity(on ? 1 : 0.45)
+                .background { if !on { DSParts.publish("resultsSendToLatticeGrey") } }   // hosted tests: grey
+                .accessibilityIdentifier("results-send-to-lattice")
+                AppInfoButton(title: SendToLatticeCopy.title, text: SendToLatticeCopy.info, id: "results-send-to-lattice-info")
+                    .background(DSParts.publish("resultsSendToLatticeInfo"))
+            }
+        }
+    }
+
     /// ★ his 11-22 (img 45): the ⌃'s rows — the menu's two (Export all N results · Open in Library).
     private func resultsMoreItems(_ exportable: Int) -> [CornerMoreItem] {
         var items: [CornerMoreItem] = []
@@ -1519,6 +1591,7 @@ public struct ResultsScreen: View {
             items.append(.action(PrintOrientationWords.drawerItem, id: "results-split-orientation") { startOrientation() })
         }
         items.append(.action("Open in Library", id: "results-split-library") { onClose() })
+        if let back = onBackToPath { items.append(.action(CarveResultsWords.reselectCarvedShape, id: "results-split-carve-path") { back() }) }
         return items
     }
 
@@ -1666,7 +1739,11 @@ public struct ResultsScreen: View {
                 ResultsChecksAndDetails(checks: checks, checksOpen: $checksOpen, openCheck: $openCheck, detailsOpen: $detailsOpen,
                                         tab: $detailsTab, versionTitle: selectedRow?.title ?? "",
                                         rows: { model.printing = printing; return model.detailRows($0, version: selectedRow) }, pill: crowded,   // ★ notes27
-                                        link: { _ in startOrientation() })   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        link: { _ in startOrientation() },   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        strengthStated: ResultsChecks.strengthStated(margin: selectedRow?.margin, answer: model.latticeAnswer,
+                                                                                     struts: model.reportBlocks?.latticeFile),   // ★ #362
+                                        layerStated: model.selected.map { $0.layerShear != .unknown } ?? true,   // ★ #362
+                                        flexible: flexible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)

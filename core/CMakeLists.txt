@@ -96,6 +96,8 @@ add_library(topopt
   src/io/threemf_stream.cpp
   # His print orientation (P3): the part's overhangs painted as support enforcers (support_paint.hpp).
   src/io/support_paint.cpp
+  # Stage 7 step 20: a run's frames.bin read back and meshed for the app (carve_frames_read.hpp).
+  src/io/carve_frames_read.cpp
   src/io/segment.cpp
   src/io/part.cpp
   src/io/face_tag.cpp
@@ -135,6 +137,7 @@ add_library(topopt
   src/mesh/lattice_union_volume.cpp
   src/mesh/lattice_volume_check.cpp
   src/mesh/mesh_simplify.cpp
+  src/mesh/mesh_thin.cpp
   src/mesh/lattice_dc.cpp
   src/mesh/lattice_boundary.cpp
   src/mesh/stepped_plan.cpp
@@ -493,6 +496,11 @@ add_test(NAME lattice_volume_check COMMAND test_lattice_volume_check)
 add_executable(test_mesh_simplify tests/unit/test_mesh_simplify.cpp)
 target_link_libraries(test_mesh_simplify PRIVATE topopt)
 add_test(NAME mesh_simplify COMMAND test_mesh_simplify)
+
+# The finish's thin mesh (12-11, plan-weld.md step 1): bounded quadric edge collapse in fixed tiles.
+add_executable(test_finish_thin tests/unit/test_finish_thin.cpp)
+target_link_libraries(test_finish_thin PRIVATE topopt)
+add_test(NAME finish_thin COMMAND test_finish_thin)
 
 # The sample coupon (ruling 2026-11-02, the addition).
 add_executable(test_lattice_coupon tests/unit/test_lattice_coupon.cpp)
@@ -898,6 +906,18 @@ target_link_libraries(test_job PRIVATE topopt)
 target_compile_definitions(test_job PRIVATE
   DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
 add_test(NAME job_schema COMMAND test_job)
+# The carve's job keys (stage 7 step 9; stage-7-app-plan.md section B2): carve_path, carve_redo, carve_finish and
+# their blocks, the refusals, the keys not in this build, old jobs unchanged, the setup fingerprint. Pure C++/std.
+add_executable(test_job_carve tests/unit/test_job_carve.cpp)
+target_link_libraries(test_job_carve PRIVATE topopt)
+target_compile_definitions(test_job_carve PRIVATE
+  DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo")
+add_test(NAME job_schema_carve COMMAND test_job_carve)
+# The carve's words on screen (release 30, his 12-12 answer; carve_words.hpp): the pick's reasons word for word, the
+# margin rounded down so a failing shape never reads as passing, a failed run's one sentence. Header only.
+add_executable(test_carve_words tests/unit/test_carve_words.cpp)
+target_link_libraries(test_carve_words PRIVATE topopt)
+add_test(NAME carve_words COMMAND test_carve_words)
 
 # Surface-resample smoothing (handoff 086). Pure C++/std (no OCCT, no Eigen, no
 # lib3mf): resample_field / marching_cubes_resampled live in the always-built
@@ -1470,6 +1490,26 @@ if(Eigen3_FOUND)
   target_compile_definitions(test_analyze_fixed_design PRIVATE
     SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
   add_test(NAME analyze_fixed_design COMMAND test_analyze_fixed_design)
+
+  # Release 29, F1 ("not held": a piece is held only when it reaches a support):
+  # the rule analyze_job applies before each certification solve (made grids, no
+  # solve), the ten-times bound on a made field, and rule (i) through analyze_job on
+  # the demo job with a made cube away from its anchors.
+  add_executable(test_not_held tests/unit/test_not_held.cpp)
+  target_link_libraries(test_not_held PRIVATE topopt)
+  target_compile_definitions(test_not_held PRIVATE
+    DEMO_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/demo"
+    MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+    SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json"
+    CLI_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+  add_test(NAME not_held COMMAND test_not_held)
+
+  # Release 29, F2: with no Load voxel the export carries the bodies that reach an
+  # anchor (carrying_body_shells), not the single largest shell. Hand-made grids, no
+  # solve.
+  add_executable(test_carrying_bodies_no_load tests/unit/test_carrying_bodies_no_load.cpp)
+  target_link_libraries(test_carrying_bodies_no_load PRIVATE topopt)
+  add_test(NAME carrying_bodies_no_load COMMAND test_carrying_bodies_no_load)
 
   # THE CERTIFICATION SOLVE IS NOT PURE, AND THIS IS THE BAND THAT FACT JUSTIFIES
   # (task 2026-08-08-lattice-variant-margin-tolerance). Reproduces, in process, the
@@ -2921,6 +2961,10 @@ if(OpenCASCADE_FOUND AND Eigen3_FOUND)
       target_compile_definitions(test_finish_run PRIVATE TOPOPT_HAVE_3MF)
     endif()
     add_test(NAME finish_run COMMAND test_finish_run)
+    # The finish's local weld (12-11, plan-weld.md step 3): near the keep regions, the whole-file weld's shape.
+    add_executable(test_finish_local_weld tests/unit/test_finish_local_weld.cpp)
+    target_link_libraries(test_finish_local_weld PRIVATE topopt manifold::manifold)
+    add_test(NAME finish_local_weld COMMAND test_finish_local_weld)
   endif()
 
   # ★ THE DEPTH TIE + THE PAD, COUNTED APART (task 2026-08-12-lattice-page-

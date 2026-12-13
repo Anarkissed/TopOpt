@@ -395,18 +395,11 @@ final class LatticePageTests: XCTestCase {
         // core's run_job grades from the run's OWN field) — but B6 stands: the
         // spec it ships is GRADED, carrying NO uniform cell/radius at all, so
         // auto still never silently means uniform. Core's grading schema
-        // requires the stated line width, so WITHOUT one the spec stays nil and
-        // Optimize is gated with exactly that reason.
+        // requires the stated line width, so WITHOUT one the spec stays nil.
+        // (★ release 30, stage 7 step 22: the Lattice page's own Optimize, whose gate said so, is gone.)
         var s = LatticeSettings(enabled: true)
         s.densityMode = .sim
         XCTAssertNil(s.runSpec(), "auto without a line width has no grading floor — no spec")
-        let gated = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-            latticeEnabled: true, densityMode: .sim,
-            topologyDisplayName: "Octet", cellMM: 6, bounds: nil, running: false,
-            lineWidthMM: 0)
-        XCTAssertFalse(gated.enabled)
-        XCTAssertTrue(gated.sub.contains("line width"), "the reason names the missing input")
         // With a line width: the spec ships, GRADED, and Optimize opens (H4d).
         let spec = s.runSpec(lineWidthMM: 0.42)
         XCTAssertNotNil(spec, "H4d: auto + line width produces a run spec")
@@ -414,14 +407,6 @@ final class LatticePageTests: XCTestCase {
         XCTAssertEqual(spec?.strutRadiusMM, 0,
                        "no fabricated uniform radius on a graded spec (B6)")
         XCTAssertEqual(spec?.minExtrudableWidthMM, 0.42)
-        let open = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-            latticeEnabled: true, densityMode: .sim,
-            topologyDisplayName: "Octet", cellMM: 6, bounds: nil, running: false,
-            lineWidthMM: 0.42)
-        XCTAssertTrue(open.enabled, "H4d: the auto gate OPENS")
-        XCTAssertTrue(open.sub.contains("graded"),
-                      "the sub-label says the lattice is graded from this run's own field")
     }
 
     // MARK: - B7 · no invalid boundary state

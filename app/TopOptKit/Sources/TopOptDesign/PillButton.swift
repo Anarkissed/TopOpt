@@ -23,6 +23,7 @@ public struct PillButton: View {
     private let systemImage: String?
     private let accent: Color
     private let isEnabled: Bool
+    private let scale: CGFloat
     private let action: () -> Void
 
     /// - Parameters:
@@ -32,6 +33,8 @@ public struct PillButton: View {
     ///   - accent: accent color for the primary role (default `DS.Color.accent`).
     ///   - isEnabled: when false, renders the design's disabled treatment and
     ///     does not fire `action`.
+    ///   - scale: the pill as drawn, scaled with its page (default 1, as
+    ///     designed); its touch target stays 44 pt tall.
     ///   - action: tap handler.
     public init(
         _ title: String,
@@ -39,6 +42,7 @@ public struct PillButton: View {
         systemImage: String? = nil,
         accent: Color = DS.Color.accent.color,
         isEnabled: Bool = true,
+        scale: CGFloat = 1,
         action: @escaping () -> Void
     ) {
         self.title = title
@@ -46,17 +50,24 @@ public struct PillButton: View {
         self.systemImage = systemImage
         self.accent = accent
         self.isEnabled = isEnabled
+        self.scale = scale
         self.action = action
     }
 
     public var body: some View {
+        DSTouchTarget("pill-\(title)") { pad in button(pad) }   // his 12-11: the 44 pt touch area, shared (TouchTarget.swift)
+    }
+
+    private func button(_ pad: DSTouchGrowth) -> some View {
         Button(action: { if isEnabled { action() } }) {
-            HStack(spacing: DS.Space.s) {
+            HStack(spacing: DS.Space.s * scale) {
                 if let systemImage { Image(systemName: systemImage) }
-                Text(title).dsStyle(DS.TypeScale.bodyStrong)
+                Text(title)
+                    .font(.system(size: DS.TypeScale.bodyStrong.size * scale, weight: DS.TypeScale.bodyStrong.weight))
+                    .tracking(DS.TypeScale.bodyStrong.tracking * scale)
             }
-            .padding(.vertical, DS.Space.m)
-            .padding(.horizontal, DS.Space.xl4)
+            .padding(.vertical, DS.Space.m * scale)
+            .padding(.horizontal, DS.Space.xl4 * scale)
             .foregroundStyle(foreground)
             .background(background)
             .overlay(border)
@@ -65,6 +76,7 @@ public struct PillButton: View {
             // ★ B10 (Touch, design-system §1: every target ≥ 44 × 44): the capsule is ~42 tall; its target is 44
             .frame(minHeight: 44)
             .contentShape(Capsule())
+            .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
         .disabled(!isEnabled)

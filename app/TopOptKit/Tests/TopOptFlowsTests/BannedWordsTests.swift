@@ -117,6 +117,9 @@ final class BannedWordsTests: XCTestCase {
         "ClearanceSidecar.swift": [".clearances.json"], "ProjectStore.swift": [".clearances.json"],
         "LibraryModel.swift": ["variants"], "RedesignToStrengthen.swift": ["variants"],
         "RemoteRunner.swift": ["variant", "variants", "rung", "rungs", "clearances"],
+        // ★ release 29 (TO stage 5, section 7): core's refusal reasons, matched to their codes (failure_code_for_rejection),
+        // never drawn — the pop-up says the code's own words
+        "FailureNotice.swift": ["rung infeasible (load path lost)", "rung diverging (objective exploded)", "rung non-convergent"],
         "WorkspacePlaceholder.swift": ["topology-primitive-undo", "topology-primitive", "topology-primitive-field-#"],
         // ★ B10 (#362), the Flexible pages: a face's STORED name keeps its number as data, as the Cut stage stores its own
         // (FlexibleSectors.dataName; every row reads it through FlexibleRowCopy.plainFaces → the plain name); core's sentence

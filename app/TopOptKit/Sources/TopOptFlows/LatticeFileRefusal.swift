@@ -136,11 +136,17 @@ public struct LatticeFileRefusal: Equatable, Sendable {
 public final class LatticeFileSpot: ObservableObject {
     public static let shared = LatticeFileSpot()
     @Published public private(set) var spot: (version: UUID, at: SIMD3<Float>)?
+    /// ★ TO stage 5, section 7: a failure's "Show me" also lights its place on the part (faces, the loads and anchors, or the
+    /// part inside a box: FailureSpotPaint), drawn by the viewer's spot pass for as long as the marker is up. nil: the marker
+    /// alone (the print file's refusal).
+    @Published public private(set) var lit: FailureSpotPaint.Drawing?
     /// ★ notes27 (G2): the pop-up "Show me" was pressed in, raised again by the ring's tap.
     private var popUp: (() -> Void)?
     public init() {}
-    func mark(_ at: SIMD3<Float>, version: UUID, reopen: (() -> Void)? = nil) { spot = (version, at); popUp = reopen }
-    func clear() { spot = nil; popUp = nil }
+    func mark(_ at: SIMD3<Float>, version: UUID, reopen: (() -> Void)? = nil, lit: FailureSpotPaint.Drawing? = nil) {
+        spot = (version, at); popUp = reopen; self.lit = lit
+    }
+    func clear() { spot = nil; popUp = nil; lit = nil }
     /// ★ notes27 (G2): the ring tapped — the same pop-up again; the marker stays (its x takes it away).
     func reopen() { popUp?() }
     /// ★ notes27 (G2): the ring's tap has a pop-up to raise.

@@ -177,6 +177,9 @@ struct FinishRecheck {
   bool load_path_ok = true;
   bool anchors_slide = false;
   bool non_convergent = false;
+  // NOT HELD (release 29, F1): the file's analysis refused it as not held; this is the
+  // version's reason, word for word ("" = held). Checked before every other reason.
+  std::string not_held;
   int thin_spots_left = 0;
   double mass_grams = 0.0;
   double mass_before_grams = 0.0;

@@ -83,7 +83,7 @@ final class RedesignAnswersPinsTests: XCTestCase {
 
     // MARK: 6 — Optimize stays in the lattice ⌃ menu
 
-    func testOptimizeStaysInTheLatticeMenu() throws {
+    func testOptimizeThenLatticeLeftTheLatticeMenu() throws {
         let ws = try Self.src("WorkspacePlaceholder.swift")
         let r = try XCTUnwrap(ws.range(of: "var latticeSplit: some View {"))
         let body = String(ws[r.lowerBound...].prefix(2400))
@@ -91,10 +91,12 @@ final class RedesignAnswersPinsTests: XCTestCase {
         // ★ RE-PINNED (UI-Notes B6 s1, his note 21): the item is ⌃'s "Optimize, then lattice" — Topology's same item, its gate
         // (`optimizeThenLatticeOK`: the lattice set, and canOptimize(lattice: true))
         // ★ RE-PINNED (notes23 chrome, his 11-22 img 45): the ⌃ opens a drawer of rows (latticeMoreItems, right after it)
-        XCTAssertTrue(body.contains(".action(TopologyRunCopy.optimizeThenLattice"))
-        XCTAssertTrue(body.contains("requestRun(lattice: true)"))
-        XCTAssertTrue(body.contains("id: \"lattice-split-optimize\")"))
-        XCTAssertTrue(body.contains("let thenLattice = optimizeThenLatticeOK") && body.contains("enabled: thenLattice"))
+        // ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): the Lattice ⌃'s "Optimize, then lattice" is gone
+        // (the Lattice page's Optimize-then-lattice); a shape comes to the Lattice stage by Send to Lattice
+        XCTAssertFalse(body.contains(".action(TopologyRunCopy.optimizeThenLattice"))
+        XCTAssertFalse(body.contains("requestRun(lattice: true)"))
+        XCTAssertFalse(body.contains("lattice-split-optimize"))
+        XCTAssertTrue(body.contains("id: \"lattice-split-core\")"), "control: the window holds the ⌃'s rows")
     }
 
     // MARK: 8 — Paint on any non-STEP mesh

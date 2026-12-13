@@ -31,6 +31,9 @@ extension AppModel {
         let own = pm.run.outcome != nil && !pm.run.restoredPreviousResults
         guard own else { return }
         let printFile = pm.run.lastJobMode == LatticeFileButton.jobMode
+        // ★ stage 7 step 16: a Topology run that landed its own results is made with today's Process: the old version's record
+        // of its Plastic and Generative goes with the results it described
+        if pm.hasResults, pm.run.lastJobMode == "minimize_plastic" { pm.madeWithBeforeStage7 = nil }
         if pm.hasResults {
             saveRunResult(pm) { [weak self] in if printFile { self?.endLatticeRecords(of: pm.id) } }
         } else if printFile {

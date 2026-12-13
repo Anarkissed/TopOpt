@@ -37,6 +37,7 @@
 #include "topopt/fea.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <chrono>
 #include <cmath>
@@ -46,6 +47,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -1361,6 +1363,7 @@ struct MgMapKeeper::Impl {
   int nnx = 0, nny = 0, nnz = 0;
   std::vector<int> kept_global;
   MgMapKeeper::Counts counts;
+  std::atomic<int> in_scope{0};  // the keeper's own scopes open now (no set-aside while one is)
   void drop() {
     H = MfHierarchy{};
     parts = A1Parts{};
@@ -1378,6 +1381,10 @@ MgMapKeeper::Counts MgMapKeeper::counts() const { return impl_->counts; }
 
 namespace {
 thread_local MgMapKeepScope* g_mg_keep = nullptr;  // the innermost scope on this thread; null: none
+// CARVE MEMORY (B2, fea.hpp MgMapAsideScope): the keeper whose idle map a solve outside its scope sets aside, and
+// the lock a set-aside and a keeper's scope opening take (a map is never dropped under a scope that has opened).
+std::atomic<MgMapKeeper*> g_mg_aside{nullptr};
+std::mutex g_mg_aside_mu;
 }  // namespace
 
 MgMapKeepScope::MgMapKeepScope(MgMapKeeper* keeper, bool reuse) {
@@ -1387,9 +1394,40 @@ MgMapKeepScope::MgMapKeepScope(MgMapKeeper* keeper, bool reuse) {
   on_ = true;
   prev_ = g_mg_keep;
   g_mg_keep = this;
+  std::lock_guard<std::mutex> lock(g_mg_aside_mu);
+  ++keeper_->impl()->in_scope;
 }
 MgMapKeepScope::~MgMapKeepScope() {
-  if (on_) g_mg_keep = prev_;
+  if (!on_) return;
+  {
+    std::lock_guard<std::mutex> lock(g_mg_aside_mu);
+    --keeper_->impl()->in_scope;
+  }
+  g_mg_keep = prev_;
+}
+
+namespace {
+// Called as a solve outside every keeper scope begins: the idle kept map goes first.
+void mg_set_aside() {
+  if (g_mg_aside.load() == nullptr) return;
+  std::lock_guard<std::mutex> lock(g_mg_aside_mu);
+  MgMapKeeper* const keeper = g_mg_aside.load();  // read again under the lock: the scope may have just ended
+  if (keeper == nullptr) return;
+  MgMapKeeper::Impl& k = *keeper->impl();
+  if (!k.have || k.in_scope.load() > 0) return;
+  k.drop();
+  ++k.counts.set_aside;
+}
+}  // namespace
+MgMapAsideScope::MgMapAsideScope(MgMapKeeper* keeper) {
+  if (keeper == nullptr) return;
+  on_ = true;
+  g_mg_aside.store(keeper);
+}
+MgMapAsideScope::~MgMapAsideScope() {
+  if (!on_) return;
+  std::lock_guard<std::mutex> lock(g_mg_aside_mu);
+  g_mg_aside.store(nullptr);
 }
 
 // The solve's side of the scope (fea.hpp declares it a friend).
@@ -3317,6 +3355,9 @@ FeaSolution solve_mgcg_matfree(const VoxelGrid& grid, double youngs_modulus,
   // build, the HIERARCHY build (the expensive part the 127 latch exists to skip),
   // the V-cycle loop and the Jacobi fallback are timed separately, because a
   // solve's `iterations` count describes only the last of those.
+  // CARVE MEMORY (B2, fea.hpp MgMapAsideScope): a solve outside every keeper's scope (a probe, a frame's estimate)
+  // sets the idle kept map aside before it builds anything; no scope set: nothing happens.
+  if (g_mg_keep == nullptr) mg_set_aside();
   const double t_entry = fea_detail::mf_steady_ms();
   const long long mv_entry = fea_matvec_count();
   {  // observation only: did THIS solve run with the island drop permitted?
