@@ -351,6 +351,48 @@ double plsm_map_move_cubes(const VoxelGrid& grid, const DesignMask& eff, int nx,
 
 }  // namespace
 
+std::vector<double> plsm_design_skin_distance(const VoxelGrid& grid, const std::vector<char>& design,
+                                              const std::vector<double>& phi, double clamp, int sweeps) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const std::size_t n = grid.voxel_count();
+  if (design.size() != n || phi.size() != n)
+    throw std::invalid_argument("plsm_design_skin_distance: design and phi must match the grid");
+  // Each voxel that is not a design voxel takes its nearest design voxel's value (breadth-first, six
+  // neighbours, in index order: the same every run), as extend_into_empty carries phi across the drawn
+  // faces before the re-fit; so the only crossings are the design cells' skin (and its carry).
+  std::vector<double> ext = phi;
+  std::vector<char> done(n, 0);
+  std::vector<std::size_t> front, next;
+  for (std::size_t v = 0; v < n; ++v)
+    if (design[v] != 0) {
+      done[v] = 1;
+      front.push_back(v);
+    }
+  while (!front.empty()) {
+    next.clear();
+    for (std::size_t v : front) {
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k},
+                            {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+      for (const auto& q : nb) {
+        if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= nx || q[1] >= ny || q[2] >= nz) continue;
+        const std::size_t u = plsm_at(nx, ny, q[0], q[1], q[2]);
+        if (done[u]) continue;
+        done[u] = 1;
+        ext[u] = ext[v];
+        next.push_back(u);
+      }
+    }
+    std::sort(next.begin(), next.end());
+    front.swap(next);
+  }
+  plsm_reinitialise(nx, ny, nz, ext, grid.spacing, sweeps, false);
+  for (double& x : ext) x = std::max(-clamp, std::min(clamp, x));
+  return ext;
+}
+
 double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
                       const std::vector<unsigned char>& in, double l, double vstar,
                       double eps, std::vector<double>* dS_dphi,

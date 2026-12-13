@@ -1342,6 +1342,14 @@ struct MinimizePlasticVariant {
   std::vector<double> plsm_limit;
   std::vector<int> plsm_limit_slot;
   int plsm_limit_k = 0;
+  // THE CAREFUL STEP'S FILE (stage 7, 12-13; plsm_design_skin_distance): per voxel, the clamped
+  // distance from the skin in the design voxels, and the kept voxels the file reads it in (only those
+  // whose surface a drawn body makes; there phi within the re-fit's band of that skin, the distance
+  // beyond: function_surface_mesh). Set by the carve on a careful step with the calm surface off;
+  // empty everywhere else (the file from phi, as always). The optimiser never reads them: its knots,
+  // its rounds and the next step's start are its own.
+  std::vector<double> plsm_kept_phi;
+  std::vector<char> plsm_kept_cells;
   PlsmKnotLattice plsm_lattice;
   PlsmBasisKind plsm_basis_kind = PlsmBasisKind::Gaussian;
   double plsm_eta_voxels = 0.0;

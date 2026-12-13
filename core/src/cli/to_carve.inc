@@ -929,8 +929,29 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const double opt_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (res.cancelled) throw CarveCancelled("carve: cancelled in step " + std::to_string(rs));
     if (res.evaluated.empty()) throw JobError("carve: rung " + std::to_string(rs) + " made no design");
-    const MinimizePlasticVariant& v = res.evaluated.front();
+    MinimizePlasticVariant& v = res.evaluated.front();
     const VoxelGrid& sg = res.solved_grid;
+    // ★ THE CAREFUL STEP'S FILE (12-13; the coordinator's rule after his stand's lump at 64, step 2): a careful step
+    // with the calm surface off re-fits only as the backstop, so phi in the kept cells, which the old re-fit set to
+    // the clamped distance from the skin every 5 rounds and nothing but the file reads, drifts with the knots that
+    // carry the skin nearby. The FILE reads what that re-fit made phi there, from the skin in the design cells alone
+    // (plsm_design_skin_distance): phi within the re-fit's band of that skin, the distance beyond
+    // (function_surface_mesh: only in the kept cells a drawn body makes).
+    // A copy for the file only: the knots, the rounds, the step's design and the next step's start are the run's.
+    if (o.plsm.careful_rescale && !v.plsm_alpha.empty() && sg.voxel_count() == n) {
+      std::vector<double> pc(n, 0.0);
+      std::vector<char> des(n, 0);
+      for (int kz = 0; kz < G.nz; ++kz)
+        for (int j = 0; j < G.ny; ++j)
+          for (int i = 0; i < G.nx; ++i) {
+            const std::size_t c = G.index(i, j, kz);
+            pc[c] = plsm_value_grad(v.plsm_lattice, v.plsm_basis_kind, v.plsm_alpha, i, j, kz, nullptr);
+            des[c] = G.tags[c] != VoxelTag::Empty && (mask.size() != n || mask[c] == MaskValue::Active) &&
+                     G.tags[c] != VoxelTag::Load && G.tags[c] != VoxelTag::Fixture;
+          }
+      v.plsm_kept_phi = plsm_design_skin_distance(G, des, pc, o.plsm.clamp_voxels * h, o.plsm.reinit_sweeps);
+      v.plsm_kept_cells = keptm;
+    }
     std::string stop = v.plsm_stop_reason;
     std::replace(stop.begin(), stop.end(), '"', '\'');
     const std::vector<double>& rho = v.optimization.physical_density;

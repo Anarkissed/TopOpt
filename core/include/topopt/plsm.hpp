@@ -591,6 +591,19 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
                       double eps, std::vector<double>* dS_dphi,
                       const std::vector<double>* weight = nullptr);
 
+// ── THE CAREFUL STEP'S FILE: THE KEPT CELLS FROM THE DESIGN'S SKIN (stage 7, 12-13) ──
+// The re-fit every refit_every rounds also set phi in the kept cells: the clamped distance
+// from the skin (plsm_reinitialise, clamp_voxels). A careful step (careful_rescale) has no
+// regular re-fit, so there phi drifts with the knots that carry the skin nearby, and only
+// the file reads it (his stand at 64, step 2: a kept cell beside a screw column went
+// +4.1 -> -0.22 mm and printed a lump on the column). This gives, per voxel, what that
+// re-distance gives from the skin in the DESIGN voxels alone (design[v] != 0): `phi` (at the
+// voxel centres) carried from the design voxels into every other voxel, each taking its
+// nearest design voxel's value (breadth-first, six neighbours, index order), re-distanced
+// (`sweeps` passes) and clamped at +-`clamp`. With no design voxel: phi re-distanced as is.
+std::vector<double> plsm_design_skin_distance(const VoxelGrid& grid, const std::vector<char>& design,
+                                              const std::vector<double>& phi, double clamp, int sweeps);
+
 // ── the run ────────────────────────────────────────────────────────────────
 
 struct PlsmRunResult {

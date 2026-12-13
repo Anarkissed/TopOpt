@@ -1042,6 +1042,47 @@ static void test_soft_floor() {
   CHECK(on_skips && skipped >= 6, "on: the two moves after each re-fit are not counted and do not break the run");
 }
 
+// ── ★ THE CAREFUL STEP'S FILE (12-13): the kept cells from the design cells' skin ──
+// A row of design cells (i < 8) with its skin between i = 5 and 6, and kept cells beyond (i >= 8) whose
+// phi drifted to the other sign: the distance from the design skin gives them the design's own side and
+// the distance to its skin; the design cells keep their sign and their zero set.
+void test_design_skin_distance_for_kept_cells() {
+  const double h = 1.7;
+  VoxelGrid g = make_slab(12, 4, 4, h);
+  const std::size_t n = g.voxel_count();
+  std::vector<char> des(n, 0);
+  std::vector<double> void_side(n), solid_side(n);
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    des[v] = i < 8;
+    void_side[v] = i < 8 ? (i - 5.5) * h : -0.5 * h;   // the design void past the skin; kept drifted solid
+    solid_side[v] = i < 8 ? (5.5 - i) * h : 0.5 * h;   // the design solid past the skin; kept drifted void
+  }
+  const std::vector<double> a = topopt::plsm_design_skin_distance(g, des, void_side, 6.0 * h, 2);
+  const std::vector<double> b = topopt::plsm_design_skin_distance(g, des, solid_side, 3.0 * h, 2);
+  bool kept_a = true, kept_b = true, design_same = true;
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    if (i >= 8) {
+      kept_a = kept_a && std::fabs(a[v] - (i - 5.5) * h) < 1e-9;
+      kept_b = kept_b && std::fabs(b[v] + std::min(3.0, i - 5.5) * h) < 1e-9;
+    } else {
+      design_same = design_same && (a[v] < 0.0) == (void_side[v] < 0.0) && (b[v] < 0.0) == (solid_side[v] < 0.0);
+    }
+  }
+  CHECK(kept_a, "kept cells beside design void: the design's side, at their distance from its skin");
+  CHECK(kept_b, "kept cells beside design solid: the design's side, the distance clamped");
+  CHECK(design_same && std::fabs(a[5] + 0.5 * h) < 1e-9 && std::fabs(a[6] - 0.5 * h) < 1e-9,
+        "the design cells keep their sign and their skin");
+  bool threw = false;
+  try {
+    (void)topopt::plsm_design_skin_distance(g, std::vector<char>(n - 1, 0), void_side, h, 2);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw, "a design mask off the grid is refused");
+}
+
 int main() {
   test_frozen_boolean_holds_the_load_path();
   test_empty_is_not_a_keepout();
@@ -1059,6 +1100,7 @@ int main() {
   test_remove_only_state_round_trip();
   test_soft_floor();
   test_careful_step_rescales_instead_of_the_refit();
+  test_design_skin_distance_for_kept_cells();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }
