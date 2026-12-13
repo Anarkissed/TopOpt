@@ -368,6 +368,9 @@ struct TOSettingsPage: View {
     let askTitle: String
     let askWords: String
     let reset: () -> Void
+    /// ★ Release 30: the live sample (plan 2) and its Refresh.
+    var refresh: () -> Void = {}
+    @ObservedObject var sample = TOSamplePlayer.shared
 
     @State private var panelOpen = true
     @State private var panelHeight: CGFloat = 0
@@ -389,22 +392,32 @@ struct TOSettingsPage: View {
         GeometryReader { geo in
             let portrait = geo.size.width < geo.size.height
             let band = Swift.max(DSParts.headerHeight, geo.size.height - PageChrome.panelTop - PageChrome.panelBottom)
+            let place = sample.fullScreen
+                ? TOSamplePlace(left: 0, top: TOSampleLayout.fullScreenTop)
+                : portrait ? TOSamplePlace(left: 0, top: PageChrome.panelTop + panelHeight + DS.Space.l)
+                : TOSamplePlace(left: PageChrome.edge + Self.panelWidth, top: PageChrome.panelTop)
             ZStack {
-                TOSettingsSampleView(ask: ask, title: askTitle, words: askWords)
-                    .padding(.top, portrait ? PageChrome.panelTop + panelHeight + DS.Space.l : PageChrome.panelTop)
-                    .padding(.leading, portrait ? PageChrome.edge : PageChrome.edge + Self.panelWidth + DS.Space.l)
-                    .padding(.trailing, PageChrome.edge).padding(.bottom, PageChrome.panelBottom)
+                // ★ release 30 (plan 2): the live sample's words and controls; its 3D view is drawn under the workspace's
+                // chrome (TOSampleScene, in the cover's place)
+                TOSampleView(player: sample, refresh: refresh)
+                    .background(DSParts.publish("toSettingsSample"))
+                    .onAppear { if sample.place != place { sample.place = place } }
+                    .onChange(of: place) { if sample.place != $0 { sample.place = $0 } }
                 if Self.controlLatticeChrome {
                     Color.clear.frame(width: 44, height: 44).background(CornerPairStyle.publish("latticeViewSwitch"))
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, PageChrome.panelTop)
                 }
+                if !sample.fullScreen {
                 panel(hug: portrait)
                     .frame(height: portrait ? nil : band)
                     .frame(maxHeight: portrait ? Swift.min(band, geo.size.height * 0.62) : nil, alignment: .top)
                     .padding(.leading, PageChrome.edge).padding(.top, PageChrome.panelTop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                }
             }
         }
+        .onDisappear { sample.fullScreen = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("to-settings-page")
     }

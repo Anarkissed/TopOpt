@@ -1586,7 +1586,12 @@ public struct WorkspacePlaceholder: View {
             }
             // ★ TO Settings page: the same cover under Topology's Setup page (its sample is the bracket, never his part)
             if topologySetupPageUp { DS.Color.background.color.ignoresSafeArea().latticeID("to-settings-cover") }
-            if !fullScreenPageUp || cellsPageKeepsChrome { chrome }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
+            // ★ release 30 (plan 2): the live sample's 3D view fills the page, under the top-left block and the tab row
+            if topologySetupPageUp { TOSampleScene(player: .shared) }
+            if !fullScreenPageUp || cellsPageKeepsChrome {
+                // ★ release 30: the sample's Full screen hides the top-left block (his ruling 3)
+                if topologySetupPageUp { TOSampleHidesInFullScreen { chrome } } else { chrome }
+            }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
             if force.phase == .setup, !fullScreenPageUp {
@@ -1853,7 +1858,7 @@ public struct WorkspacePlaceholder: View {
             // ★ TO Settings page (release 28): Topology's Setup page, under its capsule (Optimize | Setup | Results | ✂)
             if topologySetupPageUp {
                 topologySetupPage.transition(.opacity)
-                topologyCapsuleOverlay
+                TOSampleHidesInFullScreen { topologyCapsuleOverlay }   // ★ release 30: and the tab row
             }
             // Round-2 L18: the ONE Selections library, mounted OVER the lattice page
             // when its Regions & faces row opens it — the SAME `selectionsPanel`
@@ -2072,7 +2077,8 @@ public struct WorkspacePlaceholder: View {
                     .padding(.top, (gizmoSize - ViewProjectionPair.height) / 2)   // ★ R-a2: the column, beside the cube's middle
                     .latticeBandChipKeepOut()
                 // ★ B4: the Cells page draws over the live part, so the gizmo follows the part's camera
-                OrientationGizmoView(camera: cameraModel,
+                // ★ release 30: on Topology's Setup page it turns the sample (the part is covered there)
+                OrientationGizmoView(camera: topologySetupPageUp ? TOSampleCamera.shared : cameraModel,
                                      size: gizmoSize)
                     .latticeBandChipKeepOut()
                     .background(DSParts.publish("orientationGizmo"))   // ★ B10: the corner's panel keeps off it (B10SweepHostedTests)
