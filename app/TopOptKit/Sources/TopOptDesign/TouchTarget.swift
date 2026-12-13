@@ -156,6 +156,7 @@ public struct DSTouchTarget<Control: View>: View {
     @Environment(\.dsTouchStore) private var store
     @Environment(\.dsTouchClip) private var clip
     @Environment(\.dsTouchLayer) private var layer
+    @Environment(\.dsTouchScale) private var scale
 
     public init(_ name: String = "", @ViewBuilder control: @escaping (DSTouchGrowth) -> Control) {
         self.name = name; self.control = control
@@ -166,7 +167,11 @@ public struct DSTouchTarget<Control: View>: View {
             control(.zero)
         } else {
             let _ = store?.register(id, slot)
-            let pad = store == nil ? .zero : slot.growth   // no space above it: no growth (a missed space never overlaps)
+            let grown = store == nil ? .zero : slot.growth   // no space above it: no growth (a missed space never overlaps)
+            // ★ release 30: under a page scaled by k, the screen's growth is 1/k as much in the page's own points
+            let pad = scale > 0 && scale != 1
+                ? DSTouchGrowth(top: grown.top / scale, left: grown.left / scale, bottom: grown.bottom / scale, right: grown.right / scale)
+                : grown
             control(pad)
                 .environment(\.dsTouchPad, pad)
                 .padding(EdgeInsets(top: -pad.top, leading: -pad.left, bottom: -pad.bottom, trailing: -pad.right))
@@ -178,7 +183,7 @@ public struct DSTouchTarget<Control: View>: View {
                         .preference(key: DSTouchDrawnKey.self, value: seen ? [id: DSTouchDrawn(frame: shown, layer: layer)] : [:])
                         .preference(key: DSTouchAreaKey.self, value: DSTouch.recording && seen
                                     ? [id: DSTouchArea(name: name, drawn: shown,
-                                                       touch: clip.map { pad.apply(to: f).intersection($0) } ?? pad.apply(to: f),
+                                                       touch: clip.map { grown.apply(to: f).intersection($0) } ?? grown.apply(to: f),
                                                        cut: shown != f, covered: slot.covered)] : [:])
                 }
                 .allowsHitTesting(false))
@@ -283,6 +288,7 @@ private struct DSTouchStoreKey: EnvironmentKey { static let defaultValue: DSTouc
 private struct DSTouchClipKey: EnvironmentKey { static let defaultValue: CGRect? = nil }
 private struct DSTouchLayerKey: EnvironmentKey { static let defaultValue = 0 }
 private struct DSTouchPadKey: EnvironmentKey { static let defaultValue = DSTouchGrowth.zero }
+private struct DSTouchScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
 extension EnvironmentValues {
     /// The space the targets inside report to (nil: none, no growth).
     var dsTouchStore: DSTouchStore? {
@@ -303,6 +309,13 @@ extension EnvironmentValues {
     public var dsTouchPad: DSTouchGrowth {
         get { self[DSTouchPadKey.self] }
         set { self[DSTouchPadKey.self] = newValue }
+    }
+    /// ★ release 30 (his same-ratios rule, the TO sample): the targets inside are drawn scaled by this much (a page laid out
+    /// at the 13-inch size and scaled evenly with the screen). The growth is worked out in screen points, so a target applies
+    /// it divided by this: its touch area is still 44 pt on the screen.
+    public var dsTouchScale: CGFloat {
+        get { self[DSTouchScaleKey.self] }
+        set { self[DSTouchScaleKey.self] = newValue }
     }
 }
 

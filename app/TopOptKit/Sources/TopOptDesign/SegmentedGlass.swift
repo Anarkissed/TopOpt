@@ -42,6 +42,23 @@ public struct SegmentedGlass<Value: Hashable>: View {
         if small { smallBody } else { fullBody }
     }
 
+    /// The inset dark track every segmented control sits in (3 pt inside it), shared with the controls built on this look
+    /// (★ release 30: the TO sample's stop rows).
+    public static var track: some View {
+        RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
+            .fill(.black.opacity(0.30))
+            .overlay {
+                RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
+                    .strokeBorder(DS.Color.strokeSubtle.color, lineWidth: 1)
+            }
+    }
+
+    /// The selected segment's light fill.
+    public static var selectedFill: some View {
+        RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
+            .fill(DS.Color.fillSelected.color)
+    }
+
     private var smallBody: some View {
         HStack(spacing: 2) {
             ForEach(segments) { seg in
@@ -50,14 +67,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background {
-            RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
-                .fill(.black.opacity(0.30))
-                .overlay {
-                    RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
-                        .strokeBorder(DS.Color.strokeSubtle.color, lineWidth: 1)
-                }
-        }
+        .background { Self.track }
         .fixedSize()
         .animation(.easeOut(duration: 0.15), value: selection)
     }
@@ -70,14 +80,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background {
-            RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
-                .fill(.black.opacity(0.30))
-                .overlay {
-                    RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
-                        .strokeBorder(DS.Color.strokeSubtle.color, lineWidth: 1)
-                }
-        }
+        .background { Self.track }
         .animation(.easeOut(duration: 0.15), value: selection)
     }
 
@@ -92,12 +95,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
                 .padding(.horizontal, 10)
                 .frame(minWidth: fingerWide ? Self.fingerWidth : nil)
                 .frame(height: 28)
-                .background {
-                    if isOn {
-                        RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
-                            .fill(DS.Color.fillSelected.color)
-                    }
-                }
+                .background { if isOn { Self.selectedFill } }
                 .dsTouchPadding(pad)   // (was a 44 pt tall tap drawn past its frame, which never took one)
         }
         .buttonStyle(.plain)
@@ -115,12 +113,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
                                       : DS.Color.textPrimary.opacity(0.5).color)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, DS.Space.sm)
-                .background {
-                    if isOn {
-                        RoundedRectangle(cornerRadius: DS.Radius.segment, style: .continuous)
-                            .fill(DS.Color.fillSelected.color)
-                    }
-                }
+                .background { if isOn { Self.selectedFill } }
                 .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
