@@ -159,7 +159,12 @@ final class TOSampleScreenTests: XCTestCase {
                       "★ the card's load line follows the sample's load")
         XCTAssertEqual(TOSampleWhy.pictures.map(\.caption),
                        ["Without Keep clear", "With Keep clear", "30 mm design box", "50 mm design box"])
-        XCTAssertEqual(TOSampleWhy.pictures[0].line, "Holds 1.88\u{00D7} \u{00B7} 20.8 g", "2.54x at 40 N is 1.88x at 54 N")
+        // ★ builder A's 54 N pictures (pics_i54): each shape's own check and grams; the 50 mm box with Keep clears is the
+        // sample's own 150 % stop, so the card says what the page says there
+        XCTAssertEqual(TOSampleWhy.pictures.map(\.line), ["Holds 2.52\u{00D7} \u{00B7} 22.8 g", "Holds 1.54\u{00D7} \u{00B7} 22.8 g",
+                                                        "Holds 1.21\u{00D7} \u{00B7} 22.9 g", "Holds 1.54\u{00D7} \u{00B7} 22.8 g"])
+        XCTAssertEqual(TOSampleWhy.pictures[3].line, TOSampleWords.holds(1.541877) + " \u{00B7} " + "22.8 g",
+                       "the 150 % stop's numbers, as its readout")
         for p in TOSampleWhy.pictures { XCTAssertNotNil(TOSampleWhyPictures.image(p.file), "\(p.file) ships") }
     }
 
@@ -231,6 +236,38 @@ final class TOSampleScreenTests: XCTestCase {
         let between = try TopOptKit.carveFieldMesh(a.grid, values: TOSampleMesher.blend(a.values, b.values, 0.5))
         XCTAssertGreaterThan(between.triangleCount, 0, "the shape between two frames")
         XCTAssertThrowsError(try TopOptKit.carveFieldMesh(a.grid, values: [0, 1]), "RED CONTROL: the wrong count is refused")
+    }
+
+    /// What one shape between two frames costs, stage by stage (printed; the glide needs one every frame or two). Skipped
+    /// without TOSAMPLE_FRAMES.
+    func testWhatAGlideShapeCosts() throws {
+        guard let path = ProcessInfo.processInfo.environment["TOSAMPLE_FRAMES"], FileManager.default.fileExists(atPath: path)
+        else { throw XCTSkip("TOSAMPLE_FRAMES not set") }
+        let drawnURL = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("drawn_parts.stl")
+        let m = try XCTUnwrap(CarveFinishedMesh.read(drawnURL))
+        let drawn = ViewerMesh(vertices: TOSampleTurn.apply(m.vertices), indices: m.indices, faceIDs: [], smoothShaded: true)
+        func ms(_ t0: Date) -> Double { Date().timeIntervalSince(t0) * 1000 }
+        var t = [String: Double]()
+        let n = 10
+        for k in 0 ..< n {
+            var t0 = Date()
+            let a = try TopOptKit.carveFrameField(at: path, index: 40 + k), b = try TopOptKit.carveFrameField(at: path, index: 41 + k)
+            t["read", default: 0] += ms(t0); t0 = Date()
+            let v = TOSampleMesher.blend(a.values, b.values, 0.5)
+            t["blend", default: 0] += ms(t0); t0 = Date()
+            let surface = try TopOptKit.carveFieldMesh(a.grid, values: v)
+            t["mesh (engine)", default: 0] += ms(t0); t0 = Date()
+            let turned = TOSampleTurn.apply(surface.vertices)
+            t["turn", default: 0] += ms(t0); t0 = Date()
+            let shape = ViewerMesh(vertices: turned, indices: surface.indices, faceIDs: [], smoothShaded: true)
+            t["ViewerMesh", default: 0] += ms(t0); t0 = Date()
+            let joined = ViewerMesh(joining: drawn, shape)
+            t["join", default: 0] += ms(t0)
+            XCTAssertGreaterThan(joined.triangleCount, drawn.triangleCount)
+        }
+        print("TOSAMPLE GLIDE SHAPE COST (ms each, mean of \(n), drawn part \(drawn.triangleCount) triangles): "
+              + t.sorted { $0.key < $1.key }.map { "\($0.key) \(String(format: "%.1f", $0.value / Double(n)))" }.joined(separator: ", "))
     }
 
     /// The player on a real run: the pour, then the live carve, then a stop pressed glides to its frame; every shape made.
