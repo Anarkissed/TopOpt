@@ -95,7 +95,7 @@ public final class TOSampleRun: ObservableObject {
     /// His Safety margin (where the animation stops).
     @Published public private(set) var userMargin: Double = SafetyMargin.defaultValue
     /// The weight buttons, grams (PROVISIONAL until the 54 N recipe's real runs).
-    @Published public var weightStops: [Double] = TOSampleStops.provisionalWeightGrams
+    @Published public var weightStops: [Double] = TOSampleStops.weightGrams
     /// The finished shapes, by version and step.
     @Published public private(set) var finishes: [TOSampleFinishKey: TOSampleFinish] = [:]
     /// The Finish section asks for a finish.

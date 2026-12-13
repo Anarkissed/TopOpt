@@ -111,9 +111,16 @@ public struct TOSampleTrackRead: Equatable, Sendable {
 public enum TOSampleStops {
     /// The margin buttons he set (plan 2, ruling 4): 150 · 175 · 200 %.
     public static let marginPresets: [Double] = [1.5, 1.75, 2.0]
-    /// The weight buttons, grams (plan 2's, from the 40 N run). PROVISIONAL: the numbers follow the 54 N recipe's real
-    /// runs (TOSurface's live runs).
-    public static let provisionalWeightGrams: [Double] = [20, 33, 42]
+    /// The weight buttons, grams, for the 54 N recipe. Plan 2 (s3, s8): the buttons "follow whatever is picked", in its
+    /// three roles on the real carve: the START (100 %), a shape between, and the LIGHTEST step, under the margin, so
+    /// "lighter means weaker" is plain; each lands on its own shape, none on a margin stop's (150 / 175 / 200 %: steps
+    /// 7 / 5 / 4). On the real 54 N Topology Optimization carve (TX, the start fix; TOSurface 12-13) they read
+    /// "22 g · 45 %", "30 g · 61 %", "49 g · 100 %" (a button's grams over the start's 49.02 g) and land on step 8
+    /// (22.10 g, 1.41x), step 1 (30.43 g, 2.81x) and the start (49.02 g, 3.27x). Plan 2's 20 / 33 / 42 g were the
+    /// 40 N run's (its start 42.3 g); at 54 N, 42 g read "42 g · 86 %" (362's independent review of B, 12-13).
+    public static let weightGrams: [Double] = [22, 30, 49]
+    /// The old name (B's branch may read it): the same grams.
+    public static var provisionalWeightGrams: [Double] { weightGrams }
 
     private static let eps = 1e-9
 

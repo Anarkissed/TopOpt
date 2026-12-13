@@ -397,6 +397,27 @@ final class TOSampleStopsTests: XCTestCase {
         XCTAssertEqual(light?.fails, true, "its strength shows as it is, under the margin")
     }
 
+    /// ★ The sample's own weight buttons on the real 54 N carve (plan 2's roles; 362's review of B, 12-13): 49 g the
+    /// start at 100 %, 30 g a shape between, 22 g the lightest step under the margin; each on its own shape, none on a
+    /// margin stop's.
+    func testTheWeightButtonsFollowThe54NCarve() {
+        let v = SampleScript.to54.version()
+        XCTAssertEqual(TOSampleStops.weightGrams, [22, 30, 49], "lightest on the left")
+        let start = shape(TOSampleStops.landing(.weight(49), v))
+        XCTAssertEqual(start?.place, .start, "49 g: the start (49.02 g)")
+        XCTAssertEqual((49 / SampleScript.to54.startGrams * 100).rounded(), 100, "49 g · 100 %, as plan 2's 42 g · 100 %")
+        XCTAssertEqual(shape(TOSampleStops.landing(.weight(30), v))?.step, 0, "30 g: step 1 (30.43 g)")
+        XCTAssertEqual((30 / SampleScript.to54.startGrams * 100).rounded(), 61)
+        let light = shape(TOSampleStops.landing(.weight(22), v))
+        XCTAssertEqual(light?.step, 7, "22 g: the lightest step (22.10 g)")
+        XCTAssertEqual(light?.fails, true, "under the margin: lighter means weaker")
+        XCTAssertEqual((22 / SampleScript.to54.startGrams * 100).rounded(), 45)
+        let margins = [1.5, 1.75, 2.0].compactMap { shape(TOSampleStops.landing(.margin($0), v))?.step }
+        XCTAssertEqual(margins, [6, 4, 3])
+        let weights = [22.0, 30.0].compactMap { shape(TOSampleStops.landing(.weight($0), v))?.step }
+        XCTAssertTrue(Set(weights).isDisjoint(with: margins) && Set(weights).count == 2, "each on its own shape")
+    }
+
     func testOnItsWayUntilTheCarvePassesIt() {
         let v = SampleScript.to54.version(count: 6)   // steps 0-2 ended (2.81, 2.56, 2.31), still carving
         XCTAssertEqual(TOSampleStops.landing(.margin(2.0), v), .onItsWay, "every step so far holds 200 %")
