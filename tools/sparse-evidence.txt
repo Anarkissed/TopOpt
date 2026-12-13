@@ -1,8 +1,12 @@
 # tools/sparse-evidence.txt -- sparse checkout for AGENT WORKING worktrees only
 # (reviewer ruling 2026-11-10 08:43Z, item 2). Nothing is deleted from git: the
 # evidence/ folders below are kept, the rest of evidence/ is simply not checked out.
-# The RELEASE tree and #362's GATE tree stay FULL checkouts, so a path this list
-# missed shows up as a missing file in an agent's run, never as a release red.
+# The RELEASE tree stays a FULL checkout. #362's GATE tree is FULL too, EXCEPT while
+# free disk is under 30 GB (reviewer ruling 2026-12-13 09:43Z): then it is sparse with
+# THIS list exactly as it stands, and before the final gate #362 runs the evidence-path
+# scan again (every evidence/ path the build and the tests read must be on disk).
+# After a `git -c core.sparseCheckout=false merge`, run `git sparse-checkout reapply`.
+# Never change the gate tree's checkout while a test suite is running.
 #
 #   apply : git sparse-checkout set --no-cone --stdin < tools/sparse-evidence.txt
 #   undo  : git sparse-checkout disable
