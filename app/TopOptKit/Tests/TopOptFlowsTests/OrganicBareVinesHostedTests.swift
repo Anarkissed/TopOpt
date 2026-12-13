@@ -154,7 +154,9 @@ final class OrganicBareVinesHostedTests: XCTestCase {
             let one = try h.probe("appPopupChoice1", "\(what): ★ Protect skin")
             let not = try h.probe("appPopupDismiss", "\(what): ★ Not now")
             XCTAssertNil(h.frames.all["appPopupChoice2"], "\(what): ★ no second offer on screen")
-            XCTAssertLessThan(one.midY, not.midY, "\(what): Protect skin on top, Not now under it")
+            // ★ his 12-13 ("agreed"): two buttons side by side, the dismiss on the left, the action on the right
+            XCTAssertEqual(one.midY, not.midY, accuracy: 1, "\(what): ★ one row")
+            XCTAssertLessThan(not.midX, one.midX, "\(what): ★ Not now on the left, Protect skin on the right")
             try h.picture("bare-vines-depth-popup-\(what).png")
             try h.tap("appPopupChoice1", "\(what): Protect skin", settle: 0.6)
             XCTAssertEqual([solid, skin], [0, 1], "\(what): ★ Protect skin ran")

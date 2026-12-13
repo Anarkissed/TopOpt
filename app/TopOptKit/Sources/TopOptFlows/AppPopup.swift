@@ -227,7 +227,7 @@ struct AppPopupLayer: View {
             GeometryReader { g in
                 if let slot, !actions.isEmpty {
                     let r = g[slot]
-                    VStack(spacing: AppInfoCard.slotSpacing) {
+                    PopupButtons(spacing: AppInfoCard.slotSpacing) {   // ★ his 12-13: two side by side, three stacked
                         ForEach(Array(actions.enumerated()), id: \.offset) { i, a in
                             PillButton(a.title, style: i == 0 ? .primary : .secondary) {
                                 let run = a.run; popups.current = nil; run()
@@ -267,34 +267,34 @@ struct AppPopupLayer: View {
                         .frame(maxWidth: .infinity, alignment: .center)
                         .accessibilityIdentifier("app-popup-text")
                 }
-                HStack(spacing: DS.Space.s) {
-                    if popups.stacked, let a = popups.action {   // ★ his 11-22: the choices and a dismiss, stacked
-                        VStack(spacing: DS.Space.s) {
-                            // ★ notes30: each choice publishes its frame (a hosted test taps it, and holds it to 44 pt)
-                            PillButton(a.title) { let run = a.run; popups.current = nil; run() }
-                                .background(CornerPairStyle.publish("appPopupChoice1"))
-                                .accessibilityIdentifier("app-popup-action")
-                            if let b = popups.second {   // ★ notes30 depth: a choice pop-up may offer one action only
-                                PillButton(b.title, style: .secondary) { let run = b.run; popups.current = nil; run() }
-                                    .background(CornerPairStyle.publish("appPopupChoice2"))
-                                    .accessibilityIdentifier("app-popup-second")
-                            }
-                            if let c = popups.third {   // ★ notes25
-                                PillButton(c.title, style: .secondary) { let run = c.run; popups.current = nil; run() }
-                                    .background(CornerPairStyle.publish("appPopupChoice3"))   // ★ notes30 X2: held to 44 pt
-                                    .accessibilityIdentifier("app-popup-third")
-                            }
-                            if popups.dismissShown {
-                                PillButton(popups.dismissTitle ?? "OK", style: .secondary) { popups.current = nil }
-                                    .background(CornerPairStyle.publish("appPopupDismiss"))
-                                    .accessibilityIdentifier("app-popup-ok")
-                            }
+                // ★ his 12-13 ("agreed"): the button count picks the layout (`PopupButtons`): two side by side, the dismiss on
+                // the left; three or more stacked, the dismiss last. Listed in the stacked order.
+                PopupButtons(spacing: DS.Space.s) {
+                    if popups.stacked, let a = popups.action {   // a choice pop-up (`choose`)
+                        // ★ notes30: each choice publishes its frame (a hosted test taps it, and holds it to 44 pt)
+                        PillButton(a.title) { let run = a.run; popups.current = nil; run() }
+                            .background(CornerPairStyle.publish("appPopupChoice1"))
+                            .accessibilityIdentifier("app-popup-action")
+                        if let b = popups.second {   // ★ notes30 depth: a choice pop-up may offer one action only
+                            PillButton(b.title, style: .secondary) { let run = b.run; popups.current = nil; run() }
+                                .background(CornerPairStyle.publish("appPopupChoice2"))
+                                .accessibilityIdentifier("app-popup-second")
+                        }
+                        if let c = popups.third {   // ★ notes25
+                            PillButton(c.title, style: .secondary) { let run = c.run; popups.current = nil; run() }
+                                .background(CornerPairStyle.publish("appPopupChoice3"))   // ★ notes30 X2: held to 44 pt
+                                .accessibilityIdentifier("app-popup-third")
+                        }
+                        if popups.dismissShown {
+                            PillButton(popups.dismissTitle ?? "OK", style: .secondary) { popups.current = nil }
+                                .background(CornerPairStyle.publish("appPopupDismiss"))
+                                .accessibilityIdentifier("app-popup-ok")
                         }
                     } else if let a = popups.action {
-                        PillButton("OK", style: .secondary) { popups.current = nil }
-                            .accessibilityIdentifier("app-popup-ok")
                         PillButton(a.title) { let run = a.run; popups.current = nil; run() }
                             .accessibilityIdentifier("app-popup-action")
+                        PillButton("OK", style: .secondary) { popups.current = nil }
+                            .accessibilityIdentifier("app-popup-ok")
                     } else {
                         PillButton("OK") { popups.current = nil }
                             .accessibilityIdentifier("app-popup-ok")
@@ -309,6 +309,54 @@ struct AppPopupLayer: View {
     }
 }
 
+
+/// ★ His 12-13 ("agreed", replacing the 11-22 "choices stacked" rule for two): every centred pop-up's buttons, laid out by
+/// their count. One or two side by side, the dismiss on the left and the action on the right; three or more stacked, the first
+/// on top and the dismiss last. Each pop-up lists its buttons in the stacked order (the action first, the dismiss last); side
+/// by side they read the other way. Each button keeps its own size, as before.
+struct PopupButtons: Layout {
+    var spacing: CGFloat
+
+    static func sideBySide(_ count: Int) -> Bool { count <= 2 }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = measured(subviews, room: proposal.width)
+        guard !sizes.isEmpty else { return .zero }
+        let gaps = spacing * CGFloat(sizes.count - 1)
+        if Self.sideBySide(sizes.count) {
+            return CGSize(width: sizes.map(\.width).reduce(0, +) + gaps, height: sizes.map(\.height).max() ?? 0)
+        }
+        return CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).reduce(0, +) + gaps)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let sizes = measured(subviews, room: bounds.width)
+        guard !sizes.isEmpty else { return }
+        if Self.sideBySide(sizes.count) {
+            let total = sizes.map(\.width).reduce(0, +) + spacing * CGFloat(sizes.count - 1)
+            var x = bounds.midX - total / 2
+            for i in subviews.indices.reversed() {   // the dismiss (listed last) on the left, the action on the right
+                subviews[i].place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading, proposal: ProposedViewSize(sizes[i]))
+                x += sizes[i].width + spacing
+            }
+        } else {
+            var y = bounds.minY
+            for i in subviews.indices {
+                subviews[i].place(at: CGPoint(x: bounds.midX, y: y), anchor: .top, proposal: ProposedViewSize(sizes[i]))
+                y += sizes[i].height + spacing
+            }
+        }
+    }
+
+    /// Each button at its own size; side by side, two that do not fit the room share it (their words wrap).
+    private func measured(_ subviews: Subviews, room: CGFloat?) -> [CGSize] {
+        let ideal = subviews.map { $0.sizeThatFits(.unspecified) }
+        guard Self.sideBySide(ideal.count), ideal.count > 1, let room,
+              ideal.map(\.width).reduce(0, +) + spacing * CGFloat(ideal.count - 1) > room else { return ideal }
+        let each = (room - spacing * CGFloat(ideal.count - 1)) / CGFloat(ideal.count)
+        return subviews.map { $0.sizeThatFits(ProposedViewSize(width: min(each, $0.sizeThatFits(.unspecified).width), height: nil)) }
+    }
+}
 
 /// ★ his 11-20: "there should always be an (i) next to settings": the setting's (i), opening its explanation in the centred card.
 /// ★ notes29 (his 11-25): the one (i), `AppInfoButton`.

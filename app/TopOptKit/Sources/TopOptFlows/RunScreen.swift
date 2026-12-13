@@ -172,7 +172,9 @@ public struct RunScreen: View {
                     VStack(spacing: DS.Space.m) {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 30, weight: .semibold))
-                            .foregroundStyle(DS.Color.danger.color)
+                            // ★ his 12-13: "Your part needs strengthening" has the same orange warning icon as the carve's
+                            .foregroundStyle({ if case .trueLoads = failure { return DS.Color.warning.color }
+                                               return DS.Color.danger.color }())
                             .padding(.bottom, DS.Space.xs)
 
                         Text(failure.title)
@@ -192,8 +194,7 @@ public struct RunScreen: View {
                         }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — (the margin line)
                         if let blocks { RunReportCardsView(blocks: blocks) }   // Flexible (PR #362) H56h: redesign to strengthen (overnight plan 2026-10-25) — the versions' cards + item 47's line
 
-                        HStack(spacing: DS.Space.m) {
-                            PillButton("Close", style: .secondary) { model.dismissFailure() }
+                        PopupButtons(spacing: DS.Space.m) {   // ★ his 12-13: two side by side (Close left), three stacked
                             if let t = trueLoads {
                                 // ★ TO rebuild: the same job again would say the same, so no Try Again; the too-weak
                                 // pop-up offers "Allow growth here" (his 12-12)
@@ -205,11 +206,12 @@ public struct RunScreen: View {
                             } else {
                             // A stall didn't cancel the background solve — offer to let
                             // it keep running (an honest guard admits its own timeout).
+                            PillButton("Try Again") { model.dismissFailure(); onRetry() }
                             if model.canKeepWaiting {
                                 PillButton("Keep waiting", style: .secondary) { model.keepWaiting() }
                             }
-                            PillButton("Try Again") { model.dismissFailure(); onRetry() }
                             }
+                            PillButton("Close", style: .secondary) { model.dismissFailure() }
                         }
                         .padding(.top, DS.Space.s)
                     }

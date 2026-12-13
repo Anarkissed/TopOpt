@@ -439,6 +439,59 @@ final class CarvePickHostedTests: XCTestCase {
     /// images of all the stacked pop-ups". Every centred pop-up with two or more buttons, as the app draws it today (11",
     /// dark), with its own words; nothing about the layout changes (he decides after seeing them). Pictures only
     /// (APP_BUILD_SHOT_DIR).
+    /// ★ His 12-13 ("agreed"): every centred pop-up lays out its buttons by their count, in the shared pop-up code: two side by
+    /// side (the dismiss on the left, the action on the right), three or more stacked (the first on top, the dismiss last).
+    func testTwoButtonsSideBySideThreeOrMoreStacked() throws {
+        XCTAssertTrue(PopupButtons.sideBySide(1))
+        XCTAssertTrue(PopupButtons.sideBySide(2))
+        XCTAssertFalse(PopupButtons.sideBySide(3))
+        XCTAssertEqual(AppInfoCard.slotHeight(2), 44, "★ the info card's two: one row")
+        XCTAssertEqual(AppInfoCard.slotHeight(3), 3 * 44 + 2 * AppInfoCard.slotSpacing, "three: a stack")
+        let (r, p, _) = try project()
+        let h = AppBuildHost(Step18Fixtures.Stage(content: WorkspacePlaceholder(model: r.app, project: p)),
+                             size: AppBuildHost.landscape11, test: self)
+        h.pump(3)
+        defer { AppPopups.shared.current = nil }
+        func raise(_ up: () -> Void) {
+            AppPopups.shared.current = nil
+            h.pump(0.3)
+            up()
+            h.pump(1)
+        }
+        // the carve's "Your part needs strengthening" (a choice pop-up with two): side by side
+        raise { CarveTooWeak(holds: 1.2, needs: 1.5).popUp(allowGrowth: {}) }
+        let grow = try h.probe("appPopupChoice1", "★ Allow growth here")
+        let close = try h.probe("appPopupDismiss", "★ Close")
+        XCTAssertEqual(grow.midY, close.midY, accuracy: 1, "★ one row")
+        XCTAssertLessThan(close.midX, grow.midX, "★ Close on the left, Allow growth here on the right")
+        // three: stacked, the first on top, the dismiss last
+        raise {
+            AppPopups.shared.choose(LatticeMacMakeCopy.noMacTitle, LatticeMacMakeCopy.noMacText,
+                                    first: (LatticeMacMakeCopy.tryAgain, {}), second: (LatticeMacMakeCopy.onIPad, {}),
+                                    dismiss: LatticeMacMakeCopy.cancel)
+        }
+        let one = try h.probe("appPopupChoice1", "★ Try again")
+        let two = try h.probe("appPopupChoice2", "★ Make it on the iPad")
+        let cancel = try h.probe("appPopupDismiss", "★ Cancel")
+        XCTAssertLessThan(one.midY, two.midY, "★ the first on top")
+        XCTAssertLessThan(two.midY, cancel.midY, "★ the dismiss last")
+        XCTAssertEqual(one.midX, cancel.midX, accuracy: 1, "★ one column")
+        // the info card's two ("v2 saved"): side by side
+        raise {
+            AppPopups.shared.choose(VersionDescriptionCopy.savedTitle("v2"), VersionDescriptionCopy.savedText,
+                                    first: (VersionDescriptionCopy.edit, {}), second: (VersionDescriptionCopy.notNow, {}),
+                                    dismiss: nil)
+            AppPopups.shared.current?.info = true
+        }
+        let edit = try h.probe("appPopupAction", "★ Edit description")
+        let notNow = try h.probe("appPopupAction2", "★ Not now")
+        XCTAssertEqual(edit.midY, notNow.midY, accuracy: 1, "★ one row")
+        XCTAssertLessThan(notNow.midX, edit.midX, "★ Not now on the left, Edit description on the right")
+        let card = try h.onScreen("appPopup", "the info card")
+        XCTAssertTrue(card.insetBy(dx: -0.5, dy: -0.5).contains(edit) && card.insetBy(dx: -0.5, dy: -0.5).contains(notNow),
+                      "★ both inside the card")
+    }
+
     func testEveryPopUpWithTwoOrMoreButtonsPictured() throws {
         guard ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] != nil else { throw XCTSkip("pictures only") }
         let (r, p, _) = try project()
@@ -453,7 +506,7 @@ final class CarvePickHostedTests: XCTestCase {
             XCTAssertNotNil(AppPopups.shared.current, "premise: \(name) is up")
             try Self.shot3D(h, name)
         }
-        // the app's centred pop-up (AppPopups): `choose` stacks its buttons; `show` with one action puts OK and it side by side
+        // the app's centred pop-up (AppPopups): ★ his 12-13: two buttons side by side, three or more stacked
         try pic("carve_your_part_needs_strengthening.png") { CarveTooWeak(holds: 1.2, needs: 1.5).popUp(allowGrowth: {}) }
         try pic("organic_load_on_bare_vines.png") { OrganicBareVines.offer(skin: {}, solid: {}) }
         try pic("organic_load_on_bare_vines_thin_wall.png") { OrganicBareVines.offer(skin: {}, solid: nil) }
@@ -477,6 +530,8 @@ final class CarvePickHostedTests: XCTestCase {
                                     dismiss: nil)
             AppPopups.shared.current?.info = true
         }
+        // ★ #362's round 13: his heavier-shape sentence, a note on the info card (title only)
+        try pic("note_heavier_shape_finished_instead.png") { AppPopups.shared.help(CarvePickWords.heavierInstead, "") }
         try pic("version_made.png") {
             AppPopups.shared.choose(VersionDescriptionCopy.newTitle("v3"), VersionDescriptionCopy.newText("v3", from: "v2"),
                                     first: (VersionDescriptionCopy.describe("v3"), {}),
