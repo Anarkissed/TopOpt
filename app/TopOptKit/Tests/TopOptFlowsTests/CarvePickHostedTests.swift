@@ -436,10 +436,107 @@ final class CarvePickHostedTests: XCTestCase {
         try shot(h, "8_first_step_fails_the_start_behind_the_popup.png")
     }
 
-    /// ★ His 12-12 question (through #362): "Why are the buttons stacked? They should be side-to-side, right? ... show me the
-    /// images of all the stacked pop-ups". Every centred pop-up with two or more buttons, as the app draws it today (11",
-    /// dark), with its own words; nothing about the layout changes (he decides after seeing them). Pictures only
-    /// (APP_BUILD_SHOT_DIR).
+    /// ★ The reviewer's R30 final-gate condition (#362, 12-13): a REAL carve's pick — his part's frames (CARVE_PATH_FRAMES,
+    /// CARVE_CAREFUL_FRAMES) and its finished shape (CARVE_FINISHED_STL) — sent to the Lattice stage, with the lattice laid in
+    /// that shape, pictured as the app draws it (11", dark). Skipped without a real part's files and a picture folder.
+    func testARealCarvesPickSentToTheLatticeStagePictured() throws {
+        guard ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] != nil, Self.env("CARVE_PATH_FRAMES") != nil,
+              Self.env("CARVE_FINISHED_STL") != nil else { throw XCTSkip("a real part's frames, and pictures, only") }
+        let (r, p, store) = try project()
+        p.name = "Motor mount"   // the real part's frames, so the picture's title says so (not the fixture's pad)
+        p.lattice.chooseLatticeType(.structural)   // a lattice chosen before: the send opens it, no splash
+        // Lattice faces marked (the fixture's "Top"): the band is built on the carve's shape (~1.7 M triangles) — seconds since
+        // R30's LatticeTriangleTree (it was 28 s on the Mac, Release)
+        XCTAssertFalse(p.lattice.wholePart, "premise: Start from Solid + Lattice faces")
+        let cr = try doneRun(p, store: store, generative: false)
+        let frames = try XCTUnwrap(cr.bar?.path.frames, "premise: the path's frames")
+        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape11, test: self)
+        h.pump(3)
+        func waitFor(_ key: String, _ seconds: Double) -> CGRect? {
+            let end = Date().addingTimeInterval(seconds)
+            while h.frames.all[key] == nil, Date() < end { h.pump(0.25) }
+            return h.frames.all[key]
+        }
+        cr.selected = frames.first { cr.bar?.path.canPick($0) == true }?.index
+        h.pump(1)
+        try h.tap("carveTimelinePick", "the run screen's Pick")
+        h.pump(2)
+        _ = try h.onScreen("carveResultsScreen", "the carve's Results page")
+        // a step of the real path: the last passing step end whose final shape is in
+        let ready = frames.filter { cr.bar?.path.canPick($0) == true && cr.bar?.hasFinal(selected: $0.index) == true }
+        let pick = try XCTUnwrap(ready.last(where: \.isStepEnd) ?? ready.last, "premise: a passing step whose final is in")
+        cr.selected = pick.index
+        h.pump(3)
+        try Self.shot3D(h, "10a_real_carve_the_picked_step.png")
+        try h.tap("carveResultsPick", "★ Pick this shape", settle: 1)
+        Step18Fixtures.waitUntil(90) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
+        XCTAssertNil(h.frames.all["carveResultsScreen"], "★ finished: the regular Results page")
+        let partHash = p.viewerMesh?.signature.contentHash
+        let send = try h.probe("resultsSendToLattice", "★ Send to Lattice, live on the picked shape")
+        XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ the shape is picked: live")
+        let sent = Date()
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1   // before the send: a lay that lands during the taps below still counts
+        h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
+        XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.title ?? "") "
+                     + "\(AppPopups.shared.current?.text ?? "")")
+        XCTAssertNotNil(waitFor("capsuleLattice", 15), "★ the Lattice stage opens")
+        XCTAssertNotNil(p.sentShape, "★ the carve's shape is kept on the version")
+        if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
+        if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
+        if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
+        let began = Date()   // the last bake starts with the preview's own Save
+        // a real carve's shape is large (his mount's: ~1.7 M triangles): a long wait, so a slow lay shows as a time, not a hang
+        func laid(_ what: String, since: Date) -> Double {
+            let end = Date().addingTimeInterval(600)
+            var said = Date()
+            while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end {
+                h.pump(0.5)
+                if Date().timeIntervalSince(said) > 60 {
+                    said = Date()
+                    print("REAL CARVE LAYING (\(what)): \(Int(said.timeIntervalSince(since))) s, bakes \(LatticeLayoutPreview.oldEngineBakes)")
+                }
+            }
+            let secs = Date().timeIntervalSince(since)
+            h.pump(3)
+            return secs
+        }
+        // 1 — Lattice faces marked (the band is built on the whole carve): the fixture's "Top" is the pad's face, not the
+        // mount's, so the app says there is nothing to lattice there — the time is the band's on ~1.7 M triangles
+        let facesBake = laid("Lattice faces", since: began)
+        print(String(format: "REAL CARVE TIMING, Lattice faces marked: Send to Lattice -> the strut preview %.1f s (the test's "
+                     + "own taps and waits included), the last bake %.1f s; latticed %ld; memory peak %.0f MB",
+                     Date().timeIntervalSince(sent) - 3, facesBake, LatticeLayoutPreview.oldEngineBakeLatticed,
+                     LatticeLargeShapePreviewTests.footprintMB().peak))
+        XCTAssertGreaterThanOrEqual(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ the strut preview came, Lattice faces marked")
+        let partHash1 = try XCTUnwrap(partHash, "premise: the part's mesh, so 'not the part' means something")
+        XCTAssertNotEqual(LatticeLayoutPreview.oldEngineBakeMesh, partHash1, "★ laid in the carve's shape, not the part")
+        try Self.shot3D(h, "10c_real_carve_lattice_faces_marked_3d.png")
+        // 2 — Start from − (the whole shape): a carve's members are thin, so Structural (5 cells across a wall) leaves them all
+        // solid and says so — that picture too, then the app's own offer, "Switch to Aesthetic" (2 cells across)
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1
+        let whole = Date()
+        p.lattice.wholePart = true
+        let wholeBake = laid("whole shape", since: whole)
+        print(String(format: "REAL CARVE TIMING, whole shape: %.1f s; latticed %ld", wholeBake, LatticeLayoutPreview.oldEngineBakeLatticed))
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ a lattice laid inside the carve's shape")
+        if let sw = h.frames.all["lattice-thin-walls-switch"] {
+            try Self.shot3D(h, "10b_real_carve_structural_says_its_walls_are_thin_3d.png")
+            LatticeLayoutPreview.oldEngineBakeLatticed = -1
+            let again = Date()
+            h.click(CGPoint(x: sw.midX, y: sw.midY), settle: 2)
+            let aestheticBake = laid("Aesthetic", since: again)
+            print(String(format: "REAL CARVE TIMING, Aesthetic: %.1f s; latticed %ld; memory peak %.0f MB; prompt %@", aestheticBake,
+                         LatticeLayoutPreview.oldEngineBakeLatticed, LatticeLargeShapePreviewTests.footprintMB().peak,
+                         h.frames.all["lattice-thin-walls-switch"] != nil ? "up" : "gone"))
+            XCTAssertEqual(p.lattice.stageMode, .aesthetic, "★ the app's own offer took")
+            XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ laid again, Aesthetic")
+            XCTAssertNil(h.frames.all["lattice-thin-walls-switch"], "★ nothing covers the shape")
+        }
+        print("REAL CARVE ON LATTICE: frame \(pick.index) step \(pick.step) inside \(LatticeLayoutPreview.oldEngineBakeInside) "
+              + "latticed \(LatticeLayoutPreview.oldEngineBakeLatticed), bakes \(LatticeLayoutPreview.oldEngineBakes)")
+        try Self.shot3D(h, "10_real_carve_pick_on_the_lattice_stage_3d.png")
+    }
+
     /// ★ His 12-13 ("agreed"): every centred pop-up lays out its buttons by their count, in the shared pop-up code: two side by
     /// side (the dismiss on the left, the action on the right), three or more stacked (the first on top, the dismiss last).
     func testTwoButtonsSideBySideThreeOrMoreStacked() throws {
@@ -502,6 +599,10 @@ final class CarvePickHostedTests: XCTestCase {
                       "★ both inside the card")
     }
 
+    /// ★ His 12-12 question (through #362): "Why are the buttons stacked? They should be side-to-side, right? ... show me the
+    /// images of all the stacked pop-ups". Every centred pop-up with two or more buttons, as the app draws it today (11",
+    /// dark), with its own words; nothing about the layout changes (he decides after seeing them). Pictures only
+    /// (APP_BUILD_SHOT_DIR).
     func testEveryPopUpWithTwoOrMoreButtonsPictured() throws {
         guard ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] != nil else { throw XCTSkip("pictures only") }
         let (r, p, _) = try project()
@@ -658,6 +759,8 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
             "check": ["margin": first ? Self.checkMargin : Self.secondMargin, "printed_grams": 130.7],
             "parts": [["part": 1, "present": true, "joined": true]], "finish": [:] as [String: Any]
         ] as [String: Any]).write(to: store.carveJSONURL(s))
+        // the finish's design.bin, as the engine's finish writes it (step 14): Send to Lattice reads it (CarveLatticeHandOff)
+        try SendToLatticeTests.design(fractions: [0.5]).write(to: store.designURL(s))
         if !first {   // another shape: the cube
             try? FileManager.default.removeItem(at: store.finishedURL(s))
             try FileManager.default.copyItem(at: Step18Fixtures.cubeSTL, to: store.finishedURL(s))
