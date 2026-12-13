@@ -16276,7 +16276,8 @@ extension WorkspacePlaceholder {
             let here = compute.choice == .local   // Runs on says this iPad (a chosen Mac shows both, found or not)
             stage7Segments(.exactShape, ExactShape.offered(onThisIPad: here).map { ($0, $0.title) },
                            get: { project.carve.exactShape.runs(onThisIPad: here) }, set: { project.carve.exactShape = $0 })
-        // ★ stage 7 step 16 follow-ups: Soft floor (Off while this build's engine refuses it; its (i) says when it comes)
+        // ★ stage 7 step 16 follow-ups: Soft floor (live: this build's engine runs it; a build whose engine refuses it
+        // shows it Off and disabled, its (i) saying when it comes)
         // and the Finish section's Rounded edges
         case .softFloor:
             stage7Segments(.softFloor, [(false, "Off"), (true, "On")],

@@ -177,7 +177,13 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       process = "topology_optimization";
       role = "final";
       step_end = "settled10";  // the careful way, whatever rule the preview used (carve_redo_job)
-      soft_floor = c.soft_floor_stated ? c.soft_floor : in.soft_floor;  // a redo takes its run's value
+      // B2 (job.cpp): a redo takes carve.soft_floor from its run. carve_redo_job runs the run's recipe (the soft floor
+      // and its band), so the record and the setup hash take the run's value too, whatever the job states: the three
+      // always agree, and a stated value that differs is said on stderr and left
+      soft_floor = in.soft_floor;
+      if (c.soft_floor_stated && c.soft_floor != in.soft_floor)
+        std::fprintf(stderr, "[carve job] carve.soft_floor %s on a redo: a redo takes its run's (%s, run %s)\n",
+                     c.soft_floor ? "true" : "false", in.soft_floor ? "on" : "off", c.input_run.c_str());
     } else {
       // B2's input rules: a final frame (a final path or a redo), or a coarse preview frame (step 12b).
       if (in.mode == "carve_path" && in.role == "preview") {
@@ -360,6 +366,10 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
         if (c.snap_every_stated) o.snap_every = c.snap_every;
         carve_check_frames_from_name(c.check_frames, &o.check_frames);
         o.remove_only = !to;  // Generative Design is remove only
+        // THE SOFT FLOOR (stage 7 step 10c): carve.soft_floor, as recorded and hashed above (Topology Optimization
+        // only, with a design box: parse_job refuses it otherwise); the part's own band. A redo takes its run's from
+        // the run's recipe (carve_redo_job).
+        o.soft_floor = soft_floor;
         o.threads = ask.threads > 0 ? ask.threads : 0;
         return carve_job(job, job_dir, sd, materials, rules, o);
       });

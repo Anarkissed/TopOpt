@@ -129,10 +129,10 @@ public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
     /// ★ Rounded edges (the Finish section): Floor only by default. `finish.round_box`; outside the fingerprint.
     public var roundedEdges: RoundedEdges = .floorOnly
 
-    /// ★ Step 18: whether this build's engine runs the soft floor. The engine (stage 7 step 9's parser) still refuses
-    /// `carve.soft_floor: true` as "not in this build" until step 10c lands: the row is shown, Off and disabled, and the
-    /// job never says true. One switch, so the row comes alive with the engine step.
-    nonisolated(unsafe) public static var softFloorInThisBuild = false
+    /// ★ Step 18: whether this build's engine runs the soft floor. It does (stage 7 step 10c from the job,
+    /// claude/r30-soft-floor-job: `carve.soft_floor: true` runs it): the row is live and the job says true when it is On.
+    /// false (tests only) is a build whose engine refuses it: the row Off and disabled, the job never true.
+    nonisolated(unsafe) public static var softFloorInThisBuild = true
 
     public init(process: DesignProcess = .topologyOptimization, starts: Int = CarveSettings.defaultStarts,
                 memberSize: MemberSize = .bold, roundTubes: Bool = false, fullCheck: StrengthCheckFrames = .stepEnds,

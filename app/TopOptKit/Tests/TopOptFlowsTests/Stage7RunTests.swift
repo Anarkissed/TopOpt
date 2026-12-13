@@ -274,23 +274,29 @@ final class Stage7RunWordsTests: XCTestCase {
 @MainActor
 final class Stage7RunJobTests: XCTestCase {
     override func tearDown() {
-        CarveSettings.softFloorInThisBuild = false
+        CarveSettings.softFloorInThisBuild = true   // this build's engine runs it (stage 7 step 10c from the job)
         CarveJob.coarsePreviewInThisBuild = false
         super.tearDown()
     }
 
-    private func request(_ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) -> RunRequest {
+    /// A design box around the 10 mm cube (the soft floor reads its faces).
+    private static let box = TopOptKit.DesignBoxSpec(min: SIMD3(-2, -2, 0), max: SIMD3(12, 12, 12))
+
+    /// `box`: the project has a design box (a fresh project has none until the design box tool is opened).
+    private func request(_ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue, box: Bool = false) -> RunRequest {
         var r = RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
                            rulesPath: Step18Fixtures.rulesPath, resolution: q.resolution, projectName: "Cube",
-                           anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+                           anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))],
+                           designBox: box ? Self.box : nil)
         r.safetyMargin = margin
         r.redesign = StrengthenRoute.redesignValue   // an old record's Strengthen: never reaches a carve job
         r.generative = true
         return r
     }
 
-    private func job(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) throws -> [String: Any] {
-        try CarveJob.job(request(q, margin: margin), settings: s, run: "run-a")
+    private func job(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue,
+                     box: Bool = false) throws -> [String: Any] {
+        try CarveJob.job(request(q, margin: margin, box: box), settings: s, run: "run-a")
     }
 
     /// Every Setup setting to its B2 key, in B2's spellings (Topology Optimization's defaults).
@@ -321,18 +327,24 @@ final class Stage7RunJobTests: XCTestCase {
     func testEachTopologyOptimizationSettingReachesItsKey() throws {
         let s = CarveSettings(process: .topologyOptimization, starts: 5, memberSize: .fine, roundTubes: true,
                               fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
-        let j = try job(s, .balanced, margin: 2.0)
+        let j = try job(s, .balanced, margin: 2.0, box: true)
         let c = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertNotNil(j["design_box"], "the project's design box is in the job")
         XCTAssertEqual(c["exact"] as? String, "alongside", "★ Live (the saved key stays)")
         XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
         XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
         XCTAssertEqual(j["resolution"] as? Int, 96, "★ Balanced's grid")
         XCTAssertEqual((j["loads"] as? [String: Any])?["safety_margin"] as? Double, 2.0, "★ the Safety margin: loads.safety_margin")
         XCTAssertNil(c["starts"], "★ Starts to try is Generative Design's only")
-        XCTAssertNil(c["soft_floor"], "★ Soft floor: never sent while this build's engine refuses it")
+        XCTAssertEqual(c["soft_floor"] as? Bool, true, "★ Soft floor On: carve.soft_floor (this build's engine runs it)")
         XCTAssertNil(j["finish"], "★ Round tube members and Rounded edges are the finish's, never the run's")
-        CarveSettings.softFloorInThisBuild = true
-        XCTAssertEqual(((try job(s))["carve"] as? [String: Any])?["soft_floor"] as? Bool, true, "★ … carve.soft_floor once it runs")
+        let noBox = try job(s, .balanced, margin: 2.0)
+        XCTAssertNil(noBox["design_box"], "a fresh project: no design box in the job")
+        XCTAssertNil((noBox["carve"] as? [String: Any])?["soft_floor"],
+                     "★ Soft floor On with no design box: never sent (it reads the box's faces; the engine refuses it without one)")
+        CarveSettings.softFloorInThisBuild = false
+        XCTAssertNil(((try job(s, box: true))["carve"] as? [String: Any])?["soft_floor"],
+                     "★ … never sent by a build whose engine refuses it")
     }
 
     func testGenerativeDesignIsAFinalWithItsStartsAndSeeds() throws {
@@ -395,7 +407,9 @@ final class Stage7RunJobTests: XCTestCase {
         var m = base; m.memberSize = .fine
         XCTAssertNotEqual(fp(m), f0, "★ Member size (plsm.push_smooth_mm): inside")
         var sf = base; sf.softFloor = true
-        XCTAssertNotEqual(fp(sf), f0, "★ Soft floor: inside")
+        XCTAssertEqual(fp(sf), f0, "★ Soft floor with no design box: never sent, so outside")
+        XCTAssertNotEqual(CarveSetupFingerprint.of(request(box: true), settings: sf),
+                          CarveSetupFingerprint.of(request(box: true), settings: base), "★ Soft floor (with a design box): inside")
         XCTAssertNotEqual(fp(base, margin: 2.0), f0, "★ the Safety margin (loads): inside")
         var r = request(); r = RunRequest(modelPath: r.modelPath, material: r.material, materialsPath: r.materialsPath,
                                           rulesPath: r.rulesPath, resolution: r.resolution, projectName: r.projectName,
@@ -736,7 +750,7 @@ final class Stage7RunVersioningTests: XCTestCase {
 // MARK: - the Setup rows (step 16 follow-ups) and old projects
 
 final class Stage7SetupFollowUpTests: XCTestCase {
-    override func tearDown() { CarveSettings.softFloorInThisBuild = false; super.tearDown() }
+    override func tearDown() { CarveSettings.softFloorInThisBuild = true; super.tearDown() }  // this build's engine runs it
 
     func testSoftFloorAndTheFinishSection() {
         XCTAssertEqual(TopologySetupRow.softFloor.title, "Soft floor")
@@ -746,8 +760,12 @@ final class Stage7SetupFollowUpTests: XCTestCase {
         XCTAssertFalse(TOSettingsHelp.entry(.softFloor)?.info.contains("twice as long") ?? true,
                        "★ his 12-12 \"agreed\": its (i) no longer gives a time")
         XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("Your kept parts still reach the walls they sit on.") == true)
+        XCTAssertFalse(TOSettingsHelp.entry(.softFloor)?.info.contains(TOSettingsHelp.softFloorComing) ?? true,
+                       "★ this build's engine runs it: its (i) says nothing about when it comes")
+        CarveSettings.softFloorInThisBuild = false
         XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.hasSuffix(TOSettingsHelp.softFloorComing) == true,
-                      "★ while the engine refuses it, its (i) says when it comes")
+                      "★ a build whose engine refuses it: its (i) says when it comes")
+        CarveSettings.softFloorInThisBuild = true
         XCTAssertEqual(RoundedEdges.allCases.map(\.title), ["Floor only", "Every wall", "Off"])
         XCTAssertEqual(RoundedEdges.allCases.map(\.rawValue), ["floor", "walls", "off"], "B2's finish.round_box")
         let d = CarveSettings()
@@ -845,9 +863,9 @@ final class Stage7RunHostedTests: XCTestCase {
         return (h, p, said)
     }
 
-    /// The Setup page: Soft floor in the main list (Off, disabled while the engine refuses it), then the Finish heading with
-    /// Round tube members and Rounded edges under it; Rounded edges by a real click. RED CONTROL: Soft floor's click lands
-    /// nowhere in this build.
+    /// The Setup page: Soft floor in the main list (Off by default, live: this build's engine runs it), then the Finish
+    /// heading with Round tube members and Rounded edges under it; Rounded edges and Soft floor by real clicks (Soft floor's
+    /// click landed nowhere while the engine refused it).
     func testTheSetupPageHasSoftFloorAndTheFinishSection() throws {
         let (h, p, said) = try topology()
         try h.tap("capsuleSetup", "the capsule's Setup", settle: 1.5)
@@ -871,7 +889,8 @@ final class Stage7RunHostedTests: XCTestCase {
         h.scrollIntoSetup("toSettingsRow-softFloor")
         let sf = try h.onScreen("toSettingsControl-softFloor", "Soft floor's segments")
         h.click(CGPoint(x: sf.maxX - 14, y: sf.midY), settle: 0.8)
-        XCTAssertFalse(p.carve.softFloor, "★ Soft floor stays Off while this build's engine refuses it")
+        XCTAssertTrue(p.carve.softFloor, "★ Soft floor: On, by a real click (this build's engine runs it)")
+        p.carve.softFloor = false
         p.carve.roundedEdges = .floorOnly
         try Step18Fixtures.picture(h, "setup_rows_soft_floor_and_finish.png")
     }

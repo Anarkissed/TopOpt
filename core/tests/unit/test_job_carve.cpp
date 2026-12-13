@@ -4,7 +4,8 @@
 // message naming the key and the reason; unknown keys still refused; the keys whose engine step is not on this
 // branch parse and are then refused "not in this build"; old jobs parse as before (loads.generative included);
 // the setup fingerprint's text and hash (job_setup_hash), and the pairing it guards through carve_mode_job
-// (before any solve: an empty material library stops each engine at once).
+// (before any solve: an empty material library stops each engine at once), the soft floor's record included
+// (stage 7 step 10c from the job: on in the record and the hash; a redo keeps its run's).
 //
 // parse_job is pure C++/std, so this test builds and runs in every configuration (as test_job.cpp).
 
@@ -231,6 +232,11 @@ static void test_path_values() {
   // carve.soft_floor: Topology Optimization only, needs a design box
   CHECK(!PARSES(path(R"({"run": "p1", "soft_floor": false})"), "soft floor off").carve.soft_floor,
         "soft_floor false parses");
+  {
+    const JobDescription on = PARSES(path(R"({"run": "p1", "soft_floor": true})"), "soft floor on");
+    CHECK(on.carve.soft_floor && on.carve.soft_floor_stated,
+          "soft_floor true parses on a Topology Optimization path (stage 7 step 10c is in this build)");
+  }
   REJECTS(path("{" + gd + R"(, "soft_floor": false})"), "\"carve.soft_floor\" applies to topology_optimization only",
           "soft_floor with GD");
   {
@@ -331,8 +337,12 @@ static void test_redo() {
                         R"("resolution_fallback": 64)"})
     REJECTS(job("carve_redo", std::string(R"({"run": "r1", )") + k + "}", kRedoInput),
             "does not apply to carve_redo: a redo takes its input run's process", k);
-  REJECTS(job("carve_redo", R"({"run": "r1", "soft_floor": true})", kRedoInput), "is not in this build",
-          "soft_floor true on a redo: not in this build");
+  {
+    const JobDescription r = PARSES(job("carve_redo", R"({"run": "r1", "soft_floor": true})", kRedoInput),
+                                    "soft_floor true on a redo");
+    CHECK(r.carve.soft_floor && r.carve.soft_floor_stated,
+          "soft_floor true parses on a redo (the redo takes its run's value: carve_mode_job)");
+  }
 }
 
 // ── carve_finish ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -372,9 +382,9 @@ static void test_finish() {
 }
 
 // ── NOT IN THIS BUILD: the key parses (a wrong value is still told as wrong), then the job is refused ──────────
+// (carve.soft_floor left this list with stage 7 step 10c: it runs from the job; test_path_values, test_redo and
+// test_setup_fingerprint.)
 static void test_not_in_this_build() {
-  REJECTS(path(R"({"run": "p1", "soft_floor": true})"),
-          "\"carve.soft_floor\": true is not in this build: the soft floor (stage 7 step 10c)", "soft floor");
   REJECTS(job("carve_path", R"({"run": "p1", "role": "preview", "resolution_fallback": 64})"),
           "\"carve.resolution_fallback\" is not in this build: the preview's grid fallback (stage 7 step 12b)",
           "the preview's grid fallback");
@@ -589,6 +599,44 @@ static void test_setup_fingerprint() {
                   .find(kSetup) == std::string::npos &&
               record_hash("x1") == record_hash("p5"),
           "a finish of that redo is accepted, the same setup_hash");
+    // STAGE 7 STEP 10c FROM THE JOB: a preview with the soft floor on records it ("soft_floor": true) and hashes it
+    // (another setup_hash than the same preview off); its redo keeps it (no setup change, the same hash, on in its
+    // record). A redo takes its run's soft floor whatever it states (B2; carve_redo_job runs the run's recipe): a stated
+    // value that differs is recorded and hashed as the run's, never refused and never run.
+    {
+      auto record_soft = [&](const std::string& r) {
+        std::ifstream in(dir / "runs" / r / "run.json");
+        const std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return t.find("\"soft_floor\": true") != std::string::npos   ? std::string("on")
+               : t.find("\"soft_floor\": false") != std::string::npos ? std::string("off")
+                                                                       : std::string("none");
+      };
+      CHECK(run(path(R"({"run": "s1", "role": "preview", "soft_floor": true})"), "a soft floor preview")
+                    .find(kMaterial) != std::string::npos &&
+                record_soft("s1") == "on" && record_hash("s1") != hp && record_soft("p1") == "off",
+            "a preview with the soft floor on runs from the job: on in its record, another setup_hash than off");
+      CHECK(record_hash("s1") == topopt::job_setup_hash(PARSES(path(R"({"run": "s1", "role": "preview"})"), "s1"),
+                                                         dir.string(), true),
+            "the record's setup_hash is the hash with the soft floor on");
+      const std::string s_in = R"(, "input": {"run": "s1", "step": 1})";
+      CHECK(run(job("carve_redo", R"({"run": "s2"})", s_in), "its redo").find(kSetup) == std::string::npos &&
+                record_soft("s2") == "on" && record_hash("s2") == record_hash("s1"),
+            "its redo keeps the run's soft floor (on in its record, the same setup_hash)");
+      CHECK(run(job("carve_redo", R"({"run": "s3", "soft_floor": true})", s_in), "its redo, on stated")
+                    .find(kSetup) == std::string::npos &&
+                record_soft("s3") == "on",
+            "a redo that states the run's own soft floor is accepted");
+      CHECK(run(job("carve_redo", R"({"run": "s4", "soft_floor": false})", s_in), "its redo, off stated")
+                    .find(kSetup) == std::string::npos &&
+                record_soft("s4") == "on" && record_hash("s4") == record_hash("s1"),
+            "a redo stating the soft floor off over a run made with it: the run's (on in its record, the run's "
+            "setup_hash)");
+      CHECK(run(job("carve_redo", R"({"run": "s5", "soft_floor": true})", redo_in), "a redo of p1, on stated")
+                    .find(kSetup) == std::string::npos &&
+                record_soft("s5") == "off" && record_hash("s5") == hp,
+            "a redo stating the soft floor on over a run made without it: the run's (off in its record, the run's "
+            "setup_hash)");
+    }
     // Release 30: carrying on a stopped run whose setup changed is refused in the same words. p1's record is made to
     // read as a stopped run ("running", with a step end kept in start0 to carry on from), and the job changes a load.
     {

@@ -724,7 +724,8 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
                       {"run", "role", "preview_run", "process", "starts", "start_seeds", "check_frames",
                        "soft_floor", "exact", "step_end", "rungs", "settle", "snap_every", "resolution_fallback"},
                       "carve");
-  // B2: carve_redo may set carve.settle and carve.snap_every (and carve.soft_floor, which it takes from its run);
+  // B2: carve_redo may set carve.settle and carve.snap_every (and carve.soft_floor, which it takes from its run: a
+  // stated value is read, and the redo records, hashes and runs its run's, to_carve_job.inc);
   // carve_finish only carve.run. Every other carve key is refused there, and says why.
   if (mode != "carve_path") {
     const std::vector<std::string> ok = mode == "carve_redo"
@@ -903,7 +904,6 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
   auto not_in_build = [](const std::string& what, const std::string& step) {
     schema_fail(what + " is not in this build: " + step + " is not on this branch yet");
   };
-  if (c.soft_floor) not_in_build("\"carve.soft_floor\": true", "the soft floor (stage 7 step 10c)");
   if (c.resolution_fallback > 0)
     not_in_build("\"carve.resolution_fallback\"", "the preview's grid fallback (stage 7 step 12b)");
   if (c.keep_as_is) not_in_build("\"finish.keep_as_is\": true", "\"Keep it as it is\" (stage 7 step 12b)");
