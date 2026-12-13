@@ -302,3 +302,15 @@ add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
 add_executable(test_plsm_psi_table tests/unit/test_plsm_psi_table.cpp)
 target_link_libraries(test_plsm_psi_table PRIVATE topopt)
 add_test(NAME plsm_psi_table COMMAND test_plsm_psi_table)
+
+# THE RANDOM STARTS (his choice 12-13, "Go with C", then "less of an expansion"; to_carve_start.inc carve_wb): an L
+# bracket made in code whose anchor and load sit on ONE kept part; Generative Design's random start still runs routes
+# from the load to the anchors through the open space and pulls a taut skin over them, bitten by a seeded depth,
+# joined to his part (wrapped, flat coat); seeds different, the same seed the same bytes. Through carve_job (start
+# only). Seconds.
+add_executable(test_carve_random_start tests/validation/test_carve_random_start.cpp)
+target_link_libraries(test_carve_random_start PRIVATE topopt)
+target_compile_definitions(test_carve_random_start PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_random_start COMMAND test_carve_random_start)
