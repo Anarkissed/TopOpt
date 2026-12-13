@@ -10,7 +10,8 @@
 //   • a target narrower or shorter than 44 pt grows to 44, half on each side;
 //   • where two targets sit closer than that, they SPLIT the gap: each grows at most half of it toward the other (all of it
 //     when the other never grows that way), so no two touch areas overlap; what one side cannot take, the other side takes
-//     if it is free;
+//     if it is free; ★ release 30 (his 12-13 ruling 32 b): a target that half a gap leaves short takes more of it when its
+//     neighbour reaches 44 from its own far side without it (the smarter split);
 //   • a target drawn inside another (a row's eye inside its row) is not its neighbour: the inner one is on top, as before.
 // Only what shows counts: a target reports the part of it its scroll body shows (`.dsTouchClip()`), nothing when it is
 // scrolled out, and the space leaves out a target under a pop-up or a drawer (`.dsTouchCover(z)`). A target with no space
@@ -58,11 +59,14 @@ public enum DSTouch {
 
     /// Every target's growth among the others (frames in one coordinate space). The split rule is above.
     public static func resolve<ID: Hashable>(_ drawn: [ID: CGRect], minimum: CGFloat = minimum) -> [ID: DSTouchGrowth] {
-        let items = Array(drawn)
+        // (in a fixed order — by place — so the gaps are parted the same way every time: no growth that changes per frame)
+        let items = Array(drawn).sorted { a, b in
+            (a.value.minY, a.value.minX, a.value.height, a.value.width) < (b.value.minY, b.value.minX, b.value.height, b.value.width)
+        }
         let needW = items.map { max(0, minimum - $0.value.width) }
         let needH = items.map { max(0, minimum - $0.value.height) }
-        let inf = CGFloat.infinity
-        var top = [CGFloat](repeating: inf, count: items.count), bottom = top, left = top, right = top
+        // every gap two targets meet across: `lo` the left / upper one, and what each may take of it
+        var gaps: [TouchGap] = []
         let tol: CGFloat = 0.5
         for i in items.indices {
             for j in items.indices where j > i {
@@ -70,32 +74,70 @@ public enum DSTouch {
                 let a = items[i].value, b = items[j].value
                 let gx = max(b.minX - a.maxX, a.minX - b.maxX)   // > 0: apart side by side
                 let gy = max(b.minY - a.maxY, a.minY - b.maxY)   // > 0: apart one above the other
-                var capX: (CGFloat, CGFloat)? = nil, capY: (CGFloat, CGFloat)? = nil
+                var x: Bool? = nil, g: CGFloat = 0
                 switch (gx > -tol, gy > -tol) {
                 case (true, true):    // corner to corner: they meet only if they reach across both gaps; part the wider
                     guard needW[i] + needW[j] > gx, needH[i] + needH[j] > gy else { continue }
-                    if gx >= gy { capX = part(gx, needW[i], needW[j]) } else { capY = part(gy, needH[i], needH[j]) }
+                    if gx >= gy { x = true; g = gx } else { x = false; g = gy }
                 case (true, false):   // side by side
                     guard needW[i] + needW[j] > gx else { continue }
-                    capX = part(gx, needW[i], needW[j])
+                    x = true; g = gx
                 case (false, true):   // one above the other
                     guard needH[i] + needH[j] > gy else { continue }
-                    capY = part(gy, needH[i], needH[j])
+                    x = false; g = gy
                 case (false, false):  // drawn over each other
                     let inner = a.insetBy(dx: -tol, dy: -tol).contains(b) || b.insetBy(dx: -tol, dy: -tol).contains(a)
                     if inner { continue }   // one inside the other: the inner one is on top, as before
                     // partly over each other: neither grows toward the other
-                    if gx >= gy { capX = (0, 0) } else { capY = (0, 0) }
+                    x = gx >= gy; g = -1
                 }
-                if case let (ci, cj)? = capX {
-                    if a.midX <= b.midX { right[i] = min(right[i], ci); left[j] = min(left[j], cj) }
-                    else { left[i] = min(left[i], ci); right[j] = min(right[j], cj) }
-                }
-                if case let (ci, cj)? = capY {
-                    if a.midY <= b.midY { bottom[i] = min(bottom[i], ci); top[j] = min(top[j], cj) }
-                    else { top[i] = min(top[i], ci); bottom[j] = min(bottom[j], cj) }
+                guard let x else { continue }
+                let iFirst = x ? a.midX <= b.midX : a.midY <= b.midY
+                let lo = iFirst ? i : j, hi = iFirst ? j : i
+                let need = x ? needW : needH
+                let (l, h): (CGFloat, CGFloat) = g < 0 ? (0, 0) : part(g, need[lo], need[hi])
+                gaps.append(TouchGap(lo: lo, hi: hi, x: x, width: max(0, g), lo2hi: l, hi2lo: h))
+            }
+        }
+        // what each target may take on each side: the least any of its gaps on that side allows (∞: nothing there)
+        let inf = CGFloat.infinity
+        var top = [CGFloat](repeating: inf, count: items.count), bottom = top, left = top, right = top
+        func sides() {
+            top = [CGFloat](repeating: inf, count: items.count); bottom = top; left = top; right = top
+            for g in gaps {
+                if g.x { right[g.lo] = min(right[g.lo], g.lo2hi); left[g.hi] = min(left[g.hi], g.hi2lo) }
+                else { bottom[g.lo] = min(bottom[g.lo], g.lo2hi); top[g.hi] = min(top[g.hi], g.hi2lo) }
+            }
+        }
+        sides()
+        // ★ release 30 (his 12-13 ruling 32 b, the smarter split): a target short of 44 with half a shared gap takes more of
+        // it when its neighbour has the room on its FAR side to reach 44 without it — the neighbour keeps exactly what it
+        // needs. Only where a target is short; every gap that already serves both stays half and half. Each gap still parts
+        // no wider than it is, so no two touch areas ever overlap; a few passes let the room travel along a column.
+        for _ in 0 ..< 4 {
+            var changed = false
+            for k in gaps.indices {
+                let g = gaps[k]
+                let need = g.x ? needW : needH
+                guard g.width > 0, need[g.lo] > 0, need[g.hi] > 0 else { continue }
+                let nLo = max(0, need[g.lo] - (g.x ? left[g.lo] : top[g.lo]))     // what lo must take here, its far side used
+                let nHi = max(0, need[g.hi] - (g.x ? right[g.hi] : bottom[g.hi]))
+                let half = g.width / 2
+                var lo2hi = g.lo2hi, hi2lo = g.hi2lo
+                if nLo <= half + 1e-6, nHi <= half + 1e-6 { lo2hi = half; hi2lo = half }   // both served by half
+                else if nLo + nHi <= g.width {
+                    let spare = (g.width - nLo - nHi) / 2
+                    lo2hi = nLo + spare; hi2lo = nHi + spare
+                } else if nLo < half { lo2hi = nLo; hi2lo = g.width - nLo }   // hi is short: lo yields all it can spare
+                else if nHi < half { hi2lo = nHi; lo2hi = g.width - nHi }
+                else { lo2hi = half; hi2lo = half }                            // both short: half each, as before
+                if abs(lo2hi - g.lo2hi) > 1e-4 || abs(hi2lo - g.hi2lo) > 1e-4 {
+                    gaps[k].lo2hi = lo2hi; gaps[k].hi2lo = hi2lo
+                    sides()
+                    changed = true
                 }
             }
+            if !changed { break }
         }
         var out: [ID: DSTouchGrowth] = [:]
         for (k, item) in items.enumerated() {
@@ -105,6 +147,9 @@ public enum DSTouch {
         }
         return out
     }
+
+    /// A gap two targets meet across (`resolve`): `lo` the left / upper one, `x` side by side, and what each may take of it.
+    struct TouchGap { let lo: Int; let hi: Int; let x: Bool; let width: CGFloat; var lo2hi: CGFloat; var hi2lo: CGFloat }
 
     /// A gap between two targets parted: (what the first may take toward the second, what the second may take toward the
     /// first) — half each, or all of it when the other never grows on that axis.
