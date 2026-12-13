@@ -119,6 +119,9 @@ final class BannedWordsTests: XCTestCase {
         "RemoteRunner.swift": ["variant", "variants", "rung", "rungs", "clearances"],
         // ★ release 30: the carve job's key carve.rungs (B2), never drawn (CarveJob.buildSample, the sample's own steps)
         "CarveJob.swift": ["rungs"],
+        // ★ release 30: carve.json's and job.json's keys, read and never drawn: path_end.rung (step 21, the start that
+        // fails at its first step) and carve.rungs / rungs (step 19 part 2, the steps a carve plans)
+        "CarveRunCenter.swift": ["rung"], "CarveTimelineModel.swift": ["rungs"],
         // ★ release 29 (TO stage 5, section 7): core's refusal reasons, matched to their codes (failure_code_for_rejection),
         // never drawn — the pop-up says the code's own words
         "FailureNotice.swift": ["rung infeasible (load path lost)", "rung diverging (objective exploded)", "rung non-convergent"],
