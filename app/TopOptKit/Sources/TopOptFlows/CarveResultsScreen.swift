@@ -380,15 +380,15 @@ struct CarveFinishingWatch: View {
                         .foregroundStyle(DS.Color.textSecondary.color)
                 }
                 .padding(.top, 4)
-                HStack(spacing: DS.Space.m) {
-                    PillButton(LatticeMacMakeCopy.background, style: .secondary) { background = true }
-                        .fixedSize()
-                        .background(DSParts.publish("carveFinishingBackground"))
-                        .accessibilityIdentifier("carve-finishing-background")
+                HStack(spacing: DS.Space.m) {   // ★ his 12-13: Cancel on the left, "Run in background" on the right
                     PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { onEnd(false) }   // stops the finish: the path again
                         .fixedSize()
                         .background(DSParts.publish("carveFinishingCancel"))
                         .accessibilityIdentifier("carve-finishing-cancel")
+                    PillButton(LatticeMacMakeCopy.background, style: .secondary) { background = true }
+                        .fixedSize()
+                        .background(DSParts.publish("carveFinishingBackground"))
+                        .accessibilityIdentifier("carve-finishing-background")
                 }
                 .padding(.top, DS.Space.m)
             }

@@ -1,7 +1,7 @@
 // Notes25FlowHostedTests — ★ his iPad notes 2026-11-23 15:35 EST on release 16, hosted at his two iPad sizes (13″ landscape,
 // and portrait 820 × 1180):
 //   A1 (Img 1): ONE pop-up for the whole print-accurate chain — at each stage exactly one pop-up is on screen (the Mac's card;
-//      never the run's own card or its top-lane pill behind it), with "Run in the Background" and "Cancel"; Run in the
+//      never the run's own card or its top-lane pill behind it), with "Run in background" and "Cancel"; Run in the
 //      Background hides it while the run goes on, the Lattice button brings it back; Cancel stops the chain.
 //   A2 (Img 4/5): the Lattice stage's Results tab (Setup │ Lattice │ Results), none in the ⌃; Topology's Results shows Topology's
 //      results only; a version with both keeps both; the ways in (Versions, the notification, Approved) land on the Lattice
@@ -48,9 +48,9 @@ final class Notes25FlowHostedTests: XCTestCase {
     static let popUps = ["macMakeModal", "runCard", "lane-run-status", "appPopup"]
     private func upNow(_ h: AppBuildHost) -> [String] { Self.popUps.filter { h.frames.all[$0] != nil } }
 
-    /// ★ "There should only be a single pop-up that contains everything - including a "Run in the Background" and "Cancel"
+    /// ★ "There should only be a single pop-up that contains everything - including a "Run in background" and "Cancel"
     /// button": the chain's run in flight on his A1 pad (Structural, the Lattice stage), at each stage exactly ONE pop-up —
-    /// the Mac's card — with both buttons; Run in the Background leaves NO pop-up (the Lattice button shows the run) and the
+    /// the Mac's card — with both buttons; Run in background leaves NO pop-up (the Lattice button shows the run) and the
     /// button's tap brings the same card back; Cancel stops the run and every pop-up goes. RED CONTROL: the same run without
     /// the card is shown by the run's own card (the second pop-up of his Img 1).
     func testOnePopUpForTheWholeChain() throws {
@@ -83,10 +83,11 @@ final class Notes25FlowHostedTests: XCTestCase {
             h.pump(1.5)
             XCTAssertEqual(run.phase, .running, "premise: the run is on the Mac")
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the run going: still one pop-up (never the run's own card)")
-            let bg = try h.probe("macMakeBackground", "\(name): ★ Run in the Background")
+            let bg = try h.probe("macMakeBackground", "\(name): ★ Run in background")
             let cancel = try h.probe("macMakeCancel", "\(name): ★ Cancel")
             let card = try h.onScreen("macMakeModal", "\(name): the card")
             XCTAssertTrue(card.contains(bg) && card.contains(cancel), "\(name): ★ both buttons inside the one card")
+            XCTAssertLessThan(cancel.midX, bg.midX, "\(name): ★ his 12-13: Cancel on the left, Run in background on the right")
             mac.said(LatticeMacMakeCopy.laying)
             h.pump(0.5)
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ laying the lattice: one pop-up")
@@ -95,8 +96,8 @@ final class Notes25FlowHostedTests: XCTestCase {
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the file drawn, the check going on: the SAME one pop-up")
             XCTAssertEqual(mac.stage, LatticeMacMakeCopy.checking, "\(name): ★ its line says the check")
 
-            // Run in the Background, and back
-            try h.tap("macMakeBackground", "\(name): Run in the Background", settle: 1)
+            // Run in background, and back
+            try h.tap("macMakeBackground", "\(name): Run in background", settle: 1)
             XCTAssertEqual(upNow(h), [], "\(name): ★ in the background: no pop-up at all")
             XCTAssertEqual(run.phase, .running, "\(name): ★ the run goes on")
             XCTAssertNotNil(h.frames.all["latticeMakingFile"], "\(name): ★ the Lattice button shows it")
@@ -166,7 +167,7 @@ final class Notes25FlowHostedTests: XCTestCase {
     }
 
     /// ★ "ensure that the regular lattice gets a similar export pop-up, with an animation and everything": a CELL lattice's
-    /// print file wears the same one card — "Making the print file", the animation, one clock, Run in the Background · Cancel —
+    /// print file wears the same one card — "Making the print file", the animation, one clock, Run in background · Cancel —
     /// never the run's own "LATTICING" card or its "Tap to view" pill. The Mac refuses it (his bridge, after ~7 min): the card
     /// ends in ONE centred pop-up with the reason in plain words, "Show me", "Change settings" and OK; the button is Lattice
     /// again (never "Couldn't finish"). "Show me" marks the spot on the part.
@@ -191,9 +192,9 @@ final class Notes25FlowHostedTests: XCTestCase {
             XCTAssertEqual(run.phase, .running, "premise: the file is being made")
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ one pop-up: the same card (never the run's own)")
             XCTAssertEqual(mac.title, LatticeMacMakeCopy.fileTitle, "\(name): ★ \"Making the print file\"")
-            _ = try h.probe("macMakeBackground", "\(name): ★ Run in the Background")
+            _ = try h.probe("macMakeBackground", "\(name): ★ Run in background")
             _ = try h.probe("macMakeCancel", "\(name): ★ Cancel")
-            try h.tap("macMakeBackground", "\(name): Run in the Background", settle: 0.6)
+            try h.tap("macMakeBackground", "\(name): Run in background", settle: 0.6)
             XCTAssertEqual(upNow(h), [], "\(name): ★ in the background: no card, no pill")
             try h.tap("macMakeChip", "\(name): the chip at the top", settle: 0.6)   // ★ his 12-11 ruling: chip only
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): ★ the chip brings it back")
@@ -269,7 +270,7 @@ final class Notes25FlowHostedTests: XCTestCase {
                       remote: true, workerName: "Mac")
             h.pump(1)
             XCTAssertEqual(upNow(h), ["macMakeModal"], "\(name): premise: the chain's card")
-            try h.tap("macMakeBackground", "\(name): Run in the Background", settle: 0.6)
+            try h.tap("macMakeBackground", "\(name): Run in background", settle: 0.6)
             XCTAssertEqual(upNow(h), [], "\(name): premise: in the background")
             let held = LatticeLayoutPreview.solidPopUpsHeld, raised = LatticeLayoutPreview.solidPopUpsRaised
             try h.pickFromMenu("capsuleMenu", "Structural", what: "\(name): the stage menu")

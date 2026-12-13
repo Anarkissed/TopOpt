@@ -77,15 +77,15 @@ public struct CarveRunScreen: View {
             }
             HStack(spacing: DS.Space.m) {
                 Spacer(minLength: 0)
-                if run.isRunning {
-                    PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
-                        .background(DSParts.publish("carveRunBackground"))
+                if run.isRunning {   // ★ his 12-13: Cancel on the left, "Run in background" on the right
                     // step 15: a finish is never cancelled part way, so its Cancel stays greyed (no new words)
                     PillButton(CarveRunWords.cancel, style: .danger) { run.cancel() }
                         .disabled(run.job.isFinish)
                         .opacity(run.job.isFinish ? 0.4 : 1)
                         .background(DSParts.publish("carveRunCancel"))
                         .accessibilityIdentifier("carve-run-cancel")
+                    PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
+                        .background(DSParts.publish("carveRunBackground"))
                 } else {
                     PillButton(CarveRunWords.close) { onClose() }
                         .background(DSParts.publish("carveRunClose"))

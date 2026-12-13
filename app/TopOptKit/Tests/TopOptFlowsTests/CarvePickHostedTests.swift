@@ -194,11 +194,12 @@ final class CarvePickHostedTests: XCTestCase {
         // ★ his 12-11 words: "Finishing carve" with its carving icon, the picked shape behind it; no panel
         _ = try h.onScreen("carveFinishingLine", "★ Finishing carve")
         XCTAssertNil(h.frames.all["carveResultsBar"], "★ the path's dock leaves while it finishes")
-        _ = try h.probe("carveFinishingBackground", "★ Run in the Background", minHit: 44)
-        _ = try h.probe("carveFinishingCancel", "★ Cancel", minHit: 44)
+        let bgButton = try h.probe("carveFinishingBackground", "★ Run in background", minHit: 44)
+        let cancelButton = try h.probe("carveFinishingCancel", "★ Cancel", minHit: 44)
+        XCTAssertLessThan(cancelButton.midX, bgButton.midX, "★ his 12-13: Cancel on the left, Run in background on the right")
         try shot(h, "3a_finishing_carve.png")
-        // ★ his 12-11 words: Run in the Background minimises it to the top (the optimize run's chip); a tap brings it back
-        try h.tap("carveFinishingBackground", "★ Run in the Background", settle: 1)
+        // ★ his 12-11 words: Run in background minimises it to the top (the optimize run's chip); a tap brings it back
+        try h.tap("carveFinishingBackground", "★ Run in background", settle: 1)
         let chip = try h.probe("carveFinishingChip", "★ the chip at the top", minHit: 44)
         XCTAssertLessThan(chip.midY, AppBuildHost.moreSpace.height * 0.15, "★ at the top of the screen")
         _ = try h.onScreen("carveResultsBar", "★ the path again while it finishes")
@@ -267,7 +268,7 @@ final class CarvePickHostedTests: XCTestCase {
         try h.tap("carveTimelinePick", "the run screen's Pick")
         h.pump(2)
         try h.tap("carveResultsPick", "Pick this shape", settle: 1)
-        try h.tap("carveFinishingBackground", "Run in the Background", settle: 1)
+        try h.tap("carveFinishingBackground", "Run in background", settle: 1)
         try h.tap("capsuleSetup", "Setup", settle: 1)
         XCTAssertNil(h.frames.all["carveResultsScreen"], "premise: Results is away")
         Step18Fixtures.waitUntil(20) {
@@ -338,7 +339,7 @@ final class CarvePickHostedTests: XCTestCase {
         let h = AppBuildHost(LatticeMacMakeModal(), size: AppBuildHost.moreSpace, test: self)
         h.pump(1)
         _ = try h.onScreen("macMakeModal", "premise: the card while it makes")
-        try h.tap("macMakeBackground", "Run in the Background", settle: 1)
+        try h.tap("macMakeBackground", "Run in background", settle: 1)
         XCTAssertNil(h.frames.all["macMakeModal"], "★ the card is gone")
         let chip = try h.probe("macMakeChip", "★ the chip", minHit: 44)
         XCTAssertLessThan(chip.midY, AppBuildHost.moreSpace.height * 0.15, "★ at the top of the screen")
@@ -380,7 +381,7 @@ final class CarvePickHostedTests: XCTestCase {
             cr.selected = cr.bar.flatMap { b in b.path.frames.first { b.path.canPick($0) } }?.index
             h.pump(1)
             try h.tap("carveResultsPick", "Pick this shape", settle: 1)
-            try h.tap("carveFinishingBackground", "Run in the Background", settle: 1)
+            try h.tap("carveFinishingBackground", "Run in background", settle: 1)
             let pick = try XCTUnwrap(cr.pick, "premise: a pick finishing")
             _ = try h.onScreen("carveResultsTryAnotherStart", "Try another start, shown")
             try h.tap("carveResultsTryAnotherStart", "★ Try another start while it finishes (grey)", settle: 1)

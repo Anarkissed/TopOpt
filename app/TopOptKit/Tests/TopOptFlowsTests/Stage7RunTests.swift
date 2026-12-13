@@ -896,7 +896,14 @@ final class Stage7RunHostedTests: XCTestCase {
         _ = try h.onScreen("carveRunScreen", "★ the running screen")
         _ = try h.onScreen("carveRunFrame", "★ its frame")
         _ = try h.onScreen("carveRunBar", "★ its timeline bar")
-        _ = try h.onScreen("carveRunCancel", "★ Cancel")
+        let cancelButton = try h.onScreen("carveRunCancel", "★ Cancel")
+        // ★ his 12-13 ("yes, agreed"): every run's progress card: Cancel on the left, "Run in background" on the right
+        let bgButton = try h.onScreen("carveRunBackground", "★ Run in background")
+        XCTAssertLessThan(cancelButton.midX, bgButton.midX, "★ Cancel on the left")
+        XCTAssertEqual(cancelButton.midY, bgButton.midY, accuracy: 1, "★ one row")
+        XCTAssertEqual(CarveRunWords.runInBackground, "Run in background", "★ his words, lower-case b")
+        XCTAssertEqual(LatticeMacMakeCopy.background, "Run in background", "★ the same words on every run's card")
+        try CarvePickHostedTests.shot3D(h, "carve_run_card_cancel_run_in_background.png")
         // ★ #362 12-12: no placeholder. Picking is on the Results page (his 12-11), so the running screen has no Pick
         XCTAssertNil(h.frames.all["carveTimelinePick"], "★ no Pick on the running screen")
         // RED CONTROL: the same bar given a pick draws its Pick

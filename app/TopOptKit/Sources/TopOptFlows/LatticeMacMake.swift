@@ -45,7 +45,8 @@ enum LatticeMacMakeCopy {
     static let title = "Making it print-accurate"
     static let cancel = "Cancel"
     /// ★ notes25 (his words, Img 1).
-    static let background = "Run in the Background"
+    /// ★ His 12-13 ("yes, agreed"): every run's progress card says "Run in background" (lower-case b), Cancel on its left.
+    static let background = "Run in background"
     /// ★ notes25: the card's title when the lattice on screen is print-accurate already (the print file is all that is made).
     static let fileTitle = "Making the print file"
     static let noMacTitle = "Your Mac isn’t answering"
@@ -370,16 +371,16 @@ struct LatticeMacMakeModal: View {
                                 .foregroundStyle(DS.Color.textSecondary.color)
                                 .accessibilityIdentifier("mac-make-time")
                         }
-                        // ★ notes25 (his Img 1): "Run in the Background" and "Cancel", side by side
+                        // ★ notes25 (his Img 1): "Run in background" and "Cancel", side by side; ★ his 12-13: Cancel on the left
                         HStack(spacing: DS.Space.m) {
-                            PillButton(LatticeMacMakeCopy.background, style: .secondary) { make.sendToBackground() }
-                                .fixedSize()
-                                .background(CornerPairStyle.publish("macMakeBackground"))
-                                .accessibilityIdentifier("mac-make-background")
                             PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { make.cancel() }
                                 .fixedSize()
                                 .background(CornerPairStyle.publish("macMakeCancel"))
                                 .accessibilityIdentifier("mac-make-cancel")
+                            PillButton(LatticeMacMakeCopy.background, style: .secondary) { make.sendToBackground() }
+                                .fixedSize()
+                                .background(CornerPairStyle.publish("macMakeBackground"))
+                                .accessibilityIdentifier("mac-make-background")
                         }
                         .padding(.top, DS.Space.xs)
                     }
