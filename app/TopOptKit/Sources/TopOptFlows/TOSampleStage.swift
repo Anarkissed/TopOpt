@@ -164,12 +164,12 @@ struct TOSampleStage: View {
         .fixedSize()
     }
 
-    /// "Fails your margin", in the carve Results bar's red for the path's failing end (CarveTimelineBar's end mark).
+    /// "Fails your margin", in the app's warning orange: the strengthening pop-ups' icon's token (his 12-13 ruling 21).
     private func failsNote(_ i: Int, big: Bool, dot: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             if dot { Text(" \u{00B7} ").font(.system(size: big ? 19 : 15)).foregroundStyle(DS.Color.textSecondary.color) }
             Text(TOSampleWords.failsMargin).font(.system(size: big ? 19 : 15, weight: .semibold))
-                .foregroundStyle(DS.Color.danger.color)
+                .foregroundStyle(DS.Color.warning.color)
                 .accessibilityIdentifier("to-sample-fails-\(i)")
                 .background(DSParts.publish("toSampleFails-\(i)"))
         }
