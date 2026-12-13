@@ -7,7 +7,8 @@
 //   mode "carve_path"; carve.run; carve.role ("preview" for Topology Optimization, "final" for Generative Design: its run is
 //   final as it goes); carve.process "topology_optimization" / "generative_design"; carve.check_frames "step_ends" /
 //   "every_frame"; carve.exact "pick" / "alongside" (Topology Optimization only); carve.starts and carve.start_seeds
-//   (Generative Design only; seed 0 is the main blob); carve.soft_floor (Topology Optimization only, sent only when on);
+//   (Generative Design only; seed 0 is the main blob); carve.soft_floor (Topology Optimization only, sent only when on
+//   and the job carries a design_box: the soft floor is measured from the box's faces);
 //   plsm.push_smooth_mm 8 (Bold) or 4 (Fine).
 // Not in the run job: the Finish section (finish.tubes, finish.round_box: the pick's carve_finish, step 21) and Quality's
 // own resolution beyond the grid it runs on.
@@ -64,7 +65,10 @@ public enum CarveJob {
         switch s.process {
         case .topologyOptimization:
             carve["exact"] = s.exactShape.rawValue
-            if s.softFloorRuns { carve["soft_floor"] = true }
+            // The soft floor is measured from the design box's faces. A project with no box (a fresh one's, until the
+            // design box tool is opened: no design_box in the job) gives it nothing to read, and the engine refuses
+            // soft_floor without a design_box (job.cpp), so it is sent only beside one.
+            if s.softFloorRuns, job["design_box"] != nil { carve["soft_floor"] = true }
         case .generativeDesign:
             let seeds = override ?? seeds(s)
             carve["starts"] = seeds.count

@@ -279,18 +279,24 @@ final class Stage7RunJobTests: XCTestCase {
         super.tearDown()
     }
 
-    private func request(_ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) -> RunRequest {
+    /// A design box around the 10 mm cube (the soft floor reads its faces).
+    private static let box = TopOptKit.DesignBoxSpec(min: SIMD3(-2, -2, 0), max: SIMD3(12, 12, 12))
+
+    /// `box`: the project has a design box (a fresh project has none until the design box tool is opened).
+    private func request(_ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue, box: Bool = false) -> RunRequest {
         var r = RunRequest(modelPath: Step18Fixtures.cubeSTL.path, material: "PLA", materialsPath: Step18Fixtures.materialsPath,
                            rulesPath: Step18Fixtures.rulesPath, resolution: q.resolution, projectName: "Cube",
-                           anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))])
+                           anchorFaceIDs: [1], loadGroups: [TopOptKit.LoadGroupSpec(faceIDs: [2], force: SIMD3(0, 0, -10))],
+                           designBox: box ? Self.box : nil)
         r.safetyMargin = margin
         r.redesign = StrengthenRoute.redesignValue   // an old record's Strengthen: never reaches a carve job
         r.generative = true
         return r
     }
 
-    private func job(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue) throws -> [String: Any] {
-        try CarveJob.job(request(q, margin: margin), settings: s, run: "run-a")
+    private func job(_ s: CarveSettings, _ q: RunQuality = .fast, margin: Double = SafetyMargin.defaultValue,
+                     box: Bool = false) throws -> [String: Any] {
+        try CarveJob.job(request(q, margin: margin, box: box), settings: s, run: "run-a")
     }
 
     /// Every Setup setting to its B2 key, in B2's spellings (Topology Optimization's defaults).
@@ -321,8 +327,9 @@ final class Stage7RunJobTests: XCTestCase {
     func testEachTopologyOptimizationSettingReachesItsKey() throws {
         let s = CarveSettings(process: .topologyOptimization, starts: 5, memberSize: .fine, roundTubes: true,
                               fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
-        let j = try job(s, .balanced, margin: 2.0)
+        let j = try job(s, .balanced, margin: 2.0, box: true)
         let c = try XCTUnwrap(j["carve"] as? [String: Any])
+        XCTAssertNotNil(j["design_box"], "the project's design box is in the job")
         XCTAssertEqual(c["exact"] as? String, "alongside", "★ Live (the saved key stays)")
         XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
         XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
@@ -331,8 +338,13 @@ final class Stage7RunJobTests: XCTestCase {
         XCTAssertNil(c["starts"], "★ Starts to try is Generative Design's only")
         XCTAssertEqual(c["soft_floor"] as? Bool, true, "★ Soft floor On: carve.soft_floor (this build's engine runs it)")
         XCTAssertNil(j["finish"], "★ Round tube members and Rounded edges are the finish's, never the run's")
+        let noBox = try job(s, .balanced, margin: 2.0)
+        XCTAssertNil(noBox["design_box"], "a fresh project: no design box in the job")
+        XCTAssertNil((noBox["carve"] as? [String: Any])?["soft_floor"],
+                     "★ Soft floor On with no design box: never sent (it reads the box's faces; the engine refuses it without one)")
         CarveSettings.softFloorInThisBuild = false
-        XCTAssertNil(((try job(s))["carve"] as? [String: Any])?["soft_floor"], "★ … never sent by a build whose engine refuses it")
+        XCTAssertNil(((try job(s, box: true))["carve"] as? [String: Any])?["soft_floor"],
+                     "★ … never sent by a build whose engine refuses it")
     }
 
     func testGenerativeDesignIsAFinalWithItsStartsAndSeeds() throws {
@@ -395,7 +407,9 @@ final class Stage7RunJobTests: XCTestCase {
         var m = base; m.memberSize = .fine
         XCTAssertNotEqual(fp(m), f0, "★ Member size (plsm.push_smooth_mm): inside")
         var sf = base; sf.softFloor = true
-        XCTAssertNotEqual(fp(sf), f0, "★ Soft floor: inside")
+        XCTAssertEqual(fp(sf), f0, "★ Soft floor with no design box: never sent, so outside")
+        XCTAssertNotEqual(CarveSetupFingerprint.of(request(box: true), settings: sf),
+                          CarveSetupFingerprint.of(request(box: true), settings: base), "★ Soft floor (with a design box): inside")
         XCTAssertNotEqual(fp(base, margin: 2.0), f0, "★ the Safety margin (loads): inside")
         var r = request(); r = RunRequest(modelPath: r.modelPath, material: r.material, materialsPath: r.materialsPath,
                                           rulesPath: r.rulesPath, resolution: r.resolution, projectName: r.projectName,
