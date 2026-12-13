@@ -139,6 +139,11 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
       // different. 10c's rule (the two moves across a re-fit not counted) cannot settle it: the third to fifth
       // rounds after each re-fit still move over the line. So this step:
       //  - takes the gentle asymptotes, 4 move boxes, when the job sends 0 (far); a job's own value is kept;
+      //  - lets MMA pull a flipping knot's asymptotes as near as 0.02 move boxes (Svanberg's own ratio) instead of
+      //    0.5: measured on the motor mount at 64 (2.1 mm cubes), half to three quarters of the skin's knots change
+      //    direction every round, their asymptotes sit at the 0.5 floor from round 19 on, and at the floor each
+      //    still moves about a quarter box a round, so the skin moved 0.02-0.04 of a cube a round (two thirds of
+      //    it a two-round back-and-forth) to the cap (PlsmOptions::mma_asymptote_floor);
       //  - holds the skin's slope at one by rescaling every coefficient each round (the skin does not move)
       //    instead of the re-fit every 5 rounds; a re-fit only once the slope's spread leaves 1.5 x (the slope
       //    mark's own bar) the spread the last fit left, and 10c's rule on its two moves (plsm.cpp careful_step);
@@ -151,6 +156,7 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
         if (far) o.plsm.mma_asymptote_boxes = 4.0;
         o.plsm.careful_rescale = true;
         o.plsm.careful_spread = 1.5;
+        o.plsm.mma_asymptote_floor = 0.02;
         o.plsm.settle_skip_refit = true;
         o.plsm.settle_cubes = opt.settle_cubes;
         o.plsm.settle_rounds = opt.settle_rounds;
@@ -158,14 +164,16 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
         std::fprintf(stderr,
                      "[carve] step end settled10, the calm surface off: a step ends once the skin moves under %.4f "
                      "of a cube (%.4f mm) per iteration for %d iterations in a row, and that last shape is the "
-                     "step's design; at most %d iterations a step; MMA's asymptotes %.3g move boxes%s; the skin's "
-                     "slope held by rescaling, a re-fit only as the backstop\n",
+                     "step's design; at most %d iterations a step; MMA's asymptotes %.3g move boxes%s, as near as "
+                     "%.3g; the skin's slope held by rescaling, a re-fit only as the backstop\n",
                      opt.settle_cubes, opt.settle_cubes * h, opt.settle_rounds, opt.settle_cap,
-                     o.plsm.mma_asymptote_boxes, far ? " (the job's 0, far, made gentle for this step)" : "");
+                     o.plsm.mma_asymptote_boxes, far ? " (the job's 0, far, made gentle for this step)" : "",
+                     o.plsm.mma_asymptote_floor);
         json += ", \"settle_cubes\": " + std::to_string(opt.settle_cubes) + ", \"settle_mm\": " +
                 std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
                 ", \"settle_cap\": " + std::to_string(opt.settle_cap) + ", \"asymptote_boxes\": " +
-                std::to_string(o.plsm.mma_asymptote_boxes) + ", \"slope\": \"rescale\"";
+                std::to_string(o.plsm.mma_asymptote_boxes) + ", \"asymptote_floor\": " +
+                std::to_string(o.plsm.mma_asymptote_floor) + ", \"slope\": \"rescale\"";
         return;
       }
       o.plsm.settle_cubes = opt.settle_cubes;

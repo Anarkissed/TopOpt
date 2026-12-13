@@ -77,13 +77,15 @@ struct PlsmMmaState {
 // stiffness-per-volume over the volume price: far asymptotes send every knot past about 2 %
 // imbalance to the box edge (the log check: about 95 % at the box every step, the direction set
 // by the knot-scale noise); near ones size each move by how strongly the part wants it.
-// 0 = today's step, the same bytes.
+// 0 = today's step, the same bytes. `asy_floor` (near only): how near MMA's own rule may pull an asymptote,
+// in move boxes (0.5 = as merged; PlsmOptions::mma_asymptote_floor).
 inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
                                            const std::vector<double>& x,
                                            const std::vector<double>& dc_in,
                                            const std::vector<double>& dv,
                                            double g0, double xmin, double xmax,
-                                           double move, double asy_box = 0.0) {
+                                           double move, double asy_box = 0.0,
+                                           double asy_floor = 0.5) {
   const std::size_t N = x.size();
   std::vector<double> dc = dc_in;
 
@@ -126,9 +128,9 @@ inline std::vector<double> plsm_mma_update(PlsmMmaState& st, int mma_iter,
       double L = xe - gamma * (st.xold1[e] - st.low[e]);
       double U = xe + gamma * (st.upp[e] - st.xold1[e]);
       if (near) {
-        L = std::min(L, xe - 0.5 * box);
+        L = std::min(L, xe - asy_floor * box);
         L = std::max(L, xe - 10.0 * asy_box * box);
-        U = std::max(U, xe + 0.5 * box);
+        U = std::max(U, xe + asy_floor * box);
         U = std::min(U, xe + 10.0 * asy_box * box);
       } else {
         L = std::min(L, xe - 0.01 * xrange);

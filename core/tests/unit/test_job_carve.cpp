@@ -720,6 +720,8 @@ static void test_careful_step_rule() {
             off.plsm.refit_every == 5,
         "calm off: the slope held by rescaling, a re-fit only as the backstop (1.5 x the fit's spread), 10c's rule");
   CHECK(off.plsm.mma_asymptote_boxes == 4.0, "calm off: the job's far asymptotes (0) become 4 move boxes");
+  CHECK(off.plsm.mma_asymptote_floor == 0.02 && base.plsm.mma_asymptote_floor == 0.5,
+        "calm off: MMA may pull a flipping knot's asymptotes as near as 0.02 move boxes (0.5 as merged)");
   topopt::MinimizePlasticOptions b2 = base;
   b2.plsm.mma_asymptote_boxes = 2.0;
   CHECK(rule(c, b2).plsm.mma_asymptote_boxes == 2.0, "calm off: a job's own asymptotes are kept");
@@ -727,19 +729,20 @@ static void test_careful_step_rule() {
   on.plsm.calm_weight = 1.0;
   const topopt::MinimizePlasticOptions oon = rule(c, on);
   CHECK(oon.plsm.settle_span == 1 && oon.plsm.settle_rounds == 10 && oon.plsm.mma_asymptote_boxes == 0.0 &&
-            !oon.plsm.careful_rescale && !oon.plsm.settle_skip_refit,
+            !oon.plsm.careful_rescale && !oon.plsm.settle_skip_refit && oon.plsm.mma_asymptote_floor == 0.5,
         "calm on: the per-round rule, the job's asymptotes, no rescale (as merged)");
   topopt::CarveOptions ro = c;
   ro.remove_only = true;
   const topopt::MinimizePlasticOptions oro = rule(ro, base);
   CHECK(oro.plsm.settle_span == 1 && oro.plsm.settle_rounds == 10 && oro.plsm.mma_asymptote_boxes == 0.0 &&
-            !oro.plsm.careful_rescale && !oro.plsm.settle_skip_refit,
+            !oro.plsm.careful_rescale && !oro.plsm.settle_skip_refit && oro.plsm.mma_asymptote_floor == 0.5,
         "remove only (Generative Design) with settled10: the per-round rule, as before");
   topopt::CarveOptions pv = c;
   pv.step_end = topopt::CarveStepEnd::Net10;
   const topopt::MinimizePlasticOptions opv = rule(pv, base);
   CHECK(opv.plsm.settle_span == 10 && opv.plsm.settle_rounds == 1 && opv.plsm.settle_cubes == 0.023717 * 10.0 &&
-            opv.plsm.mma_asymptote_boxes == 0.0 && !opv.plsm.careful_rescale && !opv.plsm.settle_skip_refit,
+            opv.plsm.mma_asymptote_boxes == 0.0 && !opv.plsm.careful_rescale && !opv.plsm.settle_skip_refit &&
+            opv.plsm.mma_asymptote_floor == 0.5,
         "the preview (net10): 10 x the line over 10 rounds, once, the job's asymptotes, the re-fit, as before");
 }
 

@@ -294,6 +294,14 @@ struct PlsmOptions {
   // (plsm_mma_update_m is untouched; that is a later item for his call). Job key
   // "plsm.mma_asymptote_boxes".
   double mma_asymptote_boxes = 0.0;
+  // How near MMA's own rule may pull the near asymptotes (mma_asymptote_boxes > 0), in move boxes: MMA moves a
+  // knot's asymptotes in (x 0.7 a round) while its move keeps changing direction, which is what damps a knot
+  // that flips back and forth; they stop at this distance. 0.5 = as merged (the same bytes). A careful step with
+  // the calm surface off takes 0.02 (to_carve.inc carve_step_end): Svanberg's own ratio, the nearest 0.01 of the
+  // range against a move of 0.5 of it (at 0.5 a flipping knot still moves about a quarter box every round, and
+  // a careful step that must stop when the skin is still never does). In move boxes, so it does not depend on
+  // the part. More than 0.
+  double mma_asymptote_floor = 0.5;
 
   // ── THE SLOW WEIGHT RAMP (stage 7, stage 1; trial 489b3350 + its ship fix 2b2474e8) ──
   // Over a run's first `weight_ramp_steps` iterations the volume may not fall below a

@@ -1159,6 +1159,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // with a constraint hook (stage 6, Generative) keeps today's step on both of its paths.
   const double mma_asy_box = plsm.constraint_hook ? 0.0 : plsm.mma_asymptote_boxes;
   if (mma_asy_box > 0.0) std::fprintf(stderr, "[mma] near asymptotes: %.3g move boxes\n", mma_asy_box);
+  if (mma_asy_box > 0.0 && !(plsm.mma_asymptote_floor > 0.0))
+    throw std::invalid_argument("plsm.mma_asymptote_floor must be more than 0 (move boxes)");
+  if (mma_asy_box > 0.0 && plsm.mma_asymptote_floor != 0.5)
+    std::fprintf(stderr, "[mma] MMA may pull an asymptote as near as %.3g move boxes (a knot that flips settles)\n",
+                 plsm.mma_asymptote_floor);
   // TEST-ONLY (local/s7-test, never on the product branch): TOPOPT_MMA_DIAG, log only.
   const bool mma_diag = std::getenv("TOPOPT_MMA_DIAG") != nullptr;
   std::vector<double> diag_prev;
@@ -2334,7 +2339,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         std::vector<double> diag_x;
         if (mma_diag) diag_x = beta;
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                               -alpha_bound, alpha_bound, mv, mma_asy_box);
+                               -alpha_bound, alpha_bound, mv, mma_asy_box, plsm.mma_asymptote_floor);
         if (mma_diag) {
           const double box = mv * xrange;
           double dvm = 0.0;
