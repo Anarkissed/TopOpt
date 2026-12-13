@@ -230,22 +230,27 @@ public struct ResultsScreen: View {
         self.onFullScreen = onFullScreen
         self.scenarioLoads = scenarioLoads
         self.loadSurfacePoints = loadSurfacePoints
-        self.version = version; self.pickedVariant = pickedVariant; self.onPick = onPick
-        self.onBackToPath = onBackToPath
-        self.takeOpenOn = takeOpenOn
         self.printOrientation = printOrientation
         self.certify = certify
-        self.flexible = flexible
         // ★ notes27: one reference (WorkspaceBodySizeTests: Results' own size has 16 bytes of room)
-        self.printSource = printUp == nil && orientation == nil ? nil
+        let printSource = printUp == nil && orientation == nil ? nil
             : ResultsPrintSource(up: printUp, chosenFace: chosenFace, host: orientation)
+        self.held = ResultsScreenInputs(printSource: printSource, flexible: flexible, version: version,
+                                        pickedVariant: pickedVariant, onPick: onPick, onBackToPath: onBackToPath,
+                                        takeOpenOn: takeOpenOn)
     }
+
+    /// ★ The inputs that only pass through, held by ONE reference (WorkspaceBodySizeTests: "New state goes in a reference
+    /// … never as another @State here", his iPad 11-20). 12-13: three inputs the base added after the ceiling as plain
+    /// stored values (notes27's print source, #362's Flexible flag, step 21's way back) put this view at 1664 bytes, over
+    /// its 1632; held here with B4's version inputs beside them, the view is back under, with room.
+    private let held: ResultsScreenInputs
 
     /// ★ notes27 (his print orientation, SPEC 2a: "I want the part first drawn the way it prints"): the way up it prints (the
     /// part's own coordinates); the part stands on the bed that way. nil (previews, tests): drawn in the file's own frame.
     var printUp: SIMD3<Float>? { printSource?.up }
     /// ★ notes27: how it prints and what "Print orientation" runs, held by reference (the screen's size must not grow).
-    let printSource: ResultsPrintSource?
+    var printSource: ResultsPrintSource? { held.printSource }
     /// ★ notes27: he chose the face it prints on (a plate), not his placement.
     var chosenFace: Bool { printSource?.chosenFace ?? false }
     /// ★ notes27 (SPEC 2b): how the shown result prints, in his words, and what its file tells the slicer.
@@ -280,7 +285,7 @@ public struct ResultsScreen: View {
     /// ★ Organic cut 2 (his certify wizard, 11-19): the open pop-up (the workspace keeps the walk); nil: none.
     let certify: OrganicCertifyCard?
     /// ★ #362 (12-11): a Flexible version — its Checks header as today (`LibraryTileWords.isFlexible`).
-    let flexible: Bool
+    var flexible: Bool { held.flexible }
     @StateObject private var spotMemo = OrganicSpotPaintMemo()
 
     /// ★ notes27 (his 11-24: "You can colour the struts without the stress map on when the "Strengthened" row is selected and
@@ -314,14 +319,14 @@ public struct ResultsScreen: View {
     @State private var orientSize: CGSize = .zero
 
     /// ★ B4: takes (once) the accepted result to open on — the Library card's Export; nil: the screen's own pick.
-    let takeOpenOn: (() -> Int?)?
+    var takeOpenOn: (() -> Int?)? { held.takeOpenOn }
 
     /// ★ B4 (app-map §3.5): the version's name ("v7"), the accepted variant he picked, and Pick this (accepted-variant index).
-    let version: String?
-    let pickedVariant: Int?
+    var version: String? { held.version }
+    var pickedVariant: Int? { held.pickedVariant }
     /// ★ step 21 (his 12-11 words, "Place it in the '^' menu"): a picked carve shape's way back to its path.
-    let onBackToPath: (() -> Void)?
-    let onPick: ((Int) -> Void)?
+    var onBackToPath: (() -> Void)? { held.onBackToPath }
+    var onPick: ((Int) -> Void)? { held.onPick }
 
     /// The merge trigger, and the ONLY safe way to hand the fresh outcome to the
     /// `.onChange` action. SwiftUI runs the action closure CAPTURED BY THE PREVIOUS
@@ -2577,5 +2582,21 @@ public enum ResultsExportFailure: Equatable, Sendable {
     }
     public var detail: String {
         switch self { case let .stl(d), let .stlAll(d), let .video(d), let .file(d): return d }
+    }
+}
+
+/// ResultsScreen's pass-through inputs, by reference (see `ResultsScreen.held`).
+final class ResultsScreenInputs {
+    let printSource: ResultsPrintSource?
+    let flexible: Bool
+    let version: String?
+    let pickedVariant: Int?
+    let onPick: ((Int) -> Void)?
+    let onBackToPath: (() -> Void)?
+    let takeOpenOn: (() -> Int?)?
+    init(printSource: ResultsPrintSource?, flexible: Bool, version: String?, pickedVariant: Int?, onPick: ((Int) -> Void)?,
+         onBackToPath: (() -> Void)?, takeOpenOn: (() -> Int?)?) {
+        self.printSource = printSource; self.flexible = flexible; self.version = version; self.pickedVariant = pickedVariant
+        self.onPick = onPick; self.onBackToPath = onBackToPath; self.takeOpenOn = takeOpenOn
     }
 }
