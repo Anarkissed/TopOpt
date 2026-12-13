@@ -1,5 +1,6 @@
 import SwiftUI
 import simd
+import TopOptDesign
 
 /// THE SECOND QUESTION, as its own control (handoff 2026-08-01-build-direction-
 /// separation, bar U6).
@@ -111,30 +112,39 @@ public struct BuildOrientationView: View {
                     let chosen = orientation.plateUp.map {
                         simd_dot(simd_normalize($0), axis.dir) > 0.999_9
                     } ?? false
-                    Button {
-                        orientation.plateUp = axis.dir
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(axis.label)
-                                .font(.system(.subheadline, design: .monospaced))
-                            if isRecommended(axis.dir) {
-                                Text("best").font(.system(size: 9)).bold()
+                    // ★ release 30 (the re-review's must fix 1): each a shared touch target (his 12-11 44 pt rule), so in the
+                    // TO Settings panel — scaled down on the 11-inch — a finger still has 44 pt on the screen
+                    DSTouchTarget("plateAxis-\(axis.label)") { pad in
+                        Button {
+                            orientation.plateUp = axis.dir
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(axis.label)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                if isRecommended(axis.dir) {
+                                    Text("best").font(.system(size: 9)).bold()
+                                }
                             }
+                            .frame(minWidth: 44).padding(.vertical, 7)
+                            .background(chosen ? Color.accentColor.opacity(0.22)
+                                               : Color.secondary.opacity(0.10),
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(isRecommended(axis.dir)
+                                              ? Color.accentColor : .clear, lineWidth: 1.5))
+                            .dsTouchPadding(pad)
                         }
-                        .frame(minWidth: 44).padding(.vertical, 7)
-                        .background(chosen ? Color.accentColor.opacity(0.22)
-                                           : Color.secondary.opacity(0.10),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(isRecommended(axis.dir)
-                                          ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            Button("Assume from gravity") { orientation.plateUp = nil }
-                .font(.caption)
-                .disabled(orientation.plateUp == nil)
+            // (borderless: on the iPad what a Button in a stack already wears, so its label can take the touch padding)
+            DSTouchTarget("plateAssumeFromGravity") { pad in
+                Button { orientation.plateUp = nil } label: { Text("Assume from gravity").dsTouchPadding(pad) }
+                    .buttonStyle(.borderless)
+            }
+            .font(.caption)
+            .disabled(orientation.plateUp == nil)
         }
     }
 

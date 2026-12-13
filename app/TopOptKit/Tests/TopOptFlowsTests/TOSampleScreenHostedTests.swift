@@ -3,7 +3,8 @@
 // The real workspace on Topology's Setup page, its sample fed a saved real run (TOSAMPLE_FRAMES: a carve_path run's
 // frames.bin; TOSAMPLE_GD_RUN: a Generative Design run's folder with start0, start1, …), where each stop lands by builder A's
 // own rule (TOSampleStops). Skipped without them.
-//   1. On the 11-inch screen every sample control is a finger (44 x 44 pt on the screen) though the page is drawn scaled.
+//   1. On the 11-inch screen every sample control is a finger (44 x 44 pt on the screen) though the page is drawn scaled;
+//      and every control in the Settings panel, on both screens (no saved run needed); Marks and Full screen on the cube's edge.
 //   2. Full screen hides the Settings panel, the top-left block and the tab row; the sample's words and controls stay.
 //   3. A margin no shape holds: the approved pop-up.
 //   4. Pictures (APP_BUILD_SHOT_DIR): 13" and 11", Topology Optimization and Generative Design, Marks, Full screen, the (i).
@@ -83,13 +84,18 @@ final class TOSampleScreenHostedTests: XCTestCase {
     // MARK: the page
 
     /// Topology's Setup page on his A1 pad, under RootView's touch space and pop-up layer; the sample fed by the test.
-    private func setupPage(_ size: CGSize, _ areas: Areas? = nil, generative: Bool = false) throws -> AppBuildHost {
+    private func setupPage(_ size: CGSize, _ areas: Areas? = nil, generative: Bool = false, margin: Double? = nil,
+                           calmManual: Bool = false) throws -> AppBuildHost {
         TOSampleLink.heldForTests = true
         AppSettings.skipAllAnimations = true   // each picture at its stop at once
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: false)
         let p = r.project
         p.lattice.flexible = nil
         if generative { p.carve.process = .generativeDesign; p.carve.starts = 3 }   // the page says what the sample shows
+        // the panel's Safety margin says what the sample is fed (the re-review's item 5: the too-high picture showed 150 % in
+        // the panel beside a sample carved for 400 %)
+        if let margin { XCTAssertNil(p.force.setSafetyMargin(margin), "premise: \(margin) is a margin he can set") }
+        if calmManual { p.calmSurface.manual = true }   // Calm surface's Manual numbers under its row
         let page = WorkspacePlaceholder(model: r.app, project: p).overlay { AppPopupLayer() }.dsTouchSpace()
         let h = areas.map { a in AppBuildHost(page.onPreferenceChange(DSTouchAreaKey.self) { a.all = $0 }, size: size, test: self) }
             ?? AppBuildHost(page, size: size, test: self)
@@ -160,6 +166,201 @@ final class TOSampleScreenHostedTests: XCTestCase {
         XCTAssertEqual(TOSamplePlayer.shared.selected, .margin(1.75), "RED CONTROL: a click past the touch area presses nothing")
     }
 
+    // MARK: 1b. every control in the Settings panel, and the view buttons on the cube's edge
+
+    /// The targets inside the Settings panel boxed in under 44 pt on the screen: each between two neighbours it meets on its
+    /// short axis (it took all of each gap the split allows; more would overlap). None on the 13-inch. On the 11-inch the page
+    /// scaled evenly (his same-ratios rule) leaves these under 44: HELD FOR HIM (the two rules meet; never chosen for him),
+    /// named so a new one fails:
+    ///   • "What these words mean": 41.3 pt tall — 3 pt to the panel's header above, 9.5 pt to Process's (i) below, each gap
+    ///     split half and half;
+    ///   • Calm surface's "Follows the grid": 42.9 pt tall — drawn right under Strength's number, the gap below split;
+    ///   • four of Plate's six sides (−X, +Y, −Y, +Z): 41.3 pt wide — 36 pt each, 5 pt apart (only the two ends have room).
+    static func heldBoxedIn(_ k: CGFloat) -> Set<String> {
+        k < 1 ? ["toSettingsGlossary", "settings-calmBumpSet", "plateAxis-−X", "plateAxis-+Y", "plateAxis-−Y", "plateAxis-+Z"] : []
+    }
+
+    /// Every target in `list` is at least 44 x 44 pt on the screen or boxed in (returned); its touch area holds what it draws;
+    /// no two overlap.
+    private func fingers(_ list: [DSTouchArea], _ k: CGFloat, file: StaticString = #filePath, line: UInt = #line) -> Set<String> {
+        var boxedIn: Set<String> = []
+        for a in list {
+            let near = list.filter { $0 != a && $0.drawn.insetBy(dx: -DSTouch.minimum, dy: -DSTouch.minimum).intersects(a.drawn) }
+            let what = "\(k): '\(a.name)' drawn \(a.drawn.integral), touch \(a.touch.integral)"
+            XCTAssertTrue(a.touch.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "★ \(what): its touch area drops some of it",
+                          file: file, line: line)
+            func meets(_ edge: (DSTouchArea) -> Bool) -> Bool { near.contains(where: edge) }
+            if a.touch.width < DSTouch.minimum - 0.5 {
+                let boxed = meets { abs($0.touch.maxX - a.touch.minX) < 0.6 && $0.touch.maxY > a.touch.minY && $0.touch.minY < a.touch.maxY }
+                    && meets { abs($0.touch.minX - a.touch.maxX) < 0.6 && $0.touch.maxY > a.touch.minY && $0.touch.minY < a.touch.maxY }
+                XCTAssertTrue(boxed, "★ \(what): \(a.touch.width) wide on the screen, with room to grow", file: file, line: line)
+                if boxed { boxedIn.insert(a.name) }
+            }
+            if a.touch.height < DSTouch.minimum - 0.5 {
+                let boxed = meets { abs($0.touch.maxY - a.touch.minY) < 0.6 && $0.touch.maxX > a.touch.minX && $0.touch.minX < a.touch.maxX }
+                    && meets { abs($0.touch.minY - a.touch.maxY) < 0.6 && $0.touch.maxX > a.touch.minX && $0.touch.minX < a.touch.maxX }
+                XCTAssertTrue(boxed, "★ \(what): \(a.touch.height) tall on the screen, with room to grow", file: file, line: line)
+                if boxed { boxedIn.insert(a.name) }
+            }
+        }
+        for (i, a) in list.enumerated() { for b in list[(i + 1)...] {
+            let inside = a.drawn.insetBy(dx: -0.5, dy: -0.5).contains(b.drawn) || b.drawn.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn)
+            guard !inside, !a.drawn.insetBy(dx: 0.5, dy: 0.5).intersects(b.drawn.insetBy(dx: 0.5, dy: 0.5)) else { continue }
+            XCTAssertFalse(a.touch.insetBy(dx: 0.5, dy: 0.5).intersects(b.touch.insetBy(dx: 0.5, dy: 0.5)),
+                           "★ \(k): '\(a.name)' \(a.touch.integral) and '\(b.name)' \(b.touch.integral) overlap", file: file, line: line)
+        } }
+        return boxedIn
+    }
+
+    /// ★ The re-review's must fix 1 (12-13): scaled down on the 11-inch, the panel's own controls drew under 44 pt on the
+    /// screen ("What these words mean" and Reset all 35 pt, the value boxes 35, the number fields 35): only the shared touch
+    /// targets honoured the page's scale. EVERY touch area inside the panel, on the 13-inch and the 11-inch, with the
+    /// drawers open (Calm surface's numbers, Plate's sides) and Reset all asking: at least 44 x 44 pt on the screen (or boxed
+    /// in, held for him); its touch area holds what it draws; no two overlap. A real click in Reset all's grown margin is Reset
+    /// all's. The Safety margin's menu opens from its box, the Custom number's pad beside it. And (the re-review's item 3) Marks
+    /// and Full screen stand flush with the cube's glass, under it. Needs no saved run: the panel and the bare bracket.
+    func testEveryControlInTheSettingsPanelIsAFingerOnBothScreens() async throws {
+        DSTouch.recording = true
+        for size in [AppBuildHost.landscape13, AppBuildHost.landscape11] {
+            let k = TOSampleLayout.scale(size)
+            let areas = Areas()
+            let h = try setupPage(size, areas, calmManual: true)
+            await feed(h, TOSampleScreen())
+            let panel = try h.onScreen("toSettingsPanel", "\(k): the Settings panel")
+            func inPanel() -> [DSTouchArea] {
+                areas.all.values.filter { $0.drawn.width > 0.5 && $0.drawn.height > 0.5 && !$0.covered && !$0.cut
+                    && panel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) }
+                    .sorted { ($0.drawn.minY, $0.drawn.minX, $0.name) < ($1.drawn.minY, $1.drawn.minX, $1.name) }
+            }
+            var all = inPanel()
+            let names = Set(all.map(\.name))
+            for n in ["toSettingsHeader", "toSettingsGlossary", "toSettingsResetAll", "toSettingsControl-quality", "safetyMargin",
+                      "toSettingsControl-plate", "numberField-settings-calmStrength", "settings-calmBumpSet"] {
+                XCTAssertTrue(names.contains(n), "\(k): premise: '\(n)' reports its touch area (\(names.sorted()))")
+            }
+            XCTAssertTrue(names.contains { $0.hasPrefix("segment-") } && names.contains { $0.hasPrefix("to-settings-info-") },
+                          "\(k): premise: the rows' segments and (i)s report theirs")
+            let cutOrOut = areas.all.values.filter { a in !all.contains(a) && panel.intersects(a.drawn) }.map(\.name).sorted()
+            print("TOUCH44 panel \(k): \(all.count) targets; cut or past the panel: \(cutOrOut)")
+            // Reset all, asking: its Delete and Keep are targets too
+            let reset = try XCTUnwrap(all.first { $0.name == "toSettingsResetAll" })
+            let glossary = try XCTUnwrap(all.first { $0.name == "toSettingsGlossary" })
+            for a in [reset, glossary] where !Self.heldBoxedIn(k).contains(a.name) {   // the re-review's frame check: 44 pt ON THE SCREEN
+                XCTAssertGreaterThanOrEqual(min(a.touch.width, a.touch.height), DSTouch.minimum - 0.5,
+                                            "★ \(k): '\(a.name)' drawn \(a.drawn.integral) takes \(a.touch.integral) on the screen")
+            }
+            if k < 1 {   // a real click in its grown margin, outside what it draws, is Reset all's
+                let above = reset.drawn.minY - reset.touch.minY, below = reset.touch.maxY - reset.drawn.maxY
+                XCTAssertGreaterThan(max(above, below), 2, "premise: Reset all's touch area reaches past what it draws")
+                let y = above >= below ? reset.drawn.minY - above / 2 : reset.drawn.maxY + below / 2
+                h.click(CGPoint(x: reset.drawn.midX, y: y), settle: 0.8)
+            } else {
+                h.click(CGPoint(x: reset.drawn.midX, y: reset.drawn.midY), settle: 0.8)
+            }
+            h.pump(0.3)
+            let asking = inPanel()
+            // (its Delete and Keep publish on Flexible's key, not the page's: their touch areas say they are up)
+            XCTAssertTrue(asking.contains { $0.name == "toSettingsResetConfirm" },
+                          "★ \(k): the click in Reset all's grown margin asks in place (\(asking.map(\.name)))")
+            let keep = try XCTUnwrap(asking.first { $0.name == "toSettingsResetCancel" }, "\(k): premise: Keep reports its touch area")
+            all += asking.filter { a in a.name.hasPrefix("toSettingsReset") && a.name != "toSettingsResetAll" }
+            var boxedIn = fingers(all, k)
+            print("TOUCH44 panel \(k): \(all.map { "\($0.name) \($0.drawn.size) -> \($0.touch.size)" }); boxed in: \(boxedIn.sorted())")
+            h.click(CGPoint(x: keep.drawn.midX, y: keep.drawn.midY), settle: 0.6)
+            XCTAssertFalse(areas.all.values.contains { $0.name == "toSettingsResetConfirm" && $0.drawn.width > 0.5 }, "\(k): Keep keeps")
+
+            // Plate's sides (its drawer), opened with a real click: its buttons are fingers too, and the rows stay in the panel
+            let plate = try XCTUnwrap(all.first { $0.name == "toSettingsControl-plate" }, "\(k): premise: Plate's box")
+            h.click(CGPoint(x: plate.drawn.midX, y: plate.drawn.midY), settle: 1.0)
+            let sides = areas.all.values.filter { $0.name.hasPrefix("plate") && $0.drawn.width > 0.5 && !$0.covered }
+            print("TOUCH44 plate \(k): panel \(panel.integral); \(sides.map { "\($0.name) \($0.drawn.integral) -> \($0.touch.integral) cut \($0.cut)" })")
+            print("TOUCH44 plate \(k): the rest \(areas.all.values.filter { !$0.name.hasPrefix("plate") && !$0.name.hasPrefix("toSample") && $0.drawn.width > 0.5 }.map { "\($0.name) \($0.drawn.integral) cut \($0.cut)" }.sorted())")
+            try shot(h, "to_\(k < 1 ? 11 : 13)_plate_open.png")
+            XCTAssertGreaterThanOrEqual(sides.count, 7, "\(k): premise: the six sides and Assume from gravity report theirs")
+            for a in sides {
+                XCTAssertTrue(panel.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "★ \(k): '\(a.name)' \(a.drawn.integral) inside the panel \(panel.integral)")
+            }
+            boxedIn.formUnion(fingers(sides.sorted { $0.drawn.minX < $1.drawn.minX }, k))
+            XCTAssertEqual(boxedIn, Self.heldBoxedIn(k), "★ \(k): the panel's targets boxed in under 44 pt (held for him) changed")
+            for n in ["toSettingsResetAll", "toSettingsControl-quality", "safetyMargin", "toSettingsControl-plate"] {
+                let a = try XCTUnwrap(areas.all.values.first { $0.name == n }, "\(k): \(n)")
+                XCTAssertTrue(panel.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "★ \(k): with Plate's sides open '\(n)' \(a.drawn.integral) stays in the panel \(panel.integral)")
+            }
+            let plateNow = try XCTUnwrap(areas.all.values.first { $0.name == "toSettingsControl-plate" })
+            h.click(CGPoint(x: plateNow.drawn.midX, y: plateNow.drawn.midY), settle: 1.0)   // shut again
+
+            // the Safety margin's menu opens from its box on the scaled page (its window read while it tracks)
+            let box = try h.onScreen("safetyMargin", "\(k): the Safety margin's box")
+            var menu: CGRect? = nil
+            let obs = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+                guard let m = n.object as? NSMenu else { return }
+                RunLoop.main.perform(inModes: [.eventTracking, .default, .modalPanel]) {
+                    menu = MainActor.assumeIsolated { Self.menuWindowFrame(h) }
+                    m.cancelTracking()
+                }
+            }
+            h.click(CGPoint(x: box.midX, y: box.midY), settle: 1.0)
+            NotificationCenter.default.removeObserver(obs)
+            // (where it opens cannot be read here: AppKit keeps a menu on the visible screen and this host's window is off it,
+            // so the menu lands at the screen's corner on every size; its place on the scaled page is on the iPad check)
+            let mf = try XCTUnwrap(menu, "\(k): ★ the menu opens on a click on its box on the scaled page")
+            print("TOUCH44 menu \(k): box \(box.integral), menu \(mf.integral)")
+            // Custom…: its pad opens beside its number
+            _ = try h.pickFromMenu("safetyMargin", "Custom", what: "Safety margin")
+            h.pump(0.8)
+            let field = try h.onScreen("numberField-safety-custom", "\(k): the Custom number")
+            let pad = try XCTUnwrap(h.padFrame("numberPad"), "\(k): ★ the pad opens")
+            XCTAssertTrue(pad.minX >= field.maxX - 0.5 || pad.maxX <= field.minX + 0.5,
+                          "★ \(k): the pad opens beside its number on the scaled page: \(pad.integral) vs \(field.integral)")
+            XCTAssertLessThan(abs(pad.midY - field.midY), pad.height / 2 + field.height,
+                              "★ \(k): level with it: \(pad.integral) vs \(field.integral)")
+            try h.padTap("numberPad-done", "Done")
+
+            // ★ the re-review's item 3: Marks and Full screen under the cube, flush with its glass's right edge
+            let cube = try h.onScreen("orientationGizmo", "\(k): the view cube")
+            let glassRight = cube.maxX - PageChrome.gizmoVisualInset
+            for key in ["toSampleMarks", "toSampleFullScreen"] {
+                let b = try h.onScreen(key, "\(k): \(key)")
+                XCTAssertGreaterThanOrEqual(b.minY, cube.maxY - 0.5, "\(k): \(key) under the cube")
+                XCTAssertLessThanOrEqual(b.maxX, glassRight + 1, "★ \(k): \(key) \(b.integral) never past the cube's glass (\(glassRight))")
+            }
+            let full = try h.onScreen("toSampleFullScreen", "")
+            XCTAssertEqual(full.maxX, glassRight, accuracy: 1, "★ \(k): flush with the cube's glass")
+        }
+    }
+
+    /// A picture for him, no change (the re-review asked for one): the page at the smallest window a Mac gives this iPad app.
+    /// The app sets no size limits of its own, and Apple documents no default; the one figure reported is 770 x 797 pt (Apple's
+    /// forums). Taller than wide, the page is the portrait 13-inch page at k = min(770 / 1032, 797 / 1376) = 0.58.
+    func testPictureAtTheSmallestMacWindow() async throws {
+        guard let frames = Self.toFrames, ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] != nil else {
+            throw XCTSkip("TOSAMPLE_FRAMES and APP_BUILD_SHOT_DIR not set")
+        }
+        let size = CGSize(width: 770, height: 797)
+        let h = try setupPage(size)
+        await feed(h, try Self.screen([frames], drawn: Self.drawn(frames)))
+        print("TOSAMPLE smallest Mac window \(size): k = \(TOSampleLayout.scale(size))")
+        try shot(h, "to_mac_min_770x797.png")
+    }
+
+    /// The open menu's window, in the page's space (top-left origin).
+    static func menuWindowFrame(_ h: AppBuildHost) -> CGRect? {
+        let screen: CGRect
+        if let w = NSApp.windows.first(where: { $0 !== h.window && $0.isVisible && $0.className.contains("Menu") }) {
+            screen = w.frame
+        } else {
+            guard let info = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]],
+                  let w = info.first(where: { ($0[kCGWindowOwnerPID as String] as? Int32) == getpid()
+                    && ($0[kCGWindowLayer as String] as? Int) == Int(CGWindowLevelForKey(.popUpMenuWindow)) }),
+                  let d = w[kCGWindowBounds as String] as? NSDictionary,
+                  let r = CGRect(dictionaryRepresentation: d as CFDictionary) else { return nil }
+            let top = NSScreen.screens.first?.frame.maxY ?? 0   // Quartz is top-left on the main display; AppKit bottom-left
+            screen = CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height)
+        }
+        let base = h.window.convertFromScreen(screen)
+        return CGRect(x: base.minX, y: h.size.height - base.maxY, width: base.width, height: base.height)
+    }
+
     // MARK: 2. Full screen
 
     func testFullScreenHidesThePanelTheBlockAndTheTabRow() async throws {
@@ -193,7 +394,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
 
     func testAMarginNoShapeHoldsSaysTheApprovedWords() async throws {
         guard let frames = Self.toFrames else { throw XCTSkip("TOSAMPLE_FRAMES not set") }
-        let h = try setupPage(AppBuildHost.landscape13)
+        let h = try setupPage(AppBuildHost.landscape13, margin: 4.0)
         let s = try Self.screen([frames], drawn: Self.drawn(frames), user: 4.0)
         guard case .tooHigh(_, _, let x, _) = s.goal(.margin(4.0), version: 0) else {
             return XCTFail("premise: 400 % is more than the start holds (\(s.goal(.margin(4.0), version: 0)))")

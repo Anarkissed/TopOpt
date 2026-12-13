@@ -7425,13 +7425,20 @@ public struct WorkspacePlaceholder: View {
     /// last run's RANKING with the recommendation marked. It never applies the
     /// recommendation — when the recommended orientation would gate differently from
     /// the one certified, the panel states BOTH verdicts and the user chooses.
-    private var buildOrientationDrawer: some View {
+    private var buildOrientationDrawer: some View { buildOrientationDrawer(fillsRow: false) }
+
+    /// ★ Release 30 (found by the re-review's 44 pt check of every control in the TO Settings panel): on the Setup page the
+    /// drawer fills its row. Its 560 pt is the chip cluster's; in the page's 440 pt panel it made every row wider than the
+    /// panel, so each row's control (Process, Quality, Safety margin, Plate's own box that shuts it, Reset all) went past the
+    /// panel's edge, clipped out of sight, and the drawer itself was cut.
+    private func buildOrientationDrawer(fillsRow: Bool) -> some View {
         BuildOrientationView(
             orientation: Binding(get: { project.buildOrientation },
                                  set: { project.buildOrientation = $0 }),
             gravity: force.gravity,
             ranking: project.orientationRanking)
-            .frame(width: 560)
+            .frame(width: fillsRow ? nil : 560)
+            .frame(maxWidth: fillsRow ? .infinity : nil, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: DS.Radius.panel)
                 .fill(DS.Surface.panel.color))
     }
@@ -14309,10 +14316,15 @@ public struct WorkspacePlaceholder: View {
     /// ★ TO Settings page: the Safety margin's value and its menu, as a Settings row's value box (§4.4) on the Setup page.
     /// Its frame keeps the footer row's key ("safetyMargin").
     private var safetyMarginControl: some View {
-        Menu { safetyMarginItems } label: {
-            DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu)
+        // ★ release 30 (the re-review's must fix 1): a shared touch target (SettingRow's pattern), so on the TO Settings page
+        // scaled down on the 11-inch the box's 44 pt frame — 44 of the PAGE's points — still takes 44 pt on the screen
+        DSTouchTarget("safetyMargin") { pad in
+            Menu { safetyMarginItems } label: {
+                DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu).dsTouchPadding(pad)
+            }
+            .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
         }
-        .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .fixedSize()
         .background(NumberPad.published("safetyMargin"))
         .accessibilityIdentifier("safety-margin")
     }
@@ -16101,7 +16113,7 @@ extension WorkspacePlaceholder {
         switch row {
         // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine show their time as an estimate
         case .quality where project.carve.timeEstimate(project.quality) != nil: return AnyView(qualityEstimateLine)
-        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
+        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer(fillsRow: true))
         case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
         case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
         case .designBox: return AnyView(designPrimitivesList)
@@ -16194,11 +16206,19 @@ extension WorkspacePlaceholder {
                         project.calmSurface.bumpMM = Swift.min(CalmSurface.bumpRange.upperBound,
                                                                Swift.max(CalmSurface.bumpRange.lowerBound, $0))
                     }
-                    Button { project.calmSurface.bumpMM = nil } label: { DSValueBox("Grid") }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpGrid")
+                    DSTouchTarget("settings-calmBumpGrid") { pad in   // ★ release 30: 44 pt on the scaled page too
+                        Button { project.calmSurface.bumpMM = nil } label: { DSValueBox("Grid").dsTouchPadding(pad) }
+                            .buttonStyle(.plain)
+                    }
+                    .accessibilityIdentifier("settings-calmBumpGrid")
                 } else {
-                    Button { project.calmSurface.bumpMM = CalmSurface.bumpStartMM } label: { DSValueBox("Follows the grid") }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpSet")
+                    DSTouchTarget("settings-calmBumpSet") { pad in   // ★ release 30: 44 pt on the scaled page too
+                        Button { project.calmSurface.bumpMM = CalmSurface.bumpStartMM } label: {
+                            DSValueBox("Follows the grid").dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .accessibilityIdentifier("settings-calmBumpSet")
                 }
             }
             .frame(minHeight: 44)
@@ -16213,26 +16233,35 @@ extension WorkspacePlaceholder {
         switch row {
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
-            Menu {
-                // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
-                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
-                        id: \.self) { q in
-                    // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
-                    Button { project.quality = q } label: {
-                        Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+            // ★ release 30 (the re-review's must fix 1): each value box a shared touch target, 44 pt on the screen on the
+            // scaled page too (safetyMarginControl)
+            DSTouchTarget("toSettingsControl-quality") { pad in
+                Menu {
+                    // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
+                    ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
+                            id: \.self) { q in
+                        // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
+                        Button { project.quality = q } label: {
+                            Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+                        }
                     }
+                } label: {
+                    DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
+                               systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
+                        .dsTouchPadding(pad)
                 }
-            } label: {
-                DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
-                           systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
+                .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
             }
-            .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .fixedSize()
             .task(id: qualityMemoryKey) { refreshQualityMemory() }
         case .plate:
-            Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
-                DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
+            DSTouchTarget("toSettingsControl-plate") { pad in
+                Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
+                    DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         case .gravity:
             Button {
                 setupPanelOpen = false   // re-entering gravity setup puts the gizmo up: the panel steps out of its way
