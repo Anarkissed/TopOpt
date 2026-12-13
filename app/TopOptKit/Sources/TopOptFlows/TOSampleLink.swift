@@ -3,7 +3,9 @@
 // A's TOSampleRun runs the sample and says where each stop lands (SEAM.md); the page draws TOSampleScreen. The link reads
 // the run whenever it changes (once per run-loop turn) and hands the page plain values: each version's frames on the run's
 // own store, his drawn parts, the stops and where each lands on each version (a finished shape's file and numbers once its
-// finish is done), "Carving your sample" / "Rounding the edges", and whether Refresh is blue.
+// finish is done; whether it is being finished), "Carving your sample", and whether Refresh is blue. No versions: the bare
+// state (TOSampleScreen.bare), never a stand-in version with no frames (the independent review's finding 1: a stand-in made
+// the clock run for the whole session).
 import Foundation
 import Combine
 
@@ -70,35 +72,37 @@ final class TOSampleLink {
         TOSampleAsk(settings: s.carve, calm: s.calm, margin: s.margin)
     }
 
-    /// The bracket alone (no carve yet): its bundled drawing, and no frames.
-    static var bareBracket: TOSampleReel {
-        TOSampleReel(framesURL: URL(fileURLWithPath: "/dev/null/no-frames"),
-                     drawnPartsURL: TOSettingsSample.folder?.appendingPathComponent("bracket.stl"))
-    }
-
     static func screen(_ run: TOSampleRun, settings: TOSampleSettings?) -> TOSampleScreen {
         var s = TOSampleScreen()
         let drawn = run.run.map { run.store.drawnPartsURL(run: $0) }
         s.reels = run.versions.map { v in
             TOSampleReel(framesURL: run.store.framesURL(v.start), drawnPartsURL: drawn, ended: v.ended,
-                         startGrams: v.startShape?.grams, startHolds: v.startShape?.holds)
+                         frameCount: v.frameCount, startGrams: v.startShape?.grams, startHolds: v.startShape?.holds)
         }
-        if s.reels.isEmpty { s.reels = [bareBracket] }
         s.carving = run.phase == .running
-        s.rounding = !s.carving && run.finishes.values.contains(.rounding)
         s.outOfDate = settings.map { !run.isCurrent(ask($0)) } ?? false
         s.userMargin = run.userMargin
         s.marginStops = run.marginStops
         s.weightStops = run.sortedWeightStops.map { TOSampleWeightButton(grams: $0, share: run.percentOfStart($0).map { $0 / 100 }) }
         s.plannedSteps = run.plannedSteps
         for b in s.buttons {
-            s.goals[b] = run.versions.indices.map { i in
+            let landed = run.versions.indices.map { i -> (TOSampleLanding, TOSampleFinish?) in
                 let l = run.landing(b, version: i)
-                if case .shape(let shape) = l { return goal(l, finish: run.finish(of: shape, version: i)) }
-                return goal(l, finish: nil)
+                if case .shape(let shape) = l { return (l, run.finish(of: shape, version: i)) }
+                return (l, nil)
             }
+            s.goals[b] = landed.map { goal($0.0, finish: $0.1) }
+            s.finishing[b] = landed.map { finishing($0.1) }
         }
         return s
+    }
+
+    /// A finish waiting its turn or under way ("Rounding the edges" while its stop is the one selected).
+    nonisolated static func finishing(_ f: TOSampleFinish?) -> Bool {
+        switch f {
+        case .waiting?, .rounding?: return true
+        default: return false
+        }
     }
 
     /// A's landing as the page plays it: the frame, its checked numbers, and its finished file once the finish is done (with

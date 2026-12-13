@@ -1,8 +1,9 @@
 // TOSampleScreenTests — ★ release 30, the live TO Setup sample, the screen side (builder B; plan 2, his yes 12-12).
 //
 // No engine run: the motion and the numbers on made-up frames, the opening pour and the glide's values, the words, the link
-// from builder A's landings to what the page plays, the marks pinned to the bracket's job. With TOSAMPLE_FRAMES set to a
-// real frames.bin (a carve_path run), the engine-meshed glide is checked against step 20's own frame meshes.
+// from builder A's landings to what the page plays, the marks pinned to the sample's own job, a joined shape's identity. With
+// TOSAMPLE_FRAMES set to a real frames.bin (a carve_path run), the engine-meshed glide is checked against step 20's own frame
+// meshes. (The player itself, on made-up tracks: TOSamplePlayerTests.)
 import XCTest
 import simd
 @testable import TopOptFlows
@@ -52,12 +53,12 @@ final class TOSampleScreenTests: XCTestCase {
 
     // MARK: the motion
 
-    private func run(_ m: inout TOSampleMotion, _ t: TOSampleTrack, goal: Double?, running: Bool, from: Double, to: Double,
+    private func run(_ m: inout TOSampleMotion, _ t: TOSampleTrack, goal: Double?, from: Double, to: Double,
                      dt: Double = 1.0 / 60) -> [Double] {
         var out: [Double] = []
         var now = from
         while now < to {
-            m.tick(now: now, dt: dt, track: t, goal: goal, running: running)
+            m.tick(now: now, dt: dt, track: t, goal: goal)
             out.append(m.position)
             now += dt
         }
@@ -68,10 +69,10 @@ final class TOSampleScreenTests: XCTestCase {
     func testThePourAddsPlasticForAboutThreeSeconds() {
         var m = TOSampleMotion()
         XCTAssertEqual(m.position, -1, "the bare bracket")
-        let p = run(&m, track, goal: nil, running: true, from: 0, to: 2.9)
+        let p = run(&m, track, goal: nil, from: 0, to: 2.9)
         XCTAssertTrue(p.allSatisfy { $0 < 0 }, "★ still pouring before 3 s")
         XCTAssertEqual(zip(p, p.dropFirst()).filter { $0 > $1 }.count, 0, "★ the pour only adds")
-        _ = run(&m, track, goal: nil, running: true, from: 2.9, to: 3.1)
+        _ = run(&m, track, goal: nil, from: 2.9, to: 3.1)
         XCTAssertGreaterThanOrEqual(m.position, 0, "★ the first frame by 3 s")
     }
 
@@ -79,38 +80,46 @@ final class TOSampleScreenTests: XCTestCase {
     /// as soon as it arrives.
     func testAStopGlidesThereInAboutTwoAndAHalfSeconds() {
         var m = TOSampleMotion()
-        _ = run(&m, track, goal: 0, running: false, from: 0, to: 3.2)   // pour, settle at the start
+        _ = run(&m, track, goal: 0, from: 0, to: 3.2)   // pour, settle at the start
         XCTAssertEqual(m.position, 0, accuracy: 1e-9)
         m.press()
-        let fwd = run(&m, track, goal: 6, running: false, from: 10, to: 12.4)
+        let fwd = run(&m, track, goal: 6, from: 10, to: 12.4)
         XCTAssertLessThan(fwd.last!, 6, "★ still gliding before 2.5 s")
         XCTAssertEqual(zip(fwd, fwd.dropFirst()).filter { $0 > $1 + 1e-12 }.count, 0, "forward only")
-        _ = run(&m, track, goal: 6, running: false, from: 12.4, to: 12.7)
+        _ = run(&m, track, goal: 6, from: 12.4, to: 12.7)
         XCTAssertEqual(m.position, 6, accuracy: 1e-9, "★ there by about 2.5 s")
         m.press()
-        let back = run(&m, track, goal: 3, running: false, from: 20, to: 22.6)
+        let back = run(&m, track, goal: 3, from: 20, to: 22.6)
         XCTAssertEqual(zip(back, back.dropFirst()).filter { $0 < $1 - 1e-12 }.count, 0, "★ back: the plastic grows back")
         XCTAssertEqual(m.position, 3, accuracy: 1e-9)
         // pressed before its shape has come: the carve goes on (never back), then it goes there as soon as it arrives
         m.press()
-        let wait = run(&m, track, goal: nil, running: true, from: 30, to: 30.5)
+        let wait = run(&m, track, goal: nil, from: 30, to: 30.5)
         XCTAssertEqual(zip(wait, wait.dropFirst()).filter { $0 > $1 + 1e-12 }.count, 0, "★ the live carve goes on")
-        XCTAssertTrue(m.moving, "and keeps the clock running")
-        _ = run(&m, track, goal: 8, running: false, from: 30.5, to: 33.2)
+        XCTAssertTrue(m.moving, "still on its way to the stop")
+        _ = run(&m, track, goal: 8, from: 30.5, to: 33.2)
         XCTAssertEqual(m.position, 8, accuracy: 1e-9, "★ goes there as soon as it arrives")
+        // ★ review 1: resting on the newest frame with the stop's shape not come, nothing more to do until more comes
+        var w = TOSampleMotion()
+        _ = run(&w, track, goal: nil, from: 0, to: 12)   // the pour, then the live carve to the newest frame
+        w.press()
+        XCTAssertFalse(w.tick(now: 12, dt: 1.0 / 60, track: track, goal: nil), "★ waiting on a shape asks for no clock")
+        XCTAssertTrue(w.moving, "the press still waits for its shape")
+        var pour = TOSampleMotion()
+        XCTAssertTrue(pour.tick(now: 0, dt: 0, track: track, goal: nil), "RED CONTROL: a pour asks for the clock")
     }
 
     /// Skip all animations: straight there.
     func testSkipAllAnimationsGoesStraightThere() {
         var m = TOSampleMotion()
-        m.tick(now: 0, dt: 0, track: track, goal: 6, running: false, instant: true)
+        m.tick(now: 0, dt: 0, track: track, goal: 6, instant: true)
         XCTAssertEqual(m.position, 6, accuracy: 1e-9)
     }
 
     /// The live carve plays one shape behind the engine, never past the newest frame, and never stalls.
     func testTheLiveCarveFollowsTheEngine() {
         var m = TOSampleMotion()
-        let p = run(&m, track, goal: nil, running: true, from: 0, to: 20)
+        let p = run(&m, track, goal: nil, from: 0, to: 20)
         XCTAssertLessThanOrEqual(p.max()!, 8 + 1e-9, "★ never past the newest frame")
         XCTAssertEqual(m.position, 8, accuracy: 1e-6, "★ caught up")
     }
@@ -146,7 +155,8 @@ final class TOSampleScreenTests: XCTestCase {
         XCTAssertEqual(TOSampleWords.printed(26.71), "26.7 g printed")
         XCTAssertEqual(TOSampleWords.tooHighTitle, "Your part needs strengthening")
         XCTAssertEqual(TOSampleWords.tooHighText(holds: 1.62, margin: 2.0),
-                       "The sample holds 1.62\u{00D7} its load. Your 200 % safety margin is too high for it as it is. Lower the margin.")
+                       "The sample holds 1.62\u{00D7} its load. Your 2\u{00D7} safety margin is too high for it as it is. Lower the margin.",
+                       "★ his approved words write the margin as times the load (\"Your 10\u{00D7} safety margin\")")
         XCTAssertEqual([TOSampleWords.title, TOSampleWords.why, TOSampleWords.whyTitle, TOSampleWords.carving,
                         TOSampleWords.rounding, TOSampleWords.stopAtMargin, TOSampleWords.stopAtWeight,
                         TOSampleWords.onItsWay, TOSampleWords.refresh, TOSampleWords.refreshSpoken,
@@ -161,8 +171,9 @@ final class TOSampleScreenTests: XCTestCase {
                        ["Without Keep clear", "With Keep clear", "30 mm design box", "50 mm design box"])
         // ★ builder A's 54 N pictures (pics_i54): each shape's own check and grams; the 50 mm box with Keep clears is the
         // sample's own 150 % stop, so the card says what the page says there
+        // (1.2057x reads 1.20x: Holds rounds down, so no shape reads stronger than it is)
         XCTAssertEqual(TOSampleWhy.pictures.map(\.line), ["Holds 2.52\u{00D7} \u{00B7} 22.8 g", "Holds 1.54\u{00D7} \u{00B7} 22.8 g",
-                                                        "Holds 1.21\u{00D7} \u{00B7} 22.9 g", "Holds 1.54\u{00D7} \u{00B7} 22.8 g"])
+                                                        "Holds 1.20\u{00D7} \u{00B7} 22.9 g", "Holds 1.54\u{00D7} \u{00B7} 22.8 g"])
         XCTAssertEqual(TOSampleWhy.pictures[3].line, TOSampleWords.holds(1.541877) + " \u{00B7} " + "22.8 g",
                        "the 150 % stop's numbers, as its readout")
         for p in TOSampleWhy.pictures { XCTAssertNotNil(TOSampleWhyPictures.image(p.file), "\(p.file) ships") }
@@ -194,12 +205,11 @@ final class TOSampleScreenTests: XCTestCase {
         XCTAssertEqual(s.goal(.weight(33), version: 1), .onItsWay, "a stop not mapped yet is on its way")
     }
 
-    // MARK: the marks are the bracket's own
+    // MARK: the marks are the sample's own job
 
-    func testTheMarksAreTheBracketsJob() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../../..").standardizedFileURL
-        let data = try Data(contentsOf: root.appendingPathComponent("tools/to-settings-sample/job.json"))
-        let job = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    /// The marks match the job the sample carves (builder A's bundled base job, TOSampleRecipe.baseJob()).
+    func testTheMarksAreTheSamplesJob() throws {
+        let job = try XCTUnwrap(TOSampleRecipe.baseJob(), "the app's bundled sample job")
         let box = try XCTUnwrap(job["design_box"] as? [String: [Double]])
         XCTAssertEqual(box["min"]?.map(Float.init), [TOSampleMarks.designMin.x, TOSampleMarks.designMin.y, TOSampleMarks.designMin.z])
         XCTAssertEqual(box["max"]?.map(Float.init), [TOSampleMarks.designMax.x, TOSampleMarks.designMax.y, TOSampleMarks.designMax.z])
@@ -238,36 +248,20 @@ final class TOSampleScreenTests: XCTestCase {
         XCTAssertThrowsError(try TopOptKit.carveFieldMesh(a.grid, values: [0, 1]), "RED CONTROL: the wrong count is refused")
     }
 
-    /// What one shape between two frames costs, stage by stage (printed; the glide needs one every frame or two). Skipped
-    /// without TOSAMPLE_FRAMES.
-    func testWhatAGlideShapeCosts() throws {
-        guard let path = ProcessInfo.processInfo.environment["TOSAMPLE_FRAMES"], FileManager.default.fileExists(atPath: path)
-        else { throw XCTSkip("TOSAMPLE_FRAMES not set") }
-        let drawnURL = URL(fileURLWithPath: path).deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("drawn_parts.stl")
-        let m = try XCTUnwrap(CarveFinishedMesh.read(drawnURL))
-        let drawn = ViewerMesh(vertices: TOSampleTurn.apply(m.vertices), indices: m.indices, faceIDs: [], smoothShaded: true)
-        func ms(_ t0: Date) -> Double { Date().timeIntervalSince(t0) * 1000 }
-        var t = [String: Double]()
-        let n = 10
-        for k in 0 ..< n {
-            var t0 = Date()
-            let a = try TopOptKit.carveFrameField(at: path, index: 40 + k), b = try TopOptKit.carveFrameField(at: path, index: 41 + k)
-            t["read", default: 0] += ms(t0); t0 = Date()
-            let v = TOSampleMesher.blend(a.values, b.values, 0.5)
-            t["blend", default: 0] += ms(t0); t0 = Date()
-            let surface = try TopOptKit.carveFieldMesh(a.grid, values: v)
-            t["mesh (engine)", default: 0] += ms(t0); t0 = Date()
-            let turned = TOSampleTurn.apply(surface.vertices)
-            t["turn", default: 0] += ms(t0); t0 = Date()
-            let shape = ViewerMesh(vertices: turned, indices: surface.indices, faceIDs: [], smoothShaded: true)
-            t["ViewerMesh", default: 0] += ms(t0); t0 = Date()
-            let joined = ViewerMesh(joining: drawn, shape)
-            t["join", default: 0] += ms(t0)
-            XCTAssertGreaterThan(joined.triangleCount, drawn.triangleCount)
+    /// A shape joined with his drawn parts keeps each part's identity without reading them again (the glide's join, 385 ms a
+    /// shape before): the same two parts give the same signature, another frame's surface another one, so the viewer swaps
+    /// exactly when the shape changed.
+    func testAJoinedShapeKeepsEachPartsIdentity() {
+        func tri(_ x: Float) -> ViewerMesh {
+            ViewerMesh(vertices: [x, 0, 0, x, 1, 0, x, 0, 1], indices: [0, 1, 2], faceIDs: [], smoothShaded: true)
         }
-        print("TOSAMPLE GLIDE SHAPE COST (ms each, mean of \(n), drawn part \(drawn.triangleCount) triangles): "
-              + t.sorted { $0.key < $1.key }.map { "\($0.key) \(String(format: "%.1f", $0.value / Double(n)))" }.joined(separator: ", "))
+        let drawn = tri(0), a = tri(1), b = tri(2)
+        let ja = ViewerMesh(joining: drawn, a)
+        XCTAssertEqual(ja.signature, ViewerMesh(joining: drawn, tri(1)).signature, "★ the same two parts: the same shape")
+        XCTAssertNotEqual(ja.signature.contentHash, ViewerMesh(joining: drawn, b).signature.contentHash, "★ another surface: another")
+        XCTAssertNotEqual(ja.signature.contentHash, ViewerMesh(joining: a, drawn).signature.contentHash, "the order counts")
+        XCTAssertEqual(ja.triangleCount, 2)
+        XCTAssertEqual(ja.vertexCount, 6)
     }
 
     /// The player on a real run: the pour, then the live carve, then a stop pressed glides to its frame; every shape made.
@@ -290,7 +284,7 @@ final class TOSampleScreenTests: XCTestCase {
         for _ in 0 ..< 60 * 7 { p.tick(now: now); now += 1.0 / 60; await p.settled() }
         XCTAssertEqual(p.positions[0], try XCTUnwrap(p.tracks[0].position(ofFrame: end.index)), accuracy: 1e-6,
                        "★ poured, then played to his stop")
-        XCTAssertNotNil(p.meshes[0], "a shape is drawn")
+        XCTAssertNotNil(p.shapes.meshes[0], "a shape is drawn")
         XCTAssertEqual(p.numbers(0).grams, end.grams, "★ on arrival: the stop's own checked numbers")
     }
 }

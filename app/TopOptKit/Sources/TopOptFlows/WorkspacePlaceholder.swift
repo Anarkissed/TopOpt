@@ -539,8 +539,6 @@ public struct WorkspacePlaceholder: View {
     @State private var latticeSampleUp = false
     /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
     @State private var showTopologySetupPage = false
-    /// ★ TO Settings page: the row he changed last on it, so the sample shows that value's run.
-    @State private var topologySetupLastRow: TopologySetupRow? = nil
 
     /// ★ WHICH STAGE THE WORKSPACE IS SHOWING (task 2026-08-14-lattice-separation
     /// §1/§2/§3). The TO page and the lattice page are the SAME page — same
@@ -1587,7 +1585,7 @@ public struct WorkspacePlaceholder: View {
             // ★ TO Settings page: the same cover under Topology's Setup page (its sample is the bracket, never his part)
             if topologySetupPageUp { DS.Color.background.color.ignoresSafeArea().latticeID("to-settings-cover") }
             // ★ release 30 (plan 2): the live sample's 3D view fills the page, under the top-left block and the tab row
-            if topologySetupPageUp { TOSampleScene(player: .shared) }
+            if topologySetupPageUp { TOSampleScene(shapes: TOSamplePlayer.shared.shapes, view: .shared) }
             if !fullScreenPageUp || cellsPageKeepsChrome {
                 // ★ release 30: the sample's Full screen hides the top-left block (his ruling 3)
                 if topologySetupPageUp { TOSampleHidesInFullScreen { chrome } } else { chrome }
@@ -2628,7 +2626,6 @@ public struct WorkspacePlaceholder: View {
         if let mesh = viewerMesh { project.designBox.enable(around: mesh.bounds) }
         topoDesignBoxShown = true
         openTopologyPage(.setup)
-        topologySetupLastRow = .designBox
     }
 
     private func startRun(lattice: Bool) {
@@ -15587,7 +15584,6 @@ extension WorkspacePlaceholder {
         case .setup:
             viewOriginal = true
             model.cornerDrawers.close()
-            topologySetupLastRow = nil   // the sample opens on the default run
             showTopologySetupPage = true
         case .results:
             showTopologySetupPage = false; viewOriginal = false
@@ -16118,63 +16114,34 @@ extension WorkspacePlaceholder {
     /// Topology's Setup page (TOSettingsPage): his rows, each through the panel's own control and drawer. ★ Stage 7 step 16:
     /// the rows shown follow the Process (Starts to try for Generative Design, Exact shape for Topology Optimization).
     private var topologySetupPage: some View {
-        let ask = topologySetupAsk
-        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
-                              control: { AnyView(topologySettingsValue($0)) },
-                              drawer: { topologySetupDrawer($0) },
-                              ask: ask.ask, askTitle: ask.title, askWords: ask.words,
-                              reset: { resetTopologySetup() },
-                              refresh: { refreshTopologySample() })
+        TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
+                       control: { AnyView(topologySettingsValue($0)) },
+                       drawer: { topologySetupDrawer($0) },
+                       reset: { resetTopologySetup() },
+                       refresh: { refreshTopologySample() })
             // ★ release 30: the live sample hears his settings (its stops follow his margin; Refresh turns blue when the
             // carve shown was made with other settings); leaving the page stops its carve (builder A's TOSampleRun)
             .onAppear { TOSampleLink.shared.settingsNow(topologySampleSettings, showing: true) }
             .onChange(of: topologySampleSettings) { TOSampleLink.shared.settingsNow($0) }
             .onDisappear { TOSampleLink.shared.leave() }
-            // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
-            .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
-            .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
-            .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
-            .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
-            // ★ stage 7 step 16: the new rows (no pictures yet: the default bracket)
-            .onChange(of: project.carve.process) { _ in topologySetupLastRow = .process }
-            .onChange(of: project.carve.starts) { _ in topologySetupLastRow = .starts }
-            .onChange(of: project.carve.memberSize) { _ in topologySetupLastRow = .memberSize }
-            .onChange(of: project.carve.roundTubes) { _ in topologySetupLastRow = .roundTubes }
-            .onChange(of: project.carve.fullCheck) { _ in topologySetupLastRow = .fullCheck }
-            .onChange(of: project.carve.exactShape) { _ in topologySetupLastRow = .exactShape }
-            .onChange(of: project.carve.softFloor) { _ in topologySetupLastRow = .softFloor }
-            .onChange(of: project.carve.roundedEdges) { _ in topologySetupLastRow = .roundedEdges }
     }
 
-    /// ★ Release 30: Refresh — the sample carves again with his settings now, where Optimize would run (Runs on).
+    /// ★ Release 30: Refresh — the sample carves again with his settings now, where Optimize would run (Runs on). The
+    /// sample carves its own bracket, so it needs only the app's materials and rules (the review's finding 15: building his
+    /// part's whole run request could refuse for reasons of HIS part, and the press did nothing, unsaid).
     private func refreshTopologySample() {
-        guard let request = model.makeRunRequest(lattice: false) else { return }
+        guard let materials = model.materialsPath, let rules = model.rulesPath else {
+            NSLog("TopOpt sample: Refresh cannot carve: the app's materials or rules file is missing")
+            assertionFailure("the app bundles materials.json and its rules")
+            return
+        }
         TOSampleLink.shared.refresh(topologySampleSettings, runner: CarveRunFlow.runner(remote: compute.activeRemote),
-                                    materialsPath: request.materialsPath, rulesPath: request.rulesPath)
+                                    materialsPath: materials, rulesPath: rules)
     }
 
     /// His settings the sample carves with.
     private var topologySampleSettings: TOSampleSettings {
         TOSampleSettings(carve: project.carve, calm: project.calmSurface, margin: force.safetyMarginValue)
-    }
-
-    /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
-    private var topologySetupAsk: (ask: TOSettingsSample.Ask, title: String, words: String) {
-        guard let row = topologySetupLastRow else { return (.defaults, "", "") }
-        switch row {
-        case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
-        case .safetyMargin:
-            let v = force.safetyMarginValue
-            return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
-        case .plate:
-            let placed = project.buildOrientation.isInferredFromGravity
-            return (.init(setting: "plate", value: placed ? "as_placed" : "chosen_face"), row.title,
-                    PrintOrientationWords.plateValue(project.buildOrientation))
-        // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
-        case .calmSurface: return (.defaults, "", "")
-        // ★ stage 7 step 16: the new rows have no pictures yet (their runs need the carve job): the default bracket
-        default: return (.defaults, "", "")
-        }
     }
 
     /// Reset all (asked in place on the page): his settings back to a new part's — Fast, the Safety margin every new part
@@ -16189,7 +16156,6 @@ extension WorkspacePlaceholder {
         safetyCustomDraft = nil
         project.buildOrientation.plateUp = nil
         project.calmSurface = CalmSurface()
-        topologySetupLastRow = nil
     }
 
     /// ★ Stage 7 step 16 (his fork 6 pick b): Balanced and Fine's time, as an estimate, under the Quality row.

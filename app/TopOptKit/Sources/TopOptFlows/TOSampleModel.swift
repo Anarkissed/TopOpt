@@ -37,8 +37,9 @@ public enum TOSampleWords {
     /// "Version 1", "Version 2" … (Generative Design's panels; today's word).
     public static func version(_ n: Int) -> String { "Version \(n)" }
 
-    /// "Holds 2.92×" (the carve Results page's format, two decimals as plan 2 draws it).
-    public static func holds(_ x: Double) -> String { String(format: "Holds %.2f\u{00D7}", x) }
+    /// "Holds 2.92×" (the carve Results page's format, two decimals as plan 2 draws it). ★ Rounded DOWN (review 19): a shape
+    /// that fails never reads as passing ("Holds 1.50× · needs 1.5×" for 1.497 was rounded up past the line).
+    public static func holds(_ x: Double) -> String { String(format: "Holds %.2f\u{00D7}", (x * 100 + 1e-7).rounded(.down) / 100) }
     /// "needs 1.5×", "needs 1.75×", "needs 2×".
     public static func needs(_ m: Double) -> String { "needs " + times(m) }
     /// "26.7 g printed".
@@ -50,18 +51,21 @@ public enum TOSampleWords {
         guard let share else { return String(format: "%.0f g", grams.rounded()) }
         return String(format: "%.0f g \u{00B7} %.0f %%", grams.rounded(), (share * 100).rounded())
     }
-    /// A margin as times the load, at most two decimals ("1.5×", "2×", "3.27×").
+    /// A margin as times the load, at most two decimals ("1.5×", "2×", "3.26×"), rounded DOWN as Holds is: the pop-up's
+    /// "holds 3.26×" is the readout's "Holds 3.26×" (12-13 picture to_13_too_high: rounded to nearest, it said 3.27×
+    /// under a readout of 3.26×).
     static func times(_ m: Double) -> String {
-        var s = String(format: "%.2f", m)
+        var s = String(format: "%.2f", (m * 100 + 1e-7).rounded(.down) / 100)
         while s.hasSuffix("0") { s.removeLast() }
         if s.hasSuffix(".") { s.removeLast() }
         return s + "\u{00D7}"
     }
 
-    /// His approved words (12-12, entry 16): a margin no shape of the sample can hold.
+    /// His approved words (12-12, entry 16): a margin no shape of the sample can hold. Both numbers as times the load, as the
+    /// approved wording writes them ("Your 10× safety margin", entries 15/16, and TrueLoadsWords.asDrawnText).
     public static let tooHighTitle = TrueLoadsWords.asDrawnTitle   // "Your part needs strengthening"
     public static func tooHighText(holds: Double, margin: Double) -> String {
-        "The sample holds \(times(holds)) its load. Your \(percent(margin)) safety margin is too high for it as it is. Lower the margin."
+        "The sample holds \(times(holds)) its load. Your \(times(margin)) safety margin is too high for it as it is. Lower the margin."
     }
 }
 
@@ -98,12 +102,15 @@ public struct TOSampleReel: Equatable, Sendable {
     public let drawnPartsURL: URL?
     /// The version's path has ended (its record is in).
     public var ended: Bool
+    /// The frames A has read so far (A's `frameCount`): the page reads the frames again only when there are more.
+    public var frameCount: Int
     /// The start's own numbers (A's `startShape`): the first shape the carve checks; holds nil until its check comes.
     public var startGrams: Double?
     public var startHolds: Double?
 
-    public init(framesURL: URL, drawnPartsURL: URL?, ended: Bool = false, startGrams: Double? = nil, startHolds: Double? = nil) {
-        self.framesURL = framesURL; self.drawnPartsURL = drawnPartsURL; self.ended = ended
+    public init(framesURL: URL, drawnPartsURL: URL?, ended: Bool = false, frameCount: Int = 0, startGrams: Double? = nil,
+                startHolds: Double? = nil) {
+        self.framesURL = framesURL; self.drawnPartsURL = drawnPartsURL; self.ended = ended; self.frameCount = frameCount
         self.startGrams = startGrams; self.startHolds = startHolds
     }
 
@@ -120,12 +127,13 @@ public struct TOSampleWeightButton: Equatable, Sendable {
 
 /// Everything the page needs from the run, as plain values.
 public struct TOSampleScreen: Equatable, Sendable {
-    /// One per version; empty before the first Refresh has written anything.
+    /// One per version; empty when there is no carve to show (`bare`).
     public var reels: [TOSampleReel] = []
     /// A run is carving now ("Carving your sample").
     public var carving = false
-    /// The finish is running ("Rounding the edges"; only when he set Rounded edges or tubes).
-    public var rounding = false
+    /// Per button and version: its shape is waiting for or under its finish (only when he set Rounded edges or tubes).
+    /// "Rounding the edges" shows for the SELECTED stop's shape only, never for the background finishes (review 9).
+    public var finishing: [TOSampleStop: [Bool]] = [:]
     /// His settings changed since the last Refresh: Refresh turns blue.
     public var outOfDate = false
     /// His own Safety margin (the pass mark): "needs 1.5×", and his own button's white dot.
@@ -141,6 +149,16 @@ public struct TOSampleScreen: Equatable, Sendable {
     public init() {}
 
     public var buttons: [TOSampleStop] { marginStops.map { .margin($0) } + weightStops.map { .weight($0.grams) } }
+
+    /// ★ The bare state (review 1 and 3): no carve to show — before the first Refresh, or after one that failed with no
+    /// earlier carve kept. The bracket alone, nothing moves, and no button is "On its way" (nothing is coming).
+    public var bare: Bool { reels.isEmpty }
+
+    /// Whether stop `b`'s shape is being finished on any version ("Rounding the edges").
+    public func rounding(_ b: TOSampleStop?) -> Bool {
+        guard let b else { return false }
+        return finishing[b]?.contains(true) ?? false
+    }
 
     public func goal(_ b: TOSampleStop, version i: Int) -> TOSampleGoal {
         goals[b].flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? .onItsWay
@@ -266,6 +284,8 @@ public struct TOSampleMotion: Equatable, Sendable {
     private var pending = false
     /// The goal a glide or the live carve stopped at last.
     private var settledGoal: Double?
+    /// A kept carve: shown at its stop at once, no pour and no glide (plan 1 section 2).
+    private var atOnce = false
 
     struct Glide: Equatable, Sendable {
         let from: Double, to: Double, start: Double, length: Double
@@ -280,7 +300,14 @@ public struct TOSampleMotion: Equatable, Sendable {
 
     /// Back to the bare bracket (a Refresh): the pour starts when the first frame is in.
     public mutating func restart() {
-        position = -1; pourStart = nil; glide = nil; pending = false; settledGoal = nil
+        position = -1; pourStart = nil; glide = nil; pending = false; settledGoal = nil; atOnce = false
+    }
+
+    /// ★ A kept carve (review 4; plan 1 section 2: "The sample keeps its last carve, so when you come back it shows at
+    /// once"): when its frames are in, it stands at its stop (or its last frame) at once, with no pour and no glide.
+    public mutating func showAtOnce() {
+        restart()
+        atOnce = true
     }
 
     /// A stop button pressed: its shape is played to in about 2.5 s once it is known (now, or when it arrives).
@@ -289,51 +316,62 @@ public struct TOSampleMotion: Equatable, Sendable {
         settledGoal = nil
     }
 
-    /// Whether the sample is still moving (or waiting to move): the page keeps its clock running while it is.
+    /// Whether the sample is on its way somewhere (a pour, a glide, or a press waiting for its shape): it is not yet settled
+    /// on a stop. The clock follows `tick`'s answer, not this: a press whose shape never comes keeps nothing running.
     public var moving: Bool { pourStart != nil || glide != nil || pending }
 
     public var pouring: Bool { position < 0 }
 
     /// One tick of the clock (`now`, seconds; `dt` since the last). `track`: the frames so far; `goal`: the frame place the
-    /// selected stop lands on (nil: not known yet: the live carve goes on toward the newest frame while `running`).
-    public mutating func tick(now: Double, dt: Double, track: TOSampleTrack, goal: Double?, running: Bool,
-                              instant: Bool = false) {
+    /// selected stop lands on (nil: not known yet: the live carve goes on toward the newest frame). Returns whether there is
+    /// more to do on the next tick (★ review 1: a press whose shape has not come, with nothing else moving, is NOT more to
+    /// do — it waits without a clock; frames or a landing that come later start the clock again, TOSamplePlayer.update).
+    @discardableResult
+    public mutating func tick(now: Double, dt: Double, track: TOSampleTrack, goal: Double?, instant: Bool = false) -> Bool {
         let newest = Double(track.frames.count - 1)
-        guard newest >= 0 else { position = -1; return }   // nothing yet: the bare bracket
+        guard newest >= 0 else { position = -1; return false }   // nothing yet: the bare bracket
+        if atOnce {
+            // a kept carve: at its stop (or its last frame) at once
+            atOnce = false; pourStart = nil; glide = nil; pending = false
+            position = goal.map { min($0, newest) } ?? newest
+            settledGoal = goal == nil ? nil : position
+            return false
+        }
         // the opening pour: plastic is added onto the bracket, filling the first real frame
         if position < 0 {
             if instant { position = 0; pourStart = nil }
             else {
                 if pourStart == nil { pourStart = now }
                 let p = (now - pourStart!) / Self.pourSeconds
-                if p < 1 { position = -1 + p; return }
+                if p < 1 { position = -1 + p; return true }
                 position = 0; pourStart = nil
             }
         }
         // a glide under way plays to its end (a new press replaces it)
         if let g = glide, !(pending && goal != nil && abs(goal! - g.to) > 1e-9) {
             let t = instant ? 1 : (now - g.start) / g.length
-            if t < 1 { position = g.from + (g.to - g.from) * Self.ease(t); return }
+            if t < 1 { position = g.from + (g.to - g.from) * Self.ease(t); return true }
             position = g.to; glide = nil; settledGoal = g.to
         }
         if let goal {
             let goal = min(goal, newest)
-            if instant { position = goal; glide = nil; pending = false; settledGoal = goal; return }
+            if instant { position = goal; glide = nil; pending = false; settledGoal = goal; return false }
             if pending || position > goal + 1e-9 {
                 // a press, or the live carve went past his stop: glide there in about 2.5 s (back: the plastic grows back)
                 pending = false
-                if abs(goal - position) < 1e-9 { position = goal; glide = nil; settledGoal = goal; return }
+                if abs(goal - position) < 1e-9 { position = goal; glide = nil; settledGoal = goal; return false }
                 glide = Glide(from: position, to: goal, start: now, length: Self.glideSeconds)
-                return
+                return true
             }
-            if position < goal - 1e-9 { advance(dt: dt, toward: goal, track: track); return }
+            if position < goal - 1e-9 { advance(dt: dt, toward: goal, track: track); return true }
             settledGoal = goal
-            return
+            return false
         }
-        // no goal yet: the live carve, one shape behind the engine
-        guard running || position < newest - 1e-9 else { return }
-        if instant { position = newest; return }
+        // no goal yet: the live carve, one shape behind the engine; it rests on the newest frame until another comes
+        guard position < newest - 1e-9 else { return false }
+        if instant { position = newest; return false }
         advance(dt: dt, toward: newest, track: track)
+        return position < newest - 1e-9
     }
 
     /// The live pace: one frame per the engine's own time between frames, a little faster while more than two frames

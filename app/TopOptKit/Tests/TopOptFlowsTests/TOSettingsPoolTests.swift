@@ -75,9 +75,8 @@ final class TOSettingsPoolTests: XCTestCase {
         XCTAssertFalse(m.pictures.contains { $0.setting == "calm_surface" }, "★ Calm surface: no pictures")
         let calm = TOSettingsSample(manifest: m).picture(for: .init(setting: "calm_surface", value: "manual", number: 100))
         XCTAssertEqual(calm?.setting, "default", "★ its row shows the default bracket")
-        let ws = try String(contentsOf: repo().appendingPathComponent("app/TopOptKit/Sources/TopOptFlows/WorkspacePlaceholder.swift"),
-                            encoding: .utf8)
-        XCTAssertTrue(ws.contains("case .calmSurface: return (.defaults, \"\", \"\")"), "★ the page asks the default for it")
+        // (release 30: the page no longer asks the pool for a picture by the row changed last — its sample is the live carve,
+        // TOSampleStage — so the workspace's ask, which this line pinned in its source, is gone with it)
         // the shipped pool still reads (the placeholder until the pool has run)
         XCTAssertNotNil(TOSettingsSample.shipped, "the shipped manifest decodes")
     }

@@ -322,38 +322,6 @@ public struct TOSettingsSample: Equatable, Sendable {
     @MainActor private static var images: [String: CGImage] = [:]
 }
 
-/// The sample: the pool's picture for the row last changed, swapped in one frame (no animation, no progress), with its
-/// caption. It fills the page beside (portrait: under) the panel.
-struct TOSettingsSampleView: View {
-    let ask: TOSettingsSample.Ask
-    let title: String
-    let words: String
-
-    var body: some View {
-        let pool = TOSettingsSample.shipped
-        let picture = pool?.picture(for: ask)
-        VStack(spacing: DS.Space.m) {
-            if let picture, let img = TOSettingsSample.image(picture) {
-                Image(decorative: img, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 720, maxHeight: 720)
-                    .id(picture.mesh + "|" + (picture.bed ?? ""))
-            } else {
-                Spacer(minLength: 0)
-            }
-            if let pool {
-                Text(pool.caption(for: ask, title: title, words: words))
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.textSecondary.color)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("to-settings-sample-caption")
-            }
-        }
-        .transaction { $0.animation = nil }   // ★ his "no animation, just swap"
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DSParts.publish("toSettingsSample"))
-        .accessibilityIdentifier("to-settings-sample")
-    }
-}
-
 // MARK: - the page
 
 struct TOSettingsPage: View {
@@ -363,14 +331,12 @@ struct TOSettingsPage: View {
     let control: (TopologySetupRow) -> AnyView
     /// What the panel draws under a row (Plate's picture, Calm surface's Manual fields, a custom Safety margin), or nil.
     let drawer: (TopologySetupRow) -> AnyView?
-    /// The sample's ask and its caption's words (the row last changed and its value).
-    let ask: TOSettingsSample.Ask
-    let askTitle: String
-    let askWords: String
     let reset: () -> Void
     /// ★ Release 30: the live sample (plan 2) and its Refresh.
     var refresh: () -> Void = {}
-    @ObservedObject var sample = TOSamplePlayer.shared
+    /// The page's own state around the sample (Full screen, where it leaves the sample room): never the moving sample, so
+    /// the panel does not redraw while it moves (the independent review's finding 2).
+    @ObservedObject var sampleView = TOSampleViewState.shared
 
     @State private var panelOpen = true
     @State private var panelHeight: CGFloat = 0
@@ -389,35 +355,48 @@ struct TOSettingsPage: View {
     static func noteControl(_ row: TopologySetupRow) { if FlexibleSaid.recording { drawnByPanelControl.insert(row) } }
 
     var body: some View {
+        // ★ release 30 (his same-ratios rule, plan 2's m6b): the page — the Settings panel and the sample's words and controls
+        // — is laid out at the 13-inch size and scaled evenly as ONE piece, so on the 11-inch it is the 13-inch page at 0.79
+        // (before, only the sample scaled: the panel stayed full size and was cut, and "Sample bracket" came out smaller than
+        // "Settings"). The workspace's chrome above it is drawn unscaled, so the page keeps its 13-inch place under it (the
+        // panel's corner at the same screen point); every touch area stays 44 pt on the screen (dsTouchScale).
         GeometryReader { geo in
+            let k = TOSampleLayout.scale(geo.size)
+            let page = CGSize(width: geo.size.width / k, height: geo.size.height / k)
             let portrait = geo.size.width < geo.size.height
-            let band = Swift.max(DSParts.headerHeight, geo.size.height - PageChrome.panelTop - PageChrome.panelBottom)
-            let place = sample.fullScreen
-                ? TOSamplePlace(left: 0, top: TOSampleLayout.fullScreenTop)
-                : portrait ? TOSamplePlace(left: 0, top: PageChrome.panelTop + panelHeight + DS.Space.l)
-                : TOSamplePlace(left: PageChrome.edge + Self.panelWidth, top: PageChrome.panelTop)
-            ZStack {
+            let panelTop = PageChrome.panelTop / k, panelLeft = PageChrome.edge / k
+            let band = Swift.max(DSParts.headerHeight, page.height - panelTop - PageChrome.panelBottom)
+            // where the page leaves the sample room, in screen points (the 3D layer under the chrome reads it)
+            let place = sampleView.fullScreen
+                ? TOSamplePlace(left: 0, top: TOSampleLayout.fullScreenTop * k)
+                : portrait ? TOSamplePlace(left: 0, top: PageChrome.panelTop + (panelHeight + DS.Space.l) * k)
+                : TOSamplePlace(left: PageChrome.edge + Self.panelWidth * k, top: PageChrome.panelTop)
+            ZStack(alignment: .topLeading) {
                 // ★ release 30 (plan 2): the live sample's words and controls; its 3D view is drawn under the workspace's
                 // chrome (TOSampleScene, in the cover's place)
-                TOSampleView(player: sample, refresh: refresh)
+                TOSampleStage(player: .shared, left: place.left / k, top: place.top / k, refresh: refresh, k: k, page: page)
                     .background(DSParts.publish("toSettingsSample"))
-                    .onAppear { if sample.place != place { sample.place = place } }
-                    .onChange(of: place) { if sample.place != $0 { sample.place = $0 } }
+                    .onAppear { if sampleView.place != place { sampleView.place = place } }
+                    .onChange(of: place) { if sampleView.place != $0 { sampleView.place = $0 } }
                 if Self.controlLatticeChrome {
                     Color.clear.frame(width: 44, height: 44).background(CornerPairStyle.publish("latticeViewSwitch"))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, PageChrome.panelTop)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, panelTop)
                 }
-                if !sample.fullScreen {
+                if !sampleView.fullScreen {
                 panel(hug: portrait)
                     .frame(height: portrait ? nil : band)
-                    .frame(maxHeight: portrait ? Swift.min(band, geo.size.height * 0.62) : nil, alignment: .top)
-                    .padding(.leading, PageChrome.edge).padding(.top, PageChrome.panelTop)
+                    .frame(maxHeight: portrait ? Swift.min(band, page.height * 0.62) : nil, alignment: .top)
+                    .padding(.leading, panelLeft).padding(.top, panelTop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     .transition(.move(edge: .leading).combined(with: .opacity))
                 }
             }
+            .frame(width: page.width, height: page.height, alignment: .topLeading)
+            .environment(\.dsTouchScale, k)
+            .scaleEffect(k, anchor: .topLeading)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
-        .onDisappear { sample.fullScreen = false }
+        .onDisappear { sampleView.fullScreen = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("to-settings-page")
     }
@@ -450,8 +429,13 @@ struct TOSettingsPage: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    /// Chevron + "Settings" (design-system §4.3: nothing else). A tap folds it to this line.
+    /// Chevron + "Settings" (design-system §4.3: nothing else). A tap folds it to this line. ★ Release 30: a shared touch
+    /// target, so the page scaled down on the 11-inch still gives it 44 pt on the screen.
     private var header: some View {
+        DSTouchTarget("toSettingsHeader") { pad in headerButton(pad) }
+    }
+
+    private func headerButton(_ pad: DSTouchGrowth) -> some View {
         Button { withAnimation(DS.Motion.sheetIn) { panelOpen.toggle() } } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
@@ -465,6 +449,7 @@ struct TOSettingsPage: View {
             .padding(.horizontal, 14)
             .frame(height: DSParts.headerHeight)
             .contentShape(Rectangle())
+            .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("to-settings-header")

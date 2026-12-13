@@ -12,8 +12,11 @@
 //     turns them all;
 //   • Full screen (ruling 3): the Settings panel and the top-left block go; the sample, its words, the stop rows, Refresh and
 //     the view corner stay;
-//   • the page is laid out once at the 13-inch size and scaled evenly as one piece (his same-ratios rule, CarveResultsScreen's
-//     method), every touch area still 44 pt on the screen (DSTouchTarget under `dsTouchScale`).
+//   • the page — the Settings panel and the sample together — is laid out once at the 13-inch size and scaled evenly as one
+//     piece (his same-ratios rule, CarveResultsScreen's method; TOSettingsPage does it), every touch area still 44 pt on the
+//     screen (DSTouchTarget under `dsTouchScale`). The workspace's top-left block, tab row and view cube are drawn unscaled
+//     (scaling them takes their buttons under 44 pt: held for him), so the sample's view buttons, which hang under the cube,
+//     are drawn at the cube's size.
 import SwiftUI
 import ImageIO
 import simd
@@ -23,9 +26,11 @@ import TopOptKit
 /// The page's one layout, at the 13-inch size (plan 2 section 6): every other screen draws it scaled evenly.
 enum TOSampleLayout {
     static let reference = CGSize(width: 1376, height: 1032)
+    /// The page's scale on a screen: the 13-inch's, held the same way up (a portrait screen against the 13-inch in portrait).
     static func scale(_ size: CGSize) -> CGFloat {
         guard size.width > 0, size.height > 0 else { return 1 }
-        return min(size.width / reference.width, size.height / reference.height)
+        let r = size.width >= size.height ? reference : CGSize(width: reference.height, height: reference.width)
+        return min(size.width / r.width, size.height / r.height)
     }
     /// The words' block: its top, level with the panel's top.
     static var blockTop: CGFloat { PageChrome.panelTop + 4 }
@@ -44,15 +49,14 @@ enum TOSampleLayout {
 
 // MARK: - the stage
 
-/// The sample: its 3D view(s) behind, and its words and controls floating over them.
+/// The sample's words and controls, floating over its 3D view(s) (drawn under the page by TOSampleScene). The only view that
+/// observes the player, so only it redraws while the sample moves (review 2).
 struct TOSampleStage: View {
     @ObservedObject var player: TOSamplePlayer
     /// Where the page's own column ends (the Settings panel's right edge, in the page's 13-inch points); 0 in full screen.
     let left: CGFloat
     /// The words' top (the panel's top; the top-left block's in full screen).
     let top: CGFloat
-    @Binding var fullScreen: Bool
-    @Binding var marks: Bool
     let refresh: () -> Void
     /// The page's scale (TOSampleLayout.scale) and its size in 13-inch points.
     let k: CGFloat
@@ -72,12 +76,13 @@ struct TOSampleStage: View {
             TOSampleRefreshTile(outOfDate: state.outOfDate, action: refresh)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, PageChrome.edge).padding(.bottom, PageChrome.edge)
-            // under the view cube (the workspace draws the cube unscaled: its place divided by the page's scale)
-            viewButtons
-                .frame(width: PageChrome.gizmoSize / k)
+            // under the view cube, right-aligned as plan 2's m2 draws them, at the cube's own size (the workspace draws the
+            // cube unscaled: their size and place divided by the page's scale)
+            TOSampleViewButtons(view: .shared, k: k)
+                .frame(width: PageChrome.gizmoSize / k, alignment: .trailing)
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, PageChrome.gizmoInset / k)
-                .padding(.top, (PageChrome.gizmoInset + PageChrome.gizmoSize) / k + PageChrome.gap)
+                .padding(.top, (PageChrome.gizmoInset + PageChrome.gizmoSize + PageChrome.gap) / k)
         }
         .frame(width: page.width, height: page.height, alignment: .topLeading)
         .onChange(of: player.tooHigh) { if let t = $0 { Self.sayTooHigh(t) } }
@@ -96,15 +101,21 @@ struct TOSampleStage: View {
                 TOSampleWhyLink()
             }
             if !generative { numbers(0, big: true) }
-            if state.carving || state.rounding {
+            if state.carving {
+                // the thin bar: how far the carve is from his own stop (review 10)
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(state.rounding ? TOSampleWords.rounding : TOSampleWords.carving)
-                        .font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
-                        .said(state.rounding ? TOSampleWords.rounding : TOSampleWords.carving)
+                    Text(TOSampleWords.carving).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
+                        .said(TOSampleWords.carving)
                     ProgressBar(value: player.progress()).frame(width: TOSampleLayout.barWidth)
                 }
                 .padding(.top, 10)
                 .background(DSParts.publish("toSampleCarving"))
+            } else if player.rounding {
+                // the selected stop's shape is being finished (review 9); the carve is at his stop, so no bar
+                Text(TOSampleWords.rounding).font(.system(size: 13)).foregroundStyle(DS.Color.textSecondary.color)
+                    .said(TOSampleWords.rounding)
+                    .padding(.top, 10)
+                    .background(DSParts.publish("toSampleRounding"))
             }
         }
         .background(DSParts.publish("toSampleWords"))
@@ -119,7 +130,8 @@ struct TOSampleStage: View {
                     Text(TOSampleWords.holds(h)).font(.system(size: big ? 21 : 17, weight: .bold))
                         .foregroundStyle(DS.Color.textPrimary.color)
                         .accessibilityIdentifier("to-sample-holds-\(i)")
-                    Text(" \u{00B7} " + TOSampleWords.needs(state.userMargin)).font(.system(size: big ? 19 : 15))
+                    Text(" \u{00B7} " + TOSampleWords.needs(Self.needs(player.selected, userMargin: state.userMargin)))
+                        .font(.system(size: big ? 19 : 15))
                         .foregroundStyle(DS.Color.textSecondary.color)
                 } else {
                     Text(" ").font(.system(size: big ? 21 : 17, weight: .bold))
@@ -131,6 +143,13 @@ struct TOSampleStage: View {
         }
         .fixedSize()
         .background(DSParts.publish("toSampleNumbers-\(i)"))
+    }
+
+    /// The margin "needs" names (plan 2's approved mocks, review 6): a pressed margin stop's own ("Holds 1.82× · needs
+    /// 1.75×", m2); otherwise his Safety margin ("needs 1.5×", m3).
+    static func needs(_ selected: TOSampleStop?, userMargin: Double) -> Double {
+        if case .margin(let m)? = selected { return m }
+        return userMargin
     }
 
     // MARK: the margin no shape can hold (his 12-12, entry 15 (a) and 16)
@@ -161,9 +180,9 @@ struct TOSampleStage: View {
     static func versionsHeight(_ page: CGSize, top: CGFloat, k: CGFloat) -> CGFloat {
         max(200, page.height - versionsTop(top, k: k) - stopRowsHeight - PageChrome.edge - DS.Space.l)
     }
-    /// The view buttons' foot, in the page's 13-inch points (they hang under the cube, which the workspace draws unscaled).
+    /// The view buttons' foot, in the page's 13-inch points (they hang under the cube, drawn unscaled as it is).
     static func viewButtonsBottom(_ k: CGFloat) -> CGFloat {
-        (PageChrome.gizmoInset + PageChrome.gizmoSize) / k + PageChrome.gap + TOSampleLayout.viewButton
+        (PageChrome.gizmoInset + PageChrome.gizmoSize + PageChrome.gap + TOSampleLayout.viewButton) / k
     }
     /// The two stop rows' height, their gap included.
     static let stopRowsHeight: CGFloat = 2 * (TOSampleLayout.segmentHeight + 6) + 14
@@ -192,24 +211,31 @@ struct TOSampleStage: View {
         }
     }
 
+    /// A stop button: ready once every version knows where it lands; "On its way" while its shape is still coming. The bare
+    /// state (review 3): nothing is coming, so no button says "On its way".
     private func stopItem(_ s: TOSampleStop, label: String, own: Bool) -> TOSampleStopTrack.Item {
-        let ready = state.ready(s)
-        return .init(stop: s, label: label, selected: player.selected == s, own: own, ready: ready || state.reels.isEmpty,
-                     onItsWay: !ready && !state.reels.isEmpty, ring: player.carvingTo(s))
+        let ready = state.bare || state.ready(s)
+        return .init(stop: s, label: label, selected: player.selected == s, own: own, ready: ready, onItsWay: !ready,
+                     ring: player.carvingTo(s))
     }
+}
 
-    // MARK: Marks and Full screen, under the cube
+/// Marks and Full screen, under the cube: the page's own state (TOSampleViewState), drawn at the cube's size (`k`: the page's
+/// scale, which they undo).
+struct TOSampleViewButtons: View {
+    @ObservedObject var view: TOSampleViewState
+    let k: CGFloat
 
-    private var viewButtons: some View {
-        HStack(spacing: DS.Space.s) {
+    var body: some View {
+        HStack(spacing: DS.Space.s / k) {
             // ★ plan 2 section 8: Marks' icon is Topology's Forces arrow (the load arrows are its main mark)
-            TOSampleViewButton(icon: "arrow.down", label: marks ? TOSampleWords.hideMarks : TOSampleWords.showMarks,
-                               on: marks, key: "toSampleMarks") { marks.toggle() }
+            TOSampleViewButton(icon: "arrow.down", label: view.marks ? TOSampleWords.hideMarks : TOSampleWords.showMarks,
+                               on: view.marks, key: "toSampleMarks", size: TOSampleLayout.viewButton / k) { view.marks.toggle() }
             // ★ his ruling 3: Results' Full screen button, its arrows and its words
-            TOSampleViewButton(icon: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                               label: fullScreen ? TOSampleWords.exitFullScreen : TOSampleWords.fullScreen,
-                               on: fullScreen, key: "toSampleFullScreen") {
-                withAnimation(DS.Motion.sheetIn) { fullScreen.toggle() }
+            TOSampleViewButton(icon: view.fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                               label: view.fullScreen ? TOSampleWords.exitFullScreen : TOSampleWords.fullScreen,
+                               on: view.fullScreen, key: "toSampleFullScreen", size: TOSampleLayout.viewButton / k) {
+                withAnimation(DS.Motion.sheetIn) { view.fullScreen.toggle() }
             }
         }
     }
@@ -245,8 +271,8 @@ struct TOSampleWhyLink: View {
 /// stop shape, grams-matched (builder A's pics_i54, 12-13 07:08): Keep clear off and on looking down the screw holes, and the
 /// 30 mm and 50 mm boxes from the arm's side; the 50 mm box with Keep clears IS the sample's 150 % stop (step 6).
 enum TOSampleWhy {
-    /// The sample's load (BUILD_BRIEF: 54 N, agreed 12-12).
-    static let loadN = 54.0
+    /// The sample's load: the one the carve runs with (builder A's recipe; BUILD_BRIEF: 54 N, agreed 12-12).
+    static var loadN: Double { TOSampleRecipe.loadN }
 
     static var paragraphs: [String] {
         let kg = loadN / 9.80665
@@ -344,7 +370,7 @@ struct TOSampleStopTrack: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(stops, id: \.label) { s in
+            ForEach(stops, id: \.stop) { s in
                 DSTouchTarget("toSampleStop-\(s.label)") { pad in segment(s, pad) }
             }
         }
@@ -388,20 +414,21 @@ struct TOSampleStopTrack: View {
 }
 
 /// A view button under the cube: the workspace's viewModeButton (40 pt glass circle, icon only, the accent's deep blue when
-/// on), with the shared 44 pt touch area.
+/// on), with the shared 44 pt touch area. `size`: its circle (40 pt on the screen, the cube's column).
 struct TOSampleViewButton: View {
     let icon: String
     let label: String
     let on: Bool
     let key: String
+    var size: CGFloat = TOSampleLayout.viewButton
     let action: () -> Void
 
     var body: some View {
         DSTouchTarget(key) { pad in
             Button(action: action) {
-                Image(systemName: icon).font(.system(size: 15, weight: .semibold))
+                Image(systemName: icon).font(.system(size: 15 * size / TOSampleLayout.viewButton, weight: .semibold))
                     .foregroundStyle((on ? DS.Color.textPrimary : DS.Color.textTertiary).color)
-                    .frame(width: TOSampleLayout.viewButton, height: TOSampleLayout.viewButton)
+                    .frame(width: size, height: size)
                     .background(RoundedRectangle(cornerRadius: DS.Radius.pill, style: .continuous)
                         .fill(on ? DS.Color.accentDeep.opacity(0.55).color : DS.Surface.bar.color)
                         .overlay(RoundedRectangle(cornerRadius: DS.Radius.pill, style: .continuous)
@@ -503,11 +530,25 @@ enum TOSampleMarks {
     /// The turn of a direction (a proper turn: the same map).
     static func turnDirection(_ d: SIMD3<Float>) -> SIMD3<Float> { turn(d) }
 
-    /// The box the sample is framed on: the design box (every shape of the carve stays inside it), turned.
+    /// The design box (every shape of the carve stays inside it), turned: what Generative Design's tall panels are framed on.
     static var frameBounds: MeshBounds {
         let a = turn(designMin), b = turn(designMax)
         return MeshBounds(min: simd_min(a, b), max: simd_max(a, b), isEmpty: false)
     }
+
+    /// The bracket as drawn (the bundled bracket.stl, the file the sample carves), turned: what Topology Optimization's
+    /// sample is framed on, as large as plan 2's m2 draws it (review 18). The carve keeps both plates as drawn and grows only
+    /// under the arm, inside the bracket's height and depth; the design box's extra width lies across the view.
+    static let partBounds: MeshBounds = {
+        guard let url = TOSampleRecipe.modelURL, let m = CarveFinishedMesh.read(url), m.vertices.count >= 3 else { return frameBounds }
+        let v = TOSampleTurn.apply(m.vertices)
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
+        for i in stride(from: 0, to: v.count - 2, by: 3) {
+            let p = SIMD3<Float>(v[i], v[i + 1], v[i + 2])
+            lo = simd_min(lo, p); hi = simd_max(hi, p)
+        }
+        return MeshBounds(min: lo, max: hi, isEmpty: false)
+    }()
 
     static var designBox: DesignBoxBounds {
         let a = turn(designMin), b = turn(designMax)
@@ -551,48 +592,49 @@ struct TOSamplePlace: Equatable {
 }
 
 /// The sample's 3D layer: the app's 3D view filling the page (one per version for Generative Design), drawn in the
-/// workspace's cover slot, UNDER its top-left block and tab row (plan 2 ruling 1: no panel, the stage itself).
+/// workspace's cover slot, UNDER its top-left block and tab row (plan 2 ruling 1: no panel, the stage itself). It observes
+/// the shapes and the page's state only (review 2), never the numbers.
 struct TOSampleScene: View {
-    @ObservedObject var player: TOSamplePlayer
+    @ObservedObject var shapes: TOSampleShapes
+    @ObservedObject var view: TOSampleViewState
     @ObservedObject private var camera = TOSampleCamera.shared
 
-    private var generative: Bool { player.screen.reels.count > 1 }
+    private var generative: Bool { shapes.count > 1 }
 
     var body: some View {
         GeometryReader { geo in
             let k = TOSampleLayout.scale(geo.size)
             let page = CGSize(width: geo.size.width / k, height: geo.size.height / k)
-            let place = player.place
+            let place = view.place
             ZStack(alignment: .topLeading) {
                 if generative {
-                    ForEach(Array(player.screen.reels.indices), id: \.self) { i in
-                        let r = Self.versionRect(i, of: player.screen.reels.count, left: place.left / k, top: place.top / k,
-                                                 page: page, k: k)
-                        view(i)
+                    ForEach(0 ..< shapes.count, id: \.self) { i in
+                        let r = Self.versionRect(i, of: shapes.count, left: place.left / k, top: place.top / k, page: page, k: k)
+                        version(i)
                             .frame(width: r.width * k, height: r.height * k)
                             .clipShape(RoundedRectangle(cornerRadius: 22 * k))
                             .offset(x: r.minX * k, y: r.minY * k)
                     }
                 } else {
-                    view(0).ignoresSafeArea()
+                    version(0).ignoresSafeArea()
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-            .onAppear { frame(geo.size, place) }
-            .onChange(of: geo.size) { frame($0, player.place) }
-            .onChange(of: place) { frame(geo.size, $0) }
-            .onChange(of: generative) { _ in frame(geo.size, player.place) }
+            .onAppear { frame(geo.size, place, full: view.fullScreen) }
+            .onChange(of: geo.size) { frame($0, view.place, full: view.fullScreen) }
+            .onChange(of: place) { frame(geo.size, $0, full: view.fullScreen) }
+            .onChange(of: view.fullScreen) { frame(geo.size, view.place, full: $0) }
+            .onChange(of: generative) { _ in frame(geo.size, view.place, full: view.fullScreen) }
         }
-        .onAppear { player.run() }
         .accessibilityIdentifier("to-sample-scene")
     }
 
     /// One version's 3D view: its shape, and the marks when they are on.
-    private func view(_ i: Int) -> some View {
-        MetalMeshView(mesh: player.meshes[i], camera: camera,
-                      designBox: player.marks ? TOSampleMarks.designBox : nil,
-                      clearanceVolumes: player.marks ? TOSampleMarks.volumes : [])
-            .loadArrows(player.marks ? Self.arrows(camera.camera.eye) : (nil, 0))
+    private func version(_ i: Int) -> some View {
+        MetalMeshView(mesh: shapes.meshes[i], camera: camera,
+                      designBox: view.marks ? TOSampleMarks.designBox : nil,
+                      clearanceVolumes: view.marks ? TOSampleMarks.volumes : [])
+            .loadArrows(view.marks ? Self.arrows(camera.camera.eye) : (nil, 0))
             .accessibilityIdentifier("to-sample-view-\(i)")
     }
 
@@ -602,38 +644,43 @@ struct TOSampleScene: View {
     }
 
     /// The model framed, large, in the space the page leaves it: right of the panel, under the words, above the stop rows and
-    /// Refresh (Topology Optimization); each version's panel whole (Generative Design). The same shares on every screen.
-    private func frame(_ size: CGSize, _ place: TOSamplePlace) {
+    /// Refresh (Topology Optimization; in Full screen the whole width, from the top: the words sit at the far left, clear of
+    /// it); each version's panel whole (Generative Design). The same shares on every screen.
+    private func frame(_ size: CGSize, _ place: TOSamplePlace, full: Bool) {
         guard size.width > 0, size.height > 0 else { return }
         let k = TOSampleLayout.scale(size)
-        let aspect: CGFloat   // the drawn shape's width over its height
         if generative {
             camera.setFrameRegion(nil)
-            let r = Self.versionRect(0, of: player.screen.reels.count, left: place.left / k, top: place.top / k,
+            let r = Self.versionRect(0, of: shapes.count, left: place.left / k, top: place.top / k,
                                      page: CGSize(width: size.width / k, height: size.height / k), k: k)
-            aspect = r.height > 0 ? r.width / r.height : 1
-        } else {
-            let x0 = min(0.6, (place.left + DS.Space.l * k) / size.width)
-            let y0 = min(0.5, (place.top + TOSampleLayout.wordsHeight * k) / size.height)
-            let x1 = 1 - (PageChrome.edge * k) / size.width
-            let y1 = max(0.5, 1 - ((TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k) / size.height)
-            camera.setFrameRegion(SIMD4<Float>(Float(x0), Float(y0), Float(x1), Float(y1)))
-            aspect = (x1 - x0) * size.width / max(1, (y1 - y0) * size.height)
+            Self.fitBox(camera, TOSampleMarks.frameBounds, aspect: r.height > 0 ? r.width / r.height : 1)
+            return
         }
-        Self.fitWhole(camera, TOSampleMarks.frameBounds, aspect: aspect)
+        let x0 = min(0.6, (place.left + DS.Space.l * k) / size.width)
+        let y0 = min(0.5, (place.top + (full ? 0 : TOSampleLayout.wordsHeight) * k) / size.height)
+        let x1 = 1 - (PageChrome.edge * k) / size.width
+        let y1 = max(0.5, 1 - ((TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k) / size.height)
+        camera.setFrameRegion(SIMD4<Float>(Float(x0), Float(y0), Float(x1), Float(y1)))
+        Self.fitBox(camera, TOSampleMarks.partBounds, aspect: (x1 - x0) * size.width / max(1, (y1 - y0) * size.height))
     }
 
-    /// Frames `bounds` whole in a view `aspect` wide per unit tall. The viewer's framing fits the height alone (its views are
-    /// wide); a tall view — each Generative Design version's panel — needs the width's fit too, or the sides are cut (12-13
-    /// pictures gd_13 / gd_11: the bracket cut at the panels' sides).
-    static func fitWhole(_ camera: OrbitCameraModel, _ bounds: MeshBounds, aspect: CGFloat) {
+    /// Frames `bounds` in a view `aspect` wide per unit tall, as large as the box allows: the distance at which its eight
+    /// corners, seen from the camera's side now, fill the view to `margin` (review 18: the viewer's own framing fits the
+    /// bounding SPHERE to the height, which drew the bracket at about 77 % of plan 2's m2 and cut a tall panel's sides).
+    static func fitBox(_ camera: OrbitCameraModel, _ bounds: MeshBounds, aspect: CGFloat, margin: Float = 1.02) {
         camera.reframe(bounds)
-        guard aspect > 0, aspect < 1 else { return }
         var c = camera.camera
-        let half = atan(tan(c.fovY * 0.5) * Float(aspect))
-        let fit = max(bounds.radius, 1e-4) / sin(half) * 1.15   // OrbitCamera.frame's margin
-        guard fit > c.distance else { return }
-        c.distance = min(fit, c.maxDistance)
+        let toEye = c.direction
+        let right = simd_normalize(simd_cross(c.up, toEye)), up = simd_cross(toEye, right)
+        let ty = tan(c.fovY * 0.5), tx = ty * Float(max(aspect, 0.05))
+        var need: Float = 0
+        for i in 0 ..< 8 {
+            let p = SIMD3<Float>(i & 1 == 0 ? bounds.min.x : bounds.max.x, i & 2 == 0 ? bounds.min.y : bounds.max.y,
+                                 i & 4 == 0 ? bounds.min.z : bounds.max.z)
+            let v = p - c.target, z = simd_dot(v, toEye)
+            need = max(need, z + margin * abs(simd_dot(v, right)) / tx, z + margin * abs(simd_dot(v, up)) / ty)
+        }
+        c.distance = min(max(need, c.minDistance), c.maxDistance)
         camera.adopt(c)
     }
 
@@ -646,31 +693,11 @@ struct TOSampleScene: View {
     }
 }
 
-/// The sample's words and controls, over its 3D layer: laid out at the 13-inch size and scaled evenly with the screen, every
-/// touch area still 44 pt on the screen.
-struct TOSampleView: View {
-    @ObservedObject var player: TOSamplePlayer
-    let refresh: () -> Void
-
-    var body: some View {
-        GeometryReader { geo in
-            let k = TOSampleLayout.scale(geo.size)
-            let page = CGSize(width: geo.size.width / k, height: geo.size.height / k)
-            TOSampleStage(player: player, left: player.place.left / k, top: player.place.top / k,
-                          fullScreen: Binding(get: { player.fullScreen }, set: { player.fullScreen = $0 }),
-                          marks: Binding(get: { player.marks }, set: { player.marks = $0 }),
-                          refresh: refresh, k: k, page: page)
-                .environment(\.dsTouchScale, k)
-                .scaleEffect(k, anchor: .topLeading)
-                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
-        }
-    }
-}
-
 /// The workspace's top-left block and tab row, hidden while the sample is full screen (his ruling 3; Results' Full screen).
+/// It observes the page's state only (review 2), never the moving sample.
 struct TOSampleHidesInFullScreen<Content: View>: View {
-    @ObservedObject var player = TOSamplePlayer.shared
+    @ObservedObject var view = TOSampleViewState.shared
     let content: Content
     init(@ViewBuilder _ content: () -> Content) { self.content = content() }
-    var body: some View { if !player.fullScreen { content } }
+    var body: some View { if !view.fullScreen { content } }
 }

@@ -54,23 +54,41 @@ extension ViewerMeshSignature {
     }
 }
 
-/// The sample's shapes, made off the main thread. One per page; it keeps the frames' values it has read (a glide reads the
-/// same two frames many times) and each run's drawn parts.
-actor TOSampleMesher {
+/// The sample's shapes, made off the main thread (the player's source of frames and shapes, TOSampleSource). One per page;
+/// it keeps the frames' values it has read (a glide reads the same two frames many times) and the parts it has drawn.
+actor TOSampleMesher: TOSampleSource {
     private struct Key: Hashable { let url: URL; let index: Int; let shown: Bool }
     private var values: [Key: [Double]] = [:]
     private var order: [Key] = []
     private var grids: [URL: CarveFrameGrid] = [:]
+    /// The parts drawn (each run's drawn parts, the finishes' files, the bundled bracket), the most recent last.
     private var drawn: [URL: ViewerMesh] = [:]
+    private var drawnOrder: [URL] = []
     private var pourDistance: [URL: (d: [Double], reach: Double)] = [:]
     /// About 30 MB at the sample's grid (23 × 32 × 32 cubes, 8 bytes each).
     static let keepValues = 160
+    /// The parts kept (review 16: an LRU, so a long session of Refreshes and finishes never grows it): his drawn parts and
+    /// a finish's file for each of up to 5 versions, with room to spare.
+    static let keepParts = 12
+
+    /// A version's frames written so far: the engine's listing (incremental: its reader reads only the records written
+    /// since). Off the main actor and off this actor, so a read never waits behind a shape being made.
+    nonisolated func frames(_ reel: TOSampleReel) async -> [CarveFrameSummary]? {
+        (try? TopOptKit.carveFrames(at: reel.framesURL.path))?.frames
+    }
+
+    /// The bracket alone: the bundled drawing (TOSampleRecipe.modelURL, the file the sample carves).
+    func bare() -> ViewerMesh? {
+        TOSampleRecipe.modelURL.flatMap { drawnPart($0) }
+    }
 
     /// The surface the sample shows at `position` along a version's frames (TOSampleMotion.position): the bare bracket
-    /// (≤ −1), the pour (−1…0), a real frame (k), or the glide between two (k.t). Nil when there is nothing to show yet.
+    /// (≤ −1), the pour (−1…0), a real frame (k), or the glide between two (k.t). ★ Review 5: his drawn parts are the run's
+    /// drawn_parts.stl, written only when the worker first brings the run in; until then the bundled bracket stands in, so
+    /// "the bare bracket appears" (plan 1 section 2) the moment Refresh is pressed.
     func mesh(_ v: TOSampleReel, position: Double, frameCount: Int, finished: URL? = nil) throws -> ViewerMesh? {
         if let finished, let whole = drawnPart(finished) { return whole }   // the finish's file: the whole part, rounded
-        let part = v.drawnPartsURL.flatMap { drawnPart($0) }
+        let part = v.drawnPartsURL.flatMap { drawnPart($0) } ?? bare()
         guard frameCount > 0, position > -1 else { return part }
         let url = v.framesURL
         let field: [Double]
@@ -102,7 +120,6 @@ actor TOSampleMesher {
         order.removeAll { $0.url == url }
         grids[url] = nil
         pourDistance[url] = nil
-        if drawn.count > 8 { drawn.removeAll() }   // the old runs' parts and finishes
     }
 
     // MARK: the frames' values
@@ -189,12 +206,21 @@ actor TOSampleMesher {
 
     // MARK: his drawn parts, and a finish's whole part
 
-    /// An STL as the sample shows it (his drawn parts; a finish's file), turned, made once and kept.
+    /// An STL as the sample shows it (his drawn parts; a finish's file; the bundled bracket), turned, made once and kept
+    /// (the least recently shown goes first).
     private func drawnPart(_ url: URL) -> ViewerMesh? {
-        if let m = drawn[url] { return m }
+        if let m = drawn[url] {
+            if drawnOrder.last != url { drawnOrder.removeAll { $0 == url }; drawnOrder.append(url) }
+            return m
+        }
         guard let m = CarveFinishedMesh.read(url) else { return nil }
         let mesh = ViewerMesh(vertices: TOSampleTurn.apply(m.vertices), indices: m.indices, faceIDs: [], smoothShaded: true)
         drawn[url] = mesh
+        drawnOrder.append(url)
+        while drawnOrder.count > Self.keepParts { drawn[drawnOrder.removeFirst()] = nil }
         return mesh
     }
+
+    /// Test hook: the parts kept now.
+    var partsKept: Int { drawn.count }
 }

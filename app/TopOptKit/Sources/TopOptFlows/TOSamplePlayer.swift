@@ -1,73 +1,136 @@
 // TOSamplePlayer.swift — ★ release 30, the live TO Setup sample: the clock that moves it (Builder B).
 //
-// It reads each version's frames as the engine writes them (step 20's frames.bin), moves each version along its carve
-// (TOSampleMotion: the pour, the live carve one shape behind the engine, the stop buttons' glides) and asks the mesher for
-// the shape at each place, one at a time per version, so the newest place is always the next one drawn and nothing queues.
+// It reads each version's frames as the engine writes them (step 20's frames.bin), OFF the main actor and only when builder
+// A's run says there are more (SEAM.md: the engine's listing shares one lock with meshing, and the bridge keeps 4 readers,
+// fewer than Generative Design's 5 starts, so a version is read again only when it has grown). It moves each version along its
+// carve (TOSampleMotion: the pour, the live carve one shape behind the engine, the stop buttons' glides) and asks for the
+// shape at each place, one at a time per version, so the newest place is always the next one drawn and nothing queues.
+//
+// What the page observes is split three ways (the independent review's finding 2: one object made the whole Settings page
+// redraw about 60 times a second while the sample moved): the page's own state (Full screen, Marks, the sample's room:
+// TOSampleViewState), the shapes the 3D layer draws (TOSampleShapes), and the player itself, which only the sample's words
+// and stop rows observe.
 import Foundation
 import SwiftUI
 import TopOptKit
 
+/// The page's own state around the sample: Full screen, Marks, and where the page leaves the sample room. The page, the
+/// workspace's top-left block and tab row read only these, so they never redraw while the sample moves.
 @MainActor
-final class TOSamplePlayer: ObservableObject {
-    /// The page's one sample (it lives outside every view, as Builder A's run model does).
-    static let shared = TOSamplePlayer()
-
+final class TOSampleViewState: ObservableObject {
+    static let shared = TOSampleViewState()
     /// His ruling 3: Full screen — the Settings panel, the top-left block and the tab row go.
     @Published var fullScreen = false
     /// Marks (off by default): the load arrow, the held screw holes, the Keep clear tunnels, the design box.
     @Published var marks = false
     /// Where the page leaves the sample room (the page says it; the 3D layer reads it).
     @Published var place = TOSamplePlace()
+}
 
-    /// Each version's shape now (his drawn parts with the carve's surface), by version.
-    @Published private(set) var meshes: [Int: ViewerMesh] = [:]
+/// The shapes the 3D layer draws, one per version (the bare bracket: one). A shape stays until the next one for its view is
+/// made, so the stage never goes blank (review 5).
+@MainActor
+final class TOSampleShapes: ObservableObject {
+    @Published fileprivate(set) var meshes: [Int: ViewerMesh] = [:]
+    /// The views drawn: one per version, at least one.
+    @Published fileprivate(set) var count = 1
+}
+
+/// What the player reads: each version's frames so far, and the shape at a place along them. The app's is the engine's files
+/// (TOSampleMesher); the tests' are made-up tracks, so the player is tested without an engine run.
+protocol TOSampleSource: AnyObject, Sendable {
+    /// Version `reel`'s frames written so far (nil: none can be read yet). Called off the main actor.
+    func frames(_ reel: TOSampleReel) async -> [CarveFrameSummary]?
+    /// The shape at `position` (TOSampleMotion.position) along the version's first `frameCount` frames; with `finished`,
+    /// the finish's whole rounded part instead.
+    func mesh(_ reel: TOSampleReel, position: Double, frameCount: Int, finished: URL?) async throws -> ViewerMesh?
+    /// The bracket alone (the bundled drawing), before any carve.
+    func bare() async -> ViewerMesh?
+    /// A carve that is shown no more.
+    func forget(_ url: URL) async
+}
+
+@MainActor
+final class TOSamplePlayer: ObservableObject {
+    /// The page's one sample (it lives outside every view, as Builder A's run model does).
+    static let shared = TOSamplePlayer()
+
+    /// The shapes the 3D layer draws.
+    let shapes = TOSampleShapes()
     /// Each version's frames so far.
     @Published private(set) var tracks: [TOSampleTrack] = []
     /// Each version's place along its carve (TOSampleMotion.position).
     @Published private(set) var positions: [Double] = []
-    /// The stop button selected (one across both rows); nil before the first Refresh.
+    /// The stop button selected (one across both rows); nil before the first carve.
     @Published private(set) var selected: TOSampleStop?
     /// The run's state, as the adapter hands it over.
     @Published private(set) var screen = TOSampleScreen()
 
+    private let source: TOSampleSource
     private var motions: [TOSampleMotion] = []
-    private let mesher = TOSampleMesher()
     private var clock: Task<Void, Never>?
     private var lastTick: Double?
-    private var lastList: Double = -.infinity
+    /// Raised by every new carve (a Refresh, a kept one coming back): reads and shapes of an earlier one are dropped.
+    private var generation = 0
+    private var began = false
     private var meshing: Set<Int> = []
     private var meshedAt: [Int: Double] = [:]
     private var meshedFinished: [Int: URL] = [:]
+    /// What each version's last read was asked at: A's frame count then, and whether its path had ended.
+    private var listedFor: [Int: (count: Int, ended: Bool)] = [:]
+    private var listing = false, listAgain = false
+    private var bareLoading = false
+
+    init(source: TOSampleSource = TOSampleMesher()) {
+        self.source = source
+    }
 
     /// Test hook: no clock of its own (the tests tick it).
     var manualClock = false
-    /// Read the frames again every quarter second while a run carves.
-    static let listEvery = 0.25
 
     // MARK: what the run says
 
-    /// The run's state. New versions (a Refresh) start from the bare bracket; the others carry on where they are.
+    /// The run's state. A new carve (a Refresh) starts from the bare bracket and pours; a kept one (every version ended and
+    /// nothing carving: a relaunch, or a Refresh that failed or was cancelled) shows at its stop at once; the others carry on
+    /// where they are.
     func update(_ s: TOSampleScreen) {
         let old = screen
-        screen = s
+        if s != old { screen = s }   // review 2: an unchanged state redraws nothing
         let same = s.reels.count == old.reels.count && zip(s.reels, old.reels).allSatisfy { $0.sameCarve($1) }
-        if !same {
-            let m = mesher
+        if !same || !began {
+            began = true
+            generation += 1
+            let src = source
             for r in old.reels where !s.reels.contains(where: { $0.sameCarve(r) }) {
                 let url = r.framesURL
-                Task { await m.forget(url) }
+                Task { await src.forget(url) }
             }
-            // a new carve: the pour, then to his own stop (live while it carves; in about 2.5 s once its shape has come)
-            motions = s.reels.map { _ in var m = TOSampleMotion(); m.press(); return m }
+            let kept = !s.carving && !s.bare && s.reels.allSatisfy(\.ended)
+            motions = s.reels.map { _ in
+                var m = TOSampleMotion()
+                if kept { m.showAtOnce() } else { m.press() }   // a new carve: the pour, then to his own stop
+                return m
+            }
             tracks = s.reels.map { TOSampleTrack(frames: [], startGrams: $0.startGrams, startHolds: $0.startHolds) }
             positions = s.reels.map { _ in -1 }
-            meshes = [:]; meshedAt = [:]; meshedFinished = [:]
-            selected = .margin(s.userMargin)   // plan 1: after Refresh his own margin is the one selected
-            lastList = -.infinity
-        } else if s.userMargin != old.userMargin, selected == .margin(old.userMargin) {
-            selected = .margin(s.userMargin)
+            meshedAt = [:]; meshedFinished = [:]; listedFor = [:]; bareLoading = false
+            // the shapes shown stay until each view's next one is made (the new carve's bare bracket, then its pour)
+            let views = max(1, s.reels.count)
+            if shapes.count != views { shapes.count = views }
+            if shapes.meshes.keys.contains(where: { $0 >= views }) { shapes.meshes = shapes.meshes.filter { $0.key < views } }
+            if !s.bare { selected = .margin(s.userMargin) }   // plan 1: after Refresh his own margin is the one selected
+            if s.bare { showBare() }
+        } else {
+            if s.userMargin != old.userMargin, selected == .margin(old.userMargin) {
+                press(.margin(s.userMargin))   // his own stop follows his new margin, played to as a press is
+            }
+            for (i, r) in s.reels.enumerated() where tracks.indices.contains(i) {
+                if tracks[i].startGrams != r.startGrams || tracks[i].startHolds != r.startHolds {   // the start's check came
+                    tracks[i] = TOSampleTrack(frames: tracks[i].frames, startGrams: r.startGrams, startHolds: r.startHolds)
+                }
+            }
         }
-        listFrames()
+        list()
         run()
     }
 
@@ -82,9 +145,13 @@ final class TOSamplePlayer: ObservableObject {
     /// The selected stop whose carve the run is still making: the thin blue ring.
     func carvingTo(_ b: TOSampleStop) -> Bool { screen.carving && selected == b && !screen.ready(b) }
 
+    /// "Rounding the edges": the SELECTED stop's shape is waiting for or under its finish, on any version (review 9).
+    var rounding: Bool { !screen.carving && screen.rounding(selected) }
+
     // MARK: the clock
 
-    /// Runs the clock while anything moves or a run carves; it stops by itself when all is still.
+    /// Runs the clock while anything moves or a shape is being made; it stops by itself when all is still. Frames, landings
+    /// and shapes that come later start it again (update, and a shape that lands behind the place now).
     func run() {
         guard !manualClock, clock == nil else { return }
         clock = Task { @MainActor [weak self] in
@@ -98,35 +165,66 @@ final class TOSamplePlayer: ObservableObject {
         }
     }
 
-    func stop() {
-        clock?.cancel(); clock = nil; lastTick = nil
-    }
+    /// Test hook: the clock is running.
+    var clockRunning: Bool { clock != nil }
 
-    /// One tick; true while there is more to do.
+    /// One tick; true while there is more to do. ★ Review 1 (the blocker): a press waiting for a shape that is not coming
+    /// (the bare bracket, a failed run, a version that never started) is not more to do, so the clock ends.
     @discardableResult
     func tick(now: Double) -> Bool {
         let dt = lastTick.map { min(now - $0, 0.1) } ?? 0
         lastTick = now
-        if screen.carving, now - lastList >= Self.listEvery { lastList = now; listFrames() }
         let instant = AppSettings.skipAllAnimations
-        var busy = screen.carving
+        var busy = false
         for i in motions.indices where tracks.indices.contains(i) {
             let goal = selected.flatMap { screen.goal($0, version: i).frame }.flatMap { tracks[i].position(ofFrame: $0) }
-            motions[i].tick(now: now, dt: dt, track: tracks[i], goal: goal, running: screen.carving, instant: instant)
+            if motions[i].tick(now: now, dt: dt, track: tracks[i], goal: goal, instant: instant) { busy = true }
             if positions.indices.contains(i), positions[i] != motions[i].position { positions[i] = motions[i].position }
-            if motions[i].moving { busy = true }
             remesh(i)
             if meshing.contains(i) { busy = true }
         }
         return busy
     }
 
-    /// Reads every version's frames written so far (the engine keeps its reader: only the new frames are read).
-    func listFrames() {
-        for (i, r) in screen.reels.enumerated() where tracks.indices.contains(i) {
-            let list = (try? TopOptKit.carveFrames(at: r.framesURL.path))?.frames ?? tracks[i].frames
-            let t = TOSampleTrack(frames: list, startGrams: r.startGrams, startHolds: r.startHolds)
-            if tracks[i] != t { tracks[i] = t }
+    /// Reads, off the main actor, the frames of every version A says has more than were read (or whose path has ended since),
+    /// one read at a time; frames that come meanwhile get one more read after it.
+    private func list() {
+        if listing { listAgain = true; return }
+        let todo: [(Int, TOSampleReel)] = screen.reels.enumerated().compactMap { i, r in
+            guard tracks.indices.contains(i) else { return nil }
+            if let l = listedFor[i], l.count >= r.frameCount, l.ended == r.ended { return nil }
+            return (i, r)
+        }
+        guard !todo.isEmpty else { return }
+        for (i, r) in todo { listedFor[i] = (r.frameCount, r.ended) }
+        listing = true
+        let gen = generation, src = source
+        Task { @MainActor [weak self] in
+            var read: [(Int, [CarveFrameSummary])] = []
+            for (i, r) in todo { if let f = await src.frames(r) { read.append((i, f)) } }
+            guard let self else { return }
+            self.listing = false
+            if gen == self.generation {
+                for (i, f) in read where self.tracks.indices.contains(i) && f.count >= self.tracks[i].frames.count {
+                    let r = self.screen.reels[i]
+                    let t = TOSampleTrack(frames: f, startGrams: r.startGrams, startHolds: r.startHolds)
+                    if self.tracks[i] != t { self.tracks[i] = t }
+                }
+            }
+            if self.listAgain { self.listAgain = false; self.list() }
+            self.run()
+        }
+    }
+
+    /// The bracket alone (the bare state).
+    private func showBare() {
+        let gen = generation, src = source
+        bareLoading = true
+        Task { @MainActor [weak self] in
+            let m = await src.bare()
+            guard let self, gen == self.generation else { return }
+            self.bareLoading = false
+            if let m { self.shapes.meshes[0] = m }
         }
     }
 
@@ -134,18 +232,20 @@ final class TOSamplePlayer: ObservableObject {
     private func remesh(_ i: Int) {
         guard screen.reels.indices.contains(i), !meshing.contains(i) else { return }
         let p = motions[i].position, done = settledFinished(i)
-        if let last = meshedAt[i], abs(last - p) < 1e-4, meshedFinished[i] == done, meshes[i] != nil { return }
-        let r = screen.reels[i], n = tracks[i].frames.count
+        if let last = meshedAt[i], abs(last - p) < 1e-4, meshedFinished[i] == done { return }
+        let r = screen.reels[i], n = tracks[i].frames.count, gen = generation, src = source
         meshing.insert(i)
         Task { @MainActor [weak self] in
+            let m = try? await src.mesh(r, position: p, frameCount: n, finished: done)
             guard let self else { return }
-            let m = try? await self.mesher.mesh(r, position: p, frameCount: n, finished: done)
             self.meshing.remove(i)
-            guard self.screen.reels.indices.contains(i), self.screen.reels[i].sameCarve(r) else { return }   // a Refresh since
+            guard gen == self.generation else { self.run(); return }   // a new carve since: its own shape is asked next
             self.meshedAt[i] = p
             self.meshedFinished[i] = done
-            if let m { self.meshes[i] = m }   // his view is kept through the swap (OrbitCameraModel.keepsViewOnSwap)
-            if self.positions.indices.contains(i), abs(self.positions[i] - p) > 1e-4 { self.run() }
+            if let m { self.shapes.meshes[i] = m }   // his view is kept through the swap (OrbitCameraModel.keepsViewOnSwap)
+            if self.motions.indices.contains(i), abs(self.motions[i].position - p) > 1e-4 || self.settledFinished(i) != done {
+                self.run()
+            }
         }
     }
 
@@ -157,16 +257,18 @@ final class TOSamplePlayer: ObservableObject {
         return url
     }
 
-    /// Test hook: waits until every version's shape is made for its place now.
+    /// Test hook: waits until the frames asked for are read and every version's shape is made for its place now.
     func settled() async {
-        while !meshing.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+        while !meshing.isEmpty || listing || bareLoading { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
     /// Test hook: every version stands still at its place, with the shape for that place made (what the page shows is final).
-    /// A version whose stop's shape is still on its way waits on the live carve's newest frame (its press stays pending, so
+    /// A version whose stop's shape is still on its way rests on the live carve's newest frame (its press stays pending, so
     /// it goes to the stop the moment the shape comes).
     var still: Bool {
-        meshing.isEmpty && motions.indices.allSatisfy { i in
+        guard meshing.isEmpty, !listing, !bareLoading else { return false }
+        if screen.bare { return shapes.meshes[0] != nil }
+        return motions.indices.allSatisfy { i in
             guard tracks.indices.contains(i), meshedAt[i].map({ abs($0 - motions[i].position) < 1e-4 }) == true else { return false }
             guard selected.flatMap({ screen.goal($0, version: i).frame }) == nil else { return !motions[i].moving }
             return abs(motions[i].position - Double(tracks[i].frames.count - 1)) < 1e-4 || tracks[i].frames.isEmpty
@@ -191,18 +293,31 @@ final class TOSamplePlayer: ObservableObject {
         return (tracks[i].holds(at: at), tracks[i].grams(at: at))
     }
 
-    /// How far the carve has come toward his own stop, 0…1 (the thin bar under "Carving your sample"): the newest frame's
-    /// step over the steps the carve plans, held under 1 until his own stop is known.
-    func progress(_ i: Int = 0) -> Double {
-        guard tracks.indices.contains(i), let last = tracks[i].frames.last else { return 0 }
-        if screen.goal(.margin(screen.userMargin), version: i) != .onItsWay { return 1 }
-        return min(0.95, Double(last.step + 1) / Double(max(1, screen.plannedSteps)))
+    /// ★ Review 10: how far the carve is from his own stop, 0…1 (the thin bar under "Carving your sample"), over EVERY
+    /// version (Generative Design's mean). A version whose stop has landed is there (1). Otherwise the strength it has come
+    /// down from the start (its own check, or the first step's until the start's comes at the end) toward his margin, or
+    /// the steps it has seen of the steps the carve plans, whichever is further; held under 1 until his stop lands.
+    func progress() -> Double {
+        guard !screen.bare else { return 0 }
+        let stop = TOSampleStop.margin(screen.userMargin), m = screen.userMargin
+        let each: [Double] = screen.reels.indices.map { i in
+            if screen.goal(stop, version: i) != .onItsWay { return 1 }
+            guard tracks.indices.contains(i), let last = tracks[i].frames.last else { return 0 }
+            let steps = Double(last.step + 1) / Double(max(1, screen.plannedSteps))
+            let checks = tracks[i].checkedEnds.compactMap(\.margin)
+            var strength = 0.0
+            if let latest = checks.last, let from = tracks[i].startHolds ?? checks.first, from - m > 1e-9 {
+                strength = (from - latest) / (from - m)
+            }
+            return min(0.95, max(0, max(steps, strength)))
+        }
+        return each.isEmpty ? 0 : each.reduce(0, +) / Double(each.count)
     }
 
     /// His own margin, when no version holds it: the start's check and his margin, for the pop-up (GD: the strongest start).
     var tooHigh: TOSampleTooHigh? {
         let own = TOSampleStop.margin(screen.userMargin)
-        guard !screen.reels.isEmpty else { return nil }
+        guard !screen.bare else { return nil }
         var best: Double?
         for i in screen.reels.indices {
             guard case .tooHigh(_, _, let h, _) = screen.goal(own, version: i) else { return nil }

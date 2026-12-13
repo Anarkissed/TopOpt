@@ -24,8 +24,8 @@ final class TOSampleScreenHostedTests: XCTestCase {
         TOSampleLink.heldForTests = false
         AppSettings.skipAllAnimations = false
         TOSamplePlayer.shared.update(TOSampleScreen())
-        TOSamplePlayer.shared.fullScreen = false
-        TOSamplePlayer.shared.marks = false
+        TOSampleViewState.shared.fullScreen = false
+        TOSampleViewState.shared.marks = false
         AppPopups.shared.current = nil
         DSTouch.recording = false
     }
@@ -49,7 +49,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
     }
 
     /// The page's state for these starts' frames, every stop landed by A's TOSampleStops.
-    static func screen(_ frames: [URL], drawn: URL, user: Double = 1.5, weights: [Double] = TOSampleStops.provisionalWeightGrams,
+    static func screen(_ frames: [URL], drawn: URL, user: Double = 1.5, weights: [Double] = TOSampleStops.weightGrams,
                        carving: Bool = false) throws -> TOSampleScreen {
         let versions = try frames.enumerated().map { i, u in
             TOSampleStops.version(number: i + 1, seed: i, run: "test", read: try read(u))
@@ -140,9 +140,24 @@ final class TOSampleScreenHostedTests: XCTestCase {
         } }
         // the stops are drawn at the 13-inch size times the screen's scale (plan 2 section 6: 76 x 32 on the 11-inch)
         let stop = try XCTUnwrap(mine.first { $0.name == "toSampleStop-150 %" })
-        XCTAssertEqual(stop.drawn.height, TOSampleLayout.segmentHeight * TOSampleLayout.scale(AppBuildHost.landscape11), accuracy: 1.5,
-                       "★ the same ratios as the 13-inch, scaled evenly")
+        let k = TOSampleLayout.scale(AppBuildHost.landscape11)
+        XCTAssertEqual(stop.drawn.height, TOSampleLayout.segmentHeight * k, accuracy: 1.5, "★ the same ratios as the 13-inch, scaled evenly")
+        // ★ the whole page scales as one piece (plan 2's m6b, the review's finding 8): the Settings panel with the sample
+        let panel = try h.onScreen("toSettingsPanel", "the Settings panel")
+        XCTAssertEqual(panel.width, PageChrome.widePanelWidth * k, accuracy: 1.5, "★ the panel is the 13-inch panel at \(k)")
         try shot(h, "to_11_150.png")
+        // ★ a real click inside the grown touch area but outside what the stop draws is the stop's (review 11)
+        let s175 = try XCTUnwrap(mine.first { $0.name == "toSampleStop-175 %" })
+        XCTAssertNotEqual(TOSamplePlayer.shared.selected, .margin(1.75), "premise: 175 % is not selected yet")
+        let above = s175.drawn.minY - s175.touch.minY, below = s175.touch.maxY - s175.drawn.maxY
+        XCTAssertGreaterThan(max(above, below), 2, "premise: the stop's touch area reaches past what it draws (\(s175.drawn), \(s175.touch))")
+        let y = above >= below ? s175.drawn.minY - above / 2 : s175.drawn.maxY + below / 2
+        h.click(CGPoint(x: s175.drawn.midX, y: y), settle: 0.5)
+        XCTAssertEqual(TOSamplePlayer.shared.selected, .margin(1.75), "★ the click in the grown margin pressed 175 %")
+        // RED CONTROL: past the touch area, nothing is pressed
+        let s200 = try XCTUnwrap(mine.first { $0.name == "toSampleStop-200 %" })
+        h.click(CGPoint(x: s200.drawn.midX, y: above >= below ? s200.touch.minY - 6 : s200.touch.maxY + 6), settle: 0.5)
+        XCTAssertEqual(TOSamplePlayer.shared.selected, .margin(1.75), "RED CONTROL: a click past the touch area presses nothing")
     }
 
     // MARK: 2. Full screen
@@ -154,11 +169,11 @@ final class TOSampleScreenHostedTests: XCTestCase {
         try shot(h, "to_13_150.png")
         _ = try h.onScreen("capsuleSetup", "premise: the tab row")
         try h.tap("toSampleMarks", "Marks", settle: 0.8)
-        XCTAssertTrue(TOSamplePlayer.shared.marks, "★ Marks on")
+        XCTAssertTrue(TOSampleViewState.shared.marks, "★ Marks on")
         try shot(h, "to_13_marks.png")
         try h.tap("toSampleMarks", "Marks off", settle: 0.5)
         try h.tap("toSampleFullScreen", "Full screen", settle: 1.0)
-        XCTAssertTrue(TOSamplePlayer.shared.fullScreen)
+        XCTAssertTrue(TOSampleViewState.shared.fullScreen)
         XCTAssertNil(h.frames.all["toSettingsPanel"], "★ the Settings panel goes")
         XCTAssertNil(h.frames.all["capsuleSetup"], "★ the tab row goes")
         for k in ["toSampleWords", "toSampleStopsMargin", "toSampleStopsWeight", "toSampleRefresh", "toSampleFullScreen", "orientationGizmo"] {
@@ -243,7 +258,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
         var parts: [(x0: Int, y0: Int, pw: Int, ph: Int, px: [UInt8], key: (Int, Int, Int))] = []
         let c = try XCTUnwrap(chrome.bitmapData)
         // the sample's own views: the renderers drawing the player's shapes (the workspace's part viewer lies under the cover)
-        let mine = Set(TOSamplePlayer.shared.meshes.values.map(\.signature.contentHash))
+        let mine = Set(TOSamplePlayer.shared.shapes.meshes.values.map(\.signature.contentHash))
         let all = ParityLatticeSetupShots.mtkViews(h.view).compactMap { v in (v.delegate as? MeshRenderer).map { (v, $0) } }
         print("TOSAMPLE VIEWS \(name): " + all.enumerated().map { i, p in
             "\(i): \(p.1.mesh?.triangleCount ?? 0) triangles\(p.1.mesh.map { mine.contains($0.signature.contentHash) } == true ? " (the sample)" : "")"
