@@ -151,6 +151,8 @@ public struct FlexibleStageCapsule: View {
             Color.clear.preference(key: FlexibleKeepOutKey.self, value: ["capsule": g.frame(in: .global)])
         }.allowsHitTesting(false))
         .frame(maxWidth: FlexibleChromeLayout.capsuleMaxWidth, alignment: .leading)
+        // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner (every page puts it here)
+        .chromeScaled(placedAt: CGPoint(x: FlexibleChromeLayout.capsuleLeft, y: FlexibleChromeLayout.capsuleTop))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("flexible-capsule")
     }
@@ -158,7 +160,7 @@ public struct FlexibleStageCapsule: View {
     private var menu: some View {
         let items = Self.menuItems(anchors: project.force.anchorCount(in: project.selection.groups),
                                    loads: project.force.loadCount(in: project.selection.groups))
-        return Menu {
+        return DSTouchTarget("capsuleMenu") { pad in Menu {   // ★ release 30: 44 pt on the screen at the chrome's scale
             ForEach(items, id: \.id) { item in
                 if Self.dividerBefore(item.id) { Divider() }
                 Button {
@@ -187,10 +189,12 @@ public struct FlexibleStageCapsule: View {
             .padding(.horizontal, DS.Space.m)
             .frame(height: FlexibleChromeLayout.capsuleHeight)
             .contentShape(Rectangle())
+            .dsTouchPadding(pad)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        }
         .fixedSize()
         .background(FlexibleCornerPairStyle.publish("capsuleMenu"))
         .accessibilityLabel("Flexible: Topology, Change lattice type, Edit faces and About Flexible")   // ★ P5, P4
@@ -234,7 +238,8 @@ public struct FlexibleStageCapsule: View {
 
     private func segment(_ target: Page, _ title: String, id: String) -> some View {
         let lit = shownPage == target
-        return Button {
+        let key = target == .lattice ? "capsuleLattice" : target == .squish ? "capsuleSquish" : "capsulePlan"
+        return DSTouchTarget(key) { pad in Button {   // ★ release 30: 44 pt on the screen at the chrome's scale
             tap(target)
         } label: {
             Text(title)
@@ -250,9 +255,11 @@ public struct FlexibleStageCapsule: View {
                 }
                 .frame(height: FlexibleChromeLayout.capsuleHeight)
                 .contentShape(Rectangle())
+                .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
-        .background(FlexibleCornerPairStyle.publish(target == .lattice ? "capsuleLattice" : target == .squish ? "capsuleSquish" : "capsulePlan"))
+        }
+        .background(FlexibleCornerPairStyle.publish(key))
         .accessibilityAddTraits(lit ? .isSelected : [])
         .accessibilityIdentifier(id)
     }
@@ -264,18 +271,21 @@ extension FlexibleStageCapsule {
     func scissors(_ action: @escaping () -> Void) -> some View {
         HStack(spacing: 2) {
             Rectangle().fill(DS.Color.strokeStrong.color).frame(width: 1, height: 22)
-            Button {
-                Self.tapScissors(chrome: chrome, editFaces: action)
-            } label: {
-                Image(systemName: "scissors")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(DS.Color.textSecondary.color)
-                    .opacity(0.55)
-                    .frame(width: 44, height: FlexibleChromeLayout.capsuleHeight)
-                    .contentShape(Rectangle())
+            DSTouchTarget("capsuleEditFaces") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                Button {
+                    Self.tapScissors(chrome: chrome, editFaces: action)
+                } label: {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DS.Color.textSecondary.color)
+                        .opacity(0.55)
+                        .frame(width: 44, height: FlexibleChromeLayout.capsuleHeight)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
+                .disabled(!Self.scissorsEnabled)
             }
-            .buttonStyle(.plain)
-            .disabled(!Self.scissorsEnabled)
             .background(FlexibleCornerPairStyle.publish("capsuleEditFaces"))
             .accessibilityLabel(TopologyStageMenu.scissorsLabel)
             .accessibilityIdentifier("flexible-capsule-editfaces")

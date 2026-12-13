@@ -86,15 +86,18 @@ public struct ViewProjectionPair: View {
     }
 
     private func button(icon: String, label: String, on: Bool, key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle((on ? DS.Color.textPrimary : DS.Color.textTertiary).color)
-                .frame(width: 44, height: 44)
-                .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(on ? DS.Color.fillSelected.color : Color.clear))
-                .contentShape(Rectangle())
+        DSTouchTarget(key) { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale (his 12-13 ruling 31 b)
+            Button(action: action) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle((on ? DS.Color.textPrimary : DS.Color.textTertiary).color)
+                    .frame(width: 44, height: 44)
+                    .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(on ? DS.Color.fillSelected.color : Color.clear))
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(on ? .isSelected : [])
         .background(CornerPairStyle.publish(on ? key + "-on" : key))

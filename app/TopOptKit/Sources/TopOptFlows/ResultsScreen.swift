@@ -2416,6 +2416,7 @@ public struct ResultsScreen: View {
         }
         .padding(.top, PageChrome.gizmoInset)
         .padding(.trailing, PageChrome.gizmoInset)
+        .chromeScaled(.topTrailing)   // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner
     }
 
     // MARK: - Bottom-right: orientation cube + sheet

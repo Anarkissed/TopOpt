@@ -188,6 +188,7 @@ struct TOSettingsPage: View {
 
     @State private var panelOpen = true
     @State private var panelHeight: CGFloat = 0
+    @Environment(\.chromeScale) private var chromeK   // ★ release 30 (his 12-13 ruling 31 b): the chrome's scale above the page
     @State private var resetAsk = false
 
     static let panelTitle = "Settings"   // plan.md "The page": the header reads "Settings"
@@ -206,19 +207,23 @@ struct TOSettingsPage: View {
         // ★ release 30 (his same-ratios rule, plan 2's m6b): the page — the Settings panel and the sample's words and controls
         // — is laid out at the 13-inch size and scaled evenly as ONE piece, so on the 11-inch it is the 13-inch page at 0.79
         // (before, only the sample scaled: the panel stayed full size and was cut, and "Sample bracket" came out smaller than
-        // "Settings"). The workspace's chrome above it is drawn unscaled, so the page keeps its 13-inch place under it (the
-        // panel's corner at the same screen point); every touch area stays 44 pt on the screen (dsTouchScale).
+        // "Settings"). ★ His 12-13 ruling (31 b): the workspace's chrome above it is drawn at the same scale (at most 1), so
+        // the whole screen is the 13-inch's scaled evenly; every touch area stays 44 pt on the screen (dsTouchScale).
         GeometryReader { geo in
             let k = TOSampleLayout.scale(geo.size)
             let page = CGSize(width: geo.size.width / k, height: geo.size.height / k)
             let portrait = geo.size.width < geo.size.height
-            let panelTop = PageChrome.panelTop / k, panelLeft = PageChrome.edge / k
+            // ★ release 30 (his 12-13 ruling 31 b): the chrome above is drawn at its own scale c (the page's, at most 1), so the
+            // panel sits under the tab row at the 13-inch's place times c: in the page's points, c / k of it (1 on the 13-inch
+            // and the 11-inch — the 13-inch page, scaled evenly, chrome and all)
+            let c = chromeK
+            let panelTop = PageChrome.panelTop * c / k, panelLeft = PageChrome.edge * c / k
             let band = Swift.max(DSParts.headerHeight, page.height - panelTop - PageChrome.panelBottom)
             // where the page leaves the sample room, in screen points (the 3D layer under the chrome reads it)
             let place = sampleView.fullScreen
                 ? TOSamplePlace(left: 0, top: TOSampleLayout.fullScreenTop * k)
-                : portrait ? TOSamplePlace(left: 0, top: PageChrome.panelTop + (panelHeight + DS.Space.l) * k)
-                : TOSamplePlace(left: PageChrome.edge + Self.panelWidth * k, top: PageChrome.panelTop)
+                : portrait ? Self.uprightPlace(geo.size, k: k, c: c, panelHeight: panelHeight)
+                : TOSamplePlace(left: PageChrome.edge * c + Self.panelWidth * k, top: PageChrome.panelTop * c)
             ZStack(alignment: .topLeading) {
                 // ★ release 30 (plan 2): the live sample's words and controls; its 3D view is drawn under the workspace's
                 // chrome (TOSampleScene, in the cover's place)
@@ -247,6 +252,23 @@ struct TOSettingsPage: View {
         .onDisappear { sampleView.fullScreen = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("to-settings-page")
+    }
+
+    /// ★ Release 30 (his 12-13 ruling 32 b): the narrowest the page's small controls sit apart, centre to centre (13-inch
+    /// points), for a 44 pt tap on the smallest screen it is drawn on — the 11-inch, at 820 / 1032 of the 13-inch: 56.
+    static let fingerPitch: CGFloat = (DSTouch.minimum * 1032 / 820).rounded(.up)
+
+    /// Upright: the words under the panel, and the model framed where the page leaves it most room — beside the panel, down to
+    /// its foot, or (the panel folded to its header) under the words, the whole width. ★ The re-review of 205e03a8 (item 1):
+    /// before, the model's area was the landscape one, capped, and ran over the panel's lower part and the words.
+    static func uprightPlace(_ size: CGSize, k: CGFloat, c: CGFloat, panelHeight: CGFloat) -> TOSamplePlace {
+        let top = PageChrome.panelTop * c + (panelHeight + DS.Space.l) * k
+        let x0 = PageChrome.edge * c + (panelWidth + DS.Space.l) * k
+        let beside = CGRect(x: x0, y: PageChrome.panelTop * c, width: max(1, size.width - PageChrome.edge * k - x0),
+                            height: max(1, panelHeight * k))
+        let under = TOSampleScene.modelArea(size, TOSamplePlace(left: 0, top: top), full: false)
+        return TOSamplePlace(left: 0, top: top,
+                             model: beside.width * beside.height >= under.width * under.height ? beside : under)
     }
 
     private var shape: RoundedRectangle {

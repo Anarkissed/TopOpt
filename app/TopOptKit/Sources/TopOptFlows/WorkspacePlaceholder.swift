@@ -2049,6 +2049,7 @@ public struct WorkspacePlaceholder: View {
         .environment(\.latticeTurning, latticeTurning && !LatticePreviewMode.controlPageFollowsCamera)   // ★ his pick 11-16 (A)
         .cornerTapCloses(model.cornerDrawers)   // ★ his 11-22: a tap anywhere outside the open corner drawer closes it
         .certifyCardPageFrames()   // ★ notes25 B1: the fix pop-up keeps clear of the stage menu riding over Results
+        .environment(\.chromeScale, chromeGeometry.chromeScale)   // ★ release 30 (his 12-13 ruling 31 b): the chrome at the page's scale
     }
 
     /// ★ B10: the project's name, asked in the §4.11 name sheet (it was a system alert).
@@ -2086,6 +2087,7 @@ public struct WorkspacePlaceholder: View {
         }
         .padding(.top, PageChrome.gizmoInset)
         .padding(.trailing, PageChrome.gizmoInset)
+        .chromeScaled(.topTrailing)   // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner
     }
 
     /// ★ B3 (#362's condition 2): what leaving the re-run card means — the stage changes, or any edit / Undo lands.
@@ -4166,8 +4168,9 @@ public struct WorkspacePlaceholder: View {
         .onChange(of: stage) { _ in keepVersionView() }
         // ★ notes28 (4a): where the safe area starts — Results (drawn edge to edge) puts its top row there too
         .background(GeometryReader { g in
-            Color.clear.onAppear { chromeGeometry.noteSafeTop(g.frame(in: .global).minY) }
+            Color.clear.onAppear { chromeGeometry.noteSafeTop(g.frame(in: .global).minY); chromeGeometry.notePage(g.size) }
                 .onChange(of: g.frame(in: .global).minY) { chromeGeometry.noteSafeTop($0) }
+                .onChange(of: g.size) { chromeGeometry.notePage($0) }   // ★ release 30 (his 12-13 ruling 31 b): the chrome's scale
         })
         // BAR 4, the other half: when a run produced nothing and the previous run's
         // variants came BACK, say so — results reappearing behind a failure sheet
@@ -7746,7 +7749,7 @@ public struct WorkspacePlaceholder: View {
                 project.designBox.disable()
             } else if let mesh = viewerMesh {
                 project.designBox.enable(around: mesh.bounds)
-                model.toast = "Allow growth here on — drag the handles to size the space the run can grow into"
+                model.toast = "Design box on — drag the handles to size the space the run can grow into"
             }
         } label: {
             HStack(spacing: DS.Space.s) {
@@ -8808,7 +8811,7 @@ public struct WorkspacePlaceholder: View {
                     viewModeButton(TopologyViewCopy.hideKeepClearsIcon, label: TopologyViewCopy.hideKeepClears,
                                    on: topoView.keepClearsHidden) { topoView.keepClearsHidden.toggle() }
                     if project.designBox.hasPrimitives {
-                        viewModeButton("cube", label: "Allow growth here", on: topoDesignBoxShown) {
+                        viewModeButton("cube", label: "Design box", on: topoDesignBoxShown) {   // ★ his 12-13 ruling
                             topoDesignBoxShown.toggle()
                         }
                     }
@@ -16184,7 +16187,9 @@ extension WorkspacePlaceholder {
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
     /// or "Follows the grid": the engine's knot spacing). The (i) on the row explains both.
     private var calmSurfaceDrawer: some View {
-        VStack(alignment: .trailing, spacing: 0) {
+        // ★ release 30 (his 12-13 ruling 32 b): the two lines 4 pt apart (were touching), so on the 11-inch's scaled page
+        // Grid / Follows the grid takes a 44 pt tall tap under Strength's number (it took 42.9)
+        VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
                 Text("Strength").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textSecondary.color)
                 Spacer(minLength: DS.Space.s)
@@ -16279,8 +16284,11 @@ extension WorkspacePlaceholder {
             stage7Segments(.process, DesignProcess.allCases.map { ($0, $0.title) },
                            get: { project.carve.process }, set: { project.carve.process = $0 })
         case .starts:
+            // ★ release 30 (his 12-13 ruling 32 b): five one-digit segments, each drawn wide enough that on the 11-inch's
+            // scaled page every one, the middle three too, takes a 44 pt wide tap (as narrow as "3" they took 25)
             stage7Segments(.starts, CarveSettings.startsRange.map { ($0, "\($0)") },
-                           get: { project.carve.starts }, set: { project.carve.starts = $0 })
+                           get: { project.carve.starts }, set: { project.carve.starts = $0 },
+                           minWidth: TOSettingsPage.fingerPitch - 2)
         case .memberSize:
             stage7Segments(.memberSize, MemberSize.allCases.map { ($0, $0.title) },
                            get: { project.carve.memberSize }, set: { project.carve.memberSize = $0 })
@@ -16298,11 +16306,14 @@ extension WorkspacePlaceholder {
         // ★ stage 7 step 16 follow-ups: Soft floor (Off while this build's engine refuses it; its (i) says when it comes)
         // and the Finish section's Rounded edges
         case .softFloor:
+            // ★ his 12-13 ruling (28 b): the soft floor pushes plastic off the design box's walls, so with no design box the
+            // row is greyed out and can't be turned on until a box exists (removing the box turns it off: ProjectModel)
+            let canSoftFloor = CarveSettings.softFloorInThisBuild && project.designBox.isActive
             stage7Segments(.softFloor, [(false, "Off"), (true, "On")],
-                           get: { project.carve.softFloor && CarveSettings.softFloorInThisBuild },
-                           set: { if CarveSettings.softFloorInThisBuild { project.carve.softFloor = $0 } })
-                .disabled(!CarveSettings.softFloorInThisBuild)
-                .opacity(CarveSettings.softFloorInThisBuild ? 1 : 0.45)
+                           get: { project.carve.softFloor && canSoftFloor },
+                           set: { if canSoftFloor { project.carve.softFloor = $0 } })
+                .disabled(!canSoftFloor)
+                .opacity(canSoftFloor ? 1 : 0.45)
         case .roundedEdges:
             stage7Segments(.roundedEdges, RoundedEdges.allCases.map { ($0, $0.title) },
                            get: { project.carve.roundedEdges }, set: { project.carve.roundedEdges = $0 })
@@ -16360,9 +16371,10 @@ extension WorkspacePlaceholder {
     /// ★ Stage 7 step 16: a stage 7 row's segments — the mockup's small segments (SegmentedGlass, as Calm surface's), its
     /// words published while a test records (hosted tests have no accessibility tree), its frame published for a real tap.
     private func stage7Segments<V: Hashable>(_ row: TopologySetupRow, _ options: [(V, String)], get: @escaping () -> V,
-                                             set: @escaping (V) -> Void) -> some View {
+                                             set: @escaping (V) -> Void, minWidth: CGFloat? = nil) -> some View {
         let chosen = options.first { $0.0 == get() }?.1 ?? ""
-        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true)
+        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true,
+                              minSegmentWidth: minWidth)
             .said(options.map(\.1).joined(separator: " \u{2502} "))
             .said("\(row.title): \(chosen)")
             .background(DSParts.publish("toSettingsControl-\(row.rawValue)"))

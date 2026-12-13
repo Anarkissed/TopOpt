@@ -64,7 +64,8 @@ public enum CarveJob {
         switch s.process {
         case .topologyOptimization:
             carve["exact"] = s.exactShape.rawValue
-            if s.softFloorRuns { carve["soft_floor"] = true }
+            // ★ his 12-13 ruling (28 b): never without a design box (the floor pushes off the box's walls)
+            if s.softFloorRuns, base["design_box"] is [String: Any] { carve["soft_floor"] = true }
         case .generativeDesign:
             let seeds = override ?? seeds(s)
             carve["starts"] = seeds.count

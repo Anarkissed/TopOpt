@@ -107,7 +107,9 @@ public struct BuildOrientationView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Which way is up on the plate?")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
+            // ★ release 30 (his 12-13 ruling 32 b): 12 pt apart (was 8), so on the 11-inch's scaled page each side, the middle
+            // ones too, takes a 44 pt wide tap: (44 + 12) × 0.79 = 44.5 (at 8 they were 41.3, boxed in)
+            HStack(spacing: 12) {
                 ForEach(BuildOrientation.axes, id: \.label) { axis in
                     let chosen = orientation.plateUp.map {
                         simd_dot(simd_normalize($0), axis.dir) > 0.999_9

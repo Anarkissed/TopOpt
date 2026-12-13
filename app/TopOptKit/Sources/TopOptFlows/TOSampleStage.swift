@@ -14,9 +14,9 @@
 //     the view corner stay;
 //   • the page — the Settings panel and the sample together — is laid out once at the 13-inch size and scaled evenly as one
 //     piece (his same-ratios rule, CarveResultsScreen's method; TOSettingsPage does it), every touch area still 44 pt on the
-//     screen (DSTouchTarget under `dsTouchScale`). The workspace's top-left block, tab row and view cube are drawn unscaled
-//     (scaling them takes their buttons under 44 pt: held for him), so the sample's view buttons, which hang under the cube,
-//     are drawn at the cube's size.
+//     screen (DSTouchTarget under `dsTouchScale`). ★ His 12-13 ruling (31 b): the workspace's top-left block, tab row and
+//     view cube are drawn at the page's scale too (at most 1; their buttons grow invisibly to 44 pt), and the sample's view
+//     buttons, which hang under the cube, at the cube's.
 import SwiftUI
 import ImageIO
 import simd
@@ -64,6 +64,9 @@ struct TOSampleStage: View {
 
     private var state: TOSampleScreen { player.screen }
     private var generative: Bool { state.reels.count > 1 }
+    /// ★ Release 30 (his 12-13 ruling 31 b): the workspace's chrome scale — the view cube is drawn at it, so what hangs under
+    /// the cube is placed and sized by it (c / k in the page's points: 1 on the 13-inch and the 11-inch)
+    @Environment(\.chromeScale) private var chromeK
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -80,10 +83,10 @@ struct TOSampleStage: View {
             // workspace draws the cube unscaled: their size and place divided by the page's scale). ★ The re-review's item 3:
             // they lined up with the cube's FRAME, whose right edge is ~10 pt past the glass the eye sees (gizmoVisualInset);
             // the glass sits on `edge`, as every right-hand control does (PageChrome.gizmoInset)
-            TOSampleViewButtons(view: .shared, k: k)
+            TOSampleViewButtons(view: .shared, k: k / chromeK)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, PageChrome.edge / k)
-                .padding(.top, PageChrome.belowGizmo / k)
+                .padding(.trailing, PageChrome.edge * chromeK / k)
+                .padding(.top, PageChrome.belowGizmo * chromeK / k)
         }
         .frame(width: page.width, height: page.height, alignment: .topLeading)
         .onChange(of: player.tooHigh) { if let t = $0 { Self.sayTooHigh(t) } }
@@ -165,7 +168,7 @@ struct TOSampleStage: View {
     private var versions: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(state.reels.indices), id: \.self) { i in
-                let r = TOSampleScene.versionRect(i, of: state.reels.count, left: left, top: top, page: page, k: k)
+                let r = TOSampleScene.versionRect(i, of: state.reels.count, left: left, top: top, page: page, k: k, c: chromeK)
                 TOSampleVersionChrome(title: TOSampleWords.version(i + 1)) { numbers(i, big: false) }
                     .frame(width: r.width, height: r.height)
                     .background(DSParts.publish("toSampleVersion-\(i)"))
@@ -177,13 +180,16 @@ struct TOSampleStage: View {
     /// The versions' panels sit between the words at the top and the stop rows (plan 2 section 2, picture 3): under the
     /// title row and "Carving your sample" with its bar, and under the view buttons (the last panel runs under their column:
     /// at top + 92 the view buttons sat on Version 3's chip, 12-13 picture gd_13).
-    static func versionsTop(_ top: CGFloat, k: CGFloat) -> CGFloat { max(top + 92, viewButtonsBottom(k) + PageChrome.gap) }
-    static func versionsHeight(_ page: CGSize, top: CGFloat, k: CGFloat) -> CGFloat {
-        max(200, page.height - versionsTop(top, k: k) - stopRowsHeight - PageChrome.edge - DS.Space.l)
+    static func versionsTop(_ top: CGFloat, k: CGFloat, c: CGFloat) -> CGFloat { max(top + 92, viewButtonsBottom(k, c: c) + PageChrome.gap) }
+    /// ★ The re-review of 205e03a8 (item 1): never under 200 any more — upright the words sit under the panel, low on the page,
+    /// and a 200 pt floor ran the versions over the stop rows; they now stop above them (the upright layout is his to rule).
+    static func versionsHeight(_ page: CGSize, top: CGFloat, k: CGFloat, c: CGFloat) -> CGFloat {
+        max(0, page.height - versionsTop(top, k: k, c: c) - stopRowsHeight - PageChrome.edge - DS.Space.l)
     }
-    /// The view buttons' foot, in the page's 13-inch points (they hang under the cube, drawn unscaled as it is).
-    static func viewButtonsBottom(_ k: CGFloat) -> CGFloat {
-        (PageChrome.gizmoInset + PageChrome.gizmoSize + PageChrome.gap + TOSampleLayout.viewButton) / k
+    /// The view buttons' foot, in the page's 13-inch points (they hang under the cube, drawn at the chrome's scale `c` as it
+    /// is: the 13-inch's place on the 13-inch and the 11-inch).
+    static func viewButtonsBottom(_ k: CGFloat, c: CGFloat) -> CGFloat {
+        (PageChrome.gizmoInset + PageChrome.gizmoSize + PageChrome.gap + TOSampleLayout.viewButton) * c / k
     }
     /// The two stop rows' height, their gap included.
     static let stopRowsHeight: CGFloat = 2 * (TOSampleLayout.segmentHeight + 6) + 14
@@ -376,7 +382,7 @@ struct TOSampleStopTrack: View {
             }
         }
         .padding(3)
-        .background { SegmentedGlass<Int>.track }
+        .background { if !stops.isEmpty { SegmentedGlass<Int>.track } }   // (no stops: no empty pill beside the words)
         .fixedSize()
         .animation(.easeOut(duration: 0.15), value: stops)
     }
@@ -475,7 +481,7 @@ struct TOSampleRefreshTile: View {
     }
 }
 
-/// A Generative Design version's panel chrome, drawn like Results' Compare: a rounded hairline edge, "Version 1" in a chip at
+/// A Generative Design version's panel chrome, drawn like Results' Compare: a rounded hairline edge, its letter ("a", as Results) in a chip at
 /// the top, its numbers in a strip at the foot. Its 3D view is drawn under it by the page (an unscaled Metal view).
 struct TOSampleVersionChrome<Numbers: View>: View {
     let title: String
@@ -591,6 +597,9 @@ enum TOSampleMarks {
 struct TOSamplePlace: Equatable {
     var left: CGFloat = PageChrome.edge + PageChrome.widePanelWidth
     var top: CGFloat = PageChrome.panelTop
+    /// ★ The re-review of 205e03a8 (item 1): upright, where the model is framed (real points) — the page picks it, as only
+    /// the page knows its panel's height; nil: under the words, right of the panel (TOSampleScene.modelArea).
+    var model: CGRect? = nil
 }
 
 /// The sample's 3D layer: the app's 3D view filling the page (one per version for Generative Design), drawn in the
@@ -600,6 +609,7 @@ struct TOSampleScene: View {
     @ObservedObject var shapes: TOSampleShapes
     @ObservedObject var view: TOSampleViewState
     @ObservedObject private var camera = TOSampleCamera.shared
+    @Environment(\.chromeScale) private var chromeK   // (the view cube's scale: the versions stay under its buttons)
 
     private var generative: Bool { shapes.count > 1 }
 
@@ -611,7 +621,8 @@ struct TOSampleScene: View {
             ZStack(alignment: .topLeading) {
                 if generative {
                     ForEach(0 ..< shapes.count, id: \.self) { i in
-                        let r = Self.versionRect(i, of: shapes.count, left: place.left / k, top: place.top / k, page: page, k: k)
+                        let r = Self.versionRect(i, of: shapes.count, left: place.left / k, top: place.top / k, page: page, k: k,
+                                                 c: chromeK)
                         version(i)
                             .frame(width: r.width * k, height: r.height * k)
                             .clipShape(RoundedRectangle(cornerRadius: 22 * k))
@@ -654,16 +665,28 @@ struct TOSampleScene: View {
         if generative {
             camera.setFrameRegion(nil)
             let r = Self.versionRect(0, of: shapes.count, left: place.left / k, top: place.top / k,
-                                     page: CGSize(width: size.width / k, height: size.height / k), k: k)
+                                     page: CGSize(width: size.width / k, height: size.height / k), k: k, c: chromeK)
             Self.fitBox(camera, TOSampleMarks.frameBounds, aspect: r.height > 0 ? r.width / r.height : 1)
             return
         }
-        let x0 = min(0.6, (place.left + DS.Space.l * k) / size.width)
-        let y0 = min(0.5, (place.top + (full ? 0 : TOSampleLayout.wordsHeight) * k) / size.height)
-        let x1 = 1 - (PageChrome.edge * k) / size.width
-        let y1 = max(0.5, 1 - ((TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k) / size.height)
-        camera.setFrameRegion(SIMD4<Float>(Float(x0), Float(y0), Float(x1), Float(y1)))
-        Self.fitBox(camera, TOSampleMarks.partBounds, aspect: (x1 - x0) * size.width / max(1, (y1 - y0) * size.height))
+        let r = Self.modelArea(size, place, full: full)
+        camera.setFrameRegion(SIMD4<Float>(Float(r.minX / size.width), Float(r.minY / size.height),
+                                           Float(r.maxX / size.width), Float(r.maxY / size.height)))
+        Self.fitBox(camera, TOSampleMarks.partBounds, aspect: r.width / max(1, r.height))
+    }
+
+    /// Where the model is framed (real points): the page's own pick upright (TOSamplePlace.model); else right of the panel and
+    /// under the words, above the stop rows and Refresh (in Full screen the whole width, from the top). ★ The re-review of
+    /// 205e03a8 (item 1): this area was capped at 60 % across and 50 % down, so upright — the panel on top, up to 62 % of
+    /// the height, the words under it — the cap pulled the area up over the panel's lower part and the words, and the
+    /// bracket's arm was cut at the panel's edge. No caps: the area is always clear of both.
+    static func modelArea(_ size: CGSize, _ place: TOSamplePlace, full: Bool) -> CGRect {
+        if !full, let m = place.model { return m }
+        let k = TOSampleLayout.scale(size)
+        let x0 = place.left + DS.Space.l * k, y0 = place.top + (full ? 0 : TOSampleLayout.wordsHeight) * k
+        let x1 = size.width - PageChrome.edge * k
+        let y1 = size.height - (TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k
+        return CGRect(x: x0, y: y0, width: max(1, x1 - x0), height: max(1, y1 - y0))
     }
 
     /// Frames `bounds` in a view `aspect` wide per unit tall, as large as the box allows: the distance at which its eight
@@ -687,9 +710,9 @@ struct TOSampleScene: View {
     }
 
     /// Version i's panel (13-inch points): the versions side by side between the words and the stop rows.
-    static func versionRect(_ i: Int, of n: Int, left: CGFloat, top: CGFloat, page: CGSize, k: CGFloat) -> CGRect {
+    static func versionRect(_ i: Int, of n: Int, left: CGFloat, top: CGFloat, page: CGSize, k: CGFloat, c: CGFloat) -> CGRect {
         let x0 = left + DS.Space.l, x1 = page.width - PageChrome.edge
-        let y0 = TOSampleStage.versionsTop(top, k: k), h = TOSampleStage.versionsHeight(page, top: top, k: k)
+        let y0 = TOSampleStage.versionsTop(top, k: k, c: c), h = TOSampleStage.versionsHeight(page, top: top, k: k, c: c)
         let gap = DS.Space.m, w = max(0, (x1 - x0 - gap * CGFloat(n - 1)) / CGFloat(max(1, n)))
         return CGRect(x: x0 + CGFloat(i) * (w + gap), y: y0, width: w, height: h)
     }

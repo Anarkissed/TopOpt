@@ -68,6 +68,9 @@ public struct TopLeftBlock: View {
     public var body: some View {
         // ★ R-a2: laid out in the page's width less the view corner's room; a long name gives way first (…)
         TopLeftRowLayout(reserve: Self.viewCornerReserve) { row }
+            // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's top-left corner (its insets are
+            // inside it); each control a shared touch target, so still a 44 pt tap on the screen
+            .chromeScaled(.topLeading)
     }
 
     private var row: some View {
@@ -75,31 +78,37 @@ public struct TopLeftBlock: View {
             // ★ notes27 (G3, his 11-24: "Connect it like Structural | Setup | Lattice... etc., making it part of the same pill,
             // but separated with a "|""): ONE pill — ‹ the project | Part — divided as the stage capsule's segments are
             HStack(spacing: 2) {
-                Button(action: back) {
-                    HStack(spacing: DS.Space.xs) {
-                        Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
-                        Text(Self.backTitle(library, folder: projectID)).dsStyle(DS.TypeScale.bodyStrong).lineLimit(1)
+                DSTouchTarget("backButton") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                    Button(action: back) {
+                        HStack(spacing: DS.Space.xs) {
+                            Image(systemName: "chevron.left").font(.system(size: 14, weight: .semibold))
+                            Text(Self.backTitle(library, folder: projectID)).dsStyle(DS.TypeScale.bodyStrong).lineLimit(1)
+                        }
+                        .foregroundStyle(DS.Color.textPrimary.color)
+                        .padding(.horizontal, DS.Space.l)
+                        // ★ 11-12 (Touch, design-system §1: every target ≥ 44 × 44; #362's B10 census): the pill is drawn 42, as
+                        // it always was; its target is 44, the row's own height
+                        .frame(minWidth: 44, minHeight: Self.target)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
                     }
-                    .foregroundStyle(DS.Color.textPrimary.color)
-                    .padding(.horizontal, DS.Space.l)
-                    // ★ 11-12 (Touch, design-system §1: every target ≥ 44 × 44; #362's B10 census): the pill is drawn 42, as it
-                    // always was; its target is 44, the row's own height
-                    .frame(minWidth: 44, minHeight: Self.target)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 .accessibilityLabel("Back to \(Self.backTitle(library, folder: projectID))")
                 .background(CornerPairStyle.publish("backButton"))
                 if let part, library.partPage(of: projectID) != nil {   // (before he groups there is no part's page)
                     Rectangle().fill(DS.Color.strokeStrong.color).frame(width: 1, height: 22)
-                    Button(action: part) {
-                        Text(Self.partTitle).dsStyle(DS.TypeScale.bodyStrong).lineLimit(1).fixedSize()
-                            .foregroundStyle(DS.Color.textPrimary.color)
-                            .padding(.horizontal, DS.Space.l)
-                            .frame(minWidth: Self.target, minHeight: Self.target)
-                            .contentShape(Rectangle())
+                    DSTouchTarget("topLeftPart") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                        Button(action: part) {
+                            Text(Self.partTitle).dsStyle(DS.TypeScale.bodyStrong).lineLimit(1).fixedSize()
+                                .foregroundStyle(DS.Color.textPrimary.color)
+                                .padding(.horizontal, DS.Space.l)
+                                .frame(minWidth: Self.target, minHeight: Self.target)
+                                .contentShape(Rectangle())
+                                .dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     .accessibilityLabel("Back to this part's versions")
                     .background(CornerPairStyle.publish("topLeftPart"))
                 }
@@ -110,32 +119,38 @@ public struct TopLeftBlock: View {
                 .padding(.vertical, (Self.target - Self.height) / 2))
 
             HStack(spacing: DS.Space.sm) {
-                Button { rename?() } label: {
-                    Text(name).dsStyle(DS.TypeScale.bodyStrong).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
-                        .foregroundStyle(DS.Color.textPrimary.color)
-                        // ★ 11-12: the name is a 44 × 44 target (it was the bare words, 18 tall)
-                        .frame(minWidth: Self.target, minHeight: Self.target, alignment: .leading)
-                        .contentShape(Rectangle())
+                DSTouchTarget("topLeftRename") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                    Button { rename?() } label: {
+                        Text(name).dsStyle(DS.TypeScale.bodyStrong).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+                            .foregroundStyle(DS.Color.textPrimary.color)
+                            // ★ 11-12: the name is a 44 × 44 target (it was the bare words, 18 tall)
+                            .frame(minWidth: Self.target, minHeight: Self.target, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .dsTouchPadding(pad)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(rename == nil)
                 }
-                .buttonStyle(.plain)
-                .disabled(rename == nil)
                 .background(CornerPairStyle.publish("topLeftRename"))
                 .layoutPriority(-1)   // ★ R-a2: the name gives way before anything else in the pill
                 Rectangle().fill(DS.Color.textPrimary.opacity(0.15).color).frame(width: 1, height: 14)
                 if let v = Self.versionLabel(library, folder: projectID) {
                     // ★ his iPad notes 11-23 ("Tapping on 'v7 draft' should open up two options: Save, and Save and Start a New
                     // Version"): the version opens its drawer under it (VersionChipMenu); a 44 pt target, the words where they sat
-                    Button { model.cornerDrawers.toggle(VersionChipMenu.key) } label: {
-                        Text(v).dsStyle(DS.TypeScale.caption)
-                            .foregroundStyle(DS.Color.textPrimary.opacity(model.cornerDrawers.isOpen(VersionChipMenu.key) ? 0.9 : 0.5).color)
-                            .fixedSize()
-                            .padding(.horizontal, Self.materialReach)
-                            .frame(minWidth: Self.target, minHeight: Self.target)
-                            .contentShape(Rectangle())
-                            .anchorPreference(key: VersionChipAnchorKey.self, value: .bounds) { $0 }
-                            .background(CornerPairStyle.publish("topLeftVersion"))
+                    DSTouchTarget("topLeftVersion") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                        Button { model.cornerDrawers.toggle(VersionChipMenu.key) } label: {
+                            Text(v).dsStyle(DS.TypeScale.caption)
+                                .foregroundStyle(DS.Color.textPrimary.opacity(model.cornerDrawers.isOpen(VersionChipMenu.key) ? 0.9 : 0.5).color)
+                                .fixedSize()
+                                .padding(.horizontal, Self.materialReach)
+                                .frame(minWidth: Self.target, minHeight: Self.target)
+                                .contentShape(Rectangle())
+                                .anchorPreference(key: VersionChipAnchorKey.self, value: .bounds) { $0 }
+                                .background(CornerPairStyle.publish("topLeftVersion"))
+                                .dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     .fixedSize()
                     .padding(.horizontal, -Self.materialReach)
                     .accessibilityLabel("\(v): save, or start a new version")
@@ -143,22 +158,25 @@ public struct TopLeftBlock: View {
                     Text("\u{00B7}").dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textPrimary.opacity(0.35).color)
                 }
                 // Tap the material to switch it: only same-category materials
-                Menu {
-                    ForEach(model.materials(for: process)) { opt in
-                        Button(opt.name) { model.setCurrentProjectMaterial(opt.name) }
+                DSTouchTarget("topLeftMaterial") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                    Menu {
+                        ForEach(model.materials(for: process)) { opt in
+                            Button(opt.name) { model.setCurrentProjectMaterial(opt.name) }
+                        }
+                    } label: {
+                        Text(material).dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textPrimary.opacity(0.5).color)
+                            // ★ 11-12: the material is a 44 × 44 target (it was the bare word, 15 tall and ~25 wide): 10 pt
+                            // either side of the word and the row's 44 tall, published here; the pill does not grow (below)
+                            .padding(.horizontal, Self.materialReach)
+                            .frame(minWidth: Self.target, minHeight: Self.target)
+                            .contentShape(Rectangle())
+                            .background(CornerPairStyle.publish("topLeftMaterial"))
+                            .dsTouchPadding(pad)
                     }
-                } label: {
-                    Text(material).dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textPrimary.opacity(0.5).color)
-                        // ★ 11-12: the material is a 44 × 44 target (it was the bare word, 15 tall and ~25 wide): 10 pt
-                        // either side of the word and the row's 44 tall, published here; the pill does not grow (below)
-                        .padding(.horizontal, Self.materialReach)
-                        .frame(minWidth: Self.target, minHeight: Self.target)
-                        .contentShape(Rectangle())
-                        .background(CornerPairStyle.publish("topLeftMaterial"))
+                    // ★ LOOK PER SCREEN (11-04, §4.1: "Carriage Arms · v7 draft · PA12"): drawn as plain words — still the menu
+                    // (no bordered pop-up or ⌄); Settings › Material is the design's place to change it
+                    .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
                 }
-                // ★ LOOK PER SCREEN (11-04, §4.1: "Carriage Arms · v7 draft · PA12"): drawn as plain words — still the menu (no
-                // bordered pop-up or ⌄); Settings › Material is the design's place to change it
-                .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
                 .fixedSize()
                 .padding(.horizontal, -Self.materialReach)   // ★ 11-12: the word sits where it always sat
                 if optimized {
@@ -185,18 +203,21 @@ public struct TopLeftBlock: View {
     }
 
     private func icon(_ system: String, label: String, enabled: Bool, key: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(DS.Color.textPrimary.color)
-                .opacity(enabled ? 1 : 0.35)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(DS.Surface.bar.color)
-                    .overlay(Circle().strokeBorder(DS.Color.textPrimary.opacity(0.12).color, lineWidth: 1)))
-                .contentShape(Circle())
+        DSTouchTarget(key) { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+            Button(action: action) {
+                Image(systemName: system)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(DS.Color.textPrimary.color)
+                    .opacity(enabled ? 1 : 0.35)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(DS.Surface.bar.color)
+                        .overlay(Circle().strokeBorder(DS.Color.textPrimary.opacity(0.12).color, lineWidth: 1)))
+                    .contentShape(Circle())
+                    .dsTouchPadding(pad)   // (its tap: the circle, and the room round it at a smaller scale)
+            }
+            .buttonStyle(.plain)
+            .disabled(!enabled)
         }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
         .accessibilityLabel(label)
         .background(CornerPairStyle.publish(key))
     }

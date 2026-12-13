@@ -248,6 +248,8 @@ public struct StageCapsule: View {
             Color.clear.preference(key: ChromeKeepOutKey.self, value: ["capsule": g.frame(in: .global)])
         }.allowsHitTesting(false))
         .frame(maxWidth: StageCapsuleLayout.capsuleMaxWidth, alignment: .leading)
+        // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner (every page puts it here)
+        .chromeScaled(placedAt: CGPoint(x: StageCapsuleLayout.capsuleLeft, y: StageCapsuleLayout.capsuleTop))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("\(idPrefix)-capsule")
     }
@@ -256,7 +258,7 @@ public struct StageCapsule: View {
         let items = menuRows ?? Self.menuItems(title: title, idPrefix: idPrefix,
                                    anchors: project.force.anchorCount(in: project.selection.groups),
                                    loads: project.force.loadCount(in: project.selection.groups))
-        return Menu {
+        return DSTouchTarget("capsuleMenu") { pad in Menu {   // ★ release 30: 44 pt on the screen at the chrome's scale
             ForEach(items, id: \.id) { item in
                 if item.id == "\(idPrefix)-menu-about" { Divider() }
                 Button {
@@ -286,10 +288,12 @@ public struct StageCapsule: View {
             .padding(.horizontal, DS.Space.m)
             .frame(height: StageCapsuleLayout.capsuleHeight)
             .contentShape(Rectangle())
+            .dsTouchPadding(pad)
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
+        }
         .fixedSize()
         .background(CornerPairStyle.publish("capsuleMenu"))
         .accessibilityLabel("\(title): Topology, Edit faces and About \(title)")
@@ -334,7 +338,7 @@ public struct StageCapsule: View {
     private func segment(_ target: Page, _ title: String, id: String) -> some View {
         let lit = page == target
         let grey = greyed.contains(target)
-        return Button {
+        return DSTouchTarget("capsule" + title) { pad in Button {   // ★ release 30: 44 pt on the screen at the chrome's scale
             Self.tapSegment(target, on: page, fold: pageFold, primary: primary, secondary: secondary, tertiary: tertiary,
                             greyed: greyed)
         } label: {
@@ -353,9 +357,11 @@ public struct StageCapsule: View {
                 }
                 .frame(height: StageCapsuleLayout.capsuleHeight)
                 .contentShape(Rectangle())
+                .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
         .disabled(grey)
+        }
         .background(CornerPairStyle.publish("capsule" + title))
         .accessibilityAddTraits(lit ? .isSelected : [])
         .accessibilityIdentifier(id)
@@ -366,18 +372,21 @@ public struct StageCapsule: View {
     private func scissors(_ action: @escaping () -> Void) -> some View {
         HStack(spacing: 2) {
             Rectangle().fill(DS.Color.strokeStrong.color).frame(width: 1, height: 22)
-            Button {
-                fold?()
-                action()
-            } label: {
-                Image(systemName: "scissors")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(DS.Color.textSecondary.color)
-                    .opacity(0.55)
-                    .frame(width: 44, height: StageCapsuleLayout.capsuleHeight)
-                    .contentShape(Rectangle())
+            DSTouchTarget("capsuleScissors") { pad in   // ★ release 30: 44 pt on the screen at the chrome's scale
+                Button {
+                    fold?()
+                    action()
+                } label: {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(DS.Color.textSecondary.color)
+                        .opacity(0.55)
+                        .frame(width: 44, height: StageCapsuleLayout.capsuleHeight)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .background(CornerPairStyle.publish("capsuleScissors"))
             .accessibilityLabel("Edit faces")
             .accessibilityIdentifier("\(idPrefix)-capsule-edit-faces")

@@ -187,7 +187,10 @@ public final class ProjectModel: ObservableObject {
     /// optimizer may ADD material into, beyond the import) plus keep-out boxes. Default
     /// OFF (`box == nil`) → the run passes no box and behaves exactly as before.
     /// Persisted on the project; threaded to the core via `AppModel.makeRunRequest`.
-    @Published public var designBox = DesignBoxModel()
+    @Published public var designBox = DesignBoxModel() {
+        // ★ his 12-13 ruling (28 b): the soft floor needs a design box — removing the box turns it off
+        didSet { if !designBox.isActive, carve.softFloor { carve.softFloor = false } }
+    }
 
     /// Lattice mode (handoff 2026-07-29-lattice-mode-ui): the mode toggle, topology, cell
     /// size, density range and region. Default OFF ⇒ no lattice block reaches the job, so
