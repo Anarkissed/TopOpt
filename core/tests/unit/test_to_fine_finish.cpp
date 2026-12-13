@@ -10,13 +10,21 @@
 //   7. Rounded edges' radius: a tenth of the box's smallest side, never under the cut's own rim;
 //   8. a box's mesh: the distance deep inside is the exact one (the tube re-skin reads the ridge of it), to 1e-4 mm;
 //   9. the fine grid holds every kept cube given to it, also one far from the file (a kept part the file lost).
+//  10. the hold next to his anchors (stage 7 step 12b): a softening that thinned the part is taken back in full where
+//      the softening's weight is 0 (next to an anchor) and left as it is where the weight is 1; one that added to it
+//      is left as it is everywhere.
+//  11. the hold puts back no nub (stage 7 step 12b fix, 12-12): the box opening keeps a flat face exactly and never
+//      adds to the solid; on a flat face next to an anchor, a pin one fine cell wide that the softening took off is
+//      not put back (the face is held flat over it), while a block two cells wide is held as before.
 // Pure C++/std; a few seconds.
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 #include "topopt/fine_finish.hpp"
+#include "../../src/mesh/fine_finish_internal.hpp"
 
 using namespace topopt;
 
@@ -223,6 +231,177 @@ int main() {
                 rep.windows_blocks, rep.windows_smooth > 0 ? "drawn smooth" : "as cells", cells_value);
     check(w0 == 1 && w1 == 0 && rep.windows_blocks >= 1 && rep.windows_smooth == 1 && cells_value == 0,
           "the window repair closes the new window, its edit drawn smooth");
+  }
+  // 10 the hold next to his anchors (STAGE 7 STEP 12B): the ball's map moved out by 0.1 mm everywhere (a softening that
+  //    thinned it), the weight 0 on the x < 0 half (next to an anchor) and 1 on the rest
+  {
+    fine::Space S;
+    S.G = G;
+    std::vector<float> wl(G.size(), 1.0f);
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i)
+          if (G.x(i) < 0) wl[G.at(i, j, k)] = 0.0f;
+    S.hold = fine::hold_weight_from(G, wl);
+    fine::Field phi = b;
+    for (float& v : phi) v += 0.1f;
+    fine::hold_near_anchors(S, b, &phi);
+    double held = 0.0, left = 1.0;
+    for (int k = 0; k < G.nz; ++k)
+      for (int j = 0; j < G.ny; ++j)
+        for (int i = 0; i < G.nx; ++i) {
+          const std::size_t c = G.at(i, j, k);
+          if (G.x(i) < 0) held = std::max(held, std::fabs(static_cast<double>(phi[c] - b[c])));
+          else left = std::min(left, static_cast<double>(phi[c] - b[c]));
+        }
+    fine::Field add = b;
+    for (float& v : add) v -= 0.1f;
+    const fine::Field add0 = add;
+    fine::hold_near_anchors(S, b, &add);
+    const bool kept = add == add0;
+    std::printf("hold next to anchors: the thinning left %.2e mm where held, at least %.4f mm where not; an addition %s\n",
+                held, left, kept ? "kept everywhere" : "TAKEN BACK");
+    check(held < 1e-4 && left > 0.1 - 1e-5 && kept,
+          "the softening's thinning taken back next to an anchor (left alone past it); its additions kept");
+  }
+  // 11 the hold puts back no nub (STAGE 7 STEP 12B FIX): a slab, solid below z = 0, on a 24-cell grid of 0.5 mm cells;
+  //    a pin one cell wide and two tall at (6, 6) and a block two cells wide and two tall at (15..16, 15..16) stand on
+  //    it; the softening (as the finish's) took both off and thinned the face by 0.1 mm; the weight is 0 everywhere
+  {
+    const fine::Grid H = grid(24, 0.5);
+    fine::Field flat(H.size()), hard(H.size()), soft(H.size());
+    for (int k = 0; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) {
+          const std::size_t c = H.at(i, j, k);
+          flat[c] = static_cast<float>(H.z(k));
+          const bool pin = i == 6 && j == 6 && (k == 12 || k == 13);
+          const bool block = i >= 15 && i <= 16 && j >= 15 && j <= 16 && (k == 12 || k == 13);
+          hard[c] = (pin || block) ? static_cast<float>(-0.25 * H.s) : flat[c];
+          soft[c] = flat[c] + 0.1f;
+        }
+    // (a) the opening: never under the map; a flat face exactly (past the grid's first plane along z)
+    const fine::Field fo = fine::open_solid(flat, H, fine::kHoldOpenCells), ho = fine::open_solid(hard, H, fine::kHoldOpenCells);
+    bool never_adds = true;
+    double flat_off = 0.0;
+    for (std::size_t c = 0; c < H.size(); ++c) never_adds = never_adds && ho[c] >= hard[c] && fo[c] >= flat[c];
+    for (int k = 1; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) flat_off = std::max(flat_off, std::fabs(static_cast<double>(fo[H.at(i, j, k)] - flat[H.at(i, j, k)])));
+    // (b) the hold, and the rule before the fix (the hard map as it is) beside it
+    fine::Space S;
+    S.G = H;
+    S.hold = fine::hold_weight_from(H, std::vector<float>(H.size(), 0.0f));
+    fine::Field held = soft;
+    fine::hold_near_anchors(S, hard, &held);
+    fine::Field d(H.size());
+    for (std::size_t c = 0; c < H.size(); ++c) d[c] = soft[c] - hard[c];
+    const fine::Field cd = fine::gaussian(d, H, fine::kHoldSoftenCells);
+    fine::Field before = soft;
+    for (std::size_t c = 0; c < H.size(); ++c)
+      if (cd[c] > 0.0f) before[c] -= cd[c];
+    double face_off = 0.0;  // the face held flat away from the two (more than 4 cells off both), and over the pin
+    for (int k = 4; k < H.nz; ++k)
+      for (int j = 0; j < H.ny; ++j)
+        for (int i = 0; i < H.nx; ++i) {
+          const bool near_block = i >= 11 && i <= 20 && j >= 11 && j <= 20;
+          if (near_block) continue;
+          face_off = std::max(face_off, std::fabs(static_cast<double>(held[H.at(i, j, k)] - flat[H.at(i, j, k)])));
+        }
+    const std::size_t pin0 = H.at(6, 6, 12), blk0 = H.at(15, 15, 12);
+    double block_same = 0.0;
+    for (int k = 12; k <= 13; ++k)
+      for (int j = 15; j <= 16; ++j)
+        for (int i = 15; i <= 16; ++i)
+          block_same = std::max(block_same, std::fabs(static_cast<double>(held[H.at(i, j, k)] - before[H.at(i, j, k)])));
+    std::printf("no nub: the opening %s the solid, a flat face off by %.2e mm; held face off flat by %.2e mm; the pin's foot "
+                "%.3f mm (the rule before: %.3f mm); the block's foot %.3f mm, %.2e mm off the rule before\n",
+                never_adds ? "never adds to" : "ADDS TO", flat_off, face_off, held[pin0], before[pin0], held[blk0], block_same);
+    check(never_adds && flat_off < 1e-6, "the box opening keeps a flat face exactly and never adds to the solid");
+    check(face_off < 1e-4 && held[pin0] > 0.2 && before[pin0] < held[pin0] - 0.1,
+          "a pin one fine cell wide is not put back (the face held flat over it; the rule before put it back in part)");
+    check(block_same < 1e-5 && held[blk0] < 0.0f, "a block two fine cells wide is held as before (its foot inside)");
+  }
+  // 12 the hold in the anchors' tiles (STAGE 7 STEP 12B, its memory; TOSurface 12-13): the same numbers TO THE BIT as
+  //    the whole-grid weight map and the whole-grid hold it replaced (both written out here as they were), on a grid
+  //    of 70 x 45 x 38 cells (no side a whole number of tiles) with anchor cubes at a corner of the grid, across a
+  //    tile's edge, in the middle, and one cube hanging off the grid; a hard map and a softened one of uneven values
+  {
+    fine::Grid A;
+    A.nx = 70, A.ny = 45, A.nz = 38;
+    A.s = 0.5, A.h = 2.0;
+    A.o = Vec3{0.25, 0.25, 0.25};
+    A.c0[0] = -1, A.c0[1] = 0, A.c0[2] = 0;
+    A.cn[0] = 19, A.cn[1] = 12, A.cn[2] = 10;
+    std::vector<char> fx(static_cast<std::size_t>(A.cn[0]) * A.cn[1] * A.cn[2], 0);
+    auto cube = [&](int ci, int cj, int ck) { fx[(static_cast<std::size_t>(ck) * A.cn[1] + cj) * A.cn[0] + ci] = 1; };
+    cube(0, 0, 0);    // its cells are off the grid (c0 = -1 along x): no anchor
+    cube(1, 0, 0);    // the grid's corner
+    cube(9, 7, 4);    // fine cells 32..35 along x: across the first tile's edge
+    cube(9, 8, 4);
+    cube(15, 3, 9);   // the far z side of the grid
+    cube(18, 11, 2);  // the far x and y sides
+    // the whole-grid weight, as make_space made it before
+    const fine::Mask AL = fine::up(A, fx, false);
+    fine::Mask notAL(A.size());
+    for (std::size_t c = 0; c < A.size(); ++c) notAL[c] = AL[c] ? 0 : 1;
+    const std::vector<float> dd = fine::edt(notAL, A);
+    std::vector<float> wref(A.size());
+    for (std::size_t c = 0; c < A.size(); ++c) {
+      const double t = (dd[c] * A.s - fine::kHoldFullCubes * A.h) / (fine::kHoldRampCubes * A.h);
+      wref[c] = static_cast<float>(t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t);
+    }
+    const fine::HoldWeight W = fine::hold_weight(A, fx);
+    std::vector<float> wt(A.size(), 1.0f);
+    long long kept_tiles = 0, under = 0;
+    for (int tk = 0; tk < W.tn[2]; ++tk)
+      for (int tj = 0; tj < W.tn[1]; ++tj)
+        for (int ti = 0; ti < W.tn[0]; ++ti) {
+          const int sl = W.slot[(static_cast<std::size_t>(tk) * W.tn[1] + tj) * W.tn[0] + ti];
+          if (sl < 0) continue;
+          ++kept_tiles;
+          std::size_t q = static_cast<std::size_t>(sl);
+          for (int k = tk * fine::kHoldTile; k < std::min(A.nz, (tk + 1) * fine::kHoldTile); ++k)
+            for (int j = tj * fine::kHoldTile; j < std::min(A.ny, (tj + 1) * fine::kHoldTile); ++j)
+              for (int i = ti * fine::kHoldTile; i < std::min(A.nx, (ti + 1) * fine::kHoldTile); ++i) wt[A.at(i, j, k)] = W.w[q++];
+        }
+    for (const float v : wref) under += v < 1.0f ? 1 : 0;
+    const bool w_same = std::memcmp(wt.data(), wref.data(), wt.size() * sizeof(float)) == 0;
+    // the maps: a distance-like field with a ripple and a softened copy moved by an uneven amount
+    fine::Field hard(A.size()), soft(A.size());
+    for (int k = 0; k < A.nz; ++k)
+      for (int j = 0; j < A.ny; ++j)
+        for (int i = 0; i < A.nx; ++i) {
+          const double x = A.x(i), y = A.y(j), z = A.z(k);
+          const double v = 0.6 * std::sin(0.9 * x) * std::cos(0.7 * y) + 0.4 * std::sin(1.3 * z + 0.2 * x) + 0.05 * (k % 3) - 0.1;
+          hard[A.at(i, j, k)] = static_cast<float>(v);
+          soft[A.at(i, j, k)] = static_cast<float>(v + 0.08 * std::cos(2.1 * x + 1.7 * y - 0.9 * z) + 0.03);
+        }
+    // the whole-grid hold, as it was
+    fine::Field ref = soft;
+    {
+      fine::Field d = fine::open_solid(hard, A, fine::kHoldOpenCells);
+      for (std::size_t c = 0; c < d.size(); ++c) d[c] = ref[c] - d[c];
+      const fine::Field cd = fine::gaussian(d, A, fine::kHoldSoftenCells);
+      for (std::size_t c = 0; c < ref.size(); ++c) {
+        const float w = wref[c];
+        if (w < 1.0f && cd[c] > 0.0f) ref[c] -= (1.0f - w) * cd[c];
+      }
+    }
+    fine::Space S;
+    S.G = A;
+    S.hold = W;
+    fine::Field tiled = soft;
+    fine::hold_near_anchors(S, hard, &tiled);
+    long long moved = 0;
+    for (std::size_t c = 0; c < A.size(); ++c) moved += tiled[c] != soft[c] ? 1 : 0;
+    const bool h_same = std::memcmp(tiled.data(), ref.data(), ref.size() * sizeof(float)) == 0;
+    std::printf("hold in the anchors' tiles: %lld of %d tiles kept (%zu weights, the whole grid %zu); weights under 1 %lld, "
+                "%s the whole-grid map's; the hold moved %lld cells, %s the whole-grid hold's\n",
+                kept_tiles, W.tn[0] * W.tn[1] * W.tn[2], W.w.size(), A.size(), under, w_same ? "the SAME BITS as" : "NOT",
+                moved, h_same ? "the SAME BITS as" : "NOT");
+    check(under > 0 && moved > 0 && w_same && h_same && W.w.size() < A.size(),
+          "the hold in the anchors' tiles: the whole grid's weights and hold to the bit, in less memory");
   }
   std::printf("%s\n", failures ? "FAILED" : "all passed");
   return failures ? 1 : 0;

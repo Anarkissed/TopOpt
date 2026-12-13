@@ -50,6 +50,18 @@ inline constexpr double kShiftSearchCells = 6.0;
 // round about a cell wide and a wiggle a cell or two long goes.
 inline constexpr double kCreaseCells = 2.0;
 inline constexpr double kSoftenCells = 1.0;
+// STAGE 7 STEP 12B: next to his anchors the softening's thinning is taken back (fine_finish_internal.hpp,
+// hold_near_anchors; what it added stays): in full within kHoldFullCubes solve cubes of an anchor (Fixture) cube,
+// blended out over kHoldRampCubes more, through a Gaussian of kHoldSoftenCells fine cells (the hard map's steps stay
+// soft).
+inline constexpr double kHoldFullCubes = 1.0;
+inline constexpr double kHoldRampCubes = 1.0;
+inline constexpr double kHoldSoftenCells = 0.5;
+// STAGE 7 STEP 12B FIX (TOSolver 12-12, "the nub must not ship"): what the hold takes back is measured against the
+// hard map OPENED by a box of kHoldOpenCells fine cells (open_solid), so a tooth of the hard map narrower than that,
+// which the softening rightly took off, is not put back as a nub; its broad thinning, a staircase's steps and the
+// convex edges stay held.
+inline constexpr int kHoldOpenCells = 2;
 
 // ── The grid ────────────────────────────────────────────────────────────────────────────────────────────────────
 struct Grid {
@@ -97,6 +109,32 @@ std::vector<float> edt(const Mask& m, const Grid& G);
 // A Gaussian of `sigma` cells (edges repeated, truncated at 4 sigma: scipy's gaussian_filter, mode "nearest"),
 // derivative order per axis (x, y, z) 0, 1 or 2.
 Field gaussian(const Field& f, const Grid& G, double sigma, int ox = 0, int oy = 0, int oz = 0);
+// A map's solid (phi < 0) OPENED by a box `cells` fine cells on a side: whatever of the solid no such box lying wholly
+// inside it reaches is taken off, so a tooth or a ridge narrower than the box goes, while a flat face, a staircase's
+// step and a convex corner stay exactly where they are (grey-scale: the largest value over the box, the solid eroded,
+// then the smallest over the box mirrored, dilated back; edges repeated). Never adds to the solid: the result is >= phi.
+// `cells` 1 or less: phi as it is.
+Field open_solid(const Field& phi, const Grid& G, int cells);
+// How many cells past a cell `gaussian` reads along each axis (scipy's truncate 4: int(4 sigma + 0.5)).
+int gaussian_reach(double sigma);
+// STAGE 7 STEP 12B, ITS MEMORY (TOSurface 12-13, 362's ruling): the hold's weight is kept only where it is under 1,
+// next to his anchors. The fine grid is cut into tiles of kHoldTile cells a side; a tile with any weight under 1 keeps
+// all of its weights, every other tile reads 1. The numbers are the whole-grid map's to the bit (each tile's distances
+// come from a box reaching past it farther than any weight under 1 looks), at the memory of the anchors' tiles only
+// (the whole-grid map and its distance transform were a full fine map each: the motor mount's finish at 96 peaked at
+// 3.99 GiB against release 30's 3.52).
+inline constexpr int kHoldTile = 32;
+struct HoldWeight {
+  int tn[3] = {0, 0, 0};    // tiles along x, y, z
+  std::vector<int> slot;    // per tile (x fastest): -1, every weight 1; else where its weights start in `w`
+  std::vector<float> w;     // each kept tile's weights, its cells clipped to the grid, x fastest
+  bool any() const { return !w.empty(); }
+};
+// The weight from his anchor (Fixture) cubes (sg-indexed, as up() reads them): 0 within kHoldFullCubes solve cubes of
+// one, rising to 1 over kHoldRampCubes more.
+HoldWeight hold_weight(const Grid& G, const std::vector<char>& fixture_c);
+// The same from a whole-grid map (tests): the tiles with any weight under 1 keep theirs.
+HoldWeight hold_weight_from(const Grid& G, const std::vector<float>& w);
 // Trilinear sample at fine-cell coordinates (i, j, k as reals), edges repeated (map_coordinates order 1 "nearest").
 double sample(const Field& f, const Grid& G, double fi, double fj, double fk);
 // The volume (mm^3) of {phi < 0}, a cell cut by the surface counted by its share (sm_lib.vol).
@@ -131,6 +169,7 @@ struct SpaceIn {
   std::vector<char> allowed_c;       // sg-indexed: solid and not FrozenVoid
   std::vector<char> kept_c;          // sg-indexed: allowed and (FrozenSolid, Load or Fixture)
   std::vector<char> anchor_c;        // sg-indexed: every Fixture or Load cube (held as kept by Rounded edges)
+  std::vector<char> fixture_c;       // sg-indexed: every Fixture cube (his anchors: no thinning next to them, Space::hold)
   bool has_box = false;
   DesignBox box{};
   int plate_axis = 2, plate_side = -1;  // the box face on the plate side: axis 0..2, side -1 (min) or +1 (max)
@@ -152,6 +191,13 @@ struct Space {
   Field phiZ;    // the exact "don't grow here" zone (sm_zone2.zone_exact), < 0 inside it
   Field phiX;    // the exact shapes alone (Keep clears and keep-outs): the zone the cubes do not stand for
   Field phiDB;   // the design box (max of its planes), < 0 inside; without a box: -1e3 everywhere
+  // STAGE 7 STEP 12B (TOSolver's 12-10 ruling): his anchors keep their material. The weight the softening's thinning
+  // of the skin is kept with: 0 within kHoldFullCubes solve cubes of an anchor (Fixture) cube, rising to 1 over
+  // kHoldRampCubes more (hold_near_anchors: the motor mount's coarse 0.5 step read 6 % under the Python where the
+  // softening thinned the back plate beside its screw anchors by 0.05 to 0.4 mm; the zone crease's rounding,
+  // switched off, changed it by 0.1 %; held next to the loads as well, the motor face read rougher for no strength).
+  // Kept in the anchors' tiles only (HoldWeight, above).
+  HoldWeight hold;
   ZoneInfo zone;
 };
 // The space around `file` (the fine grid, the masks, the exact zone).
@@ -202,7 +248,10 @@ void finish_pass(Field& phi, const Field& p0, const Grid& G, PassReport* r);
 // pass made filled, hygiene. Made once (its fixed fields); run(factor) aims the proxy at the input's x factor.
 class WallCut {
  public:
-  WallCut(const Space& S, const Field& p0);
+  // `smooth` false (STAGE 7 STEP 12B, "Keep it as it is"): the wall cut alone on the frame's own surface: no L1
+  // (closing, Gaussian) and the last pass not softened; the let-in, the footprint into the zone, the exact cut with
+  // its rims, the same grams by one even shift, thin skins, kept pieces, windows, voids and hygiene as ever.
+  WallCut(const Space& S, const Field& p0, bool smooth = true);
   Field run(double factor, PassReport* r) const;
   double proxy_in() const { return P0_; }
 
@@ -214,6 +263,7 @@ class WallCut {
   const Field& p0_;
   Field phiE_, a_ext_, wR_, ux_, uy_, uz_;
   double P0_ = 0.0;
+  bool smooth_ = true;
   std::string prep_log_;
 };
 

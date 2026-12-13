@@ -68,12 +68,92 @@ inline void hold_anchor_centres(const Space& S, const Field& p0, Field* phi) {
     (*phi)[b] = std::min((*phi)[b], p0[b]);
   }
 }
+// STAGE 7 STEP 12B (TOSolver's ruling 12-10: "a finish may change the look, but it must not thin the part next to
+// his anchors"; his pick 12-11, one-sided): next to his anchors (Space::hold under 1) the softening's thinning is
+// taken back: d = softened - hard is what the softening moved, its Gaussian at kHoldSoftenCells (half the
+// softening's) the steady part of it, and where that moved the skin in (positive) it is undone with the weight
+// 1 - the weight. What the softening added there stays, so the finish never has less material next to an anchor than with
+// no hold (taking the additions back as well lost two anchor cube centres on A2's 0.5 step, one of a cube his model
+// fills 0.94). The convex edges that carry the load there keep their material (the motor mount's coarse 0.5 step:
+// 10.86x with no hold, 11.90x with it, the Python 11.55x: not weaker than the Python) while the hard map's
+// cell-sized steps stay soft (A2's 0.5 step: the ripple within two cubes of its anchors 7.3 deg, 6.7 with no hold,
+// 9.1 on the step's own file; the hard map itself kept there read rougher still, and a Gaussian at the softening's
+// full s read 11.05x).
+// THE FIX (12-12, TOSolver: "the nub must not ship"): d is measured against the hard map OPENED by a box of
+// kHoldOpenCells fine cells (open_solid). A tooth of the hard map narrower than two fine cells, which the softening
+// rightly took off, is no longer put back: on the motor mount's coarse 0.5 step the hard map held a loose speck of
+// three fine cells one cell off a flat wall, 0.7 cubes from an anchor, and the hold made it a pointed nub 0.67 mm proud
+// of the no-hold skin. The opening keeps a flat face, a staircase's step and a convex corner where they are, so the
+// broad thinning by the anchors is still taken back (that step: 11.78x, the hold before 11.90x, no hold 10.86x, the
+// Python 11.57x; no bump on a face stands 0.25 mm proud of the no-hold skin any more, the tallest left 0.36 mm being
+// the crisp corners of a ledge by a bolt boss).
+// ITS MEMORY (TOSurface 12-13, 362's ruling): worked out tile by tile, in the anchors' tiles only (Space::hold,
+// HoldWeight), each on its own box `pad` cells wider: the opening reads kHoldOpenCells - 1 cells each way and the
+// Gaussian gaussian_reach(kHoldSoftenCells), so every number a tile's cells take is the whole grid's to the bit (a box's
+// own edge is never read for them; where it is the grid's edge, it is read as the whole grid reads it). The new values
+// are written after every tile has read the map, as the whole grid did. The opening and the Gaussian were full fine
+// maps each, made twice a pass.
+inline void hold_near_anchors(const Space& S, const Field& hard, Field* phi) {
+  const HoldWeight& W = S.hold;
+  const Grid& G = S.G;
+  if (!W.any() || phi->size() != G.size() || hard.size() != G.size() ||
+      W.slot.size() != static_cast<std::size_t>(W.tn[0]) * W.tn[1] * W.tn[2])
+    return;
+  const int pad = gaussian_reach(kHoldSoftenCells) + std::max(0, kHoldOpenCells - 1);
+  const int N[3] = {G.nx, G.ny, G.nz};
+  std::vector<std::size_t> at;
+  std::vector<float> to;
+  for (int tk = 0; tk < W.tn[2]; ++tk)
+    for (int tj = 0; tj < W.tn[1]; ++tj)
+      for (int ti = 0; ti < W.tn[0]; ++ti) {
+        const int sl = W.slot[(static_cast<std::size_t>(tk) * W.tn[1] + tj) * W.tn[0] + ti];
+        if (sl < 0) continue;
+        const int t[3] = {ti, tj, tk};
+        int lo[3], hi[3], blo[3], bhi[3];
+        for (int a = 0; a < 3; ++a) {
+          lo[a] = t[a] * kHoldTile, hi[a] = std::min(N[a], lo[a] + kHoldTile);
+          blo[a] = std::max(0, lo[a] - pad), bhi[a] = std::min(N[a], hi[a] + pad);
+        }
+        Grid B = G;
+        B.nx = bhi[0] - blo[0], B.ny = bhi[1] - blo[1], B.nz = bhi[2] - blo[2];
+        B.o = Vec3{G.x(blo[0]), G.y(blo[1]), G.z(blo[2])};
+        Field hb(B.size()), pb(B.size());
+        for (int k = 0; k < B.nz; ++k)
+          for (int j = 0; j < B.ny; ++j) {
+            const std::size_t src = G.at(blo[0], blo[1] + j, blo[2] + k), dst = B.at(0, j, k);
+            for (int i = 0; i < B.nx; ++i) hb[dst + i] = hard[src + i], pb[dst + i] = (*phi)[src + i];
+          }
+        Field d = open_solid(hb, B, kHoldOpenCells);
+        drop(hb);
+        for (std::size_t c = 0; c < d.size(); ++c) d[c] = pb[c] - d[c];
+        drop(pb);
+        const Field cd = gaussian(d, B, kHoldSoftenCells);
+        std::size_t q = static_cast<std::size_t>(sl);
+        for (int k = lo[2]; k < hi[2]; ++k)
+          for (int j = lo[1]; j < hi[1]; ++j)
+            for (int i = lo[0]; i < hi[0]; ++i, ++q) {
+              const float w = W.w[q];
+              const float v = cd[B.at(i - blo[0], j - blo[1], k - blo[2])];
+              if (w < 1.0f && v > 0.0f) {
+                const std::size_t c = G.at(i, j, k);
+                float p = (*phi)[c];
+                p -= (1.0f - w) * v;
+                at.push_back(c), to.push_back(p);
+              }
+            }
+      }
+  for (std::size_t n = 0; n < at.size(); ++n) (*phi)[at[n]] = to[n];
+}
 template <class Cells, class Search>
 Field soften_at(const Space& S, const Field& p0, double PT, double* shift, Cells&& cells, Search&& search) {
-  Field phi = soften(cells(*shift), S.G);
+  Field hard = cells(*shift);
+  Field phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   const double loss = PT - printed(phi, S);
   *shift = search(PT + loss);
-  phi = soften(cells(*shift), S.G);
+  hard = cells(*shift);
+  phi = soften(hard, S.G);
+  hold_near_anchors(S, hard, &phi);
   hold_anchor_centres(S, p0, &phi);
   return phi;
 }

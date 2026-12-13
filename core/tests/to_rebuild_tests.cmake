@@ -288,6 +288,13 @@ add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
 target_link_libraries(test_to_fine_finish PRIVATE topopt)
 add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
 
+# Stage 7 step 12b, the preview's grid: the grid keys' refusals, the setup refusals a finer grid can clear, the
+# fallback's steps, and the move across grids (the target grid's own kept zone; a ball's volume; its own grid as it
+# was). Milliseconds.
+add_executable(test_to_carve_grid tests/unit/test_to_carve_grid.cpp)
+target_link_libraries(test_to_carve_grid PRIVATE topopt)
+add_test(NAME to_carve_grid COMMAND test_to_carve_grid)
+
 # Stage 7 step 20: the app's frames.bin reader on hand-made files (stored and deflated). Pure C++, under a second.
 add_executable(test_to_carve_frames_read tests/unit/test_to_carve_frames_read.cpp)
 target_link_libraries(test_to_carve_frames_read PRIVATE topopt)

@@ -46,6 +46,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <stdexcept>
@@ -54,6 +55,7 @@
 
 #include "topopt/carve_words.hpp"  // the carve's words on screen (release 30, his 12-12 answer)
 #include "topopt/job.hpp"
+#include "topopt/voxel.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/settings.hpp"
 
@@ -104,6 +106,14 @@ enum class CarveCheckFrames {
 // "step_ends" / "every_frame" -> CarveCheckFrames. False for any other name.
 bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out);
 const char* carve_check_frames_name(CarveCheckFrames rule);
+
+// PREVIEW OR FINAL (stage 7 step 12b, his 12-07 ruling; the job key `carve.role`, spelled as B2 spells it). The
+// preview runs on a grid 1.42 times coarser than the chosen Quality's and comes in first; the final runs at the
+// chosen Quality. The engine records it, and only a preview may take `resolution_fallback` (CarveOptions below).
+enum class CarveRole { Final, Preview };
+// "final" / "preview" -> CarveRole. False for any other name.
+bool carve_role_from_name(const std::string& name, CarveRole* out);
+const char* carve_role_name(CarveRole role);
 
 // THE APP'S LIVE RUN (stage 7 step 15, the engine half). One frame as it goes to frames.bin: the numbers of its FRAME
 // line, and where its record sits in the file. `start_seed` is the start's own seed (a redo's: its input start).
@@ -212,6 +222,38 @@ struct CarveOptions {
   std::function<void(const CarveFrameEvent&)> on_frame;
   std::function<void(int step, int round)> on_round;
 
+  // ── THE PREVIEW'S GRID (stage 7 step 12b; to_carve_grid.inc) ──
+  // `carve.role`: recorded in carve.json; only a preview may take a fallback.
+  CarveRole role = CarveRole::Final;
+  // `carve.resolution_fallback` (a preview only; 0 = absent, off): the app sends the chosen Quality's resolution.
+  // If the job's setup at its own `resolution` is refused because a load, anchor or kept region falls under the
+  // job's 16-cube floor there (carve_grid_refusal), the setup is tried one step finer at a time up to this value and
+  // the carve runs at the first that passes; the log says so and carve.json records `resolution_used`. Without it a
+  // refused resolution is refused as today. Refused on a final, and when not above `resolution` or above 512.
+  // It also names the FINAL grid of a preview that runs coarser (TOSolver's 12-10 ruling: a preview step, the
+  // "Whole path alongside" final's step and the redo of it weigh the same): a made main blob is pushed out one cube
+  // of the final grid (a length), and a made start without a reference file is measured against the same seed's
+  // start made on the final grid and moved onto the preview's (ref_final_grid.fill.f32; carve.json
+  // "ref_final_grid"), as Acoarse's reference was. A redo of such a preview remakes that start on its own grid.
+  // And every full check of such a preview (the start's, each step's end, a checked frame) runs at the final grid
+  // (TOSolver's 12-10 ruling: the coarse grid's own check reads about 1.5x too strong); the frames between step ends
+  // carry the run's own estimate x the latest calibration (the final grid's check over the run's own reading of the
+  // same shape). carve.json records "check_resolution" and each step's "about_scale".
+  int resolution_fallback = 0;
+  // THE MOVE ACROSS GRIDS (set by carve_redo_job: a redo from a coarser preview). When the start (`fill`) is on
+  // another grid than this job's, it is moved onto this grid by signed distance with this grid's own kept zone
+  // (carve_fill_to_grid; the Python's resample_fill.py) instead of being refused, and written as moved.fill.f32. The
+  // reference is then the start made on this grid from `move_ref_seed` (the input run's made start: the same blob
+  // on both grids, so a step's weight means what the final path's means), or, for a file start (-1), the reference
+  // file moved the same way. His drawn parts are written for `move_run_dir` (the redo's own run): the input run's
+  // were drawn on its own grid's kept cubes. A start on this job's grid is read exactly as before.
+  bool move_across_grids = false;
+  int move_ref_seed = -1;
+  std::string move_run_dir;
+  // TEST ONLY (--move-only, the move's check against the Python's resample_fill.py): `fill` moved onto this job's
+  // grid, written as moved.fill.f32 (+ sidecar) to the output folder, and nothing else (no start, no check, no carve).
+  bool move_only = false;
+
   // Set by carve_redo_job (below) only; a path leaves them as they are.
   int step_base = 0;           // the steps are numbered from this (a redo of path step k is step k)
   bool split_before = false;   // the input path split before this step: no step here is its first split
@@ -243,8 +285,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
 // before's end design exactly (rung<k-1>.fill.f64), or from the start for step 0, with the input run's own recipe
 // (its carve.json "recipe": the ladder, the reference, the settle numbers, the frame spacing, the threads).
 // `settle_set` / `snap_set`: the redo's own --settle / --snap numbers in place of the input run's. A Generative
-// Design (remove only) run is refused: its frames are final as they go. The input must be on this job's grid (a
-// coarser preview's redo moves its design across grids: step 12b, not here).
+// Design (remove only) run is refused: its frames are final as they go. THE TARGET GRID IS THE JOB'S ROOT
+// `resolution` (step 12b): when the preview ran coarser, the step before's design is moved onto this grid by signed
+// distance with this grid's own kept zone (CarveOptions::move_across_grids; written as moved.fill.f32 beside the
+// redo), and the step's weight is measured against the input run's start made on this grid from its own seed (the
+// same blob on both grids); a preview on a finer grid than the job's is refused.
 // THE MATCH: a pick at the step's end takes the redone step's end; a pick between step ends takes the redone frame
 // whose printed grams are nearest the picked frame's when those were checked (every redone frame then gets its own
 // full check, step 8, so its grams are measured), else the one whose weight share is nearest (the run's "about"
@@ -268,6 +313,45 @@ struct CarveRedoAsk {
 };
 CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                               const SettingsRules& rules, const CarveRedoAsk& ask);
+
+// ── THE PREVIEW'S GRID (stage 7 step 12b; to_carve_grid.inc), the pieces the carve and the finish share ──────────
+// The refusal of the grid keys, or "" when they may run: `resolution_fallback` (0 = absent) on a final, not above
+// `resolution`, or above 512.
+std::string carve_grid_keys_refusal(CarveRole role, int resolution, int resolution_fallback);
+// True when `what` (a job setup's refusal) is one a finer grid can clear: a load, anchor or kept region under the
+// job's 16-cube floor at this resolution (a split region's sliver floor; a load's or the anchors' faces that tag no
+// cube). `region` (when given) gets the region and its count, for the log. False for every other refusal.
+bool carve_grid_refusal(const std::string& what, std::string* region);
+// THE FALLBACK'S STEPS: `try_at(r)` sets the job up at resolution r and returns "" when it passes, else its refusal.
+// From `asked` one step finer at a time up to `fallback`, the first that passes is used; a refusal that is not a
+// grid refusal is thrown as it is (JobError); every one refused up to `fallback` is thrown naming the range and the
+// last refusal. `fallback` 0 (absent): only `asked` is tried, and its refusal is thrown as it is.
+struct CarveGridWalk {
+  int asked = 0, used = 0;
+  struct Refused {
+    int resolution = 0;
+    std::string region;  // carve_grid_refusal's region
+  };
+  std::vector<Refused> refused;
+};
+CarveGridWalk carve_walk_resolution(int asked, int fallback, const std::function<std::string(int)>& try_at);
+// THE MOVE ACROSS GRIDS (the Python's resample_fill.py, as the coarse study's Arefine and "Finish it" used it): a
+// fill (0..1 per cube of `from`, index i + nx (j + ny k)) moved onto `to`, any two grids of one job:
+//   1 the fill to a signed distance f in mm on `from`: inside its own skin band (0 < fill < 1) f = (0.5 - fill) h;
+//     elsewhere the exact Euclidean distance between cube centres to the other side (fill >= 0.5 is the body),
+//     shifted half a cube to the skin;
+//   2 f read at every cube centre of `to` (trilinear; beyond `from`'s outer centres, its edge values);
+//   3 the fill there = clamp(0.5 - f / h_to, 0, 1), the same rule at the target's own cube size;
+//   4 THAT GRID'S OWN KEPT ZONE: every `kept` cube (to-indexed) 1, every cube not `allowed` 0.
+// Only the geometry of `from` and `to` is read (nx, ny, nz, spacing, origin). `info` (when given) gets the design
+// volumes (mm^3, the fills' sums times the cube volume) before and after, and the body cubes (fill >= 0.5) after.
+struct CarveMoveInfo {
+  double volume_from_mm3 = 0.0, volume_to_mm3 = 0.0;
+  std::size_t body_cubes = 0, kept_cubes = 0;
+};
+std::vector<double> carve_fill_to_grid(const VoxelGrid& from, const std::vector<double>& fill, const VoxelGrid& to,
+                                       const std::vector<char>& allowed, const std::vector<char>& kept,
+                                       CarveMoveInfo* info = nullptr);
 
 // THE FINISH ON THE PICK (stage 7 step 12; the job mode `carve_finish`, B2; to_carve_finish.inc, the geometry in
 // fine_finish.hpp). The input is named by run, start, step and round (`input.*`), never by a file path: a frame
@@ -293,7 +377,17 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
 // job's safety margin, or the file is not clean; such a file is never offered. Writes to
 // `<runs_dir>/<run_id>/start<input.start>/`: finished.stl, finished.fill.f64 (+ .json), finished_check/, and
 // carve.json with mode "carve_finish", the input, every kept part, passes and the reason; one `FINISH ...` line
-// on stdout. Refused for now: `finish.keep_as_is` and a frame on another grid (both step 12b).
+// on stdout.
+// STEP 12B, A FRAME OF A PREVIEW ON A COARSER GRID (the input run's carve.json: role "preview", resolution_used below
+// this job's resolution): "Finish it" moves the frame onto `grid_resolution`'s grid (the job's root resolution when
+// 0; never under the preview's) by signed distance with that grid's own kept zone (carve_fill_to_grid), meshes it at
+// 0.5 there, checks it, keeps those grams, and runs the finish above. "Keep it as it is" (`keep_as_is`) keeps the
+// frame's own surface (the step's file, or the frame meshed on the preview's grid): no rejoin, no smoothing, no
+// tubes, no Rounded edges; the wall cut alone (fine::WallCut without L1), his drawn parts welded, the file check on
+// every kept part and the full check on the job's own grid; no grams matched. Refused: `keep_as_is` on a final frame
+// (or a preview on the job's own grid), with `tubes` or `grid_resolution`; `grid_resolution` other than the job's for
+// a final frame. carve.json's input records "frame" (the input run's role), "resolution_used" and the picked
+// frame's own numbers; "finish" records keep_as_is, the grid and the check's grid, and "moved".
 struct CarveFinishAsk {
   std::string runs_dir, run_id;
   CarveOptions::Redo input;         // input.run, input.start, input.step, input.round (-1 = "end")

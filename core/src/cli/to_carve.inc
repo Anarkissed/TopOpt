@@ -391,17 +391,24 @@ void carve_write_resume(const std::string& path, const CarveResumeRecord& r) {
 
 }  // namespace
 
-CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, const std::string& out_dir,
+CarveJobResult carve_job(const JobDescription& job_asked, const std::string& job_dir, const std::string& out_dir,
                          const MaterialLibrary& materials, const SettingsRules& rules, const CarveOptions& opt) {
   const auto t_all = std::chrono::steady_clock::now();
   const bool redo = !opt.redo.input_run.empty();  // a redo (carve_redo_job): one step of a path, redone
+  // STEP 12B: the job as it runs. Its resolution is the one asked, or with carve.resolution_fallback the one the
+  // preview's grid used (carve_setup_on_grid below), so the run and every check it makes are on one grid.
+  JobDescription job = job_asked;
+  {
+    const std::string why = carve_grid_keys_refusal(opt.role, job.resolution, opt.resolution_fallback);
+    if (!why.empty()) throw JobError("carve: " + why);
+  }
   // ── THE JOB'S OWN SETUP (the trial's grow_job, its --carve-fill branch) ──────────────────────
   if (opt.threads > 0) fea_set_matfree_threads(opt.threads);
   refuse_flexible_job(job, "carve_job");
   if (job.mode != "minimize_plastic") throw JobError("carve: unsupported mode: " + job.mode);
   if (materials.find(job.material) == materials.end())
     throw JobError("material \"" + job.material + "\" is not in the material library");
-  if (opt.start_seed < 0 && (opt.fill.empty() || opt.ref.empty()))
+  if (opt.start_seed < 0 && (opt.fill.empty() || (opt.ref.empty() && !opt.move_only)))
     throw JobError("carve: give the start (--fill) and the reference (--ref), or a made start (--start-seed)");
   if (opt.start_seed >= 0 && !opt.fill.empty())
     throw JobError("carve: give one start: a file (--fill) or a made start (--start-seed), not both");
@@ -420,13 +427,27 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   } catch (const PartError& e) {
     throw JobError(std::string("cannot import model \"") + job.model + "\": " + e.what());
   }
-  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's.
-  JobSetup setup = build_job_setup(job, model, model_is_mesh, materials);
+  // THE run's own setup: the kept bodies, keep-outs and keep-clears are the run's. With carve.resolution_fallback
+  // (a preview; step 12b, to_carve_grid.inc) one step finer at a time until a load or kept region clears the floor.
+  CarveGridWalk grid_walk;
+  JobSetup setup = carve_setup_on_grid(job, model, model_is_mesh, materials, opt, &grid_walk);
   const SolvedDesignDomain domain = resolve_design_domain(setup.grid, setup.bcs, setup.options);
   const DesignMask mask = design_domain_mask(domain, setup.options);
   const VoxelGrid& G = domain.grid;
   const std::size_t n = G.voxel_count();
   const double h = G.spacing;
+  // STEP 12B (TOSolver's 12-10 ruling): A PREVIEW ON A COARSER GRID CHECKS AT THE FINAL GRID. Every full check (the
+  // start's, each step's end, a checked frame) reads the file at carve.resolution_fallback, the chosen Quality's
+  // resolution: the coarse grid's own check reads about 1.5x too strong (the motor mount's 0.5 step: 17.51x at 45,
+  // 11.25x at 64, the same step redone at 64 11.69x), so the numbers on the frames and the path's end are the final
+  // grid's. The frames between step ends carry the run's own estimate on its grid scaled by the latest calibration:
+  // the check at the final grid over the run's own reading of the same shape (the start's own check on this grid,
+  // then each step's end). Without the key, a final, or a preview on its own grid: the job's own grid, as before.
+  const bool check_final_grid = opt.role == CarveRole::Preview && opt.resolution_fallback > job.resolution;
+  JobDescription job_check = job;
+  if (check_final_grid) job_check.resolution = opt.resolution_fallback;
+  double about_scale = 1.0;  // the frames' estimate x this: the final grid's check over the run's own reading
+  double end_estimate = -1.0;  // a coarse preview: the run's own estimate of the step's end design (its calibration)
   // The kept cubes (the joined check): the voxels the design mask pins solid, and the load and
   // anchor voxels, inside the allowed space. (The trial grouped them into 26-connected islands
   // first; the check reads only their union, so the answer is the same.)
@@ -453,9 +474,115 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     fill_name = join_path(out_dir, "start.fill.f32");
     if (ref_name.empty()) ref_name = fill_name + " (the start itself)";
   }
-  const std::vector<double> fill_in = opt.start_seed >= 0 ? made_start : carve_read_fill(opt.fill, "--fill", G);
-  const std::vector<double> ref_in =
-      opt.start_seed >= 0 && opt.ref.empty() ? made_start : carve_read_fill(opt.ref, "--ref", G);
+  // STEP 12B, THE MOVE ACROSS GRIDS (a redo from a coarser preview; to_carve_grid.inc): a start file on another grid
+  // is moved onto this one with this grid's own kept zone; a start on this grid is read exactly as before.
+  CarveMoved moved_fill, moved_ref;
+  bool ref_made_here = false;
+  std::string ref_final_grid_json;  // a preview's reference made on the final grid (below)
+  auto zone_here = [&](std::vector<char>* allowed_c, std::vector<char>* kept_c) {  // this grid's own kept zone
+    allowed_c->assign(n, 0), kept_c->assign(n, 0);
+    for (std::size_t v = 0; v < n; ++v) {
+      const MaskValue mv = mask.size() == n ? mask[v] : MaskValue::Active;
+      (*allowed_c)[v] = G.tags[v] != VoxelTag::Empty && mv != MaskValue::FrozenVoid;
+      (*kept_c)[v] = (*allowed_c)[v] && (mv == MaskValue::FrozenSolid || G.tags[v] == VoxelTag::Load ||
+                                         G.tags[v] == VoxelTag::Fixture);
+    }
+  };
+  auto start_file_in = [&](const std::string& path, const std::string& flag, const std::string& name,
+                           CarveMoved* rec) -> std::vector<double> {
+    if (opt.move_across_grids) {
+      VoxelGrid from;
+      const std::vector<double> vals = carve_read_fill_any(path, flag, &from);
+      if (!carve_grid_is(from, G)) {
+        if (from.spacing < G.spacing - 1e-9)
+          throw JobError("carve " + flag + ": " + path + " is on a finer grid (" + std::to_string(from.spacing) +
+                         " mm cubes) than this job's (" + std::to_string(G.spacing) +
+                         " mm): a design moves to the same or a finer grid");
+        std::vector<char> allowed_c, kept_c;
+        zone_here(&allowed_c, &kept_c);
+        return carve_move_fill_file(path, flag, from, vals, G, allowed_c, kept_c, out_dir, name, rec);
+      }
+    }
+    return carve_read_fill(path, flag, G);
+  };
+  if (opt.move_only) {  // TEST ONLY: the move alone
+    if (opt.fill.empty() || !opt.move_across_grids) throw JobError("carve: --move-only takes --fill");
+    start_file_in(opt.fill, "--fill", "moved", &moved_fill);
+    if (!moved_fill.moved) throw JobError("carve: --move-only: " + opt.fill + " is already on this job's grid");
+    const std::string mj = join_path(out_dir, "moved.json.record");
+    std::ofstream(mj) << moved_fill.json << "\n";
+    CarveJobResult result;
+    result.summary_path = mj;
+    return result;
+  }
+  const std::vector<double> fill_in =
+      opt.start_seed >= 0 ? made_start : start_file_in(opt.fill, "--fill", "moved", &moved_fill);
+  const std::vector<double> ref_in = [&]() -> std::vector<double> {
+    if (opt.start_seed >= 0 && opt.ref.empty() && opt.role == CarveRole::Preview &&
+        opt.resolution_fallback > job.resolution) {
+      // STEP 12B (TOSolver's 12-10 ruling): a preview on a coarser grid weighs each step as the FINAL's same step.
+      // Its reference is the same seed's start made on the final grid (the chosen Quality's, resolution_fallback),
+      // moved onto this grid by signed distance with this grid's own kept zone (as Acoarse's reference was), so a
+      // preview step, the "Whole path alongside" final's step and the redo of it carve to the same weight.
+      const auto t_ref = std::chrono::steady_clock::now();
+      try {
+        JobDescription jf = job;
+        jf.resolution = opt.resolution_fallback;
+        const JobSetup sf = build_job_setup(jf, model, model_is_mesh, materials);
+        const SolvedDesignDomain df = resolve_design_domain(sf.grid, sf.bcs, sf.options);
+        const DesignMask mf = design_domain_mask(df, sf.options);
+        CarveOptions so = opt;
+        so.role = CarveRole::Final;  // made as the final makes it
+        so.resolution_fallback = 0;
+        so.start_only = false;
+        so.dump_layout.clear();
+        const std::string fdir = join_path(out_dir, "final_grid_start");
+        std::error_code fe;
+        std::filesystem::create_directories(fdir, fe);
+        std::fprintf(stderr, "[carve] the reference: this start (seed %d) made on the final grid (resolution %d)\n",
+                     opt.start_seed, opt.resolution_fallback);
+        const CarveStartResult sr = carve_make_start(jf, model, model_is_mesh, materials, df.grid, mf, so, fdir);
+        std::vector<char> allowed_c, kept_c;
+        zone_here(&allowed_c, &kept_c);
+        const std::vector<double> r = carve_move_fill_file(join_path(fdir, "start.fill.f32"), "the reference",
+                                                           df.grid, sr.fill, G, allowed_c, kept_c, out_dir,
+                                                           "ref_final_grid", &moved_ref);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_ref).count();
+        char b[200];
+        std::snprintf(b, sizeof(b), "{\"resolution\": %d, \"seed\": %d, \"seconds\": %.3f}", opt.resolution_fallback,
+                      opt.start_seed, secs);
+        ref_final_grid_json = b;
+        std::fprintf(stderr, "[carve] the reference made on the final grid and moved here in %.1f s\n", secs);
+        ref_name = moved_ref.file + " (this start, seed " + std::to_string(opt.start_seed) +
+                   ", made on the final grid, resolution " + std::to_string(opt.resolution_fallback) +
+                   ", moved onto this grid)";
+        return r;
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[carve] the reference: the final grid (resolution %d) cannot be set up (%s); the start "
+                             "itself is the reference\n", opt.resolution_fallback, e.what());
+      }
+      return made_start;
+    }
+    if (opt.start_seed >= 0 && opt.ref.empty()) return made_start;
+    if (moved_fill.moved && opt.move_ref_seed >= 0) {
+      // The input run's own start, made on THIS grid from its seed (the same blob on both grids): a step's weight
+      // here is the share of it the final path's step would carve to.
+      CarveOptions so = opt;
+      so.start_seed = opt.move_ref_seed;
+      so.start_only = false;
+      so.dump_layout.clear();
+      std::fprintf(stderr, "[carve] the reference on this grid: the input run's start (seed %d), made here\n",
+                   opt.move_ref_seed);
+      const CarveStartResult st = carve_make_start(job, model, model_is_mesh, materials, G, mask, so, out_dir);
+      ref_made_here = true;
+      ref_name = join_path(out_dir, "start.fill.f32") + " (the input run's start, seed " +
+                 std::to_string(opt.move_ref_seed) + ", made on this grid)";
+      return st.fill;
+    }
+    return start_file_in(opt.ref, "--ref", "ref_moved", &moved_ref);
+  }();
+  if (moved_fill.moved) fill_name = moved_fill.file + " (moved from " + opt.fill + ")";
+  if (moved_ref.moved && ref_final_grid_json.empty()) ref_name = moved_ref.file + " (moved from " + opt.ref + ")";
   if (fill_in.size() != n || mask.size() != n) throw JobError("carve: the start is not on the solve grid");
 
   // ── THE START (the trial's grow_carve from here on) ─────────────────────────────────────────
@@ -503,6 +630,22 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   }
   std::fprintf(stderr, "[carve] the start's own check (the fill's surface): margin %.3f, %.1f g printed (%.1f g solid)\n",
                start_margin, start_grams, start_solid_grams);
+  if (check_final_grid) {
+    const double m_own = start_margin;
+    try {
+      const AnalyzeJobResult ar = analyze_job(job_check, job_dir, join_path(cdir, "start_check_final_grid"), materials,
+                                              rules, fill_stl, SmoothRequest{});
+      start_margin = ar.analysis.margin_effective;
+      start_grams = ar.voxel_mass_grams;
+      start_solid_grams = ar.mesh_mass_grams;
+      if (m_own > 0.0 && start_margin > 0.0) about_scale = start_margin / m_own;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[carve] the start's check at the final grid refused: %s\n", e.what());
+    }
+    std::fprintf(stderr, "[carve] the preview checks at the final grid (resolution %d): the start reads margin %.3f, "
+                         "%.1f g printed (%.1f g solid) there; the run's own estimates x %.4f until the first step's end\n",
+                 job_check.resolution, start_margin, start_grams, start_solid_grams, about_scale);
+  }
   std::string json = "{\n  \"kind\": \"carve\", \"mode\": \"" + std::string(redo ? "carve_redo" : "carve_path") +
                      "\", \"start_from\": \"" +
                      std::string(opt.start_seed < 0 ? "fill" : opt.start_seed == 0 ? "main_blob" : "random") + "\"" +
@@ -513,6 +656,12 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                      ", \"voxel_mm\": " + std::to_string(h) + ",\n  \"start_margin\": " +
                      std::to_string(start_margin) + ", \"start_printed_grams\": " + std::to_string(start_grams) +
                      ", \"start_solid_grams\": " + std::to_string(start_solid_grams);
+  // STEP 12B: the grid (role, resolution asked and used, the fallback), and a start moved across grids.
+  json += ",\n  " + carve_grid_json(opt, grid_walk).substr(2);
+  if (moved_fill.moved) json += ",\n  \"moved\": " + moved_fill.json;
+  if (moved_ref.moved) json += ",\n  \"ref_moved\": " + moved_ref.json;
+  if (ref_made_here) json += ",\n  \"ref_made_here\": {\"seed\": " + std::to_string(opt.move_ref_seed) + "}";
+  if (!ref_final_grid_json.empty()) json += ",\n  \"ref_final_grid\": " + ref_final_grid_json;
   // ── THE STEPS: the reference's own weight (measured as the start's: kept parts solid, keep-outs
   // and the space outside the part empty) times each --rungs share; those are the steps exactly. ──
   std::vector<double> rungs;
@@ -543,8 +692,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     // start file, the reference file, the ladder's shares as given, the step rule's numbers, the frame spacing, the
     // threads); carve_redo_job reads it. Paths are absolute; a made start's files are this folder's start.fill.f32.
     std::error_code ae;
-    const std::string start_file = opt.start_seed >= 0 ? join_path(out_dir, "start.fill.f32") : opt.fill;
-    const std::string ref_file = opt.ref.empty() ? start_file : opt.ref;
+    // Step 12b: a start moved across grids is its moved file; a reference made or moved here is that one.
+    const std::string start_file = opt.start_seed >= 0 ? join_path(out_dir, "start.fill.f32")
+                                   : moved_fill.moved  ? moved_fill.file
+                                                       : opt.fill;
+    const std::string ref_file = ref_made_here    ? join_path(out_dir, "start.fill.f32")
+                                 : moved_ref.moved ? moved_ref.file
+                                 : opt.ref.empty() ? start_file
+                                                   : opt.ref;
     char st[160];
     std::snprintf(st, sizeof(st), "\"settle\": [%.17g, %d, %d], \"snap_every\": %d, \"threads\": %d", opt.settle_cubes,
                   opt.settle_rounds, opt.settle_cap, opt.snap_every, opt.threads);
@@ -693,7 +848,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   for (const std::size_t v : kept_voxels) keptm[v] = 1;
   // HIS DRAWN PARTS, one mesh per run, written by the run's first start; and the trim zone every frame is shown
   // with (to_carve_frames.inc).
-  const std::string dp_path = join_path(opt.run_dir.empty() ? cdir : opt.run_dir, "drawn_parts.stl");
+  // Step 12b: a design moved across grids is shown with drawn parts made on this grid's kept cubes (its own run's).
+  const std::string dp_path = join_path(moved_fill.moved && !opt.move_run_dir.empty() ? opt.move_run_dir
+                                        : opt.run_dir.empty()                       ? cdir
+                                                                                    : opt.run_dir,
+                                        "drawn_parts.stl");
   std::error_code dp_ec;
   const bool dp_have = std::filesystem::exists(dp_path, dp_ec);
   const CarveDrawn drawn = carve_drawn(G, keptm, model.drawn_mesh(), job.keep_regions, !dp_have);
@@ -798,6 +957,10 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (ev.boundary) {  // the step's design (after the rejoin): written after its check, below
       end_design = *ev.density;
       end_round = ev.iteration;
+      // A coarse preview: the run's own estimate of this very shape, the same reading the frames between carry, so
+      // the step's check at the final grid over it calibrates the next step's frames (one estimate, about 0.6 s on
+      // the motor mount at 45; the run's own margin reads 1 to 3 % under it).
+      end_estimate = check_final_grid ? own_estimate(ev) : -1.0;
       return;
     }
     last_round = *ev.density;  // the step's last round, as made (before the rejoin)
@@ -810,14 +973,14 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     f.share = ref_af > 0.0 ? af / ref_af : 0.0;
     f.grams = about_g > 0.0 && about_af > 0.0 ? about_g * (af / about_af) : -1.0;
     const double est = own_estimate(ev);
-    f.margin = est;
+    f.margin = check_final_grid && est >= 0.0 ? est * about_scale : est;
     f.estimate = est;
     if (est >= 0.0) f.flags |= kFrameMarginAbout;
     f.pieces = carve_pieces(G, *ev.density, keptm, kept_voxels, piece_lab);
     if (check_every) {  // step 8: this frame's own full check, before it is written
       char nm[48];
       std::snprintf(nm, sizeof(nm), "frame_s%d_r%d", f.step, f.round);
-      const CarveCheck c = carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm);
+      const CarveCheck c = carve_check_surface(job_check, job_dir, materials, rules, G, *ev.density, cdir, nm);
       if (opt.threads > 0) fea_set_matfree_threads(opt.threads);  // the check re-pinned them
       f.check_s = c.seconds;
       frame_check_s += c.seconds;
@@ -828,6 +991,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         f.flags = (f.flags & ~static_cast<std::uint32_t>(kFrameMarginAbout)) | kFrameGramsChecked | kFrameMarginChecked;
         about_af = af;
         about_g = c.grams;
+        if (check_final_grid && f.estimate > 0.0) about_scale = c.margin / f.estimate;
         ++frames_checked;
         std::fprintf(stderr, "[carve] frame step %d round %d: the full check on its own surface: %.3fx (peak %.2f MPa), "
                              "%.1f g printed (%.1f g solid); %.1f s; the run's own estimate %.3fx (%.1f s)\n",
@@ -913,7 +1077,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (!m.empty()) {
       write_stl_file(rp, m);
       try {
-        const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
+        const AnalyzeJobResult ar = analyze_job(job_check, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
                                                 materials, rules, rp, SmoothRequest{});
         chk_margin = ar.analysis.margin_effective;
         chk_peak = ar.analysis.max_von_mises;
@@ -947,7 +1111,20 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const bool first_split = split_here && first_split_step < 0 && !opt.split_before;
     if (first_split) first_split_step = static_cast<int>(rs);
     const bool checked = chk_margin >= 0.0;
-    const double strength = checked ? chk_margin : v.report.margin_effective;
+    // (a coarse preview's unchecked step: the run's own reading of its end, calibrated as the frames' are)
+    const double own_end = end_estimate > 0.0 ? end_estimate : v.report.margin_effective;
+    const double strength = checked            ? chk_margin
+                            : check_final_grid ? own_end * about_scale
+                                               : v.report.margin_effective;
+    if (check_final_grid && checked && own_end > 0.0) {
+      about_scale = chk_margin / own_end;
+      std::fprintf(stderr, "[carve] rung %zu: checked at the final grid (resolution %d): %.3fx against the run's own %s "
+                           "%.3fx on its grid; the next step's estimates x %.4f\n",
+                   rs, job_check.resolution, chk_margin, end_estimate > 0.0 ? "estimate of the same shape" : "margin",
+                   own_end, about_scale);
+    }
+    const double end_estimate_used = end_estimate;
+    end_estimate = -1.0;
     const bool fails = strength < pass_mark;
     const bool breaks = !joined;
     const bool last = fails || breaks || r + 1 == rungs.size();  // the ladder stops after this step
@@ -1041,6 +1218,9 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
             std::to_string(held_by.size()) + ", \"kept_voxels_unprinted\": " + std::to_string(kept_unprinted) +
             ", \"specks\": " + std::to_string(specks) + ", \"optimiser_s\": " + std::to_string(opt_s) +
             ", \"total_s\": " + std::to_string(all_s) + ", \"stl\": \"rung" + std::to_string(rs) + ".stl\"" + path_json +
+            (check_final_grid ? ", \"own_estimate_end\": " + std::to_string(end_estimate_used) + ", \"about_scale\": " +
+                                    std::to_string(about_scale)
+                              : std::string()) +
             "}";
     seed_design = rho;  // the next step starts from this one (the ladder's own warm start)
     // That design, saved exactly: rung<r>.fill.f64 (raw little-endian float64, one value per solve
@@ -1312,6 +1492,21 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
     o.fill = idx == 0 ? fj::as_string(fj::require(*rec, "start_file", cj_path), "start_file")
                       : join_path(in_dir, "rung" + std::to_string(k - 1) + ".fill.f64");
     o.ref = fj::as_string(fj::require(*rec, "ref_file", cj_path), "ref_file");
+    // STEP 12B: THE TARGET GRID IS THIS JOB'S (its root resolution, the chosen Quality's). When the preview ran
+    // coarser, the step before's design is moved onto this grid (CarveOptions::move_across_grids), and the step's
+    // weight is a share of the run's own start made on this grid from its seed, when the run measured its steps
+    // against that start (a made start, no separate reference), else of its reference file moved the same way.
+    o.move_across_grids = true;
+    o.move_run_dir = join_path(ask.runs_dir, ask.run_id);
+    {
+      const fj::Value* sf = fj::find(doc, "start_from");
+      const fj::Value* ss = fj::find(doc, "start_seed");
+      const std::string start_file = fj::as_string(fj::require(*rec, "start_file", cj_path), "start_file");
+      // (a coarse preview's reference made on the final grid, "ref_final_grid": the same start, made here)
+      if (sf != nullptr && ss != nullptr && ss->is_number() && fj::as_string(*sf, "start_from") != "fill" &&
+          (o.ref == start_file || fj::find(doc, "ref_final_grid") != nullptr))
+        o.move_ref_seed = static_cast<int>(ss->num);
+    }
     o.rungs = {fj::as_number(ladder.arr[static_cast<std::size_t>(idx)], "ladder")};
     o.step_base = k;
     const fj::Value& st = fj::as_array(fj::require(*rec, "settle", cj_path), "settle");
@@ -1355,12 +1550,5 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
                in.input_run.c_str(), in.input_start, k,
                in.input_round < 0 ? "a pick at its end" : ("a pick at round " + std::to_string(in.input_round)).c_str(),
                o.fill.c_str(), o.rungs.front(), out_dir.c_str());
-  try {
-    return carve_job(job, job_dir, out_dir, materials, rules, o);
-  } catch (const JobError& e) {
-    const std::string w = e.what();
-    if (w.find("is not this job's solve grid") != std::string::npos)
-      throw JobError(w + " (a redo from a coarser preview moves its design across grids: step 12b)");
-    throw;
-  }
+  return carve_job(job, job_dir, out_dir, materials, rules, o);
 }
