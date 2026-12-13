@@ -11,9 +11,11 @@
 //     never under 2 cubes; not a band given), and its recipe carries it for a redo;
 //   3 the redo of that step (carve.soft_floor not stated) keeps the run's soft floor: on in its record and in its
 //     carve.json, the same band;
-//   4 the same job with the soft floor off: no soft floor in carve.json, off in the recipe and the record.
-// The refusals (Generative Design with the soft floor; the soft floor without a design box; a redo that changes the
-// run's soft floor) and the setup fingerprint on and off are test_job_carve's (job_schema_carve). Seconds.
+//   4 the same job with the soft floor off: no soft floor in carve.json, off in the recipe and the record;
+//   5 a redo that STATES another soft floor than its run's (off over the run on, on over the run off): the run's value
+//     in its record, the run's setup_hash, and the run's soft floor run (in its carve.json, or not).
+// The refusals (Generative Design with the soft floor; the soft floor without a design box) and the setup fingerprint
+// on and off are test_job_carve's (job_schema_carve). Seconds.
 
 #include "topopt/carve.hpp"
 #include "topopt/job.hpp"
@@ -133,6 +135,11 @@ static double num_after(const std::string& text, const std::string& key, std::si
   return std::strtod(text.c_str() + at + key.size() + 4, nullptr);
 }
 static bool has(const std::string& text, const std::string& s) { return text.find(s) != std::string::npos; }
+// a record's setup_hash ("none" when absent)
+static std::string setup_hash(const std::string& rec) {
+  const std::size_t at = rec.find("\"setup_hash\": \"");
+  return at == std::string::npos ? std::string("none") : rec.substr(at + 15, 16);
+}
 
 int main() {
   const fs::path dir = fs::temp_directory_path() / ("carve_soft_floor_job_" + std::to_string(getpid()));
@@ -200,6 +207,27 @@ int main() {
   CHECK(has(rec_off, "\"soft_floor\": false") && !has(cj_off, "\"soft_floor\": {") &&
             has(cj_off, "\"soft_floor\": false, \"soft_floor_band_mm\": 0"),
         "off: off in the record and the recipe, no soft floor in carve.json");
+
+  // 5 a redo that states another soft floor than its run's: the run's value, recorded, hashed and run (B2: a redo
+  // takes carve.soft_floor from its run; carve_redo_job runs the run's recipe)
+  CHECK(run(job_text("carve_redo", R"({"run": "redo_off", "soft_floor": false})", R"(, "input": {"run": "on", "step": 0})")),
+        "a redo stating the soft floor off over a run made with it runs");
+  const std::string rec_r2 = read_text(dir / "runs" / "redo_off" / "run.json");
+  const std::string cj_r2 = read_text(dir / "runs" / "redo_off" / "start0" / "carve.json");
+  CHECK(has(rec_r2, "\"soft_floor\": true") && setup_hash(rec_r2) == setup_hash(rec_on) && setup_hash(rec_on) != "none",
+        "  its record: the run's soft floor (on) and the run's setup_hash");
+  CHECK(has(cj_r2, "\"soft_floor\": {\"band_mm\": ") &&
+            std::fabs(num_after(cj_r2, "band_mm", cj_r2.find("\"soft_floor\": {")) - band) <= 1e-12 * band,
+        "  it ran the run's: the soft floor on in its carve.json, with the run's band");
+  CHECK(run(job_text("carve_redo", R"({"run": "redo_on", "soft_floor": true})", R"(, "input": {"run": "off", "step": 0})")),
+        "a redo stating the soft floor on over a run made without it runs");
+  const std::string rec_r3 = read_text(dir / "runs" / "redo_on" / "run.json");
+  const std::string cj_r3 = read_text(dir / "runs" / "redo_on" / "start0" / "carve.json");
+  CHECK(has(rec_r3, "\"soft_floor\": false") && setup_hash(rec_r3) == setup_hash(rec_off) &&
+            setup_hash(rec_off) != setup_hash(rec_on),
+        "  its record: the run's soft floor (off) and the run's setup_hash");
+  CHECK(has(rec_r3, "\"state\": \"done\"") && !has(cj_r3, "\"soft_floor\": {"),
+        "  it ran the run's: no soft floor in its carve.json");
 
   fs::remove_all(dir);
   std::printf("carve_soft_floor_job: %d checks, %d failures\n", g_checks, g_failures);

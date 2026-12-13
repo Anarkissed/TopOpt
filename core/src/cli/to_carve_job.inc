@@ -189,7 +189,13 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       process = "topology_optimization";
       role = "final";
       step_end = "settled10";  // the careful way, whatever rule the preview used (carve_redo_job)
-      soft_floor = c.soft_floor_stated ? c.soft_floor : in.soft_floor;  // a redo takes its run's value
+      // B2 (job.cpp): a redo takes carve.soft_floor from its run. carve_redo_job runs the run's recipe (the soft floor
+      // and its band), so the record and the setup hash take the run's value too, whatever the job states: the three
+      // always agree, and a stated value that differs is said on stderr and left
+      soft_floor = in.soft_floor;
+      if (c.soft_floor_stated && c.soft_floor != in.soft_floor)
+        std::fprintf(stderr, "[carve job] carve.soft_floor %s on a redo: a redo takes its run's (%s, run %s)\n",
+                     c.soft_floor ? "true" : "false", in.soft_floor ? "on" : "off", c.input_run.c_str());
     } else {
       // B2's input rules: a final frame (a final path or a redo), or a coarse preview frame (step 12b).
       if (in.mode == "carve_path" && in.role == "preview") {
