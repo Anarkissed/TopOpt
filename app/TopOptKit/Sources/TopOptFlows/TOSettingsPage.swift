@@ -257,6 +257,9 @@ struct TOSettingsPage: View {
     /// ★ Release 30 (his 12-13 ruling 32 b): the narrowest the page's small controls sit apart, centre to centre (13-inch
     /// points), for a 44 pt tap on the smallest screen it is drawn on — the 11-inch, at 820 / 1032 of the 13-inch: 56.
     static let fingerPitch: CGFloat = (DSTouch.minimum * 1032 / 820).rounded(.up)
+    /// Starts to try's one-digit segments: one width, a digit's own (12 pt type, 10 pt each side), the room to `fingerPitch`
+    /// left between them.
+    static let startsWidth: CGFloat = 28
 
     /// Upright: the words under the panel, and the model framed where the page leaves it most room — beside the panel, down to
     /// its foot, or (the panel folded to its header) under the words, the whole width. ★ The re-review of 205e03a8 (item 1):

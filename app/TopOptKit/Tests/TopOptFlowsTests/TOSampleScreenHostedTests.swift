@@ -379,6 +379,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
 
             // ★ the re-review of 205e03a8 (item 3): the Generative Design page's panel too — its Starts to try row's small
             // segments measured and pinned
+            let toRight = try XCTUnwrap(all.first { $0.name == "toSettingsResetAll" }?.drawn.maxX, "\(k): premise: Reset all")
             let gdAreas = Areas()
             let g = try setupPage(size, gdAreas, generative: true, calmManual: true)
             await feed(g, try bareScreen())
@@ -386,6 +387,15 @@ final class TOSampleScreenHostedTests: XCTestCase {
             let gdAll = gdAreas.all.values.filter { $0.drawn.width > 0.5 && $0.drawn.height > 0.5 && !$0.covered && !$0.cut
                 && gdPanel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) }
                 .sorted { ($0.drawn.minY, $0.drawn.minX, $0.name) < ($1.drawn.minY, $1.drawn.minX, $1.name) }
+            // ★ 12-13: every row's control stays where Topology's page puts it — Starts to try drawn 54 wide ran its row 21 pt
+            // past the 11-inch panel and pushed every control, and Reset all, off the panel's right edge (gd_11_panel)
+            let gdRight = gdAreas.all.values.filter { $0.drawn.width > 0.5 && gdPanel.intersects($0.drawn) && !$0.cut }
+                .filter { $0.name == "toSettingsResetAll" || $0.name.hasPrefix("toSettingsControl-") || $0.name.hasPrefix("segment-") }
+            XCTAssertTrue(gdRight.contains { $0.name == "toSettingsResetAll" }, "\(k): premise: the GD page's Reset all")
+            for a in gdRight {
+                XCTAssertLessThanOrEqual(a.drawn.maxX, toRight + 0.5,
+                                         "★ \(k): the Generative Design panel's '\(a.name)' \(a.drawn.integral) ends where Topology's do (\(toRight))")
+            }
             let starts = gdAll.filter { a in CarveSettings.startsRange.contains { a.name == "segment-\($0)" } }
             XCTAssertEqual(starts.count, CarveSettings.startsRange.count, "\(k): premise: Starts to try's segments report theirs (\(gdAll.map(\.name)))")
             print("TOUCH44 starts \(k): \(starts.map { "\($0.name) drawn \($0.drawn.size) -> touch \($0.touch.size)" })")

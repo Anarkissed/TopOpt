@@ -16284,11 +16284,13 @@ extension WorkspacePlaceholder {
             stage7Segments(.process, DesignProcess.allCases.map { ($0, $0.title) },
                            get: { project.carve.process }, set: { project.carve.process = $0 })
         case .starts:
-            // ★ release 30 (his 12-13 ruling 32 b): five one-digit segments, each drawn wide enough that on the 11-inch's
-            // scaled page every one, the middle three too, takes a 44 pt wide tap (as narrow as "3" they took 25)
+            // ★ release 30 (his 12-13 ruling 32 b: "a little more space between"): the five one-digit segments drawn as
+            // before, one width, with room between them, so on the 11-inch's scaled page every one, the middle three too,
+            // takes a 44 pt wide tap (as narrow as "3" they took 25). ★ Not drawn 54 wide: that row (284 pt) ran 21 pt past
+            // the 11-inch panel and pushed every row's control off its right edge (gd_11_panel, 12-13); this one is 258.
             stage7Segments(.starts, CarveSettings.startsRange.map { ($0, "\($0)") },
                            get: { project.carve.starts }, set: { project.carve.starts = $0 },
-                           minWidth: TOSettingsPage.fingerPitch - 2)
+                           minWidth: TOSettingsPage.startsWidth, spacing: TOSettingsPage.fingerPitch - TOSettingsPage.startsWidth)
         case .memberSize:
             stage7Segments(.memberSize, MemberSize.allCases.map { ($0, $0.title) },
                            get: { project.carve.memberSize }, set: { project.carve.memberSize = $0 })
@@ -16371,10 +16373,11 @@ extension WorkspacePlaceholder {
     /// ★ Stage 7 step 16: a stage 7 row's segments — the mockup's small segments (SegmentedGlass, as Calm surface's), its
     /// words published while a test records (hosted tests have no accessibility tree), its frame published for a real tap.
     private func stage7Segments<V: Hashable>(_ row: TopologySetupRow, _ options: [(V, String)], get: @escaping () -> V,
-                                             set: @escaping (V) -> Void, minWidth: CGFloat? = nil) -> some View {
+                                             set: @escaping (V) -> Void, minWidth: CGFloat? = nil,
+                                             spacing: CGFloat? = nil) -> some View {
         let chosen = options.first { $0.0 == get() }?.1 ?? ""
         return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true,
-                              minSegmentWidth: minWidth)
+                              minSegmentWidth: minWidth, segmentSpacing: spacing)
             .said(options.map(\.1).joined(separator: " \u{2502} "))
             .said("\(row.title): \(chosen)")
             .background(DSParts.publish("toSettingsControl-\(row.rawValue)"))

@@ -33,14 +33,18 @@ public struct SegmentedGlass<Value: Hashable>: View {
     /// ★ Release 30 (his 12-13 ruling 32 b): small segments drawn at least this wide (nil: as wide as their words) — for a
     /// row on a page drawn scaled down, where `fingerWidth` is not enough on the screen.
     private let minSegmentWidth: CGFloat?
+    /// ★ Release 30 (his 12-13 ruling 32 b): the room between small segments (nil: 2, as designed) — each segment's touch
+    /// area takes its share of it (TouchTarget.swift), so short segments reach 44 pt on the screen without being drawn wider.
+    private let segmentSpacing: CGFloat?
 
     public init(_ segments: [Segment], selection: Binding<Value>, small: Bool = false, fingerWide: Bool = false,
-                minSegmentWidth: CGFloat? = nil) {
+                minSegmentWidth: CGFloat? = nil, segmentSpacing: CGFloat? = nil) {
         self.segments = segments
         self._selection = selection
         self.small = small
         self.fingerWide = fingerWide
         self.minSegmentWidth = minSegmentWidth
+        self.segmentSpacing = segmentSpacing
     }
 
     public var body: some View {
@@ -65,7 +69,7 @@ public struct SegmentedGlass<Value: Hashable>: View {
     }
 
     private var smallBody: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: segmentSpacing ?? 2) {
             ForEach(segments) { seg in
                 // his 12-11: each segment a 44 pt touch area, the gaps between them split (TouchTarget.swift)
                 DSTouchTarget("segment-\(seg.label)") { pad in smallSegment(seg, pad) }
