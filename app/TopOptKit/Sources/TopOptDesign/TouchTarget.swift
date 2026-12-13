@@ -179,11 +179,18 @@ public struct DSTouchTarget<Control: View>: View {
                     let f = g.frame(in: .global)
                     let shown = clip.map { f.intersection($0) } ?? f   // only what its scroll body shows
                     let seen = !shown.isNull && shown.width > 0.5 && shown.height > 0.5
+                    // ★ what is APPLIED (the independent review, 12-13): the padding the control took, in its own points, times
+                    // the drawing's real scale on the screen (its global size over its own) — never the growth the space asked
+                    // for, which made a scaled page's record pass by construction
+                    let local = g.size
+                    let sx = local.width > 0.5 ? f.width / local.width : 1, sy = local.height > 0.5 ? f.height / local.height : 1
+                    let applied = CGRect(x: f.minX - pad.left * sx, y: f.minY - pad.top * sy,
+                                         width: f.width + (pad.left + pad.right) * sx, height: f.height + (pad.top + pad.bottom) * sy)
                     Color.clear
                         .preference(key: DSTouchDrawnKey.self, value: seen ? [id: DSTouchDrawn(frame: shown, layer: layer)] : [:])
                         .preference(key: DSTouchAreaKey.self, value: DSTouch.recording && seen
                                     ? [id: DSTouchArea(name: name, drawn: shown,
-                                                       touch: clip.map { grown.apply(to: f).intersection($0) } ?? grown.apply(to: f),
+                                                       touch: clip.map { applied.intersection($0) } ?? applied,
                                                        cut: shown != f, covered: slot.covered)] : [:])
                 }
                 .allowsHitTesting(false))
