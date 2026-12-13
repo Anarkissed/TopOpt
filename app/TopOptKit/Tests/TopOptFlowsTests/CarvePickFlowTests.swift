@@ -14,6 +14,10 @@ final class StubPickRunner: CarveRunning, @unchecked Sendable {
     /// A technical stop (no worker, a file that did not come back) or his Close, instead of the job's files.
     var throwing: Error?
     var ending: CarveRunState?
+    /// ★ His 12-12: each finish's strength-check code in turn (nil: the check read the shape); a finish with a code writes
+    /// its record only (no file), and ends "failed" when `codeFails`.
+    var checkCodes: [String?] = []
+    var codeFails = false
 
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
@@ -35,6 +39,11 @@ final class StubPickRunner: CarveRunning, @unchecked Sendable {
                                 "reason": redoPasses ? "" : "the redone step holds 1.31x, under 1.50x"]],
                       store.carveJSONURL(CarveRunStart(run: job.run, seed: seed)))
         case "carve_finish":
+            if let code = checkCodes.isEmpty ? nil : checkCodes.removeFirst() {
+                try write(["mode": "carve_finish", "passes": false, "check_code": code, "reason": "engine words for \(code)"],
+                          store.carveJSONURL(CarveRunStart(run: job.run, seed: seed)))
+                return CarveRunEnd(state: codeFails ? .failed : .done)
+            }
             let fin = j["finish"] as? [String: Any] ?? [:]
             let pass = finishPasses.isEmpty ? true : finishPasses.removeFirst()
             var f: [String: Any] = ["tubes": fin["tubes"] ?? false, "round_box": fin["round_box"] ?? "floor",
@@ -359,11 +368,86 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(CarvePickWords.reason("Holds 1.7x; it needs 2.0x", lostParts: 0), "Holds 1.7x; it needs 2.0x")
         XCTAssertEqual(CarvePickWords.failedText(CarvePickWords.reason("Holds 1.7x; it needs 2.0x", lostParts: 1)),
                        "Holds 1.7x; it needs 2.0x. Loses a part. Try the step before it.")
-        XCTAssertEqual(CarvePickWords.failedText("Its strength check stopped early"),
-                       "Its strength check stopped early. Try the step before it.")
+        XCTAssertEqual(CarvePickWords.failedText("Its strength check stopped early"), "Try the step before it.",
+                       "★ his 12-12: gone from the approved reasons (the check's own code says what happened)")
         XCTAssertEqual(CarvePickWords.failedText("Print file has open edges"), "Print file has open edges. Try the step before it.")
         XCTAssertEqual(CarvePickWords.failedText("Holds 1.7x; it needs 2.0x /tmp/x"), "Try the step before it.", "never more")
         XCTAssertNotNil(store.job(run: "run-redo1"), "★ N10: a completed redo stays, even when its step does not pass")
+    }
+
+    // MARK: ★ his 12-12: the finish's strength check stopped (check_code)
+
+    private func finishOnce(_ codes: [String?], fails: Bool = false) async throws -> (CarvePickFlow, StubPickRunner, CarveFrameStore, Bool) {
+        let store = CarveFrameStore(projectID: id, store: projects)
+        let runner = StubPickRunner()
+        runner.checkCodes = codes
+        runner.codeFails = fails
+        let flow = CarvePickFlow(template: try template(gdPath(), process: .generativeDesign), store: store, runner: runner,
+                                 choice: CarveFinishChoice())
+        flow.runNames = ["run-fin1", "run-fin2", "run-fin3"]
+        let ok = await flow.run(.finish(CarveFrameRef(run: "run-gd", start: 1, step: 4, round: nil)))
+        return (flow, runner, store, ok)
+    }
+
+    func testNoSpaceSaysFreeSpaceAndAnEngineFaultSaysUnknownNeverRetried() async throws {
+        for (code, title, log) in [("free_space", "Free space, then run again", false),
+                                   ("engine_fault", FailureNotice.of(code: "unknown")?.title ?? "?", true)] {
+            for fails in [false, true] {   // read the same however the run itself ended
+                let (flow, runner, store, ok) = try await finishOnce([code], fails: fails)
+                XCTAssertFalse(ok)
+                guard case let .stopped(n) = flow.phase else { XCTFail("\(code): a stop, never a verdict: \(flow.phase)"); continue }
+                XCTAssertEqual(n.title, title, code)
+                XCTAssertEqual(n.detail.contains("engine words for engine_fault"), log, "\(code): the engine's words in the log only")
+                XCTAssertEqual(runner.jobs.count, 1, "\(code): never tried again")
+                XCTAssertNil(store.job(run: "run-fin1"), "\(code): the stopped finish leaves no run (N10)")
+                XCTAssertNil(flow.result)
+            }
+        }
+        XCTAssertFalse(FailureNotice.of(code: "unknown")?.title.isEmpty ?? true, "premise: release 29's unknown pop-up")
+    }
+
+    func testOutOfMemoryIsTriedOnceMoreByItselfThenSaysSo() async throws {
+        let (flow, runner, store, ok) = try await finishOnce(["out_of_memory", nil])
+        XCTAssertTrue(ok, "★ the second try passed: the shape is finished, nothing said")
+        XCTAssertEqual(flow.phase, .done)
+        XCTAssertEqual(runner.jobs.map { $0["mode"] as? String }, ["carve_finish", "carve_finish"])
+        XCTAssertNil(store.job(run: "run-fin1"), "the out-of-memory try leaves no run")
+        XCTAssertNotNil(store.job(run: "run-fin2"))
+        let (again, r2, _, ok2) = try await finishOnce(["out_of_memory", "out_of_memory", nil])
+        XCTAssertFalse(ok2)
+        XCTAssertEqual(r2.jobs.count, 2, "★ once more only, never a third")
+        guard case let .stopped(n) = again.phase else { return XCTFail("a stop: \(again.phase)") }
+        XCTAssertEqual(n.title, FailureNotice.of(code: "out_of_memory")?.title, "★ release 29's out-of-memory pop-up")
+    }
+
+    func testAShapeTheCheckCannotReadIsNotAVerdictAndFirstStepSaysUnknownWithBothReasons() async throws {
+        let (flow, _, _, ok) = try await finishOnce(["check_shape_unusable"])
+        XCTAssertFalse(ok)
+        XCTAssertEqual(flow.phase, .unchecked, "never \"does not pass\": the next heavier step is finished instead")
+        flow.noHeavierStep(from: 0)
+        guard case let .stopped(n) = flow.phase else { return XCTFail("a stop: \(flow.phase)") }
+        XCTAssertEqual(n.title, FailureNotice.of(code: "unknown")?.title, "★ #362 12-12: release 29's unknown pop-up")
+        XCTAssertTrue(n.detail.contains("engine words for check_shape_unusable"), n.detail)
+        XCTAssertTrue(n.detail.contains("no heavier step"), n.detail)
+        XCTAssertEqual(CarvePickWords.heavierInstead, "The shape you picked couldn\u{2019}t be strength-checked, so the next "
+                       + "heavier shape on the timeline was finished instead.", "★ his words, word for word")
+    }
+
+    func testTheNextHeavierStepIsTheEndOfTheStepBefore() {
+        let preview = track("run-path", [frame(0, step: 0, round: 10), frame(1, step: 0, round: 20, end: true),
+                                         frame(2, step: 1, round: 30), frame(3, step: 1, round: 40, end: true),
+                                         frame(4, step: 2, round: 50, end: true)])
+        let gd = CarveTimelineBarModel(process: .generativeDesign, exact: .wholePathAlongside, path: preview)
+        XCTAssertEqual(CarveRun.heavierStep(gd, from: 4, finalEnded: false)?.frame.index, 3)
+        XCTAssertEqual(CarveRun.heavierStep(gd, from: 2, finalEnded: false)?.frame.index, 1, "a frame inside a step: the step before's end")
+        XCTAssertEqual(CarveRun.heavierStep(gd, from: 3, finalEnded: false)?.plan,
+                       .finish(CarveFrameRef(run: "run-path", start: 0, step: 0, round: nil)))
+        XCTAssertNil(CarveRun.heavierStep(gd, from: 1, finalEnded: false), "the first step: none heavier")
+        XCTAssertNil(CarveRun.heavierStep(gd, from: 0, finalEnded: false))
+        let pick = CarveTimelineBarModel(process: .topologyOptimization, exact: .pickedStepOnly, path: preview)
+        XCTAssertEqual(CarveRun.heavierStep(pick, from: 4, finalEnded: false)?.plan,
+                       .redoThenFinish(pick: CarveFrameRef(run: "run-path", start: 0, step: 1, round: nil)),
+                       "On demand: the heavier step is made Final first")
     }
 
     func testAStepRedoneForTheSameFrameIsNotRedoneAgain() async throws {

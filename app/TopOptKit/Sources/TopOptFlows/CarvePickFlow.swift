@@ -95,6 +95,12 @@ public struct CarveFinishedResult: Equatable, Sendable {
                                    mirrorMatch: match, fileURL: store.finishedURL(s))
     }
 
+    /// ★ His 12-12 (TOSolver's field): how the finish's strength check ended when it did not read normally — "free_space",
+    /// "out_of_memory", "check_shape_unusable" or "engine_fault"; nil when it read the shape (or an older record).
+    public static func checkCode(_ store: CarveFrameStore, _ s: CarveRunStart) -> String? {
+        store.record(s)?["check_code"] as? String
+    }
+
     /// The engine's verdict and every kept part in the file. (The engine's `passes` already fails a kept part that is
     /// missing or loose: its file check writes it into `reason`. The parts are read again here so a record that says
     /// otherwise is never offered.)
@@ -139,8 +145,8 @@ public enum CarvePickWords {
         shownReason(reason).map { "\($0). Try the step before it." } ?? "Try the step before it."
     }
 
-    /// His approved reasons: "Holds 1.7x; it needs 2.0x", "Its strength check stopped early", "Loses a part", "Print file
-    /// has open edges". ★ #362 12-12: the engine joins two or more as sentences ("Holds 1.7x; it needs 2.0x. Loses a
+    /// His approved reasons: "Holds 1.7x; it needs 2.0x", "Loses a part", "Print file has open edges" (★ his 12-12: "Its
+    /// strength check stopped early" is gone: the check's own code says what happened, `stop(forCheckCode:)`). ★ #362 12-12: the engine joins two or more as sentences ("Holds 1.7x; it needs 2.0x. Loses a
     /// part"): each approved one is shown, in its order; anything else is left out. Nil when none is approved.
     static func shownReason(_ reason: String) -> String? {
         let known = reason.components(separatedBy: ". ")
@@ -159,9 +165,28 @@ public enum CarvePickWords {
     }
 
     private static func approved(_ reason: String) -> Bool {
-        if [losesAPart, "Its strength check stopped early", "Print file has open edges"].contains(reason) { return true }
+        if [losesAPart, "Print file has open edges"].contains(reason) { return true }
         let holds = #"^Holds [0-9]+(\.[0-9]+)?x; it needs [0-9]+(\.[0-9]+)?x$"#
         return reason.range(of: holds, options: .regularExpression) != nil
+    }
+    /// ★ His 12-12 (his yes, word for word): said when the shape he picked could not be strength-checked and the next
+    /// heavier one on the timeline was finished in its place.
+    public static let heavierInstead = "The shape you picked couldn\u{2019}t be strength-checked, so the next heavier shape on "
+        + "the timeline was finished instead."
+
+    /// ★ His 12-12: the finish's strength check stopped (TOSolver's check_code): no space → the approved "Free space, then run
+    /// again"; out of memory (already tried twice) → release 29's out-of-memory pop-up; an engine fault → release 29's
+    /// "unknown" pop-up, never a retry. Nil for a check that read the shape, or one it could not read (handled apart).
+    @MainActor static func stop(forCheckCode code: String?, detail: String = "", onIPad: Bool) -> FailureNotice? {
+        switch code {
+        case "free_space": return CarveRun.plainCarveStop("Free space, then run again")
+        case "out_of_memory":
+            guard var n = FailureNotice.of(code: "out_of_memory", detail: detail) else { return nil }
+            n.cause = FailureNoticeWords.onThisDevice(n.cause, iPad: onIPad)
+            return n
+        case "engine_fault": return FailureNotice.of(code: "unknown", detail: "engine_fault" + (detail.isEmpty ? "" : ": " + detail))
+        default: return nil
+        }
     }
     public static let nonePassTitle = "No shape passes"
     public static let nonePassText = "None of the shapes so far passes the Safety margin, so nothing was sent to Lattice."
@@ -198,6 +223,20 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
         case failed(String)        // a VERDICT: the redo or the finish ran and its check does not pass (the reason)
         case cancelled             // Close: stopped by him, nothing said
         case error(String)         // stopped for a technical reason (no worker, a file that did not come back): never a verdict
+        /// ★ His 12-12: the finish's strength check stopped for a reason with its own approved pop-up (no space, no memory
+        /// twice, an engine fault): never a verdict on the shape.
+        case stopped(FailureNotice)
+        /// ★ His 12-12: the strength check could not read this shape (check_shape_unusable): the next heavier step on the
+        /// same path is finished instead (`CarveRun.startPick`); the automatic flow tries its next candidate.
+        case unchecked
+
+        /// A stop that is not a verdict (no worker, no space, no memory, an engine fault): the automatic flow's hand-off waits.
+        var isTechnicalStop: Bool {
+            switch self {
+            case .error, .stopped: return true
+            default: return false
+            }
+        }
     }
 
     public nonisolated let id = UUID()
@@ -211,6 +250,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
     @Published public private(set) var result: CarveFinishedResult?
     @Published public private(set) var mirrors: [CarveFinishedResult] = []
     @Published public private(set) var mirroring = false
+    /// ★ His 12-12: each shape of this pick the strength check could not read, and why (the log of the "unknown" pop-up).
+    private(set) var uncheckedLog: [String] = []
     /// The frame the "Picked" card shows.
     @Published public var picked: CarvePickedFrame?
     /// Called when a redo run has ended in the version (the bar's redone steps change).
@@ -342,10 +383,36 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
                 frame = m
             }
             phase = .finishing
-            let finRun = newRun()
-            made.append(finRun)
-            try await runJob(try CarveFinishJobs.finish(path: job, frame: frame, run: finRun, choice: choice),
-                             run: finRun, seed: frame.start)
+            var finRun = newRun()
+            var memoryRetried = false
+            while true {
+                made.append(finRun)
+                do {
+                    try await runJob(try CarveFinishJobs.finish(path: job, frame: frame, run: finRun, choice: choice),
+                                     run: finRun, seed: frame.start)
+                } catch let e where !(e is PickStop) {
+                    // a finish whose strength check stopped says why in its record, however the run itself ended
+                    guard CarveFinishedResult.checkCode(store, CarveRunStart(run: finRun, seed: frame.start)) != nil else { throw e }
+                }
+                // ★ his 12-12: out of memory is tried ONCE more by itself, then said in release 29's pop-up
+                guard CarveFinishedResult.checkCode(store, CarveRunStart(run: finRun, seed: frame.start)) == "out_of_memory",
+                      !memoryRetried else { break }
+                memoryRetried = true
+                store.remove(run: finRun)
+                made.removeAll { $0 == finRun }
+                finRun = newRun()
+            }
+            let code = CarveFinishedResult.checkCode(store, CarveRunStart(run: finRun, seed: frame.start))
+            let why = store.record(CarveRunStart(run: finRun, seed: frame.start))?["reason"] as? String ?? ""
+            if let n = CarvePickWords.stop(forCheckCode: code, detail: why, onIPad: !(runner is WorkerCarveRunner)) {
+                phase = .stopped(n)
+                return false
+            }
+            if code == "check_shape_unusable" {
+                uncheckedLog.append("check_shape_unusable (\(finRun)): " + (why.isEmpty ? "the strength check could not read the shape" : why))
+                phase = .unchecked
+                return false
+            }
             guard let r = CarveFinishedResult.read(store, CarveRunStart(run: finRun, seed: frame.start)) else {
                 throw TopOptError(message: "The finished shape did not come back (no record or file in \(finRun)).")
             }
@@ -369,6 +436,15 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
         return .error((error as? TopOptError)?.message ?? error.localizedDescription)
     }
 
+    /// ★ His 12-12 (#362's call on existing words): the check could not read the shape and there is no heavier step to
+    /// finish instead: release 29's "unknown" pop-up, its log naming both reasons. (Finishing it again "as it is" comes when
+    /// step 12b's keep_as_is finish is in this release's engine.)
+    func noHeavierStep(from selected: Int?) {
+        let log = (uncheckedLog + ["no heavier step to finish instead (frame \(selected.map(String.init) ?? "?") is on the path's "
+                                   + "first step)"]).joined(separator: "\n")
+        phase = .stopped(FailureNotice.of(code: "unknown", detail: log) ?? FailureNotice(code: "unknown", detail: log))
+    }
+
     /// Says how the pick ended, in a centred pop-up: a verdict, a wait, or a technical stop (its text in the log).
     /// Nothing for Close, and nothing while it runs or when it is done (the panel shows it).
     public func say() {
@@ -376,7 +452,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
         case .failed(let why): AppPopups.shared.show(CarvePickWords.failedTitle, CarvePickWords.failedText(why), log: why)
         case .waiting: AppPopups.shared.show(CarvePickWords.waitTitle, CarvePickWords.waitText)
         case .error(let log): AppPopups.shared.show(CarvePickWords.stoppedTitle, CarvePickWords.stoppedText, log: log)
-        case .idle, .redoing, .finishing, .done, .cancelled: break
+        case .stopped(let n): n.popUp()
+        case .idle, .redoing, .finishing, .done, .cancelled, .unchecked: break
         }
     }
 
@@ -440,8 +517,8 @@ public final class CarvePickFlow: ObservableObject, Identifiable {
             if await run(plan), let r = result { return r }
             switch phase {
             case .cancelled: return nil
-            case .error: say(); return nil
-            default: continue   // a verdict: the next lightest
+            case .error, .stopped: say(); return nil
+            default: continue   // a verdict, or a shape the check could not read (★ his 12-12): the next lightest
             }
         }
         if notReady > 0 {   // not "No shape passes": the careful frames it needs are not in yet
@@ -536,8 +613,41 @@ extension CarveRun {
             await before?.value   // a pick closed just now winds down first
             guard !flow.cancelFlag.isCancelled else { return }
             await flow.run(plan)
-            flow.say()
+            // ★ his 12-12: a shape the strength check could not read: the next heavier step on the same path is finished in
+            // its place (selected on the bar), and said so; with no heavier step, release 29's "unknown" pop-up
+            var heavier = false
+            while case .unchecked = flow.phase, !flow.cancelFlag.isCancelled {
+                guard let bar = self.bar, let from = self.selected,
+                      let next = Self.heavierStep(bar, from: from, finalEnded: Self.finalEnded(bar, finalRun: self.finalRun,
+                                                                                               store: self.store,
+                                                                                               runEnded: self.runEnded)) else {
+                    flow.noHeavierStep(from: self.selected)
+                    break
+                }
+                self.selected = next.frame.index
+                self.showFinal = false
+                flow.picked = CarvePickedFrame(start: bar.path.start, index: next.frame.index,
+                                               numbers: CarveTimelineWords.numbers(next.frame))
+                heavier = true
+                await flow.run(next.plan)
+            }
+            if heavier, case .done = flow.phase {
+                AppPopups.shared.show(CarvePickWords.heavierInstead, "")
+            } else {
+                flow.say()
+            }
         }
+    }
+
+    /// ★ His 12-12: the next heavier step on the same path as the frame `selected`: the end of the step before its own,
+    /// with its pick plan. Nil for a frame of the path's first step (or a heavier step the final carve has not reached).
+    static func heavierStep(_ bar: CarveTimelineBarModel, from selected: Int,
+                            finalEnded: Bool) -> (frame: CarveTimelineFrame, plan: CarvePickPlan)? {
+        guard let f = bar.path.frames.first(where: { $0.index == selected }), f.step > 0,
+              let end = bar.path.frames.last(where: { $0.isStepEnd && $0.step == f.step - 1 }),
+              let plan = CarvePickPlan.of(bar, selected: end.index, showFinal: false, finalEnded: finalEnded),
+              plan != .waitForFinal else { return nil }
+        return (end, plan)
     }
 
     /// Send to Lattice for a finished shape that holds: the panel's button and the automatic flow both come here. A second
@@ -602,7 +712,7 @@ extension CarveRun {
             guard !flow.cancelFlag.isCancelled else { return }
             if let r = await flow.autoPick(bar, tracks: tracks, finalEnded: finalEnded) {
                 self.sendToLattice(r)
-            } else if case .error = flow.phase {
+            } else if flow.phase.isTechnicalStop {
                 self.handOffStopped = true   // the hand-off waits: tried again once in the next app open, not on every tap
             } else if case .waiting = flow.phase {
                 // "Whole path alongside" without its careful frames yet: the hand-off waits

@@ -445,7 +445,7 @@ struct CarveFinishingWatch: View {
             switch flow.phase {
             case .failed where flow.working: break
             case .failed, .cancelled: onEnd(false)
-            case .error: onEnd(automatic)   // R2: the automatic flow tries once more on the next open
+            case .error, .stopped: onEnd(automatic)   // R2: the automatic flow tries once more on the next open
             case .waiting where automatic && !flow.working: onEnd(true)   // R2: its hand-off waits for the final frames
             default: break
             }
