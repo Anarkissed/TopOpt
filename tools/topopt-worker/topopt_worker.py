@@ -986,13 +986,23 @@ SAMPLE_RUNS_DIR = "sample-runs"
 def _prune_sample_runs(job):
     """A sample carve_path that ended done keeps only its own run in the sample's runs folder: every other run folder
     there (older carves, their redos and finishes) is deleted. Skipped while another job of the same sample is queued
-    or running (it may need one of them); the next done carve cleans up then. Best effort, never fails the job."""
+    or running (it may need one of them); the next done carve cleans up then. Best effort, never fails the job.
+    The check, the listing and every delete happen under SCHED.lock, the lock submit takes: a sample job sent meanwhile
+    waits until the clean-up is over, so it can never lose the run folder it makes or the older run it reads (the
+    sample's folders are grid 32 and small, so the wait is short)."""
+    if SCHED is None:
+        _prune_sample_runs_locked(job)
+        return
+    with SCHED.lock:
+        _prune_sample_runs_locked(job)
+
+
+def _prune_sample_runs_locked(job):
+    """_prune_sample_runs' work; the caller holds SCHED.lock (when there is a scheduler)."""
     keep = job.carve["run"]
-    if SCHED is not None:
-        with SCHED.lock:
-            if any(o is not job and o.sample == job.sample and not o.done for o in SCHED.jobs.values()):
-                print("SAMPLE job=%s kept the older runs: another sample job is not done" % job.id, flush=True)
-                return
+    if SCHED is not None and any(o is not job and o.sample == job.sample and not o.done for o in SCHED.jobs.values()):
+        print("SAMPLE job=%s kept the older runs: another sample job is not done" % job.id, flush=True)
+        return
     removed = 0
     try:
         names = os.listdir(job.sample)

@@ -10,6 +10,8 @@ Through the real worker over HTTP, with a tiny stand-in CLI (it makes each job's
   4. while another job of the same sample is not done (a redo queued behind the carve), the clean-up waits for the
      next done carve;
   5. `sample` other than "1", or on a job that is not a carve job: refused (400).
+  6. (in process, the real Scheduler) the clean-up holds the scheduler's lock through its check, its listing and every
+     delete: a sample job sent while it runs waits until it is over, and keeps the run folder it makes.
 
 Run:  python3 -B sample_runs_e2e.py         (unittest; exit 0 = pass)
 """
@@ -26,9 +28,12 @@ import threading
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WORKER = os.path.join(os.path.dirname(HERE), "topopt_worker.py")
+sys.path.insert(0, os.path.dirname(HERE))
+import topopt_worker as w  # noqa: E402  (test 6 drives the clean-up in process)
 
 # The stand-in CLI: `--version` names a fingerprint; `run <job.json> --runs DIR` makes DIR/<carve.run>/start0 and a
 # run.json, and exits 0. A run named hold* waits for its gate file (<gate dir>/<run>) first.
@@ -208,6 +213,76 @@ class SampleRunsTests(unittest.TestCase):
             time.sleep(0.05)
         time.sleep(1.0)
         self.assertEqual([(h.get("job"), h.get("state")) for h in Hook.got], [(project_job, "done")])
+
+
+def sample_job(job_id, run, sample):
+    job = w.Job(job_id, tmpdir=sample, out_dir=os.path.join(sample, run), cmd=["true"])
+    job.sample = sample
+    job.carve = {"run": run, "mode": "carve_path"}
+    return job
+
+
+def lock_free_elsewhere():
+    """True when another thread could take the scheduler's lock now (so this thread does not hold it)."""
+    got = []
+
+    def probe():
+        ok = w.SCHED.lock.acquire(blocking=False)
+        if ok:
+            w.SCHED.lock.release()
+        got.append(ok)
+
+    t = threading.Thread(target=probe)
+    t.start()
+    t.join()
+    return got[0]
+
+
+class SamplePruneLockTests(unittest.TestCase):
+
+    def test_a_sample_job_sent_during_the_clean_up_keeps_its_run(self):
+        # 6. The carve s2 has just ended done; s1 and r1 are older. While the clean-up lists the folder, the app sends
+        # the next carve, s3; launched, it makes its run folder at once (as the CLI does). The send must wait for the
+        # clean-up, and s3 must survive it.
+        root = tempfile.mkdtemp(prefix="sample-prune-")
+        sample = os.path.join(root, "SAMPLE")
+        for name in ("s1", "r1", "s2"):
+            os.makedirs(os.path.join(sample, name, "start0"))
+
+        def launch(job):
+            os.makedirs(os.path.join(sample, job.carve["run"], "start0"), exist_ok=True)
+
+        saved = w.SCHED
+        w.SCHED = w.Scheduler(max_concurrency=2, launcher=launch)
+        held, sent, racer_waited = [], [], []
+        ending = sample_job("c2", "s2", sample)
+        w.SCHED.submit(ending)  # running, not yet done: the job whose end runs the clean-up
+        racer = threading.Thread(target=lambda: (w.SCHED.submit(sample_job("c3", "s3", sample)), sent.append(1)))
+        real_listdir, real_rmtree = os.listdir, shutil.rmtree
+
+        def listdir(path):
+            if path == sample and not racer_waited:
+                racer.start()
+                racer.join(timeout=1.0)  # without the lock, the send goes through here and s3 is listed
+                racer_waited.append(racer.is_alive())
+                held.append(not lock_free_elsewhere())
+            return real_listdir(path)
+
+        def rmtree(path, *a, **k):
+            held.append(not lock_free_elsewhere())
+            return real_rmtree(path, *a, **k)
+
+        try:
+            with mock.patch.object(w.os, "listdir", listdir), mock.patch.object(w.shutil, "rmtree", rmtree):
+                w._prune_sample_runs(ending)
+            racer.join(timeout=10)
+            self.assertEqual(sorted(os.listdir(sample)), ["s2", "s3"])  # s3 kept its run folder
+            self.assertEqual(racer_waited, [True])          # the send waited for the clean-up
+            self.assertEqual(held, [True, True, True])       # the listing and both deletes under the lock
+            self.assertEqual(sent, [1])                      # then it went through
+        finally:
+            w.SCHED = saved
+            shutil.rmtree(root, True)
 
 
 if __name__ == "__main__":
