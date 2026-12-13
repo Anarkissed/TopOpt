@@ -38,6 +38,9 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     public var force: ForceModel
     /// The "minimize plastic" toggle. OPTIONAL so pre-existing schema-1 snapshots
     /// (written before this field) still decode — nil is treated as `true`.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone. Still READ (false: a Strengthen run); ignored, the
+    /// project opens as Topology Optimization; written back only on the version that ran with it (`MadeWithBeforeStage7`), so
+    /// that version keeps its label. A new project, draft, version or copy never writes it.
     public var minimizePlastic: Bool?
     /// The optimize resolution/quality. OPTIONAL for the same back-compat reason
     /// (nil → Fast).
@@ -94,7 +97,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// coordinates). nil — never written — when he never chose one (as placed), so older files decode and save as before. A
     /// setting: a new face on a version with a result makes the next version (his 11-23 rule).
     public var plateUp: SIMD3<Float>?
-    /// Release 26: "Generative" on the strengthen side. Written only when ON, so older files decode and save as before.
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone. Still READ, so an old file decodes;
+    /// ignored; written back only on the version that ran with it (`MadeWithBeforeStage7`), never anywhere new.
     public var generative: Bool?
     /// Release 27: Calm surface. Written only when Manual, so older files decode and save as before.
     public var calmSurface: CalmSurface?
@@ -102,6 +106,14 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// note he closed stays closed after a restart. A view state, never a setting (`LibrarySettings.same` leaves it out). nil —
     /// never written — until a note is seen, so older files decode and save as before.
     public var notesSeen: VersionNotesSeen?
+    /// ★ Stage 7 step 16: Process, Starts to try, Member size, Round tube members, Full strength check and Exact shape
+    /// (`CarveSettings`). Written only when one differs from his defaults, so older files decode and save as before; every
+    /// key inside decodes when missing.
+    public var carve: CarveSettings?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint (`CarveSetupFingerprint`) this version's carve runs
+    /// were made with — the version's runs share one setup. nil (never written) until a run starts, so older files decode
+    /// and save as before; a new version, a draft and a copy never carry it (their timeline starts clear).
+    public var carveSetup: String?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -112,7 +124,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
-                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil) {
+                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil,
+                carve: CarveSettings? = nil, carveSetup: String? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -137,6 +150,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.generative = generative
         self.calmSurface = calmSurface
         self.notesSeen = notesSeen
+        self.carve = carve
+        self.carveSetup = carveSetup
     }
 }
 

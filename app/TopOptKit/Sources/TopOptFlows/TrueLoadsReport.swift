@@ -149,8 +149,9 @@ public enum TrueLoadsFailure: Equatable, Sendable {
         }
     }
 
-    /// Only the too-weak pop-up offers Strengthen.
-    public var offersStrengthen: Bool { if case .asDrawn = self { return true } else { return false } }
+    /// ★ Stage 7 step 18: only the too-weak pop-up offers "Raise the margin and run", with the Safety margin the report
+    /// found (the margin its pass mark asks for).
+    public var raisedMargin: Double? { if case let .asDrawn(_, required) = self { return required } else { return nil } }
 }
 
 // MARK: - the words (every string the true-loads keys put on the screen)
@@ -160,10 +161,10 @@ public enum TrueLoadsWords {
     public static let asDrawnTitle = "Your part needs strengthening"
     public static func asDrawnText(margin: Double, required: Double) -> String {
         "As drawn, your part holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
-            + StrengthWords.x(required) + ". Strengthen redesigns it to reach that, adding as little plastic as it can."
+            + StrengthWords.x(required) + ". Raise the margin and run opens Setup with that margin, ready to run."
     }
-    /// The pop-up's button: the setup's own [Minimize │ Strengthen] word.
-    public static let strengthenButton = "Strengthen"
+    /// ★ Stage 7 step 18 (plan section C): the pop-up's button. Strengthen is gone with the Plastic row.
+    public static let raiseMarginButton = "Raise the margin and run"
 
     // ── too small for the nozzle ──
     /// The nozzles the app ever recommends (his 2026-11-26: 0.6, 0.4 and 0.2 mm).

@@ -20,9 +20,9 @@ public struct RunScreen: View {
     var onRetry: () -> Void
     /// ★ T5: the version this run makes ("v8"), for the card's overline "OPTIMIZING V8"; nil off the Library.
     var version: String? = nil
-    /// ★ TO rebuild A-05 (agreed 2026-11-25): the too-weak-as-drawn pop-up's Strengthen — the setup's own Strengthen, then
-    /// the run. nil: the pop-up offers Close alone.
-    var onStrengthen: (() -> Void)? = nil
+    /// ★ TO rebuild A-05 (agreed 2026-11-25), ★ stage 7 step 18 (plan section C): the too-weak-as-drawn pop-up's "Raise the
+    /// margin and run" — Setup opens with the Safety margin the report found. nil: the pop-up offers Close alone.
+    var onRaiseMargin: ((Double) -> Void)? = nil
     /// ★ TO stage 5, section 7: the failure pop-up's "Show me" — the workspace lights the place on the part. nil: no Show me.
     var onShowMe: ((FailureNotice) -> Void)? = nil
 
@@ -35,14 +35,14 @@ public struct RunScreen: View {
     @ObservedObject private var mac = LatticeMacMake.shared
 
     public init(model: RunModel, materialName: String, resolution: Int,
-                onRetry: @escaping () -> Void = {}, version: String? = nil, onStrengthen: (() -> Void)? = nil,
+                onRetry: @escaping () -> Void = {}, version: String? = nil, onRaiseMargin: ((Double) -> Void)? = nil,
                 onShowMe: ((FailureNotice) -> Void)? = nil) {
         self.model = model
         self.materialName = materialName
         self.resolution = resolution
         self.onRetry = onRetry
         self.version = version
-        self.onStrengthen = onStrengthen
+        self.onRaiseMargin = onRaiseMargin
         self.onShowMe = onShowMe
     }
 
@@ -197,10 +197,10 @@ public struct RunScreen: View {
                             if let t = trueLoads {
                                 // ★ TO rebuild: the same job again would say the same, so no Try Again; the too-weak
                                 // pop-up offers Strengthen (A-05)
-                                if t.offersStrengthen, let strengthen = onStrengthen {
-                                    PillButton(TrueLoadsWords.strengthenButton) { model.dismissFailure(); strengthen() }
-                                        .background(CornerPairStyle.publish("runFailureStrengthen"))
-                                        .accessibilityIdentifier("run-failure-strengthen")
+                                if let margin = t.raisedMargin, let raise = onRaiseMargin {
+                                    PillButton(TrueLoadsWords.raiseMarginButton) { model.dismissFailure(); raise(margin) }
+                                        .background(CornerPairStyle.publish("runFailureRaiseMargin"))
+                                        .accessibilityIdentifier("run-failure-raise-margin")
                                 }
                             } else {
                             // A stall didn't cancel the background solve — offer to let

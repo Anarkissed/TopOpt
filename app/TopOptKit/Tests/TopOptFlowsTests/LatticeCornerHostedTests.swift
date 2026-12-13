@@ -109,7 +109,10 @@ final class LatticeCornerHostedTests: XCTestCase {
             XCTAssertEqual(panel.width, DSParts.panelWidth, accuracy: 0.5, "★ §4.19: 348 pt")
             // ★ RE-PINNED (release 28 fix a, 362 11-30): the Setup-page rows left the panel on Topology only (he named Topology);
             // the Lattice stage's panel keeps release 27's rows, Quality, Plate and Plastic with them
-            for row in ["quality", "plate", "gravity", "compute", "units", "minimizePlastic", "printParameters", "material"] {
+            // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the Plastic row is gone from every panel. Was: …, "units",
+            // "minimizePlastic", "printParameters", …
+            XCTAssertNil(h.frames.all["settingsRow-minimizePlastic"], "★ no Plastic row on the Lattice stage either")
+            for row in ["quality", "plate", "gravity", "compute", "units", "printParameters", "material"] {
                 XCTAssertNotNil(h.frames.all["settingsRow-\(row)"], "prism \(prism): ★ the \(row) row")
             }
             XCTAssertNil(h.frames.all["settingsRow-designBox"], "★ Allow growth here is Topology's (the Lattice stage has zones)")

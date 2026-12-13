@@ -139,7 +139,7 @@ final class LatticeStartFromWholeTests: XCTestCase {
         XCTAssertTrue(src.contains("whenEmpty: startsWhole ? .latticeEverything : .latticeNothing,"))
         XCTAssertTrue(src.contains("regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)"),
                       "★ the stage's Lattice and Optimize gates")
-        XCTAssertEqual(WorkspacePlaceholder.wholePartSummary, "Whole part · no optimization")
+        XCTAssertEqual(WorkspacePlaceholder.wholePartSummary, "Whole part · as drawn")   // ★ RE-PINNED (stage 7 step 17, appendix B). Was: "Whole part · no optimization"
         // ★ the body stays drawn under Start from − (thin walls and No-lattice zones read solid; the shell opens over cells)
         XCTAssertTrue(src.contains("let declared = project.latticeStartsWhole\n"
                                    + "            || LatticeJobIncludeGate.hasIncludeWall(project.latticeJobRegions().regions)"))

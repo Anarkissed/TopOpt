@@ -223,9 +223,11 @@ checks every one) runs `topopt-cli run <job.json> --runs <dir>`, never `--out`:
   `GET /jobs` rows of a carve job carry `carve` (run, mode, role, process, exact, runs), `alongside` and
   `alongside_of`; `rung` / `iter` are the latest frame's step and round.
 - **"Exact shape: Whole path alongside"** (a Topology Optimization preview with `carve.exact: "alongside"`): at
-  launch the worker checks the memory gate for BOTH runs (each run's memory by its resolution, the plan's
-  measured 2.1 GB at 64, 3.8 GB at 96, about 9 GB at 128; at least 20 % of the machine still free,
-  `TOPOPT_WORKER_MEM_FLOOR`). Green: once the preview's record is written it starts the final beside it, as its
+  launch the worker checks the memory gate for BOTH runs: the preview's grid plus the final's, each as
+  `topopt-cli carve-memory job.json --resolution N` says (the engine's measured rule on the job's own grid, padded
+  to its design box: 0.25 GiB + 9 KiB a cube, at least 0.5 GiB; the worker keeps no copy of the rule), with at least
+  20 % of the machine still free (`TOPOPT_WORKER_MEM_FLOOR`). If the CLI gives no figure (within 120 s), the final
+  is not started. A Cancel during the check stops the preview before it is launched. Green: once the preview's record is written it starts the final beside it, as its
   own job (the same job with `role: "final"`, run `<preview>_final`, `preview_run` = the preview's run, the careful
   step rule), whatever `--max-concurrency` says, and the preview emits
   `{"type":"alongside","started":true,"job_id":...,"run":...}`. Cancel, pause and resume on the preview reach its

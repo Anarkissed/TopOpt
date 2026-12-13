@@ -83,7 +83,7 @@ final class LibraryProjectCardsHostedTests: XCTestCase {
     }
 
     func testTheCardLine() {
-        XCTAssertEqual(LibraryPartCard.line(material: "PA12", optimized: false), "PA12 · not optimized yet", "★ mockup #lib-project")
+        XCTAssertEqual(LibraryPartCard.line(material: "PA12", optimized: false), "PA12 · not run yet", "★ mockup #lib-project")   // ★ RE-PINNED (stage 7 step 17, appendix B). Was: "PA12 · not optimized yet"
         XCTAssertEqual(LibraryPartCard.line(material: "PA12", optimized: true), "PA12")
         XCTAssertEqual(LibraryPartCard.line(material: "PA12", optimized: true, chosen: "v7b"), "PA12 · picked v7b", "★ mockup #lib-project")
     }

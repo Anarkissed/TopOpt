@@ -1123,7 +1123,7 @@ public final class ResultsModel: ObservableObject {
             // reports which it was (run_info lattice_export.frozen_latticed /
             // frozen_kept_solid). Say "frozen", not "frozen solid".
             let base = "Protection on \(face): preserved (\(vox) of the face's skin kept as it was — "
-                     + "the optimizer could not reshape it)."
+                     + "the run could not reshape it)."
             if p.thinnerThanDepth {
                 return base + " The face's own material was thinner than the depth, "
                      + "so it froze what exists — no more."
@@ -1176,7 +1176,7 @@ public final class ResultsModel: ObservableObject {
         if !hasStress { missing.append("the stress overlay") }
         if !hasFlex { missing.append("flex/deflection and the load-path overlay") }
         if (selectedVariant?.massGrams ?? 0) <= 0 { missing.append("mass") }
-        if !hasHistory { missing.append("the optimization playback") }
+        if !hasHistory { missing.append("the run’s playback") }
         guard !missing.isEmpty else { return nil }
         // Grammatical list: "a" / "a and b" / "a, b and c".
         let joined: String
@@ -1188,7 +1188,7 @@ public final class ResultsModel: ObservableObject {
         let head = joined.prefix(1).uppercased() + joined.dropFirst()
         let verb = missing.count == 1 ? "is" : "are"
         let neg = missing.count == 1 ? "isn’t" : "aren’t"
-        return "This result was optimized on your Mac. \(head) \(verb) computed there "
+        return "This result was made on your Mac. \(head) \(verb) computed there "
              + "and \(neg) available for a LAN run in this build — the geometry, savings, "
              + "orientation and safety margins are."
     }

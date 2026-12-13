@@ -19,8 +19,13 @@ final class TOSettingsPageTests: XCTestCase {
     /// 1. His list's grey lines, each at most five words (LatticeCaptions.words: "·" and "%" are not words).
     /// RED CONTROL: the plan's first drafts' long lines (the (i)'s first sentence).
     func testEveryGreyLineIsAtMostFiveWords() {
+        // ★ RE-PINNED (stage 7 step 16: stage-7-app-plan.md "The settings", his 12-07 picks; Plastic and Generative gone by
+        // his fork 2 pick b). Was: Quality, Plastic, Generative, Safety margin, Plate, Calm surface (his 11-30 list).
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
-                       ["Quality", "Plastic", "Generative", "Safety margin", "Plate", "Calm surface"], "★ his list, his order (11-30)")
+                       ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
+                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                       "★ the plan's table, its order (12-07); ★ RE-PINNED (stage 7 step 16 follow-ups, his 12-08/12-09): Soft "
+                           + "floor joins the list, and the Finish section (Round tube members, moved, and Rounded edges) ends it")
         for control in [true, false] {
             TOSettingsHelp.controlLongGreyLines = control
             let long = TopologySetupRow.setupPage.filter { (TOSettingsHelp.entry($0).map { LatticeCaptions.words($0.grey) } ?? 99) > 5 }
@@ -72,8 +77,8 @@ final class TOSettingsPageHostedTests: XCTestCase {
             TOSettingsHelp.controlNoInfo = control ? .safetyMargin : nil
             let (h, p) = try topology()
             try openSetup(h, "control \(control)")
-            let rows = TopologySetupRow.page(strengthen: !p.minimizePlastic)
-            XCTAssertGreaterThanOrEqual(rows.count, 5, "premise: his rows (Generative only with Strengthen)")
+            let rows = TopologySetupRow.page(process: p.carve.process)   // ★ RE-PINNED (stage 7 step 16): was page(strengthen:)
+            XCTAssertGreaterThanOrEqual(rows.count, 9, "premise: his rows (Starts to try only with Generative Design)")
             let missing = rows.filter { h.frames.all["toSettingsInfo-\($0.rawValue)"] == nil }
             if control {
                 XCTAssertEqual(missing, [.safetyMargin], "RED CONTROL: the row without its (i) is caught")
@@ -81,6 +86,7 @@ final class TOSettingsPageHostedTests: XCTestCase {
             }
             XCTAssertEqual(missing, [], "★ every row has an (i)")
             for r in rows {
+                h.scrollIntoSetup("toSettingsRow-\(r.rawValue)")   // ★ step 16 follow-ups: the last rows run below the fold
                 let info = try h.onScreen("toSettingsInfo-\(r.rawValue)", "\(r.title)'s (i)")
                 let row = try h.onScreen("toSettingsRow-\(r.rawValue)", "\(r.title)'s row")
                 XCTAssertTrue(row.insetBy(dx: -1, dy: -1).contains(info), "\(r.title): the (i) is on its own row")
@@ -127,7 +133,7 @@ final class TOSettingsPageHostedTests: XCTestCase {
             TOSettingsPage.drawnByPanelControl = []
             try openSetup(h, "control \(control)")
             h.pump(0.5)
-            let rows = Set(TopologySetupRow.page(strengthen: !p.minimizePlastic))
+            let rows = Set(TopologySetupRow.page(process: p.carve.process))   // ★ RE-PINNED (stage 7 step 16): was page(strengthen:)
             if control {
                 XCTAssertTrue(TOSettingsPage.drawnByPanelControl.intersection(rows).isEmpty, "RED CONTROL: own copies are caught")
                 continue

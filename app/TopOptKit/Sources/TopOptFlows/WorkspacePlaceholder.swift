@@ -56,6 +56,11 @@ public struct WorkspacePlaceholder: View {
     /// discovered by Bonjour. Owned here so the choice + discovery live for the
     /// workspace session; nil `activeRemote` → the on-device bridge runner (unchanged).
     @StateObject private var compute = ComputeLocationModel()
+    /// ★ The Quality list's memory figures on this iPad: the part's own grid per Quality (#362 12-12), worked out off the
+    /// main thread once per part, design box or settings change.
+    @ObservedObject private var qualityMemory = CarveQualityMemory.shared
+    /// The memory check before Run is working the job out off the main thread: a second tap waits for it.
+    @State private var carveMemoryChecking = false
     /// The lattice viewer proxy (handoff 2026-07-28): shades the part surface by local
     /// lattice DENSITY instead of rendering the ~316k-triangle-and-up lattice mesh the
     /// device cannot hold. Off by default; when on, feeds the density tints into the
@@ -825,8 +830,13 @@ public struct WorkspacePlaceholder: View {
     /// ★ TO stage 5, section 7: the failure pop-up's "Show me" marks its place through the same shared spot as the print
     /// file's refusal (LatticeFileSpot), its lit area with it (a shared holder, not more @State here).
     @ObservedObject private var fileSpot = LatticeFileSpot.shared
+    /// ★ Stage 7 step 18: the carve runs, one per version (a shared holder, not more @State here); the running screen reads
+    /// this version's.
+    @ObservedObject private var carveRuns = CarveRunCenter.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
+    /// ★ Stage 7 step 18: the carve run whose finished screen he closed.
+    @State private var closedCarveRun: UUID?
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
     @State private var runWithLattice = false
     /// ★ B3 (#362's condition 20:42Z): the flavour of the run that last STARTED — its Try again re-runs it as it was, whatever
@@ -906,6 +916,7 @@ public struct WorkspacePlaceholder: View {
                     topoNotice.version = versionLabel   // ★ B3: "v8 is ready"
                     learnWhatThisVersionRanWith()   // ★ B5 (note 3): "Same settings as v6" after a reopen
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
+                    CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
                     if RerunCard.takeRunOnOpen(for: project.id) { let l = RerunCard.takeRunOnOpenLattice(); if canOptimize(lattice: l) { startRun(lattice: l) } else { model.toast = RerunCard.copyNotReadyToast } }
                     // B4: a copy made to choose a lattice type (or the lattice card's Save as new) opens on Lattice
                     if let toast = LatticeStageOpen.take(for: project.id) { goToStage(.lattice); if !toast.isEmpty { model.toast = toast } }
@@ -1836,18 +1847,18 @@ public struct WorkspacePlaceholder: View {
             if viewerMesh != nil { orientationGizmo }
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
+            // ★ stage 7 step 18: the carve's running screen (this version's run; an old version's keeps going on its own)
+            if let cr = carveRuns.run(for: project.id), cr.id != closedCarveRun {
+                CarveRunScreen(run: cr, onClose: { closedCarveRun = cr.id })
+            }
             RunScreen(model: run,                               // M7.7: progress card + failure sheets
                       materialName: project.material,
                       resolution: runResolution,
                       onRetry: { startRun(lattice: startedRunWithLattice) },   // ★ B3: the run that failed, as it was
                       version: versionLabel,   // ★ T5: the card's overline names it
-                      onStrengthen: {   // ★ TO rebuild A-05: the setup's own [Minimize │ Strengthen] (its guard too), then the run
-                          if project.minimizePlastic, StrengthenRoute.line(workerSelected: compute.wantsRemote) != nil {
-                              model.toast = StrengthenRoute.onDeviceToast; return
-                          }
-                          project.minimizePlastic = false
-                          startRun(lattice: false)
-                      },
+                      // ★ stage 7 step 18 (plan section C): Strengthen is gone; "Raise the margin and run" opens Setup with the
+                      // Safety margin the report found, ready to run
+                      onRaiseMargin: { raiseMarginAndOpenSetup($0) },
                       onShowMe: { showFailurePlace($0) })   // ★ TO stage 5, section 7
                 // ★ notes25: the print file's chain ends while the cards' host is away (a full-screen page up, gravity being set)
                 // — its stop is still said at once in the centred pop-up
@@ -2474,8 +2485,83 @@ public struct WorkspacePlaceholder: View {
         if project.surfaceMakeWhole(hit.piece).isEmpty { model.toast = TinyCutPiece.toast }
     }
 
+    /// What the Quality list's memory figures depend on: the part, its design box and the carve settings. Nil where nothing
+    /// is worked out (a Mac, a remote run, no part).
+    private var qualityMemoryKey: String? {
+        guard !compute.wantsRemote, CarveDevice.availableGB != nil, let file = project.importedFile else { return nil }
+        return "\(file.path)|\(project.quality.rawValue)|\(String(describing: project.designBox))|"
+            + String(describing: project.carve)
+    }
+
+    /// ★ #362 12-12: the Quality list's figures for this part, off the main thread (CarveQualityMemory).
+    private func refreshQualityMemory() {
+        guard let key = qualityMemoryKey, let request = model.makeRunRequest(lattice: false) else { return }
+        qualityMemory.refresh(key: key, request: request, settings: project.carve)
+    }
+
     private var latticeRerunBinding: Binding<Bool> {
         Binding(get: { pendingLatticeRerun != nil }, set: { if !$0 { pendingLatticeRerun = nil } })
+    }
+
+    /// ★ STAGE 7 STEP 18: Optimize's carve_path job, built from this version's Setup settings (CarveJob, B2's keys), run where
+    /// Runs on says (the Mac's worker; this iPad once the bridge carries the carve) and followed on the running screen. On
+    /// this iPad the run must fit its memory first. The setup it runs with is recorded on the version (his 12-08 versioning:
+    /// a fingerprinted edit then makes a new version, and this one keeps running on its own setup).
+    private func startCarveRun(_ request: RunRequest) {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let runID = store.newRunID()
+        let settings = project.carve
+        guard let jobDict = try? CarveJob.job(request, settings: settings, run: runID),
+              let data = try? CarveJob.data(jobDict) else {
+            model.toast = "Can’t start — import a model and choose a material first."
+            return
+        }
+        let job = CarveRunJob(projectID: project.id, run: runID, jobJSON: data, modelPath: request.modelPath,
+                              projectName: request.projectName, process: settings.process, exact: settings.exactShape,
+                              seeds: CarveJob.seeds(settings),
+                              resolution: (jobDict["resolution"] as? Int) ?? request.resolution,
+                              materialsPath: request.materialsPath, rulesPath: request.rulesPath)
+        let remote = compute.activeRemote
+        let begin = {
+            project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
+            model.persistCurrentProject()
+            closedCarveRun = nil
+            CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
+                                        runner: CarveRunFlow.runner(remote: remote), store: store)
+        }
+        guard remote == nil, CarveDevice.availableGB != nil else { begin(); return }
+        // This iPad: the memory check before Run. The Quality list's figure for this part and Quality when it has one;
+        // else the job is worked out off the main thread (the bridge imports the part; #362 12-12).
+        if let key = qualityMemoryKey, let need = qualityMemory.figure(key: key, quality: project.quality) {
+            if carveMemoryFits(need) { begin() }
+            return
+        }
+        guard !carveMemoryChecking else { return }
+        carveMemoryChecking = true
+        Task { @MainActor in
+            let need = await CarveRunFlow.memoryNeedGBOffMain(job)
+            carveMemoryChecking = false
+            if carveMemoryFits(need) { begin() }
+        }
+    }
+
+    /// Whether a run of `needGB` fits this iPad's room now (os_proc_available_memory); when not, his memory pop-up.
+    private func carveMemoryFits(_ needGB: Double) -> Bool {
+        guard let free = CarveDevice.availableGB else { return true }
+        guard CarveDevice.fits(needGB: needGB, availableGB: free) else {
+            AppPopups.shared.show(CarveRunWords.memoryTitle, CarveRunWords.memoryText(needGB: needGB, freeGB: free))
+            return false
+        }
+        return true
+    }
+
+    /// ★ STAGE 7 STEP 18 (plan section C): the true-loads report's "Raise the margin and run" — the Setup page opens with the
+    /// Safety margin the report found (never lower than his own), ready for Optimize.
+    private func raiseMarginAndOpenSetup(_ margin: Double) {
+        let found = (margin * 100).rounded(.up) / 100
+        if found > force.safetyMarginValue { _ = force.setSafetyMargin(found) }
+        openTopologyPage(.setup)
+        topologySetupLastRow = .safetyMargin
     }
 
     private func startRun(lattice: Bool) {
@@ -2510,6 +2596,13 @@ public struct WorkspacePlaceholder: View {
         if let no = StrengthenRoute.refusal(for: request, workerSelected: compute.wantsRemote) { model.toast = no; return }   // Flexible (PR #362) H56m: redesign to strengthen (overnight plan 2026-10-25) — no design box: one line, nothing sent
         if let no = LoadScenarioRule.refusal(for: request, workerSelected: compute.wantsRemote) { model.toast = no; return }   // ★ load scenarios: core's own words, before the send
         if stoppedForTinyPiece(request) { return }   // ★ his 11-16 (Install 3): the fix line says it, with its one tap
+        // ★ stage 7 step 18: Topology's Optimize runs the carve_path job (on a Mac through the worker; on this iPad once the
+        // bridge carries it)
+        if !lattice, stage == .topology, CarveRunFlow.runsTheCarve(remote: compute.activeRemote != nil) {
+            lastRunRequest = request
+            startCarveRun(request)
+            return
+        }
         lastRunRequest = request   // Optimize greys out until the inputs change
         startedRunWithLattice = lattice   // ★ B3: a failed run's Try again keeps this run's flavour
         runCouldntFinish = false; lastRunWasLattice = false   // ★ B1 (O1)
@@ -4456,7 +4549,7 @@ public struct WorkspacePlaceholder: View {
         let regionsWithoutShape = job.regionsWithoutShape
         guard moved.isEmpty else {
             model.toast = "Can’t re-lattice: the load case changed (\(moved.joined(separator: ", "))). "
-                + "This job must certify under the load case the variant was optimized under."
+                + "This job must certify under the load case the variant was made under."
             return
         }
         // ★ B4 (T2): a re-lattice NO LONGER opens Results — the run lands as a dot and a message
@@ -7150,7 +7243,7 @@ public struct WorkspacePlaceholder: View {
     /// blocky: round holes come out faceted and flat walls stair-stepped.
     /// Projection snaps the exported surface back onto the geometry you drew.
     static let cadFacesWhat =
-        "The optimiser works on a grid of cubes, so its result is slightly "
+        "The run works on a grid of cubes, so its result is slightly "
         + "blocky — round holes come out faceted, flat walls stair-stepped. "
         + "This snaps the exported surface back onto the shapes you actually "
         + "drew."
@@ -7168,7 +7261,7 @@ public struct WorkspacePlaceholder: View {
     static let cadFacesOffNote =
         "OFF — you get the raw voxel shape: visibly stair-stepped, and holes "
         + "that may not pass a gauge. Useful when you want to see exactly what "
-        + "the optimiser produced, with nothing moved."
+        + "the run produced, with nothing moved."
 
 
     private var gravityChip: some View {
@@ -7278,7 +7371,7 @@ public struct WorkspacePlaceholder: View {
                 project.designBox.disable()
             } else if let mesh = viewerMesh {
                 project.designBox.enable(around: mesh.bounds)
-                model.toast = "Allow growth here on — drag the handles to size the space the optimizer can grow into"
+                model.toast = "Allow growth here on — drag the handles to size the space the run can grow into"
             }
         } label: {
             HStack(spacing: DS.Space.s) {
@@ -7316,7 +7409,7 @@ public struct WorkspacePlaceholder: View {
                 boxDragDebug.toggle()
                 model.toast = boxDragDebug ? "Box-drag diagnostics ON" : "Box-drag diagnostics off"
             }
-            Text("Drag the green handles to size the space the optimizer may grow material into — it can extend past the part.")
+            Text("Drag the green handles to size the space the run may grow material into — it can extend past the part.")
                 .dsStyle(DS.TypeScale.footnote)
                 .foregroundStyle(DS.Color.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -7328,7 +7421,7 @@ public struct WorkspacePlaceholder: View {
                 Button {
                     if let mesh = viewerMesh {
                         project.designBox.addKeepOut(around: mesh.bounds)
-                        model.toast = "Keep-out added — the optimizer must leave this region empty"
+                        model.toast = "Keep-out added — the run keeps this region empty"
                     }
                 } label: { designBoxPanelButton("nosign", "Add keep-out") }
                     .buttonStyle(.plain)
@@ -14111,8 +14204,8 @@ public struct WorkspacePlaceholder: View {
             // kept material is solid or latticed is the Lattice page's decision,
             // exactly as for any other kept material. Say the freeze, and say
             // where the other decision lives.
-            .help(on ? "Protected — the optimizer may not change this face's shape. Solid or latticed is set on the Lattice page. Tap to turn it off."
-                     : "Protect — freeze this face's skin so the optimizer may not reshape it. It does not decide solid vs latticed.")
+            .help(on ? "Protected — the run keeps this face's shape as drawn. Solid or latticed is set on the Lattice page. Tap to turn it off."
+                     : "Protect — keep this face's skin as drawn through the run. It does not decide solid vs latticed.")
         }
     }
 
@@ -14141,7 +14234,7 @@ public struct WorkspacePlaceholder: View {
                         on ? Color.clear : DS.Color.strokeSubtle.color, lineWidth: 1)))
             }
             .buttonStyle(.plain)
-            .help(on ? "Keep clear is on — the optimizer won’t grow material in this volume. Tap to turn it off."
+            .help(on ? "Keep clear is on — the run keeps this volume empty. Tap to turn it off."
                      : "Keep clear — reserve this volume as empty for a bolt head / washer / mating face.")
         }
     }
@@ -14446,7 +14539,7 @@ public struct WorkspacePlaceholder: View {
             Button {
                 force.setKeepClearAffix(g.id, .on)
                 selection.clearActive()
-                model.toast = "Keep clear — the optimizer won't grow material in this volume"
+                model.toast = "Keep clear — the run keeps this volume empty"
             } label: {
                 chipLabel("nosign", "Keep clear")
                     .foregroundStyle(Self.clearanceTint)
@@ -14464,7 +14557,7 @@ public struct WorkspacePlaceholder: View {
             Button {
                 force.setProtected(g.id, true)
                 selection.clearActive()
-                model.toast = "Protected — the optimizer may not reshape this face. Solid or latticed is set on the Lattice page."
+                model.toast = "Protected — the run keeps this face as drawn. Solid or latticed is set on the Lattice page."
             } label: {
                 chipLabel("shield.lefthalf.filled", "Protect")
                     .foregroundStyle(Self.protectTint)
@@ -14834,14 +14927,16 @@ public struct WorkspacePlaceholder: View {
         // With the box off this line used to name only the load case, so the one
         // place the user sees before pressing Optimize said nothing about the fact
         // that the run would GROW material rather than remove it.
-        let mode = LadderMode.of(minimizePlastic: project.minimizePlastic)
+        // ★ Stage 7 step 17 (his 12-07 names): the line names the Process in full ("Topology Optimization · 2 anchors ·
+        // 1 load"); "minimize plastic" went with the Plastic row.
+        let mode = project.carve.process.title
         let a = force.anchorCount(in: selection.groups), l = force.loadCount(in: selection.groups)
         if a > 0 && l > 0 {
             let base = "\(a) anchor\(a > 1 ? "s" : "") · \(l) load\(l > 1 ? "s" : "")"
                 + (force.hasScenarios ? " · \(force.scenarioList.count) scenarios" : "")   // ★ T5 (mockup #topo-corner)
-            return mode.summaryToken + " · " + base
+            return mode + " · " + base
         }
-        if project.minimizePlastic { return mode.summaryToken + " · self-weight" }
+        if project.minimizePlastic { return mode + " · self-weight" }
         return "needs an anchor and a load"
     }
 
@@ -14946,7 +15041,7 @@ public struct WorkspacePlaceholder: View {
     /// was emitted, and an exclude-only list would have latticed the whole part but those walls.
     /// (An organic Fit with no include wall — "OFFER, NEVER SUBSTITUTE", ruling Aug 5 — is the
     /// same refusal and was already said in these words first; its own branch was unreachable.)
-    static let wholePartSummary = "Whole part · no optimization"
+    static let wholePartSummary = "Whole part · as drawn"
 
     private var latticeStageRefusal: String? {
         LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
@@ -14969,7 +15064,7 @@ public struct WorkspacePlaceholder: View {
         // ★ his iPad notes 11-08: Start from − lattices the whole part (minus No lattice), whatever the face count
         if project.latticeStartsWhole { return Self.wholePartSummary }
         let n = project.latticeJobRegions().regions.filter { $0.role == .include }.count
-        return "\(n) region\(n > 1 ? "s" : "") · no optimization"
+        return "\(n) region\(n > 1 ? "s" : "") · as drawn"
     }
 
     /// The stage's own Optimize in today's bar (Edit faces, the other stages): ★ B3 — on Topology it is topology only.
@@ -15463,7 +15558,7 @@ extension WorkspacePlaceholder {
                     id: "topology-split-optimize-lattice") {
                 if thenLattice { macNotAnswering = false; runCouldntFinish = false; requestRun(lattice: true) }
             },
-            .action("Lattice the part (no optimization)", line: summary, enabled: ok || marks || opensType, id: "topology-split-lattice") {
+            .action("Lattice the part (as drawn)", line: summary, enabled: ok || marks || opensType, id: "topology-split-lattice") {
                 if ok { requestLatticeRun() } else if marks { goToWallMarking() } else if opensType { goToLatticeType() }
             },
         ]
@@ -15591,7 +15686,6 @@ extension WorkspacePlaceholder {
     private var topologySetupRows: some View {
         let rows = TopologySetupRow.visible(protectCount: force.explicitProtectCount(in: selection.groups),
                                             isStep: isStepPart, designBoxDrawn: visible.designBox,
-                                            strengthen: !project.minimizePlastic,   // ★ release 26: Generative with Strengthen
                                             topologyStage: stage == .topology)   // ★ release 28: the Lattice stage keeps its rows
         // ★ LOOK PER SCREEN (T3): the rows of §4.3's panel (DSPanel draws the header: the chevron and "Settings")
         return VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -15624,6 +15718,8 @@ extension WorkspacePlaceholder {
     /// the red control only: Allow growth here is the Selections panel's DESIGN BOXES now).
     private func topologySetupDrawer(_ row: TopologySetupRow) -> AnyView? {
         switch row {
+        // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine show their time as an estimate
+        case .quality where project.carve.timeEstimate(project.quality) != nil: return AnyView(qualityEstimateLine)
         case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
         case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
         case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
@@ -15634,21 +15730,29 @@ extension WorkspacePlaceholder {
 
     // MARK: ★ TO Settings page (release 28) — Topology's Setup page
 
-    /// Topology's Setup page (TOSettingsPage): his six rows, each through the panel's own control and drawer.
+    /// Topology's Setup page (TOSettingsPage): his rows, each through the panel's own control and drawer. ★ Stage 7 step 16:
+    /// the rows shown follow the Process (Starts to try for Generative Design, Exact shape for Topology Optimization).
     private var topologySetupPage: some View {
         let ask = topologySetupAsk
-        return TOSettingsPage(rows: TopologySetupRow.page(strengthen: !project.minimizePlastic),
+        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process),
                               control: { AnyView(topologySettingsValue($0)) },
                               drawer: { topologySetupDrawer($0) },
                               ask: ask.ask, askTitle: ask.title, askWords: ask.words,
                               reset: { resetTopologySetup() })
             // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
             .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
-            .onChange(of: project.minimizePlastic) { _ in topologySetupLastRow = .minimizePlastic }
-            .onChange(of: project.generative) { _ in topologySetupLastRow = .generative }
             .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
             .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
             .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
+            // ★ stage 7 step 16: the new rows (no pictures yet: the default bracket)
+            .onChange(of: project.carve.process) { _ in topologySetupLastRow = .process }
+            .onChange(of: project.carve.starts) { _ in topologySetupLastRow = .starts }
+            .onChange(of: project.carve.memberSize) { _ in topologySetupLastRow = .memberSize }
+            .onChange(of: project.carve.roundTubes) { _ in topologySetupLastRow = .roundTubes }
+            .onChange(of: project.carve.fullCheck) { _ in topologySetupLastRow = .fullCheck }
+            .onChange(of: project.carve.exactShape) { _ in topologySetupLastRow = .exactShape }
+            .onChange(of: project.carve.softFloor) { _ in topologySetupLastRow = .softFloor }
+            .onChange(of: project.carve.roundedEdges) { _ in topologySetupLastRow = .roundedEdges }
     }
 
     /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
@@ -15656,12 +15760,6 @@ extension WorkspacePlaceholder {
         guard let row = topologySetupLastRow else { return (.defaults, "", "") }
         switch row {
         case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
-        case .minimizePlastic:
-            let m = project.minimizePlastic
-            return (.init(setting: "plastic", value: m ? "minimize" : "strengthen"), row.title, m ? "Minimize" : "Strengthen")
-        case .generative:
-            let on = project.generative
-            return (.init(setting: "generative", value: on ? "on" : "off"), row.title, on ? "On" : "Off")
         case .safetyMargin:
             let v = force.safetyMarginValue
             return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
@@ -15671,21 +15769,35 @@ extension WorkspacePlaceholder {
                     PrintOrientationWords.plateValue(project.buildOrientation))
         // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
         case .calmSurface: return (.defaults, "", "")
+        // ★ stage 7 step 16: the new rows have no pictures yet (their runs need the carve job): the default bracket
         default: return (.defaults, "", "")
         }
     }
 
-    /// Reset all (asked in place on the page): his six settings back to a new part's — Fast, Minimize, Generative off, the
-    /// Safety margin every new part starts with (Library ⋯ › Settings), as placed, Calm surface Off.
+    /// Reset all (asked in place on the page): his settings back to a new part's — Fast, the Safety margin every new part
+    /// starts with (Library ⋯ › Settings), as placed, Calm surface Off. ★ Stage 7 step 16: and his stage 7 defaults —
+    /// Topology Optimization, 3 starts, Bold, round tubes Off, Step ends, Picked step only (`CarveSettings()`).
     private func resetTopologySetup() {
         project.quality = .fast
-        project.minimizePlastic = true
+        project.carve = CarveSettings()
+        project.minimizePlastic = true   // (the old Plastic and Generative, never on the page, back to Topology Optimization)
         project.generative = false
         force.setSafetyMargin(appSettings.safetyMargin)
         safetyCustomDraft = nil
         project.buildOrientation.plateUp = nil
         project.calmSurface = CalmSurface()
         topologySetupLastRow = nil
+    }
+
+    /// ★ Stage 7 step 16 (his fork 6 pick b): Balanced and Fine's time, as an estimate, under the Quality row.
+    private var qualityEstimateLine: some View {
+        let words = project.carve.timeEstimate(project.quality) ?? ""   // ★ step 18: doubles with Soft floor on
+        return Text(words).font(.system(size: 11.5)).foregroundStyle(DS.Color.textTertiary.color)
+            .lineLimit(1)
+            .said(words)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .background(DSParts.publish("qualityEstimate"))
+            .accessibilityIdentifier("topology-setup-qualityEstimate")
     }
 
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
@@ -15733,14 +15845,20 @@ extension WorkspacePlaceholder {
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
             Menu {
-                ForEach(RunQuality.allCases, id: \.self) { q in
-                    Button { project.quality = q } label: { Text("\(q.title) \u{00B7} \(q.detail)") }
+                // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
+                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
+                        id: \.self) { q in
+                    // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
+                    Button { project.quality = q } label: {
+                        Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+                    }
                 }
             } label: {
                 DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
                            systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
             }
             .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .task(id: qualityMemoryKey) { refreshQualityMemory() }
         case .plate:
             Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
                 DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
@@ -15757,18 +15875,37 @@ extension WorkspacePlaceholder {
                 DSValueBox("\(gravityDirectionLabel) \u{00B7} Change", systemImage: "arrow.down.to.line")
             }
             .buttonStyle(.plain)
-        case .minimizePlastic:
-            // ★ the mockup's [Minimize │ Strengthen] (it was a check chip); the same guard: strengthen runs on the Mac
-            SegmentedGlass([.init(true, "Minimize"), .init(false, "Strengthen")],
-                           selection: Binding(get: { project.minimizePlastic }, set: { want in
-                               let macOnly = StrengthenRoute.line(workerSelected: compute.wantsRemote)
-                               if project.minimizePlastic, !want, macOnly != nil { model.toast = StrengthenRoute.onDeviceToast; return }
-                               project.minimizePlastic = want
-                           }), small: true)   // ★ T3: the mockup's small segments (.seg.sm)
-        case .generative:
-            // ★ release 26 (his 11-29): the switch under Plastic, shown only while Strengthen is chosen; off by default,
-            // saved with the project, sent as loads.generative beside loads.redesign (AppModel.makeRunRequest)
-            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        // ★ stage 7 step 16 (his 12-07 picks): the Plastic [Minimize │ Strengthen] and Generative rows are gone; the stage 7
+        // rows, each the mockup's small segments, their words the plan's
+        case .process:
+            stage7Segments(.process, DesignProcess.allCases.map { ($0, $0.title) },
+                           get: { project.carve.process }, set: { project.carve.process = $0 })
+        case .starts:
+            stage7Segments(.starts, CarveSettings.startsRange.map { ($0, "\($0)") },
+                           get: { project.carve.starts }, set: { project.carve.starts = $0 })
+        case .memberSize:
+            stage7Segments(.memberSize, MemberSize.allCases.map { ($0, $0.title) },
+                           get: { project.carve.memberSize }, set: { project.carve.memberSize = $0 })
+        case .roundTubes:
+            stage7Segments(.roundTubes, [(false, "Off"), (true, "On")],
+                           get: { project.carve.roundTubes }, set: { project.carve.roundTubes = $0 })
+        case .fullCheck:
+            stage7Segments(.fullCheck, StrengthCheckFrames.allCases.map { ($0, $0.title) },
+                           get: { project.carve.fullCheck }, set: { project.carve.fullCheck = $0 })
+        case .exactShape:
+            stage7Segments(.exactShape, ExactShape.allCases.map { ($0, $0.title) },
+                           get: { project.carve.exactShape }, set: { project.carve.exactShape = $0 })
+        // ★ stage 7 step 16 follow-ups: Soft floor (Off while this build's engine refuses it; its (i) says when it comes)
+        // and the Finish section's Rounded edges
+        case .softFloor:
+            stage7Segments(.softFloor, [(false, "Off"), (true, "On")],
+                           get: { project.carve.softFloor && CarveSettings.softFloorInThisBuild },
+                           set: { if CarveSettings.softFloorInThisBuild { project.carve.softFloor = $0 } })
+                .disabled(!CarveSettings.softFloorInThisBuild)
+                .opacity(CarveSettings.softFloorInThisBuild ? 1 : 0.45)
+        case .roundedEdges:
+            stage7Segments(.roundedEdges, RoundedEdges.allCases.map { ($0, $0.title) },
+                           get: { project.carve.roundedEdges }, set: { project.carve.roundedEdges = $0 })
         case .calmSurface:
             // ★ release 27 item 2 (calm-surface.md): [Off │ Manual]; Manual opens Strength and Bump size under the row.
             // Auto comes the release after.
@@ -15820,6 +15957,18 @@ extension WorkspacePlaceholder {
             .accessibilityIdentifier("topology-setup-calmSurface")
     }
 
+    /// ★ Stage 7 step 16: a stage 7 row's segments — the mockup's small segments (SegmentedGlass, as Calm surface's), its
+    /// words published while a test records (hosted tests have no accessibility tree), its frame published for a real tap.
+    private func stage7Segments<V: Hashable>(_ row: TopologySetupRow, _ options: [(V, String)], get: @escaping () -> V,
+                                             set: @escaping (V) -> Void) -> some View {
+        let chosen = options.first { $0.0 == get() }?.1 ?? ""
+        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true)
+            .said(options.map(\.1).joined(separator: " \u{2502} "))
+            .said("\(row.title): \(chosen)")
+            .background(DSParts.publish("toSettingsControl-\(row.rawValue)"))
+            .accessibilityIdentifier("topology-setup-\(row.rawValue)")
+    }
+
     @ViewBuilder private func topologySetupControl(_ row: TopologySetupRow) -> some View {
         switch row {
         case .quality: qualityChip
@@ -15828,9 +15977,8 @@ extension WorkspacePlaceholder {
         case .gravity: gravityChip.simultaneousGesture(TapGesture().onEnded { setupPanelOpen = false })
         case .compute: ComputeLocationControl(compute: compute)
         case .units: unitToggle
-        case .minimizePlastic: minimizePlasticChip
-        case .generative:   // ★ release 26: the same switch as the Settings panel's row
-            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        // ★ stage 7 step 16: the Setup page's own rows (topologySettingsValue draws them); never a chip
+        case .process, .starts, .memberSize, .roundTubes, .fullCheck, .exactShape, .softFloor, .roundedEdges: EmptyView()
         case .calmSurface: calmSurfaceSegments   // ★ release 27: the same segments as the Settings panel's row
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the same menu as the Setup page's row
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact

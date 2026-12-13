@@ -1,0 +1,518 @@
+// CarveRunCenter.swift — ★ Stage 7 step 18 ("App: running, on the Mac and the iPad", stage-7-app-plan.md section B
+// row 18): the carve runs the app is following, one per version, and what the running screen reads.
+//
+//   * Progress counts rounds: the latest frame's round, its step of the ladder's.
+//   * Every frame that lands in the version (CarveFrameStore) is meshed by the engine and swapped in on the running screen
+//     (no animation, his rule), and the run's timeline bar (CarveTimelineBar, step 19) grows with it. Before any final
+//     exists the bar takes the project's saved Exact shape.
+//   * Cancel keeps every frame made so far.
+//   * Versioning (his 12-08 correction): a run belongs to its version (its project folder), so when a fingerprinted edit
+//     moves the workspace to a new version the old one keeps running on its own setup, into its own runs folder.
+//   * The iPad: a run in the app is remembered (`CarveResumeRecords`) until it ends; when iOS stopped the app mid-run,
+//     the next open (or iOS's background time, `CarveBackgroundWork`) picks it up from its last step end and says so.
+import Foundation
+import SwiftUI
+import TopOptKit
+#if os(iOS)
+import UIKit
+import BackgroundTasks
+#endif
+
+// MARK: - the words (every one goes to him before merge)
+
+public enum CarveRunWords {
+    public static func title(_ process: DesignProcess, version: String) -> String {
+        version.isEmpty ? process.title : "\(process.title) \u{00B7} \(version)"
+    }
+    public static let starting = "Starting the run"
+    /// Progress counts rounds.
+    public static func progress(step: Int, steps: Int, round: Int) -> String {
+        "Step \(step + 1) of \(steps) \u{00B7} Round \(round)"
+    }
+    public static let done = "Carve finished"
+    public static let cancelled = "Every frame so far is kept"
+    public static let stopped = "Picks up at the next open"
+    public static let runInBackground = "Run in background"
+    public static let cancel = "Cancel"
+    public static let close = "Close"
+    /// The minimised chip: "v3 · Round 42".
+    public static func chip(version: String, round: Int) -> String {
+        version.isEmpty ? "Round \(round)" : "\(version) \u{00B7} Round \(round)"
+    }
+    // ── the centred pop-ups ──
+    public static let pickedStepOnlyTitle = "Picked step only"
+    public static let pickedStepOnlyText = "Not enough memory to run the final carve alongside the preview, so the shape "
+        + "you pick gets its final carve afterwards."
+    public static let pickUpTitle = "Picking up where it stopped"
+    public static let pickUpText = "iOS paused the run. It carries on from its last finished step."
+    public static let memoryTitle = "Needs more memory"
+    public static func memoryText(needGB: Double, freeGB: Double) -> String {
+        String(format: "This run uses about %.1f GB and the iPad has %.1f GB free. Fast fits in less, or your Mac runs it.",
+               needGB, freeGB)
+    }
+    public static func newVersionTitle(_ new: String) -> String { "Now on \(new)" }
+    public static func newVersionText(old: String, new: String) -> String {
+        "Your change made \(new), with a clear timeline. \(old) keeps its frames and its run."
+    }
+}
+
+// MARK: - one run
+
+@MainActor
+public final class CarveRun: ObservableObject, Identifiable {
+    public enum Phase: Equatable {
+        case running, done, cancelled, stopped
+        case failed(String)
+    }
+
+    public nonisolated let id = UUID()
+    public let job: CarveRunJob
+    public let versionLabel: String
+    /// The project's saved Exact shape: the bar's mode until a final exists (step 19).
+    public let projectExact: ExactShape
+    public let store: CarveFrameStore
+    @Published public private(set) var phase: Phase = .running
+    /// Progress counts rounds.
+    @Published public private(set) var round = 0
+    @Published public private(set) var step = 0
+    @Published public private(set) var frameCount = 0
+    /// The latest frame, meshed by the engine (swapped in, never morphed).
+    @Published public private(set) var image: CGImage?
+    @Published public private(set) var bar: CarveTimelineBarModel?
+    @Published public var selected: Int?
+    @Published public var showFinal = false
+    @Published public var minimized = false
+    @Published public private(set) var resumed = false
+    /// Which start the bar shows (by seed).
+    @Published public var shownSeed: Int
+    /// Seconds from Run to the first frame on screen.
+    public private(set) var firstFrameSeconds: Double?
+    public private(set) var finalRun: String?
+    public private(set) var threadsUsed: Int?
+    let started = Date()
+    let cancelFlag = CarveCancel()
+    /// A carry-on cuts frames.bin back to its last step end: the list is read again once it starts.
+    private var reloadedAfterCarryOn = false
+    /// The frame the bar last followed (the latest), so a frame he chose himself stays chosen.
+    private var followed: Int?
+
+    init(job: CarveRunJob, versionLabel: String, projectExact: ExactShape, store: CarveFrameStore) {
+        self.job = job
+        self.versionLabel = versionLabel
+        self.projectExact = projectExact
+        self.store = store
+        self.shownSeed = job.seeds.first ?? 0
+    }
+
+    public var isRunning: Bool { phase == .running }
+    public var steps: Int { bar?.path.steps ?? CarveRunRecord.defaultSteps }
+
+    /// What the line under the frame says.
+    public var statusLine: String {
+        switch phase {
+        case .running: return frameCount == 0 ? CarveRunWords.starting
+            : CarveRunWords.progress(step: step, steps: steps, round: round)
+        case .done: return CarveRunWords.done
+        case .cancelled: return CarveRunWords.cancelled
+        case .stopped: return CarveRunWords.stopped
+        case .failed(let why): return why
+        }
+    }
+
+    /// Cancel: the run stops; every frame made so far stays in the version.
+    public func cancel() { cancelFlag.cancel() }
+
+    func roundDone(_ r: Int) {
+        if r > round { round = r }
+        if resumed, !reloadedAfterCarryOn { reloadedAfterCarryOn = true; reload() }
+    }
+
+    /// A frame is in the version: the bar and the picture follow it.
+    func frameArrived(_ e: CarveFrameEvent) {
+        roundDone(e.round)
+        step = e.step
+        if e.run == job.run { shownSeed = e.startSeed }
+        reload()
+    }
+
+    func noteFinal(_ run: String) { finalRun = run; reload() }
+
+    /// The shown start's frames, from the version (the engine lists them), its bar and its latest picture.
+    func reload() {
+        let start = CarveRunStart(run: job.run, seed: shownSeed)
+        guard let track = CarveTimelineTrack.load(start, from: store) else { return }
+        var careful: CarveTimelineTrack?
+        if let f = finalRun { careful = CarveTimelineTrack.load(CarveRunStart(run: f, seed: shownSeed), from: store) }
+        bar = Self.barModel(process: job.process, projectExact: projectExact, path: track, careful: careful)
+        let count = track.frames.count
+        if count < frameCount { frameCount = 0; image = nil; selected = nil; followed = nil }   // cut back (a carry-on)
+        guard count > frameCount || image == nil, let last = track.frames.last else { frameCount = max(frameCount, count); return }
+        frameCount = count
+        if selected == nil || selected == followed { selected = last.index }   // follows the run until he looks back
+        followed = last.index
+        if let mesh = try? store.mesh(start, frame: last.index) {
+            let vm = ViewerMesh(vertices: mesh.vertices, indices: mesh.indices, faceIDs: [], smoothShaded: true)
+            if let img = MeshThumbnail.cgImage(for: vm, size: 720, transparent: true) {
+                image = img
+                if firstFrameSeconds == nil { firstFrameSeconds = Date().timeIntervalSince(started) }
+            }
+        }
+    }
+
+    /// The bar's model (step 19): before any final exists it takes the project's saved Exact shape.
+    static func barModel(process: DesignProcess, projectExact: ExactShape, path: CarveTimelineTrack,
+                         careful: CarveTimelineTrack?) -> CarveTimelineBarModel {
+        let p: CarveTimelineBarModel.Process = process == .generativeDesign ? .generativeDesign : .topologyOptimization
+        let exact: CarveExactMode = careful != nil ? .wholePathAlongside
+            : CarveExactMode(rawValue: projectExact.rawValue) ?? .pickedStepOnly
+        return CarveTimelineBarModel(process: p, exact: exact, path: path, carefulPath: careful)
+    }
+
+    func finish(_ end: CarveRunEnd) {
+        threadsUsed = end.threadsUsed
+        resumed = resumed || end.resumed
+        if let f = end.finalRun { finalRun = f }
+        switch end.state {
+        case .done: phase = .done
+        case .cancelled: phase = .cancelled
+        case .stopped: phase = .stopped
+        case .failed, .none:
+            // ★ #362 12-12: release 29's centred failure pop-up (its approved words), never the engine's raw text: the
+            // worker's failure block, else the engine's text named as the iPad's run names it (behind the (i))
+            if let n = end.failure.flatMap({ $0.hasWords ? $0 : nil })
+                ?? end.message.map({ FailureNotice.fromEngineMessage($0, iPad: false) }) {
+                failed(n)
+            } else {
+                phase = .failed("The run stopped early.")
+            }
+        }
+        reload()
+    }
+
+    func fail(_ error: Error) {
+        if let n = (error as? FailureNoticeCarrying)?.failureNotice, n.hasWords {
+            failed(n)
+        } else if let e = error as? TopOptError {
+            failed(RunModel.onEngineFailure(e).notice)   // ★ #362 12-12: the iPad's engine refused: named as release 29 does
+        } else {
+            phase = .failed((error as? RemoteRunError)?.message ?? error.localizedDescription)   // the app's own words
+        }
+        reload()
+    }
+
+    /// ★ #362 12-12: the run failed with a reason: release 29's centred pop-up opens by itself (his 11-29 yes), and the line
+    /// under the frame says the pop-up's title.
+    private func failed(_ n: FailureNotice) {
+        phase = .failed(n.title)
+        n.popUp()
+    }
+
+    func markResumed() { resumed = true }
+}
+
+// MARK: - the runs the app follows
+
+@MainActor
+public final class CarveRunCenter: ObservableObject {
+    public static let shared = CarveRunCenter()
+    /// By version (project folder): a moved workspace leaves its old version's run going.
+    @Published public private(set) var runs: [UUID: CarveRun] = [:]
+
+    public func run(for project: UUID) -> CarveRun? { runs[project] }
+    public func isRunning(_ project: UUID) -> Bool { runs[project]?.isRunning ?? false }
+
+    /// Starts `job` on `runner`, followed here. `resume`: carry on a run iOS stopped.
+    @discardableResult
+    public func start(_ job: CarveRunJob, versionLabel: String, exact: ExactShape, runner: CarveRunning,
+                      store: CarveFrameStore? = nil, resume: Bool = false) -> CarveRun {
+        let store = store ?? CarveFrameStore(projectID: job.projectID)
+        let run = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
+        if resume { run.markResumed() }
+        runs[job.projectID] = run
+        let onDevice = runner is BridgeCarveRunner
+        if onDevice { CarveResumeRecords.add(.init(job: job, versionLabel: versionLabel, exact: exact)) }
+        let callbacks = CarveRunCallbacks(
+            onRound: { r in Task { @MainActor in run.roundDone(r) } },
+            onFrame: { e in Task { @MainActor in run.frameArrived(e) } },
+            onNote: { n in
+                Task { @MainActor in
+                    switch n {
+                    case .pickedStepOnly:
+                        AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
+                    case .finalStarted(let r): run.noteFinal(r)
+                    }
+                }
+            })
+        let cancel = run.cancelFlag
+        Task.detached {
+            do {
+                let end = try await runner.run(job, store: store, resume: resume, callbacks: callbacks, cancel: cancel)
+                await MainActor.run {
+                    run.finish(end)
+                    if onDevice, run.phase != .stopped { CarveResumeRecords.remove(job.projectID, run: job.run) }
+                    if run.phase == .stopped { CarveBackgroundWork.schedule() }
+                }
+            } catch {
+                await MainActor.run {
+                    run.fail(error)
+                    if onDevice { CarveResumeRecords.remove(job.projectID, run: job.run) }
+                }
+            }
+        }
+        #if os(iOS)
+        if onDevice { CarveBackgroundWork.watchBackground() }
+        #endif
+        return run
+    }
+
+    /// The iPad: the runs iOS stopped (the bridge says "stopped") carry on from their last step end, each said in a
+    /// centred pop-up ("Picking up where it stopped"). Records of runs that ended otherwise are dropped.
+    @discardableResult
+    public func pickUpStopped(bridge: CarveBridge = CarveBridges.current, announce: Bool = true,
+                              projects: ProjectStore = ProjectStore()) -> [CarveRun] {
+        guard bridge.landed else { return [] }
+        var picked: [CarveRun] = []
+        for rec in CarveResumeRecords.all() where !isRunning(rec.job.projectID) {
+            let store = CarveFrameStore(projectID: rec.job.projectID, store: projects)
+            switch bridge.runState(runsDir: store.runsDir.path, run: rec.job.run) {
+            case .stopped:
+                let r = start(rec.job, versionLabel: rec.versionLabel, exact: rec.exact,
+                              runner: BridgeCarveRunner(bridge: bridge), store: store, resume: true)
+                picked.append(r)
+            default:
+                CarveResumeRecords.remove(rec.job.projectID, run: rec.job.run)
+            }
+        }
+        if announce, !picked.isEmpty { AppPopups.shared.show(CarveRunWords.pickUpTitle, CarveRunWords.pickUpText) }
+        return picked
+    }
+
+    /// Tests only: cancel any run still going and forget every run (no test sees another's runs).
+    func reset() {
+        for r in runs.values where r.isRunning { r.cancel() }
+        runs = [:]
+    }
+}
+
+// MARK: - the iPad's remembered runs (for "Picking up where it stopped")
+
+public struct CarveResumeRecord: Codable, Equatable, Sendable {
+    public var projectID: UUID, run: String, jobJSON: Data, modelPath: String, projectName: String
+    public var process: DesignProcess, exact: ExactShape, seeds: [Int], resolution: Int
+    public var materialsPath: String, rulesPath: String, versionLabel: String
+
+    init(job: CarveRunJob, versionLabel: String, exact: ExactShape) {
+        projectID = job.projectID; run = job.run; jobJSON = job.jobJSON; modelPath = job.modelPath
+        projectName = job.projectName; process = job.process; self.exact = exact; seeds = job.seeds
+        resolution = job.resolution; materialsPath = job.materialsPath; rulesPath = job.rulesPath
+        self.versionLabel = versionLabel
+    }
+
+    var job: CarveRunJob {
+        CarveRunJob(projectID: projectID, run: run, jobJSON: jobJSON, modelPath: modelPath, projectName: projectName,
+                    process: process, exact: exact, seeds: seeds, resolution: resolution, materialsPath: materialsPath,
+                    rulesPath: rulesPath)
+    }
+}
+
+public enum CarveResumeRecords {
+    static let key = "topopt.carveRunsOnDevice.v1"
+    nonisolated(unsafe) static var defaults: UserDefaults = .standard
+
+    public static func all() -> [CarveResumeRecord] {
+        guard let d = defaults.data(forKey: key) else { return [] }
+        return (try? JSONDecoder().decode([CarveResumeRecord].self, from: d)) ?? []
+    }
+    static func add(_ r: CarveResumeRecord) {
+        var list = all().filter { !($0.projectID == r.projectID && $0.run == r.run) }
+        list.append(r)
+        write(list)
+    }
+    static func remove(_ project: UUID, run: String) {
+        write(all().filter { !($0.projectID == project && $0.run == run) })
+    }
+    private static func write(_ list: [CarveResumeRecord]) {
+        if list.isEmpty { defaults.removeObject(forKey: key); return }
+        if let d = try? JSONEncoder().encode(list) { defaults.set(d, forKey: key) }
+    }
+}
+
+// MARK: - iOS's background time for a long run (BGProcessingTask)
+
+/// ★ Step 15/18: the app's 30-second `beginBackgroundTask` cannot hold a run of hours; a BGProcessingTask lets iOS give a
+/// stopped run time when the iPad is idle and charging, and it picks up from its last step end.
+public enum CarveBackgroundWork {
+    public static let identifier = "com.nadim.topopt.carve"
+
+    /// Called once as the app starts (before it finishes launching).
+    public static func register() {
+        #if os(iOS)
+        _ = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let task = task as? BGProcessingTask else { return }
+            Task { @MainActor in handle(task) }
+        }
+        #endif
+    }
+
+    /// Asks iOS for time to carry on a stopped run (idle and charging).
+    public static func schedule() {
+        #if os(iOS)
+        let r = BGProcessingTaskRequest(identifier: identifier)
+        r.requiresExternalPower = true
+        r.requiresNetworkConnectivity = false
+        try? BGTaskScheduler.shared.submit(r)
+        #endif
+    }
+
+    #if os(iOS)
+    @MainActor private static var watching: NSObjectProtocol?
+    /// While a run is in the app: going to the background asks iOS for time, in case it stops the app.
+    @MainActor static func watchBackground() {
+        guard watching == nil else { return }
+        watching = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification,
+                                                          object: nil, queue: .main) { _ in
+            Task { @MainActor in
+                if CarveRunCenter.shared.runs.values.contains(where: { $0.isRunning }) { schedule() }
+            }
+        }
+    }
+
+    @MainActor private static func handle(_ task: BGProcessingTask) {
+        let runs = CarveRunCenter.shared.pickUpStopped(announce: false)
+        guard !runs.isEmpty else { task.setTaskCompleted(success: true); return }
+        var ended = false
+        // iOS's time is up: the run is NEVER cancelled (a cancel reads "cancelled" and never carries on). It is left as
+        // it is; if iOS ends the app, carve_run_state reads "stopped" and the next open or background time carries it on.
+        task.expirationHandler = {
+            Task { @MainActor in
+                guard !ended else { return }
+                ended = true
+                schedule()
+                task.setTaskCompleted(success: false)
+            }
+        }
+        Task { @MainActor in
+            while runs.contains(where: { $0.isRunning }) { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+            guard !ended else { return }
+            ended = true
+            task.setTaskCompleted(success: runs.allSatisfy { $0.phase == .done })
+        }
+    }
+    #endif
+}
+
+// MARK: - when Optimize runs the carve, and where
+
+public enum CarveRunFlow {
+    /// RED CONTROL / tests: force the route.
+    nonisolated(unsafe) public static var testWired: Bool?
+
+    /// Topology's Optimize runs the carve_path job: on a Mac (the worker's carve modes), and on this device once the
+    /// bridge carries the carve (step 15). Until then this device keeps today's on-device run. A hosted test that stands
+    /// in for today's runner (`RunModel.hostedTestRunner`) keeps today's run.
+    public static func runsTheCarve(remote: Bool) -> Bool {
+        if let t = testWired { return t }
+        if RunModel.hostedTestRunner != nil { return false }
+        return remote || CarveBridges.current.landed
+    }
+
+    public static func runner(remote: RemoteRunnerConfig?) -> CarveRunning {
+        remote.map { WorkerCarveRunner(config: $0) } ?? BridgeCarveRunner()
+    }
+
+    /// About how much memory the run needs on this device: the bridge's own estimate of the job (its own grid), else the
+    /// engine's rule on a cube-shaped grid at the job's resolution. The job is written to a scratch folder, never to the
+    /// version's carve-jobs (a refused Run leaves nothing behind). The bridge imports the part: call it off the main
+    /// thread (`memoryNeedGBOffMain`).
+    public static func memoryNeedGB(_ job: CarveRunJob, bridge: CarveBridge = CarveBridges.current) -> Double {
+        if bridge.landed, let gb = CarveQualityMemory.scratchEstimate(jobData: job.jobJSON, modelPath: job.modelPath,
+                                                                      bridge: bridge) { return gb }
+        return CarveDevice.estimateGB(resolution: job.resolution)
+    }
+
+    /// `memoryNeedGB` off the main thread (#362 12-12: seconds on a big STEP part).
+    public static func memoryNeedGBOffMain(_ job: CarveRunJob, bridge: CarveBridge = CarveBridges.current) async -> Double {
+        await Task.detached(priority: .userInitiated) { memoryNeedGB(job, bridge: bridge) }.value
+    }
+
+    /// The Quality choices offered: on this iPad, only what fits its memory (Fast always). `needGB`: each Quality's figure,
+    /// the part's own grid once `CarveQualityMemory` has it (the cube-shaped figure until then).
+    public static func offeredQualities(onDevice: Bool, availableGB: Double? = CarveDevice.availableGB,
+                                        needGB: (RunQuality) -> Double = { CarveDevice.estimateGB(resolution: $0.resolution) })
+        -> [RunQuality] {
+        guard onDevice, let a = availableGB else { return RunQuality.allCases }
+        return RunQuality.allCases.filter { $0 == .fast || CarveDevice.fits(needGB: needGB($0), availableGB: a) }
+    }
+}
+
+/// ★ THE QUALITY LIST'S MEMORY FIGURES ON THIS IPAD (#362 12-12): each Quality's carve job on the part's own grid (the
+/// engine's measured rule, through the bridge), worked out off the main thread once per part, design box or settings
+/// change, and kept. Until they are ready the list uses the cube-shaped figure. A Mac and a remote run offer every
+/// Quality, so nothing is worked out there.
+@MainActor public final class CarveQualityMemory: ObservableObject {
+    public static let shared = CarveQualityMemory()
+    @Published public private(set) var figures: [RunQuality: Double] = [:]
+    public private(set) var key: String?
+    private var work: Task<Void, Never>?
+
+    public init() {}
+
+    /// The figure the list uses for `q`: the part's own once known, else the cube-shaped one.
+    public func needGB(_ q: RunQuality) -> Double { figures[q] ?? CarveDevice.estimateGB(resolution: q.resolution) }
+
+    /// The part's own figure for `q` when the figures are for `key`; nil when they are not worked out yet.
+    public func figure(key: String, quality q: RunQuality) -> Double? { key == self.key ? figures[q] : nil }
+
+    /// Work the figures out for `request` with `settings`, unless they are already being worked out for `key` (its part,
+    /// design box and settings). `done` (tests) is called on the main thread with the figures kept.
+    public func refresh(key: String, request: RunRequest, settings: CarveSettings,
+                        bridge: CarveBridge = CarveBridges.current, done: (([RunQuality: Double]) -> Void)? = nil) {
+        guard key != self.key else { return }
+        self.key = key
+        figures = [:]
+        work?.cancel()
+        work = Task.detached(priority: .utility) {
+            var got: [RunQuality: Double] = [:]
+            for q in RunQuality.allCases where !Task.isCancelled {
+                if let gb = CarveQualityMemory.estimate(request, quality: q, settings: settings, bridge: bridge) { got[q] = gb }
+            }
+            let kept = got
+            await MainActor.run {
+                guard self.key == key, !Task.isCancelled else { return }
+                self.figures = kept
+                done?(kept)
+            }
+        }
+    }
+
+    /// One Quality's carve job (as Optimize would build it) and the bridge's figure for it; nil when the job does not
+    /// build or the bridge does not say.
+    nonisolated static func estimate(_ request: RunRequest, quality: RunQuality, settings: CarveSettings,
+                                     bridge: CarveBridge) -> Double? {
+        guard let base = try? RemoteRun.buildJobJSON(request),
+              let dict = try? JSONSerialization.jsonObject(with: base) as? [String: Any],
+              let data = try? CarveJob.data(CarveJob.build(base: dict, settings: settings, run: "memory",
+                                                           chosen: quality.resolution)) else { return nil }
+        return scratchEstimate(jobData: data, modelPath: request.modelPath, bridge: bridge)
+    }
+
+    /// The bridge's figure for a carve job, written to a scratch folder beside links to its part (and the part's faces),
+    /// removed after; nil when the folder cannot be made or the bridge does not say.
+    nonisolated static func scratchEstimate(jobData: Data, modelPath: String, bridge: CarveBridge) -> Double? {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("carve-memory-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: dir) }
+        do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let jobURL = dir.appendingPathComponent("job.json")
+            try jobData.write(to: jobURL)
+            let name = (modelPath as NSString).lastPathComponent
+            for (src, dst) in [(modelPath, name), (modelPath + ".faces", name + ".faces")] where fm.fileExists(atPath: src) {
+                try fm.createSymbolicLink(atPath: dir.appendingPathComponent(dst).path, withDestinationPath: src)
+            }
+            return bridge.memoryEstimateGB(jobPath: jobURL.path)
+        } catch {
+            return nil
+        }
+    }
+}

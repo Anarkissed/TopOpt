@@ -110,11 +110,11 @@ final class LatticeForecastTests: XCTestCase {
                       "F5: the honest cause is that the optimizer never left "
                       + "latticeable members: \(advice)")
         // F5's second half: the combined path is only OFFERED once it exists.
-        XCTAssertFalse(advice.contains { $0.contains("Run the combined") },
+        XCTAssertFalse(advice.contains { $0.contains("lattice together instead") },
                        "until multiscale-lattice-to lands, the limitation is STATED "
                        + "and no path is offered")
         let withPath = f.adviceLines(combinedPathAvailable: true)
-        XCTAssertTrue(withPath.contains { $0.contains("Run the combined") })
+        XCTAssertTrue(withPath.contains { $0.contains("lattice together instead") })
     }
 
     // MARK: - V2 · include regions landing on void, before the run
