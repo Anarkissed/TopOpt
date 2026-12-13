@@ -5,14 +5,16 @@
 //
 // 1. THE PICK'S REASONS. The pick pop-up "This shape does not pass" reads "<reason>. Try the step before it." (the
 //    app adds the last sentence). <reason> is carve.json's redo.reason (to_carve.inc) or the finish's reason
-//    (to_carve_finish.inc): one or more of the four below, joined as sentences ("Holds 1.7x; it needs 2.0x. Loses a
-//    part"), the strength first, then the kept parts, then the file.
+//    (to_carve_finish.inc): one or more of the three said below, joined as sentences ("Holds 1.7x; it needs 2.0x.
+//    Loses a part"), the strength first, then the kept parts, then the file; or "Free space, then run again" alone
+//    (check_code free_space, section 3).
 // 2. A FAILED CARVE RUN: one plain sentence (carve_screen_sentence). The CLI prints it last on stderr as
 //    "MESSAGE: <sentence>" (the worker sends only that sentence as the job's message); the iPad bridge puts it in
 //    BridgeError::message. The technical text stays in the log (stderr, worker.log, the bridge's log).
-// 3. THE FINISH'S CHECK CODE (his decision via #362, 12-12): a machine code, never on screen. When the finish's full
-//    check gives no reading, its carve.json says why in "check_code" (absent when the check read normally), in place
-//    of "Its strength check stopped early" (which the finish no longer says), and the app acts on the code.
+// 3. THE CHECK CODE (his decision via #362, 12-12): a machine code, never on screen. When the finish's full check
+//    gives no reading, its carve.json says why in "check_code" (absent when the check read normally), in place of
+//    "Its strength check stopped early" (which nothing says on screen now), and the app acts on the code. A redo's
+//    pick does the same (the reviewer 12-13): carve.json's redo."check_code", right after redo."reason".
 
 #include <cmath>
 #include <exception>
@@ -26,7 +28,9 @@
 namespace topopt {
 
 // ── 1. the pick's reasons ──
-// (the finish no longer says the first one: it gives its check code instead, section 3; a redo's pick still does)
+// (the first one is said on screen by nothing now: the finish and the redo's pick give the check code instead,
+// section 3; it stays as the words the tests prove absent: test_carve_words, test_carve_check_code,
+// test_carve_redo_check_code)
 inline constexpr char kCarveCheckStoppedEarly[] = "Its strength check stopped early";  // the full check gave no reading
 inline constexpr char kCarveLosesAPart[] = "Loses a part";                // a kept part comes off, or is not in one printed body
 inline constexpr char kCarveOpenEdges[] = "Print file has open edges";    // the file is not one clean solid
@@ -36,8 +40,8 @@ inline constexpr char kCarveFreeSpace[] = "Free space, then run again";   // a f
 inline constexpr char kCarveSetupChanged[] = "The setup changed: run again";  // the job's setup is not its preview's
 // The CLI's last stderr line on a failed carve job: "MESSAGE: <sentence>" (tools/topopt-worker reads it).
 inline constexpr char kCarveMessagePrefix[] = "MESSAGE: ";
-// ── 3. the finish's check code (to_carve_finish.inc finish_check_code; decided by the exception's type and the check's
-// own result fields, never by its words) ──
+// ── 3. the check code, the finish's and the redo's pick's (to_carve.inc finish_check_code; decided by the exception's
+// type and the check's own result fields, never by its words) ──
 // the check could not make its folder or write a file, or the finished file could not be written for it (a full
 // disk): the reason on screen is kCarveFreeSpace, "Free space, then run again"
 inline constexpr char kCarveCheckFreeSpace[] = "free_space";

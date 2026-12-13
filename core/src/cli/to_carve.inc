@@ -68,11 +68,31 @@ const char* carve_check_frames_name(CarveCheckFrames rule) {
 
 namespace {
 
+// ── THE CHECK'S CODE (his decision via #362, 12-12; release 30; carve_words.hpp section 3) ─────────────────────────
+// Why a refused check gave no reading, from the exception's TYPE (never its words): std::bad_alloc out_of_memory; a
+// file or folder the check could not write (JobWriteError: write_text_file, analyze's output folder; FieldsWriteError:
+// fields.bin; a file system error; a full disk as a system error) free_space; the part giving the check nothing to
+// hold (JobShapeError: fixture faces tagged no voxels) check_shape_unusable; anything else engine_fault. A check that
+// returns with no printed grams is check_shape_unusable by its own result (the finish's passes, the carve's checks).
+// ONE FUNCTION for both: the finish's check (to_carve_finish.inc) and the carve's own checks, which the redo's pick
+// reads (the reviewer 12-13: the redo gives the same check_code path, decided by the same function).
+const char* finish_check_code(const std::exception& e) {
+  if (dynamic_cast<const std::bad_alloc*>(&e) != nullptr) return kCarveCheckOutOfMemory;
+  if (dynamic_cast<const JobWriteError*>(&e) != nullptr || dynamic_cast<const FieldsWriteError*>(&e) != nullptr ||
+      dynamic_cast<const std::filesystem::filesystem_error*>(&e) != nullptr)
+    return kCarveCheckFreeSpace;
+  if (const auto* s = dynamic_cast<const std::system_error*>(&e))
+    if (s->code() == std::errc::no_space_on_device) return kCarveCheckFreeSpace;
+  if (dynamic_cast<const JobShapeError*>(&e) != nullptr) return kCarveCheckShapeUnusable;
+  return kCarveCheckEngineFault;
+}
+
 // ONE SHAPE'S FULL CHECK ON ITS OWN SURFACE (stage 7 step 8, "Full strength check: Every frame"): the design `d`'s
 // own surface (its 0.5 crossing on the solve grid, the surface a frame is drawn with; the start's own check reads its
 // fill the same way) written as `<dir>/<name>.stl`, and the check `analyze` runs on it, into `<dir>/<name>_check/`.
 // Both are deleted once the numbers are read: only the numbers stay (in the frame and carve.json). The check re-runs
-// the job's setup, which re-pins the solver's threads: the caller pins them again after.
+// the job's setup, which re-pins the solver's threads: the caller pins them again after. `stand_in` (TEST ONLY,
+// CarveOptions::check_stand_in): called in place of analyze_job; empty: the check itself.
 struct CarveCheck {
   double margin = -1.0;  // the check's margin (x the load); -1 = no reading
   double grams = 0.0;    // printed grams (walls and infill), as the check reads them
@@ -80,18 +100,21 @@ struct CarveCheck {
   double peak = 0.0;     // MPa
   double seconds = 0.0;  // the surface, the check and the clean-up
   std::string refused;   // why there is no reading (empty: read)
+  std::string code;      // ... as the finish's machine code (finish_check_code; empty: read)
   bool read() const { return refused.empty() && grams > 0.0 && margin >= 0.0; }
 };
 
 CarveCheck carve_check_surface(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                                const SettingsRules& rules, const VoxelGrid& G, const std::vector<double>& d,
-                               const std::string& dir, const std::string& name) {
+                               const std::string& dir, const std::string& name,
+                               const std::function<AnalyzeJobResult()>& stand_in) {
   const auto t0 = std::chrono::steady_clock::now();
   CarveCheck c;
   const std::string stl = join_path(dir, name + ".stl"), cdir = join_path(dir, name + "_check");
   const TriangleMesh m = marching_cubes(G, d, 0.5);
   if (m.empty()) {
     c.refused = "the shape has no surface";
+    c.code = kCarveCheckShapeUnusable;  // no material to check
   } else {
     write_stl_file(stl, m);
     try {
@@ -100,14 +123,19 @@ CarveCheck carve_check_surface(const JobDescription& job, const std::string& job
       // state of their own, so the step goes on exactly as it would without the check.
       SolverRunState own;
       const fea_detail::RunStateScope own_scope(&own);
-      const AnalyzeJobResult ar = analyze_job(job, job_dir, cdir, materials, rules, stl, SmoothRequest{});
+      const AnalyzeJobResult ar =
+          stand_in ? stand_in() : analyze_job(job, job_dir, cdir, materials, rules, stl, SmoothRequest{});
       c.margin = ar.analysis.margin_effective;
       c.peak = ar.analysis.max_von_mises;
       c.grams = ar.voxel_mass_grams;
       c.solid = ar.mesh_mass_grams;
-      if (!(c.grams > 0.0)) c.refused = "the check read no material (the file was refused: the lines above say why)";
+      if (!(c.grams > 0.0)) {
+        c.refused = "the check read no material (the file was refused: the lines above say why)";
+        c.code = kCarveCheckShapeUnusable;
+      }
     } catch (const std::exception& e) {
       c.refused = std::string("the check refused: ") + e.what();
+      c.code = finish_check_code(e);
     }
   }
   std::error_code ec;
@@ -817,7 +845,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     if (check_every) {  // step 8: this frame's own full check, before it is written
       char nm[48];
       std::snprintf(nm, sizeof(nm), "frame_s%d_r%d", f.step, f.round);
-      const CarveCheck c = carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm);
+      const CarveCheck c =
+          carve_check_surface(job, job_dir, materials, rules, G, *ev.density, cdir, nm, opt.check_stand_in);
       if (opt.threads > 0) fea_set_matfree_threads(opt.threads);  // the check re-pinned them
       f.check_s = c.seconds;
       frame_check_s += c.seconds;
@@ -834,10 +863,11 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                      f.step, f.round, c.margin, c.peak, c.grams, c.solid, c.seconds, f.estimate, last_estimate_s);
       } else {
         f.check_refused = c.refused;
+        f.check_code = c.code;
         ++frames_refused;
-        std::fprintf(stderr, "[carve] frame step %d round %d: the full check gave no reading (%s); the frame keeps the "
-                             "run's estimate; %.1f s\n",
-                     f.step, f.round, c.refused.c_str(), c.seconds);
+        std::fprintf(stderr, "[carve] frame step %d round %d: the full check gave no reading (%s; check_code %s); the "
+                             "frame keeps the run's estimate; %.1f s\n",
+                     f.step, f.round, c.refused.c_str(), c.code.c_str(), c.seconds);
       }
     }
     f.t = since();
@@ -910,11 +940,16 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                                              sg.spacing / fine::kUp));
     const std::string rp = join_path(cdir, "rung" + std::to_string(rs) + ".stl");
     double chk_margin = -1.0, chk_grams = 0.0, chk_solid = 0.0, chk_peak = 0.0;
+    // Why the check gave no reading, as the finish's machine code (finish_check_code; empty: it read): the end
+    // frame carries it, and a redo's pick writes it (release 30, the reviewer 12-13).
+    std::string chk_code;
     if (!m.empty()) {
       write_stl_file(rp, m);
       try {
-        const AnalyzeJobResult ar = analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
-                                                materials, rules, rp, SmoothRequest{});
+        const AnalyzeJobResult ar =
+            opt.check_stand_in ? opt.check_stand_in()  // TEST ONLY (CarveOptions::check_stand_in)
+                               : analyze_job(job, job_dir, join_path(cdir, "rung" + std::to_string(rs) + "_check"),
+                                             materials, rules, rp, SmoothRequest{});
         chk_margin = ar.analysis.margin_effective;
         chk_peak = ar.analysis.max_von_mises;
         chk_grams = ar.voxel_mass_grams;
@@ -922,11 +957,15 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
         if (!(chk_grams > 0.0)) {
           // STAGE 7 STEP 8 FIX (3): a refused file is no reading (as a check that throws), never a checked 0.000x
           chk_margin = -1.0;
+          chk_code = kCarveCheckShapeUnusable;
           std::fprintf(stderr, "[carve] rung %zu: the check read no material (the file was refused: the line above says why)\n", rs);
         }
       } catch (const std::exception& e) {
-        std::fprintf(stderr, "[carve] rung %zu: the check refused: %s\n", rs, e.what());
+        chk_code = finish_check_code(e);
+        std::fprintf(stderr, "[carve] rung %zu: the check refused (check_code %s): %s\n", rs, chk_code.c_str(), e.what());
       }
+    } else {
+      chk_code = kCarveCheckShapeUnusable;  // the step's file is empty: no material to check
     }
     const double all_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     std::fprintf(stderr,
@@ -975,6 +1014,7 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
       if (path_end) f.flags |= kFramePathEnd;
       f.pieces = carve_pieces(G, d, keptm, kept_voxels, piece_lab);
       f.joined = joined ? 1 : 0;
+      f.check_code = chk_code;
       f.t = since();
       frame_out(f, d);
       if (chk_grams > 0.0) {
@@ -1118,7 +1158,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
   // run's estimate, 3-4 % under the check) or none, the redone frame whose weight share is nearest, since the
   // estimate against checked grams always leans to the lightest frame. Ties go to the nearest round, then to a frame
   // between step ends. It passes when its full check holds at or over the pass mark and its kept parts are all in one
-  // printed body.
+  // printed body. When its full check gave no reading, the redo's record says why in "check_code", as the finish's
+  // does (release 30; the reviewer 12-13), and it does not pass.
   std::string redo_tail;
   if (redo) {
     if (redo_end_frame >= frame_list.size()) throw JobError("carve: the redo made no step end");
@@ -1152,23 +1193,35 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
     const bool m_checked = (mf.flags & kFrameMarginChecked) != 0;
     const bool m_fails = m_end ? redo_end_fails : !(m_checked && mf.margin >= pass_mark);
     const bool m_breaks = m_end ? redo_end_breaks : mf.joined != 1;
-    // The reason on screen (carve_words.hpp, his words 12-12): "Holds 1.7x; it needs 2.0x", "Its strength check
-    // stopped early", "Loses a part", joined as sentences. The technical text (six decimals, the check's own words)
-    // goes to stderr only (the redo line below).
+    // THE CHECK'S CODE (release 30; his decision via #362 12-12, "Its strength check stopped early" goes; the
+    // reviewer 12-13: the redo's pick as the finish): the matched frame's full check gave no reading, and why, from
+    // the exception's type by the finish's own function (finish_check_code, kept on the frame as its check ran) or
+    // the check's own result (no printed grams, no surface: check_shape_unusable). A no reading with no cause kept
+    // is engine_fault ("any other"). Empty: the check read normally (absent from the record).
+    const std::string check_code = m_checked             ? std::string()
+                                   : mf.check_code.empty() ? std::string(kCarveCheckEngineFault)
+                                                           : mf.check_code;
+    // The reason on screen (carve_words.hpp, his words 12-12): "Holds 1.7x; it needs 2.0x", "Loses a part", joined
+    // as sentences, as the finish says them: a check with no reading says no strength sentence (its check_code is in
+    // the record instead), and with free_space the reason is "Free space, then run again" alone. The technical text
+    // (six decimals, the check's own words) goes to stderr only (the redo line below).
     std::string why, why_log;
     std::vector<std::string> said;
-    if (m_fails) {
-      why_log = m_checked ? "it holds " + std::to_string(mf.margin) + "x, under the pass mark " + std::to_string(pass_mark) + "x"
-                          : "its full check gave no reading" +
-                                (mf.check_refused.empty() ? std::string() : " (" + mf.check_refused + ")");
-      said.push_back(m_checked ? carve_holds_needs(mf.margin, pass_mark) : std::string(kCarveCheckStoppedEarly));
+    if (!check_code.empty()) {
+      why_log = "its full check gave no reading" +
+                (mf.check_refused.empty() ? std::string() : " (" + mf.check_refused + ")") + " (check_code " +
+                check_code + ")";
+    } else if (m_fails) {
+      why_log = "it holds " + std::to_string(mf.margin) + "x, under the pass mark " + std::to_string(pass_mark) + "x";
+      said.push_back(carve_holds_needs(mf.margin, pass_mark));
     }
     if (m_breaks) {
       why_log += std::string(why_log.empty() ? "" : "; ") + "its kept parts are not all in one printed body";
       said.push_back(kCarveLosesAPart);
     }
+    if (check_code == kCarveCheckFreeSpace) said.assign(1, kCarveFreeSpace);  // alone, as the finish's
     why = carve_join_reasons(said);
-    const bool passes = !m_fails && !m_breaks;
+    const bool passes = !m_fails && !m_breaks && check_code.empty();
     auto num = [](double x) {
       char t[40];
       std::snprintf(t, sizeof(t), "%.6f", x);
@@ -1188,7 +1241,8 @@ CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir, 
                 (m_end ? "true" : "false") + ", \"share\": " + num(mf.share) + ", \"grams\": " + num(mf.grams) + ", \"margin\": " + num(mf.margin) +
                 ", \"checked\": " + (m_checked ? "true" : "false") + ", \"joined\": " +
                 (mf.joined == 1 ? "true" : "false") + ", \"frame\": " + std::to_string(mi) + "}, \"passes\": " +
-                (passes ? "true" : "false") + ", \"reason\": " + json_str(passes ? std::string() : why) + "}";
+                (passes ? "true" : "false") + ", \"reason\": " + json_str(passes ? std::string() : why) +
+                (check_code.empty() ? std::string() : ", \"check_code\": " + json_str(check_code)) + "}";
     std::fprintf(stderr,
                  "[carve] redo: run %s start %d step %d %s, picked at %.1f g (%s); matched the redone %s (round %d): "
                  "%.3fx, %.1f g printed (%s); %s\n",
@@ -1345,6 +1399,7 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
   // Between step ends every redone frame gets its own full check (step 8), so the match is by measured grams.
   o.check_frames = in.input_round >= 0 ? CarveCheckFrames::EveryFrame : CarveCheckFrames::StepEnds;
   o.frames_stl = ask.frames_stl;
+  o.check_stand_in = ask.check_stand_in;  // TEST ONLY (empty: the check itself)
   // His drawn parts: the input run's (its files never change); written for the redo's own run only when it has none.
   o.run_dir = std::filesystem::exists(join_path(in_run_dir, "drawn_parts.stl"), ec) ? in_run_dir
                                                                                      : join_path(ask.runs_dir, ask.run_id);

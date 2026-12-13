@@ -338,6 +338,18 @@ target_compile_definitions(test_carve_check_code PRIVATE
   SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
 add_test(NAME carve_check_code COMMAND test_carve_check_code)
 
+# THE REDO'S CHECK CODE (release 30; the reviewer 12-13: the redo's pick gets the finish's check_code path): a redo
+# whose matched frame's full check gives no reading says why in carve.json's redo "check_code" (right after its
+# reason; absent when it read), decided by the finish's own function, with the finish's reason for that code, and
+# still writes run.json and carve.json. The L bracket made in code, grid 16, a Topology Optimization preview of one
+# step, its redos through carve_mode_job (a TEST ONLY stand-in gives each code its cause). A few minutes.
+add_executable(test_carve_redo_check_code tests/validation/test_carve_redo_check_code.cpp)
+target_link_libraries(test_carve_redo_check_code PRIVATE topopt)
+target_compile_definitions(test_carve_redo_check_code PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_redo_check_code COMMAND test_carve_redo_check_code)
+
 # Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
 # frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
 # engine's own writer (to_carve_frames.inc). Under a second.

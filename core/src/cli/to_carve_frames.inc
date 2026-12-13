@@ -289,6 +289,10 @@ struct CarveFrame {
                            // step ends with check_frames "step_ends")
   double check_s = -1.0;   // check_frames "every_frame": its own full check's seconds (-1 = none ran on it)
   std::string check_refused;  // ... and why it gave no reading (empty: it read, or none ran)
+  // ... and that why as the finish's machine code (finish_check_code, carve_words.hpp section 3; empty: it read, or
+  // none ran), for a step's end check too. In memory only (not in carve.json's frames, not in resume.json): the
+  // redo's pick reads it (to_carve.inc), and a redo is never carried on.
+  std::string check_code;
   std::uint64_t offset = 0;  // where its record starts in frames.bin
   std::uint32_t bytes = 0;   // its record, header included
 };
