@@ -1,7 +1,8 @@
 // ★ Release 30: the shading streaks round screw holes. The viewer's smooth normals had no crease angle, so where a hole's wall
 // meets the face it is cut into (90°) the two averaged into one leaning normal and the face darkened toward the hole in long
-// streaks. Now faces that meet at more than `MeshGeometry.creaseDegrees` (40°) keep their own normals; flat and curved areas
-// stay smooth.
+// streaks. Now faces that meet at more than `MeshGeometry.creaseDegrees` (60°) keep their own normals; flat and curved areas
+// stay smooth. (At 40°, the first try, the small triangles round a hole's rim, turned about 45° from both sides, kept their own
+// flat normals — white spikes — and lumpy organic patches showed their facets: testARimBevelBlendsWithBothSides.)
 
 import XCTest
 import simd
@@ -150,6 +151,51 @@ final class ViewerCreaseTests: XCTestCase {
         XCTAssertLessThan(corner(before.normals, 3 * 3 + 1).z, 0.9)
     }
 
+    // MARK: a rim's bevel: no spike — it blends with the face on one side and the wall on the other
+
+    /// A step extruded along y (1 deep): a flat face (z = 1, x −2 … 0), a 45° bevel down to (0.3, 0.7), and a wall (x = 0.3)
+    /// down to z = −1 — the small turned triangles round a hole's rim, between the face and the hole's wall.
+    static func bevelledStep() -> (vertices: [Float], indices: [Int32]) {
+        let profile: [SIMD2<Float>] = [SIMD2(-2, 1), SIMD2(0, 1), SIMD2(0.3, 0.7), SIMD2(0.3, -1)]   // x, z
+        var v: [Float] = []
+        for p in profile { v += [p.x, 0, p.y, p.x, 1, p.y] }   // vertex 2i at y = 0, 2i + 1 at y = 1
+        var i: [Int32] = []
+        for s in 0..<(profile.count - 1) {
+            let p0 = Int32(2 * s), p1 = p0 + 1, q0 = p0 + 2, q1 = p0 + 3
+            i += [p0, q0, q1, p0, q1, p1]
+        }
+        return (v, i)
+    }
+
+    /// ★ The gentler crease (his "white spikes" round the holes at 40°): the bevel's triangles meet the face and the wall at 45°
+    /// each — within the crease angle — so their corners take the face's side at the face's edge and the wall's at the wall's
+    /// edge (a soft turn, no flat facet of their own), while the face away from the bevel stays flat and the wall below it
+    /// stays square. Red control: at 40° (the first try) every bevel corner keeps the bevel's own flat normal — the white spike.
+    func testARimBevelBlendsWithBothSides() {
+        let (verts, tris) = Self.bevelledStep()
+        let own = simd_normalize(SIMD3<Float>(1, 0, 1))
+        /// What is wrong with the shading at `degrees`: each bevel corner that keeps the bevel's own flat look or leans the
+        /// wrong way, each face or wall corner away from the bevel that is not flat.
+        func faults(_ degrees: Float) -> [String] {
+            let smooth = MeshGeometry.flatShadedSmooth(vertices: verts, indices: tris, creaseDegrees: degrees)
+            var out: [String] = []
+            for c in 0..<smooth.vertexCount {
+                let t = c / 3, v = Int(tris[c]), x = verts[3 * v], z = verts[3 * v + 2], n = corner(smooth.normals, c)
+                if abs(simd_length(n) - 1) > 1e-5 { out.append("corner \(c): not a unit normal") }
+                if t == 2 || t == 3 {   // the bevel's two triangles
+                    if simd_length(n - own) < 0.1 { out.append("bevel corner \(c): its own flat normal (a spike)") }
+                    if x < 0.15, n.z <= 0.8 { out.append("bevel corner \(c) at the face's edge: not toward the face") }
+                    if x >= 0.15, n.x <= 0.8 { out.append("bevel corner \(c) at the wall's edge: not toward the wall") }
+                }
+                if x < -1, simd_length(n - SIMD3(0, 0, 1)) > 1e-5 { out.append("face corner \(c) away from the bevel: not flat") }
+                if z < -0.5, simd_length(n - SIMD3(1, 0, 0)) > 1e-5 { out.append("wall corner \(c) below the bevel: not square") }
+            }
+            return out
+        }
+        XCTAssertEqual(faults(MeshGeometry.creaseDegrees), [], "★ the bevel blends with both sides; the face and the wall stay true")
+        XCTAssertEqual(faults(40).filter { $0.contains("spike") }.count, 6, "red control: at 40° all six bevel corners keep the spike's flat normal")
+    }
+
     // MARK: the viewer mesh: geometry untouched, only the shading changes
 
     func testTheSmoothViewerMeshKeepsItsGeometry() {
@@ -206,7 +252,15 @@ extension ViewerCreaseTests {
         for path in parts {
             let (v, i) = try Self.readSTL(path)
             let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
-            for (when, deg) in [("before", Float(180)), ("after", MeshGeometry.creaseDegrees)] {
+            // before (no crease), the first try (40°) and the crease as shipped; CREASES_VARIANTS="<name>:<degrees>,…" for others
+            let variants: [(String, Float)] = ProcessInfo.processInfo.environment["CREASES_VARIANTS"].map { list in
+                list.split(separator: ",").compactMap { v in
+                    let f = v.split(separator: ":").map(String.init)
+                    guard f.count == 2, let d = Float(f[1]) else { return nil }
+                    return (f[0], d)
+                }
+            } ?? [("before", 180), ("40deg", 40), ("chosen", MeshGeometry.creaseDegrees)]
+            for (when, deg) in variants {
                 let mesh = ViewerMesh(vertices: v, indices: i, faceIDs: [], smoothShaded: true, creaseDegrees: deg)
                 let mr = try XCTUnwrap(MeshRenderer(device: device))
                 mr.setMesh(mesh)

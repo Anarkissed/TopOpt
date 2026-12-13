@@ -107,7 +107,12 @@ public enum MeshGeometry {
     /// darkens toward the edge in long streaks and the wall brightens: the "shading streaks" round every screw hole. Faces that
     /// meet at more than this split their normals there (each side keeps its own); flat and curved areas, whose neighbouring
     /// faces turn by far less, stay smooth.
-    public static let creaseDegrees: Float = 40
+    ///
+    /// ★ 60°, not 40° (release 30, the gentler version he agreed to try): at 40° the small triangles round a hole's rim, turned
+    /// about 45° from both the face and the wall, met neither within the angle, so each kept its own flat normal and showed as
+    /// a white spike; and lumpy organic patches, whose triangles turn 40° to 60°, showed their facets. At 60° those blend with
+    /// the faces beside them, while a hole's wall and its face (90°) and a box's edges still split.
+    public static let creaseDegrees: Float = 60
 
     /// Per-corner normals with a crease angle: one unit normal per triangle CORNER (`3 * 3 * triangleCount` floats, in triangle
     /// order — `flatShaded`'s layout). A corner's normal is the area-weighted sum of the face normals of the triangles round its
