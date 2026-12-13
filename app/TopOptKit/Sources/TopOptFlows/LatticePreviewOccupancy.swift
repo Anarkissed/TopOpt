@@ -367,6 +367,49 @@ public enum LatticePreviewOccupancy {
         // its slab, which is a handful of compares against work measured in voxels.
         let slabCount = Swift.max(1, Swift.min(occ.nz,
                                                ProcessInfo.processInfo.activeProcessorCount))
+        // ★★ R30, a real carve's preview (LatticeTriangleTree): a carve's finished shape (~1.7 M triangles, far finer than
+        // the grid) made this scatter seconds of the preview; when its work is large, the tree gives each voxel the same
+        // least distance (the same routine, the same rounding) visiting only the triangles within the band.
+        var work = 0.0
+        for t in 0..<triCount {
+            let a = pos(indices[t * 3]), b = pos(indices[t * 3 + 1]), c = pos(indices[t * 3 + 2])
+            let lo = (simd_min(a, simd_min(b, c)) - occ.origin) / occ.spacing - padF
+            let hi = (simd_max(a, simd_max(b, c)) - occ.origin) / occ.spacing + padF
+            let k0 = Swift.max(0, Int(lo.z.rounded(.down))), k1 = Swift.min(occ.nz - 1, Int(hi.z.rounded(.up)))
+            let i0 = Swift.max(0, Int(lo.x.rounded(.down))), i1 = Swift.min(occ.nx - 1, Int(hi.x.rounded(.up)))
+            let j0 = Swift.max(0, Int(lo.y.rounded(.down))), j1 = Swift.min(occ.ny - 1, Int(hi.y.rounded(.up)))
+            guard k0 <= k1, i0 <= i1, j0 <= j1 else { continue }
+            work += Double(i1 - i0 + 1) * Double(j1 - j0 + 1) * Double(k1 - k0 + 1)
+        }
+        if LatticeTriangleTree.useTree(scatterWork: work) {
+            var tlo = [SIMD3<Double>](repeating: .zero, count: triCount), thi = tlo
+            for t in 0..<triCount {
+                let a = pos(indices[t * 3]), b = pos(indices[t * 3 + 1]), c = pos(indices[t * 3 + 2])
+                tlo[t] = SIMD3<Double>(simd_min(a, simd_min(b, c))); thi[t] = SIMD3<Double>(simd_max(a, simd_max(b, c)))
+            }
+            let tree = LatticeTriangleTree(lo: tlo, hi: thi, keep: { _ in true })
+            let limit = Double(farValue)
+            dist2.withUnsafeMutableBufferPointer { buf in
+                DispatchQueue.concurrentPerform(iterations: occ.nz) { k in
+                    var stack: [Int32] = []
+                    stack.reserveCapacity(128)
+                    let pz = occ.origin.z + Float(k) * occ.spacing.z
+                    for j in 0..<occ.ny {
+                        let py = occ.origin.y + Float(j) * occ.spacing.y
+                        let rowBase = (k * occ.ny + j) * occ.nx
+                        for i in 0..<occ.nx {
+                            let p = SIMD3<Float>(occ.origin.x + Float(i) * occ.spacing.x, py, pz)
+                            guard let hit = tree.nearest(SIMD3<Double>(p), limitMM: limit, stack: &stack, { t in
+                                let ti = Int(t)
+                                return Self.pointTriangleDistSq(p, pos(indices[ti * 3]), pos(indices[ti * 3 + 1]),
+                                                                pos(indices[ti * 3 + 2]))
+                            }) else { continue }
+                            buf[rowBase + i] = hit.d2
+                        }
+                    }
+                }
+            }
+        } else {
         dist2.withUnsafeMutableBufferPointer { buf in
             DispatchQueue.concurrentPerform(iterations: slabCount) { slab in
                 let kStart = occ.nz * slab / slabCount
@@ -396,6 +439,7 @@ public enum LatticePreviewOccupancy {
                     }
                 }
             }
+        }
         }
 
         var vals = [Float](repeating: 0, count: occ.count)

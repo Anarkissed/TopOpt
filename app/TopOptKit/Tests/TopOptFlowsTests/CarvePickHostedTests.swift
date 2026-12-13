@@ -445,9 +445,9 @@ final class CarvePickHostedTests: XCTestCase {
         let (r, p, store) = try project()
         p.name = "Motor mount"   // the real part's frames, so the picture's title says so (not the fixture's pad)
         p.lattice.chooseLatticeType(.structural)   // a lattice chosen before: the send opens it, no splash
-        // Start from − (the whole shape latticed): with Lattice faces marked, the preview's band step (LatticeBandFields)
-        // walks every triangle of a real carve's shape (~1.7 M) and runs for hours — told to #362 (12-13) as its own finding
-        p.lattice.wholePart = true
+        // Lattice faces marked (the fixture's "Top"): the band is built on the carve's shape (~1.7 M triangles) — seconds since
+        // R30's LatticeTriangleTree (it was 28 s on the Mac, Release)
+        XCTAssertFalse(p.lattice.wholePart, "premise: Start from Solid + Lattice faces")
         let cr = try doneRun(p, store: store, generative: false)
         let frames = try XCTUnwrap(cr.bar?.path.frames, "premise: the path's frames")
         let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape11, test: self)
@@ -474,46 +474,65 @@ final class CarvePickHostedTests: XCTestCase {
         let partHash = p.viewerMesh?.signature.contentHash
         let send = try h.probe("resultsSendToLattice", "★ Send to Lattice, live on the picked shape")
         XCTAssertNil(h.frames.all["resultsSendToLatticeGrey"], "★ the shape is picked: live")
+        let sent = Date()
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1   // before the send: a lay that lands during the taps below still counts
         h.click(CGPoint(x: send.midX, y: send.midY), settle: 2)
         XCTAssertNil(AppPopups.shared.current, "★ nothing blocks it: \(AppPopups.shared.current?.title ?? "") "
                      + "\(AppPopups.shared.current?.text ?? "")")
         XCTAssertNotNil(waitFor("capsuleLattice", 15), "★ the Lattice stage opens")
         XCTAssertNotNil(p.sentShape, "★ the carve's shape is kept on the version")
         if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
-        LatticeLayoutPreview.oldEngineBakeLatticed = -1
         if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
         if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
-        // a real carve's shape is large (his mount's: ~1.7 M triangles): the lay takes minutes, so the wait is long
-        let began = Date(), end = began.addingTimeInterval(600)
-        var said = began
-        while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end {
-            h.pump(0.5)
-            if Date().timeIntervalSince(said) > 60 {
-                said = Date()
-                print("REAL CARVE LAYING: \(Int(said.timeIntervalSince(began))) s, bakes \(LatticeLayoutPreview.oldEngineBakes)")
+        let began = Date()   // the last bake starts with the preview's own Save
+        // a real carve's shape is large (his mount's: ~1.7 M triangles): a long wait, so a slow lay shows as a time, not a hang
+        func laid(_ what: String, since: Date) -> Double {
+            let end = Date().addingTimeInterval(600)
+            var said = Date()
+            while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end {
+                h.pump(0.5)
+                if Date().timeIntervalSince(said) > 60 {
+                    said = Date()
+                    print("REAL CARVE LAYING (\(what)): \(Int(said.timeIntervalSince(since))) s, bakes \(LatticeLayoutPreview.oldEngineBakes)")
+                }
             }
+            let secs = Date().timeIntervalSince(since)
+            h.pump(3)
+            return secs
         }
-        h.pump(3)
-        print("REAL CARVE ON LATTICE: frame \(pick.index) step \(pick.step) inside \(LatticeLayoutPreview.oldEngineBakeInside) "
-              + "latticed \(LatticeLayoutPreview.oldEngineBakeLatticed) after \(Int(Date().timeIntervalSince(began))) s, "
-              + "bakes \(LatticeLayoutPreview.oldEngineBakes)")
-        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ a lattice laid inside the carve's shape")
+        // 1 — Lattice faces marked (the band is built on the whole carve): the fixture's "Top" is the pad's face, not the
+        // mount's, so the app says there is nothing to lattice there — the time is the band's on ~1.7 M triangles
+        let facesBake = laid("Lattice faces", since: began)
+        print(String(format: "REAL CARVE TIMING, Lattice faces marked: Send to Lattice -> the strut preview %.1f s (the test's "
+                     + "own taps and waits included), the last bake %.1f s; latticed %ld; memory peak %.0f MB",
+                     Date().timeIntervalSince(sent) - 3, facesBake, LatticeLayoutPreview.oldEngineBakeLatticed,
+                     LatticeLargeShapePreviewTests.footprintMB().peak))
+        XCTAssertGreaterThanOrEqual(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ the strut preview came, Lattice faces marked")
         XCTAssertNotEqual(LatticeLayoutPreview.oldEngineBakeMesh, partHash, "★ laid in the carve's shape, not the part")
-        // a carve's members are thin: Structural (5 cells across a wall) may leave them all solid and say so — that picture
-        // too, then the app's own offer, "Switch to Aesthetic" (2 cells across), laid again in the same shape
+        try Self.shot3D(h, "10c_real_carve_lattice_faces_marked_3d.png")
+        // 2 — Start from − (the whole shape): a carve's members are thin, so Structural (5 cells across a wall) leaves them all
+        // solid and says so — that picture too, then the app's own offer, "Switch to Aesthetic" (2 cells across)
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1
+        let whole = Date()
+        p.lattice.wholePart = true
+        let wholeBake = laid("whole shape", since: whole)
+        print(String(format: "REAL CARVE TIMING, whole shape: %.1f s; latticed %ld", wholeBake, LatticeLayoutPreview.oldEngineBakeLatticed))
+        XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ a lattice laid inside the carve's shape")
         if let sw = h.frames.all["lattice-thin-walls-switch"] {
             try Self.shot3D(h, "10b_real_carve_structural_says_its_walls_are_thin_3d.png")
             LatticeLayoutPreview.oldEngineBakeLatticed = -1
+            let again = Date()
             h.click(CGPoint(x: sw.midX, y: sw.midY), settle: 2)
-            let again = Date(), until = again.addingTimeInterval(600)
-            while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < until { h.pump(0.5) }
-            h.pump(3)
-            print("REAL CARVE AESTHETIC: latticed \(LatticeLayoutPreview.oldEngineBakeLatticed) after "
-                  + "\(Int(Date().timeIntervalSince(again))) s, prompt \(h.frames.all["lattice-thin-walls-switch"] != nil)")
+            let aestheticBake = laid("Aesthetic", since: again)
+            print(String(format: "REAL CARVE TIMING, Aesthetic: %.1f s; latticed %ld; memory peak %.0f MB; prompt %@", aestheticBake,
+                         LatticeLayoutPreview.oldEngineBakeLatticed, LatticeLargeShapePreviewTests.footprintMB().peak,
+                         h.frames.all["lattice-thin-walls-switch"] != nil ? "up" : "gone"))
             XCTAssertEqual(p.lattice.stageMode, .aesthetic, "★ the app's own offer took")
             XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ laid again, Aesthetic")
             XCTAssertNil(h.frames.all["lattice-thin-walls-switch"], "★ nothing covers the shape")
         }
+        print("REAL CARVE ON LATTICE: frame \(pick.index) step \(pick.step) inside \(LatticeLayoutPreview.oldEngineBakeInside) "
+              + "latticed \(LatticeLayoutPreview.oldEngineBakeLatticed), bakes \(LatticeLayoutPreview.oldEngineBakes)")
         try Self.shot3D(h, "10_real_carve_pick_on_the_lattice_stage_3d.png")
     }
 

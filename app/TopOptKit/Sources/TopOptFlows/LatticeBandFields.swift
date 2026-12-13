@@ -760,6 +760,24 @@ public enum LatticeBandFields {
             return BandOut(br: br, delta: delta, grade: grade, taperE: taperE, nearTri: nearTri, nearFeat: nearFeat)
         }
 
+        // ★★ R30, a real carve's preview (LatticeTriangleTree): the scatter below tests every triangle against a padded box
+        // of voxels; a carve's finished shape (~1.7 M triangles, far finer than the grid) made that most of the preview's
+        // time. When the scatter's work is large, the tree gives each voxel the same least distance and nearest triangle.
+        var triTree: LatticeTriangleTree? = nil
+        func scatterWork(_ G: GridSpec, pad: Int) -> Double {
+            var w = 0.0
+            for t in 0..<triCount where area[t] > 1e-12 {
+                let lo = (simd_min(A[t], simd_min(B[t], C[t])) - G.origin) / G.h
+                let hi = (simd_max(A[t], simd_max(B[t], C[t])) - G.origin) / G.h
+                let k0 = Swift.max(0, Int(lo.z.rounded(.down)) - pad), k1 = Swift.min(G.nz - 1, Int(hi.z.rounded(.up)) + pad)
+                let i0 = Swift.max(0, Int(lo.x.rounded(.down)) - pad), i1 = Swift.min(G.nx - 1, Int(hi.x.rounded(.up)) + pad)
+                let j0 = Swift.max(0, Int(lo.y.rounded(.down)) - pad), j1 = Swift.min(G.ny - 1, Int(hi.y.rounded(.up)) + pad)
+                guard k0 <= k1, i0 <= i1, j0 <= j1 else { continue }
+                w += Double(i1 - i0 + 1) * Double(j1 - j0 + 1) * Double(k1 - k0 + 1)
+            }
+            return w
+        }
+
         // ── the material distance with a geometric sign, over a grid
         func material(_ G: GridSpec, reach: Double) -> [Float] {
             let n = G.nx * G.ny * G.nz
@@ -767,6 +785,30 @@ public enum LatticeBandFields {
             var near = [Int32](repeating: -1, count: n)
             let pad = Int((reach / G.h).rounded(.up)) + 1
             let slabs = Swift.max(1, Swift.min(G.nz, ProcessInfo.processInfo.activeProcessorCount * 2))
+            if LatticeTriangleTree.useTree(scatterWork: scatterWork(G, pad: pad)) {
+                if triTree == nil {
+                    var lo = [SIMD3<Double>](repeating: .zero, count: triCount), hi = lo
+                    for t in 0..<triCount { lo[t] = simd_min(A[t], simd_min(B[t], C[t])); hi[t] = simd_max(A[t], simd_max(B[t], C[t])) }
+                    triTree = LatticeTriangleTree(lo: lo, hi: hi, keep: { area[$0] > 1e-12 })
+                }
+                let tree = triTree!
+                d2.withUnsafeMutableBufferPointer { db in near.withUnsafeMutableBufferPointer { nb in
+                    DispatchQueue.concurrentPerform(iterations: G.nz) { k in
+                        var stack: [Int32] = []
+                        stack.reserveCapacity(128)
+                        for j in 0..<G.ny { for i in 0..<G.nx {
+                            let p = G.origin + SIMD3(Double(i), Double(j), Double(k)) * G.h
+                            guard let hit = tree.nearest(p, limitMM: reach, stack: &stack, { t in
+                                let ti = Int(t)
+                                let (cp, _) = closest(p, A[ti], B[ti], C[ti])
+                                return Float(simd_distance_squared(p, cp))
+                            }) else { continue }
+                            let e = (k * G.ny + j) * G.nx + i
+                            db[e] = hit.d2; nb[e] = hit.t
+                        } }
+                    }
+                } }
+            } else {
             d2.withUnsafeMutableBufferPointer { db in near.withUnsafeMutableBufferPointer { nb in
                 DispatchQueue.concurrentPerform(iterations: slabs) { slab in
                     let k0s = G.nz * slab / slabs, k1s = G.nz * (slab + 1) / slabs
@@ -789,6 +831,7 @@ public enum LatticeBandFields {
                     }
                 }
             } }
+            }
             var out = [Float](repeating: Float(reach), count: n)
             // beyond the reach: the sign of the nearest node that has one is not known, so
             // parity-fill the far field from the coarse occupancy (it is far from any surface)

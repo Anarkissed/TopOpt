@@ -11,6 +11,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import CryptoKit
+import ImageIO
 @testable import TopOptFlows
 @testable import TopOptKit
 
@@ -44,7 +45,8 @@ final class SendToLatticeHostedTests: XCTestCase {
 
     func results(mac: Bool, field: Bool = false, typeChosen: Bool = true, protect: Bool = false, flexible: Bool = false,
                  flexibleSetup: FlexibleStageSettings? = nil, outcome given0: OptimizeOutcome? = nil,
-                 shape: ((ProjectModel) throws -> OptimizeOutcome)? = nil) throws -> (AppBuildHost, ProjectModel) {
+                 shape: ((ProjectModel) throws -> OptimizeOutcome)? = nil,
+                 size: CGSize = AppBuildHost.landscape13) throws -> (AppBuildHost, ProjectModel) {
         try chooseAMac(mac)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: true)
         let p = r.project
@@ -82,7 +84,7 @@ final class SendToLatticeHostedTests: XCTestCase {
         try r.app.library.group(projectName: "Test project", partIDs: nil)
         r.app.library.pick(folder: p.id, result: 1)
         XCTAssertEqual(r.app.library.chosenResult(folder: p.id), 1, "premise: a shape is picked")
-        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape13, test: self)
+        let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: size, test: self)
         h.pump(3)
         try h.tap("capsuleResults", "Topology's Results", settle: 2)
         return (h, p)
@@ -554,6 +556,63 @@ final class SendToLatticeHostedTests: XCTestCase {
     /// ★ his 12-11, THE R30 STOPGAP: on a sent shape the Lattice stage's lattice preview (the old engine's bake) is laid IN THE
     /// SHAPE — its mesh, graded from its own field — and laid again when a setting changes. The shape here is a lookalike (the
     /// fixture part's own mesh drawn in to 80 % about its centre, a field rising across it): never his files.
+    /// ★★ R30, a real carve's preview (`LatticeTriangleTree`, his 12-13 "Yes. Absolutely fix this for R30"): the reviewer's
+    /// before/after on a NORMAL shape. The stopgap's lookalike (the fixture part drawn in to 80 %) is sent to the Lattice stage
+    /// twice and laid by the old engine's bake — the code the tree changed: once by the scatter (today's code; this shape's
+    /// default, its work is small), once with the tree forced. The same lattice, the same picture, pixel for pixel (11",
+    /// dark; APP_BUILD_SHOT_DIR).
+    func testASentShapesLatticeIsTheSameThroughTheTree() throws {
+        guard let dir = ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] else { throw XCTSkip("pictures only") }
+        defer { LatticeTriangleTree.forced = nil }
+        var laid: [Int] = []
+        let names = ["before_sent_shape_lattice_scatter_3d.png", "after_sent_shape_lattice_tree_3d.png"]
+        for (tree, name) in zip([false, true], names) {
+            LatticeTriangleTree.forced = tree
+            let (h, p) = try results(mac: true, shape: { p in
+                let part = try XCTUnwrap(p.viewerMesh, "premise: the part's mesh")
+                let lo = part.bounds.min, hi = part.bounds.max, c = (lo + hi) / 2
+                var verts = part.positions
+                for i in stride(from: 0, to: verts.count, by: 3) {
+                    for k in 0..<3 { verts[i + k] = c[k] + 0.8 * (verts[i + k] - c[k]) }
+                }
+                let idx = part.indices.map { Int32($0) }
+                let n = 8, step = Double((hi - lo).max()) / Double(n - 1)
+                let field: [Float] = (0..<(n * n * n)).map { Float(1 + 40 * Double($0 % n) / Double(n - 1)) }
+                let o = SendToLatticeTests.remoteOutcome()
+                return OptimizeOutcome(variants: o.variants.map { v in
+                    OptimizeVariant(requestedVolumeFraction: v.requestedVolumeFraction, achievedVolumeFraction: v.achievedVolumeFraction,
+                                    massGrams: v.massGrams, supportVolumeVoxels: 0, meshTriangleCount: idx.count / 3, worstCaseMargin: 2,
+                                    accepted: true, v3Passes: true, meshVertices: verts, meshIndices: idx, vonMisesField: field)
+                }, stoppedOnMargin: false, cancelled: false, acceptedCount: 3, voxelVolumeMM3: 1, gridNx: n, gridNy: n, gridNz: n,
+                   gridOrigin: SIMD3<Double>(Double(lo.x), Double(lo.y), Double(lo.z)), spacing: step, computedRemotely: true,
+                   solvedBy: "Test Mac")
+            }, size: AppBuildHost.landscape11)
+            p.name = "Normal part"
+            LatticeLayoutPreview.oldEngineBakeLatticed = -1   // before the send: a quick lay (Release) lands before any tap
+            try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
+            try assertTheStageOnTheSentShape(h, p, "sent")
+            try leaveTheCellsPageIfUp(h)
+            if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
+            if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
+            let end = Date().addingTimeInterval(120)
+            while LatticeLayoutPreview.oldEngineBakeLatticed < 0, Date() < end { h.pump(0.5) }
+            h.pump(3)
+            XCTAssertGreaterThan(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ \(name): a lattice laid in the shape")
+            laid.append(LatticeLayoutPreview.oldEngineBakeLatticed)
+            try CarvePickHostedTests.shot3D(h, name)
+        }
+        XCTAssertEqual(laid.first, laid.last, "★ the same lattice")
+        func pixels(_ name: String) throws -> Data {
+            let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
+            let src = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil), "\(name) reads")
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil)?.dataProvider?.data as Data?)
+        }
+        let a = try pixels(names[0]), b = try pixels(names[1])
+        let differ = a.count == b.count ? zip(a, b).filter { $0 != $1 }.count : -1
+        print("SENT SHAPE BEFORE/AFTER: laid \(laid), \(differ) of \(a.count) bytes differ")
+        XCTAssertEqual(differ, 0, "★ the same picture, pixel for pixel")
+    }
+
     func testTheStopgapLaysTheLatticeInTheSentShapeAndRedrawsOnASettingChange() throws {
         var shape: UInt64 = 0, partHash: UInt64 = 0
         let (h, p) = try results(mac: true, shape: { p in
@@ -579,10 +638,12 @@ final class SendToLatticeHostedTests: XCTestCase {
                solvedBy: "Test Mac")
         })
         XCTAssertNotEqual(shape, partHash, "premise: the shape is not the part")
+        // reset BEFORE the send (R30, 12-13): a Release build lays this small shape within the send's own taps, so a reset
+        // after them wiped the finished lay and the wait below saw -1 (it passed in Debug only because Debug lays slower)
+        LatticeLayoutPreview.oldEngineBakeLatticed = -1
         try h.tap("resultsSendToLattice", "Send to Lattice", settle: 2)
         try assertTheStageOnTheSentShape(h, p, "sent")
         try leaveTheCellsPageIfUp(h)
-        LatticeLayoutPreview.oldEngineBakeLatticed = -1
         if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
         if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
         var end = Date().addingTimeInterval(120)
