@@ -64,10 +64,13 @@ final class LatticeTriangleTreeTests: XCTestCase {
         }
     }
 
+    /// The path a real carve takes with Lattice faces marked. Plus the shape whose triangles are smaller than a voxel (a
+    /// 40 mm cube tiled 100 × 100 a side, at 48), as in the signed-distance test.
     func testTheBandsFieldsAreTheSameBitForBit() {
-        for (name, mesh) in Self.fixtures() {
+        let subVoxel = ("triangles smaller than a voxel", LatticeWizardSample.cube(edgeMM: 40, at: .zero, subdiv: 100), 48)
+        for (name, mesh, maxDim) in Self.fixtures().map({ ($0.0, $0.1, 64) }) + [subVoxel] {
             let solid = LatticePreviewOccupancy.occupancy(positions: mesh.positions, indices: mesh.indices, bounds: mesh.bounds,
-                                                          maxDim: 64)
+                                                          maxDim: maxDim)
             let params = LatticeBandFields.Params(skinMM: 0.9, rimMM: 0.9, sideRimMM: 0.9, gradeBandMM: 10, finishSkinMM: 0,
                                                   options: LatticeBandOptions())
             let region = LatticeBandLegacyGoldenTests.topRegion()
