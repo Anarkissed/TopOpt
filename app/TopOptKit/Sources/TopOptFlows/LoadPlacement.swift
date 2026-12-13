@@ -658,8 +658,11 @@ public struct LoadGizmoMetrics: Equatable, Sendable {
     // the load's arrow (its length is fixed in mm, his 9a: the view zooms so that it reads this long)
     public var arrowLeast: CGFloat { 196 * k }
     public var arrowMost: CGFloat { 280 * k }
-    /// ★ His 9f: the angle beside the arrow's round end, about this far from it on every screen.
+    /// ★ His 9f: the angle beside the arrow's round end, about this far from it on the 13-inch iPad.
     public static let angleFromEnd: CGFloat = 75
+    /// ★ His ruling H1 (12-12): the angle's way from the round end scales with the page, as the gizmo does (75 pt on the 13-inch
+    /// iPad, `k` of it on a smaller one); it steps out only where its box would otherwise reach the round end's touch target.
+    public var angleFromEnd: CGFloat { Self.angleFromEnd * k }
 }
 
 public enum LoadGizmoMath {
