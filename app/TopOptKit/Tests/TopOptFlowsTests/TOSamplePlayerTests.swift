@@ -20,16 +20,22 @@ import simd
 actor FakeSampleSource: TOSampleSource {
     private var tracks: [URL: [CarveFrameSummary]] = [:]
     private(set) var reads = 0
-    /// The next `n` reads fail (nil), as a read of a file mid-write can.
+    private var readsBy: [URL: Int] = [:]
+    /// The next `n` reads fail (nil), as a read of a file mid-write can (any file, or one file).
     private var failing = 0
+    private var failingFor: [URL: Int] = [:]
     func set(_ url: URL, _ frames: [CarveFrameSummary]) { tracks[url] = frames }
     func failReads(_ n: Int) { failing = n }
+    func failReads(_ n: Int, of url: URL) { failingFor[url] = n }
+    func reads(of url: URL) -> Int { readsBy[url, default: 0] }
 
     nonisolated func frames(_ reel: TOSampleReel) async -> [CarveFrameSummary]? { await read(reel.framesURL) }
     private func read(_ url: URL) -> [CarveFrameSummary]? {
         reads += 1
+        readsBy[url, default: 0] += 1
         if failing > 0 { failing -= 1; return nil }
-        return tracks[url]
+        if let n = failingFor[url], n > 0 { failingFor[url] = n - 1; return nil }
+        return tracks[url]   // (a file never set: never readable)
     }
     func mesh(_ reel: TOSampleReel, position: Double, frameCount: Int, finished: URL?) throws -> ViewerMesh? {
         Self.tag(finished != nil ? 1000 : position)
@@ -276,6 +282,42 @@ final class TOSamplePlayerTests: XCTestCase {
         let tries = await bad.reads
         XCTAssertEqual(tries, 1 + TOSamplePlayer.listRetries, "★ asked again \(TOSamplePlayer.listRetries) times, then left")
         XCTAssertEqual(q.tracks.first?.frames.count, 0, "premise: nothing was ever read")
+    }
+
+    /// ★ The re-review of 205e03a8 (item 2): each version asks again on its own count. Before, one count served every
+    /// version, so a Generative Design version whose file could not be read failed every pass, used the asking-again up, and
+    /// another version's last read, failing once, was never asked again. A version A has no frame of yet is not read at all.
+    func testEachVersionAsksAgainOnItsOwnCount() async {
+        TOSamplePlayer.listRetryDelay = 0.02
+        defer { TOSamplePlayer.listRetryDelay = 0.5 }
+        let (p, src) = await player()
+        p.manualClock = true
+        func three(_ aCount: Int, aEnded: Bool) -> TOSampleScreen {
+            var s = screen("a", stop: nil, carving: !aEnded, ended: aEnded, frameCount: aCount)
+            s.reels.append(TOSampleReel(framesURL: url("gone"), drawnPartsURL: nil, frameCount: 3))   // listed, never readable
+            s.reels.append(TOSampleReel(framesURL: url("later"), drawnPartsURL: nil, frameCount: 0))  // no frame yet
+            return s
+        }
+        p.update(three(4, aEnded: false))
+        let used = 1 + TOSamplePlayer.listRetries
+        let end = Date().addingTimeInterval(5)
+        while await src.reads(of: url("gone")) < used, Date() < end { try? await Task.sleep(nanoseconds: 10_000_000) }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let gone = await src.reads(of: url("gone"))
+        XCTAssertEqual(gone, used, "premise: the version that never reads asked its few times, then stopped")
+        let later = await src.reads(of: url("later"))
+        XCTAssertEqual(later, 0, "★ a version with no frame yet is not read")
+        XCTAssertEqual(p.tracks.first?.frames.count, 9, "premise: version 1 read in full so far")
+        // version 1's path ends: its last read fails once, and is asked again on its own count
+        await src.failReads(1, of: url("a"))
+        let before = await src.reads(of: url("a"))
+        var s = three(9, aEnded: true)
+        s.reels[0] = TOSampleReel(framesURL: url("a"), drawnPartsURL: nil, ended: true, frameCount: 9, startGrams: 49, startHolds: 3.27)
+        p.update(s)
+        let fin = Date().addingTimeInterval(3)
+        while await src.reads(of: url("a")) < before + 2, Date() < fin { try? await Task.sleep(nanoseconds: 10_000_000) }
+        let after = await src.reads(of: url("a"))
+        XCTAssertEqual(after, before + 2, "★ version 1's failed last read was asked again (RED before: the shared count was used up)")
     }
 
     // MARK: 5. builder A's finished shape, "needs", the words

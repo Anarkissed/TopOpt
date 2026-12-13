@@ -83,7 +83,7 @@ final class TOSamplePlayer: ObservableObject {
     private var listing = false, listAgain = false
     /// A read that failed or came back short is asked again a moment later, a few times (A's file may be mid-write).
     private var listRetry: Task<Void, Never>?
-    private var listMisses = 0
+    private var listMisses: [Int: Int] = [:]
     static let listRetries = 8
     nonisolated(unsafe) static var listRetryDelay: Double = 0.5
     private var bareLoading = false
@@ -121,7 +121,7 @@ final class TOSamplePlayer: ObservableObject {
             tracks = s.reels.map { TOSampleTrack(frames: [], startGrams: $0.startGrams, startHolds: $0.startHolds) }
             positions = s.reels.map { _ in -1 }
             meshedAt = [:]; meshedFinished = [:]; listedFor = [:]; bareLoading = false
-            listRetry?.cancel(); listRetry = nil; listMisses = 0
+            listRetry?.cancel(); listRetry = nil; listMisses = [:]
             // the shapes shown stay until each view's next one is made (the new carve's bare bracket, then its pour)
             let views = max(1, s.reels.count)
             if shapes.count != views { shapes.count = views }
@@ -201,6 +201,8 @@ final class TOSamplePlayer: ObservableObject {
         let todo: [(Int, TOSampleReel)] = screen.reels.enumerated().compactMap { i, r in
             guard tracks.indices.contains(i) else { return nil }
             if let l = listedFor[i], l.count >= r.frameCount, l.ended == r.ended { return nil }
+            // ★ the re-review of 205e03a8 (item 2): a version A has no frame of yet is not read (no file yet: it could only fail)
+            if r.frameCount == 0, !r.ended { return nil }
             return (i, r)
         }
         guard !todo.isEmpty else { return }
@@ -212,26 +214,34 @@ final class TOSamplePlayer: ObservableObject {
             guard let self else { return }
             self.listing = false
             if gen == self.generation {
-                var full = 0
+                var full: Set<Int> = []
                 for (i, asked, f) in read where self.tracks.indices.contains(i) && f.count >= self.tracks[i].frames.count {
                     // read in full: every frame A listed when it was asked (a shorter read is shown, and asked again)
-                    if f.count >= asked.frameCount { self.listedFor[i] = (asked.frameCount, asked.ended); full += 1 }
+                    if f.count >= asked.frameCount { self.listedFor[i] = (asked.frameCount, asked.ended); full.insert(i) }
                     let r = self.screen.reels[i]
                     let t = TOSampleTrack(frames: f, startGrams: r.startGrams, startHolds: r.startHolds)
                     if self.tracks[i] != t { self.tracks[i] = t }
                 }
-                if full < todo.count { self.listLater() } else { self.listMisses = 0 }
+                // each version's misses are its own (the re-review's item 2: one shared count let a version that kept
+                // failing use up the asking-again of another version's last read)
+                var again = false
+                for (i, _) in todo {
+                    if full.contains(i) { self.listMisses[i] = nil; continue }
+                    let n = self.listMisses[i, default: 0] + 1
+                    self.listMisses[i] = n
+                    if n <= Self.listRetries { again = true }
+                }
+                if again { self.listLater() }
             }
             if self.listAgain { self.listAgain = false; self.list() }
             self.run()
         }
     }
 
-    /// A version's read failed or came back short: ask again a moment later (at most `listRetries` times in a row), even if
-    /// A has nothing new to say — after the run ended nothing else would ever ask.
+    /// A version's read failed or came back short: ask again a moment later (each version at most `listRetries` times in a
+    /// row), even if A has nothing new to say — after the run ended nothing else would ever ask.
     private func listLater() {
-        guard listRetry == nil, listMisses < Self.listRetries else { return }
-        listMisses += 1
+        guard listRetry == nil else { return }
         let gen = generation, wait = UInt64(Self.listRetryDelay * 1e9)
         listRetry = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: wait)
