@@ -22,9 +22,16 @@ final class TOSampleScreenHostedTests: XCTestCase {
     final class Areas { var all: [UUID: DSTouchArea] = [:] }
     /// The last page's app and project (setupPage).
     private var fixture: (app: AppModel, project: ProjectModel)?
+    /// The page on screen now (setupPage). ★ 12-13: a test that made a second page kept the first one alive (the host's
+    /// window is let go only at the test's end), and both pages' samples answered the app's ONE sample state: the first
+    /// page re-framed the shared camera for the second page's place at its own window size (the framing test: 1180x820's
+    /// camera framed at 1376x1032, 0.044 off; upright 0.49 off), and could do the same to a picture. In the app the
+    /// workspace shows one page; here the last page is taken down before the next is made.
+    private var shownPage: AppBuildHost?
 
     override func tearDownWithError() throws {
         TOSampleLink.heldForTests = false
+        shownPage = nil
         AppSettings.skipAllAnimations = false
         TOSamplePlayer.shared.update(TOSampleScreen())
         TOSampleViewState.shared.fullScreen = false
@@ -88,6 +95,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
     /// Topology's Setup page on his A1 pad, under RootView's touch space and pop-up layer; the sample fed by the test.
     private func setupPage(_ size: CGSize, _ areas: Areas? = nil, generative: Bool = false, margin: Double? = nil,
                            calmManual: Bool = false) throws -> AppBuildHost {
+        if let old = shownPage { old.window.orderOut(nil); old.window.contentView = nil; shownPage = nil }   // one page at a time
         TOSampleLink.heldForTests = true
         AppSettings.skipAllAnimations = true   // each picture at its stop at once
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: false)
@@ -102,6 +110,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
         let page = WorkspacePlaceholder(model: r.app, project: p).overlay { AppPopupLayer() }.dsTouchSpace()
         let h = areas.map { a in AppBuildHost(page.onPreferenceChange(DSTouchAreaKey.self) { a.all = $0 }, size: size, test: self) }
             ?? AppBuildHost(page, size: size, test: self)
+        shownPage = h
         h.pump(3)
         try h.tap("capsuleSetup", "the capsule's Setup", settle: 1.5)
         _ = try h.onScreen("toSettingsPanel", "the Setup page's panel")
