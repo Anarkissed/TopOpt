@@ -65,7 +65,9 @@ enum class CarveStepEnd {
   // "settled10", the reference (the trial's rule, both paths): a step ends once the skin moves
   // under `settle_cubes` of a cube per round for `settle_rounds` rounds in a row, counted only on
   // rounds that may ship (after the weight ramp has reached the step's weight); that last shape is
-  // the step's design. At most `settle_cap` rounds a step.
+  // the step's design. At most `settle_cap` rounds a step. With the calm surface off on plastic moves (12-13, the
+  // careful-settle study): the same rule, with the skin's slope held by rescaling (a re-fit only as the backstop)
+  // and the gentle asymptotes when the job sends far ones (carve_step_end).
   Settled10,
   // "quiet3", Generative Design's rule (stage 7 step 4; the plan's speed idea 3): the same measure,
   // but a step ends after 3 counted rounds in a row that each move under a TENTH of `settle_cubes`.
@@ -232,6 +234,14 @@ struct CarveJobResult {
 
 // Carve `job` (a minimize_plastic job) into `out_dir`. Throws JobError for a job, fill or reference
 // it cannot use.
+// HOW A STEP ENDS, the one switch point (to_carve.inc): `options`' step rule turned into the level set's own
+// settings in `o.plsm` (`h`, the solve cube in mm, for the log line), its numbers appended to carve.json's `json`.
+// settled10 with the calm surface off on plastic moves: the per-round rule, the skin's slope held by rescaling
+// every coefficient (PlsmOptions::careful_rescale, a re-fit only as the backstop, 10c's rule on its two moves) and
+// the gentle asymptotes (4 move boxes) when the job sends 0; with the calm surface on, or remove only: as before.
+struct MinimizePlasticOptions;
+void carve_step_end(const CarveOptions& options, double h, MinimizePlasticOptions& o, std::string& json);
+
 CarveJobResult carve_job(const JobDescription& job, const std::string& job_dir,
                          const std::string& out_dir, const MaterialLibrary& materials,
                          const SettingsRules& rules, const CarveOptions& options);

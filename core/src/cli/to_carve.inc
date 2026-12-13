@@ -117,6 +117,8 @@ CarveCheck carve_check_surface(const JobDescription& job, const std::string& job
   return c;
 }
 
+}  // namespace
+
 // HOW A STEP ENDS: the one switch point (carve.hpp, CarveStepEnd). Each rule becomes the level
 // set's own settings here; nothing else in the carve reads the rule. settled10 is the trial's
 // `--carve-settle s --carve-settle-rounds n --carve-settle-cap c` (PlsmOptions::settle_cubes);
@@ -124,7 +126,48 @@ CarveCheck carve_check_surface(const JobDescription& job, const std::string& job
 // 10 counted rounds (PlsmOptions::settle_span) against 10 x the limit.
 void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o, std::string& json) {
   switch (opt.step_end) {
-    case CarveStepEnd::Settled10:
+    case CarveStepEnd::Settled10: {
+      // ★ THE CAREFUL STEP WITH THE CALM SURFACE OFF (stage 7, the careful-settle study of 12-12/13; TOSurface,
+      // the coordinator and the reviewer's rule): plastic moves, the calm surface off (the job's plsm.calm and
+      // TOPOPT_CALM both unset). Measured with the re-fit every 5 rounds as written: the motor mount at 32 (4.2 mm
+      // cubes, 168 design cubes) ran both steps to the 300-round cap, and so did the bracket at the job's far
+      // asymptotes (its second step 2.44x against 2.85x when it settles). Two causes: (1) MMA's far asymptotes
+      // (mma_asymptote_boxes 0, what a job sends unless it says otherwise) send every coefficient to the edge of
+      // its move box each round (the mount's skin moved 0.16-0.32 of a cube every round); (2) the re-fit's fit
+      // error moves the skin every 5th round, differently each time (the mount: up to 1.8 mm rms), and the step
+      // spends the next rounds moving back (0.09, 0.07, 0.04, 0.02, 0.02 of a cube) and lands somewhere a little
+      // different. 10c's rule (the two moves across a re-fit not counted) cannot settle it: the third to fifth
+      // rounds after each re-fit still move over the line. So this step:
+      //  - takes the gentle asymptotes, 4 move boxes, when the job sends 0 (far); a job's own value is kept;
+      //  - holds the skin's slope at one by rescaling every coefficient each round (the skin does not move)
+      //    instead of the re-fit every 5 rounds; a re-fit only once the slope's spread leaves 1.5 x (the slope
+      //    mark's own bar) the spread the last fit left, and 10c's rule on its two moves (plsm.cpp careful_step);
+      //  - ends by the per-round rule as written (settle_rounds under settle_cubes, at most settle_cap).
+      // The calm surface on (no re-fit, as merged), remove only (Generative Design) and every other rule: as
+      // written (the same bytes).
+      const bool calm = o.plsm.calm_auto || o.plsm.calm_weight > 0.0 || std::getenv("TOPOPT_CALM") != nullptr;
+      if (!calm && !opt.remove_only) {
+        const bool far = !(o.plsm.mma_asymptote_boxes > 0.0);
+        if (far) o.plsm.mma_asymptote_boxes = 4.0;
+        o.plsm.careful_rescale = true;
+        o.plsm.careful_spread = 1.5;
+        o.plsm.settle_skip_refit = true;
+        o.plsm.settle_cubes = opt.settle_cubes;
+        o.plsm.settle_rounds = opt.settle_rounds;
+        o.plsm.max_iterations = opt.settle_cap;
+        std::fprintf(stderr,
+                     "[carve] step end settled10, the calm surface off: a step ends once the skin moves under %.4f "
+                     "of a cube (%.4f mm) per iteration for %d iterations in a row, and that last shape is the "
+                     "step's design; at most %d iterations a step; MMA's asymptotes %.3g move boxes%s; the skin's "
+                     "slope held by rescaling, a re-fit only as the backstop\n",
+                     opt.settle_cubes, opt.settle_cubes * h, opt.settle_rounds, opt.settle_cap,
+                     o.plsm.mma_asymptote_boxes, far ? " (the job's 0, far, made gentle for this step)" : "");
+        json += ", \"settle_cubes\": " + std::to_string(opt.settle_cubes) + ", \"settle_mm\": " +
+                std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
+                ", \"settle_cap\": " + std::to_string(opt.settle_cap) + ", \"asymptote_boxes\": " +
+                std::to_string(o.plsm.mma_asymptote_boxes) + ", \"slope\": \"rescale\"";
+        return;
+      }
       o.plsm.settle_cubes = opt.settle_cubes;
       o.plsm.settle_rounds = opt.settle_rounds;
       o.plsm.max_iterations = opt.settle_cap;
@@ -137,6 +180,7 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
               std::to_string(opt.settle_cubes * h) + ", \"settle_rounds\": " + std::to_string(opt.settle_rounds) +
               ", \"settle_cap\": " + std::to_string(opt.settle_cap);
       return;
+    }
     case CarveStepEnd::Quiet3: {
       // The same measure as settled10 (PlsmOptions::settle_cubes), a tenth of its limit, 3 rounds.
       const double quiet = opt.settle_cubes / 10.0;
@@ -170,6 +214,8 @@ void carve_step_end(const CarveOptions& opt, double h, MinimizePlasticOptions& o
     }
   }
 }
+
+namespace {
 
 // One fill file (--fill, --ref; carve.hpp, CarveOptions::fill): raw float32 per solve voxel, or
 // float64 when the name ends ".f64" (a carve's saved step); its sidecar must name `g`, the job's

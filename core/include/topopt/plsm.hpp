@@ -424,6 +424,18 @@ struct PlsmOptions {
   // move over the N iterations (the preview: N = 10, 10 x the per-iteration limit, settle_rounds 1).
   // The shapes kept are the design cells' occupancy as float (N copies of the design cells).
   int settle_span = 1;
+  // ★ A CAREFUL STEP WITH THE CALM SURFACE OFF (stage 7, the careful-settle study, 12-12/13; to_carve.inc
+  // carve_step_end sets these for settled10 on plastic moves with the calm surface off; plsm.cpp careful_step):
+  // `careful_rescale`: the skin's slope |grad phi| is held at one by rescaling every coefficient each round (phi
+  // is linear in them, so the skin does not move) instead of the re-fit every `refit_every` rounds, whose fit
+  // error moves the skin; a re-fit only as the backstop, once the skin's spread (its 10th and 90th percentile
+  // slopes over the median) leaves `careful_spread` times the spread the last fit left, no sooner than
+  // `refit_every` rounds after that fit. false: the re-fit as written (the same bytes).
+  bool careful_rescale = false;
+  double careful_spread = 1.5;
+  // 10c's quiet count (stage 7 step 10c fix, the soft floor's) for this step too: the two moves measured across
+  // a re-fit neither count as quiet nor break the quiet run. false: as written (the soft floor keeps its own).
+  bool settle_skip_refit = false;
 
   // The seed topology. "holes" is PR 324's Arm 2 — a regular array of holes, no
   // SIMP anywhere. "inherit" seeds from SimpOptions::initial_design when the
@@ -695,6 +707,9 @@ struct PlsmRunResult {
   // How many re-fits ran and how far the worst one moved the surface (max and RMS
   // over the ACTIVE cells the surface passes near, |dphi| / |grad phi|).
   int refits = 0;
+  // A CAREFUL STEP with PlsmOptions::careful_rescale: how many rounds rescaled every coefficient to bring the
+  // skin's median slope back to one (the skin does not move). 0 in every other run.
+  int rescales = 0;
   double refit_move_max_mm = 0.0;
   double refit_move_rms_mm = 0.0;
   double refit_move_p90_mm = 0.0;
