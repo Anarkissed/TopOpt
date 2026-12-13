@@ -174,8 +174,8 @@ public enum LatticeSavedResult {
         return j["layout"] is [String: Any] && j["mesh"] is [String: Any] && j["print_check"] is [String: Any]
     }
 
-    /// A result opens in the Lattice stage when it is a print file's.
-    public static func opensInLattice(_ o: OptimizeOutcome?) -> Bool { isPrintFile(o) }
+    /// A result opens in the Lattice stage when it is a print file's — ★ #362 (12-11) or the Lattice stage's run on a sent shape.
+    public static func opensInLattice(_ o: OptimizeOutcome?) -> Bool { isPrintFile(o) || o?.latticeReport?.onSentShape == true }
 
     /// ★ his notes 11-23 (item 5): the Lattice button's "Approved", worked out from the SAVED result: the version's result is
     /// a print file that passes its checks (`LatticePrintFlow.passes`), and the settings it ran with (`ranWith`, saved with

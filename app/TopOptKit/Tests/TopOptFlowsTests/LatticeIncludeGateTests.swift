@@ -49,14 +49,6 @@ final class LatticeIncludeGateTests: XCTestCase {
             artifacts: RelatticeArtifacts(jobJSON: Data("{}".utf8), designBin: Data([1, 2, 3])), unavailable: nil)
     }
 
-    private func surface(latticeEnabled: Bool = true, includeRefusal: String?,
-                         running: Bool = false) -> LatticeOptimizeSurface {
-        LatticeOptimizeSurface.compute(baseCanOptimize: includeRefusal == nil, baseSummary: "1 anchor · 1 load",
-                                       latticeEnabled: latticeEnabled, densityMode: .uniform,
-                                       topologyDisplayName: "Octet", cellMM: 6, bounds: nil,
-                                       running: running, includeRefusal: includeRefusal)
-    }
-
     // MARK: one definition
 
     /// The question "does this region list lattice anything?" is asked in ONE place; the stage,
@@ -78,7 +70,8 @@ final class LatticeIncludeGateTests: XCTestCase {
         XCTAssertTrue(try member(ws, "var canLatticeThis").contains("latticeStageRefusal == nil"))
         XCTAssertFalse(ws.contains("!project.latticeJobRegions().regions.isEmpty"), "★ the stage's old any-region gate is gone")
         XCTAssertTrue(try member(ws, "private var latticeOptimizeRefusal").contains("LatticeJobIncludeGate.optimizeRefusal("), "Optimize")
-        XCTAssertTrue(try src("LatticePage.swift").contains("includeRefusal: LatticeJobIncludeGate.optimizeRefusal("), "the page's Optimize")
+        // ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): the Lattice page's Optimize is gone
+        XCTAssertFalse(try src("LatticePage.swift").contains("LatticeJobIncludeGate.optimizeRefusal("), "★ no page Optimize")
         XCTAssertTrue(try member(try src("ProjectModel.swift"), "public func variantLatticeJobRefusal")
             .contains("LatticeJobIncludeGate.refusal("), "a variant")
         XCTAssertTrue(try src("LatticeSetupWizard.swift").contains("LatticeJobIncludeGate.hasIncludeWall("), "the wizard")
@@ -127,24 +120,12 @@ final class LatticeIncludeGateTests: XCTestCase {
 
     // MARK: Optimize
 
-    /// Refused on the button, before the run starts, in the same words — the page's Optimize,
-    /// the variant page's "Optimize from scratch", and the workspace's (every start is gated).
+    /// Refused on the button, before the run starts, in the same words — the variant page's "Lattice this variant" and the
+    /// workspace's (every start is gated). ★ RE-PINNED (release 30, stage 7 step 22): the page's own Optimize is gone.
     func testOptimizeIsRefusedOnTheButtonBeforeTheRunStarts() throws {
-        let s = surface(includeRefusal: LatticeJobIncludeGate.nothingSetToLattice)
-        XCTAssertFalse(s.enabled)
-        XCTAssertEqual(s.sub, "nothing set to lattice", "★ the stage's words")
-        XCTAssertTrue(s.marksWalls)
-        XCTAssertTrue(surface(latticeEnabled: false, includeRefusal: nil).enabled, "lattice off: topology only, as before")
-        XCTAssertEqual(surface(includeRefusal: nil).enabled, true, "control: an include wall")
-        XCTAssertEqual(surface(includeRefusal: "nothing set to lattice", running: true).sub, "a job is already running")
-
-        let entry = LatticePageActions.compute(variant: nil, optimizeSurface: s, running: false)
-        XCTAssertFalse(entry.optimize.enabled); XCTAssertTrue(entry.optimize.marksWalls)
-        let v = LatticePageActions.compute(variant: variant(), optimizeSurface: s, running: false,
+        XCTAssertNil(LatticePageActions.compute(variant: nil, running: false).relattice, "no variant: no action")
+        let v = LatticePageActions.compute(variant: variant(), running: false,
                                            jobRefusal: LatticeJobIncludeGate.nothingSetToLattice)
-        XCTAssertFalse(v.optimize.enabled)
-        XCTAssertTrue(v.optimize.sub.hasSuffix("nothing set to lattice"), v.optimize.sub)
-        XCTAssertTrue(v.optimize.marksWalls, "★ Optimize from scratch")
         XCTAssertEqual(v.relattice?.sub, "nothing set to lattice")
         XCTAssertEqual(v.relattice?.marksWalls, true, "★ Lattice this variant")
 
@@ -158,7 +139,7 @@ final class LatticeIncludeGateTests: XCTestCase {
                       "★ …in the same words")
         XCTAssertTrue(try member(ws, "private func requestRun(lattice: Bool)").contains("guard canOptimize(lattice: lattice) else { return }"))
         XCTAssertTrue(try member(ws, "private func startRun(lattice: Bool)").contains("guard canOptimize(lattice: lattice) else { return }"))
-        XCTAssertTrue(ws.contains("baseCanOptimize: canOptimize(lattice: true),"), "the page's Optimize reads the same gate")
+        XCTAssertFalse(ws.contains("baseCanOptimize:"), "★ step 22: the page's Optimize is gone")
     }
 
     // MARK: the one tap
@@ -172,9 +153,8 @@ final class LatticeIncludeGateTests: XCTestCase {
         let tie = "This result was optimized with a 5 mm protected skin under Face 1, but the wall is 20 mm deep. "
             + "Optimize again with this wall, or set the wall to 5 mm."
         XCTAssertFalse(LatticeJobIncludeGate.opensWallMarking(tie))
-        let core = LatticePageActions.compute(variant: variant(), optimizeSurface: surface(includeRefusal: nil),
-                                              running: false, jobRefusal: tie)
-        XCTAssertEqual(core.relattice?.marksWalls, false, "core's refusal has its own tap (Optimize again)")
+        let core = LatticePageActions.compute(variant: variant(), running: false, jobRefusal: tie)
+        XCTAssertEqual(core.relattice?.marksWalls, false, "core's refusal is no tap to the walls")
         // the drawer
         let panel = LatticeForecastPanel.compute(state: .idle, describesCurrentJob: false,
                                                  refusal: LatticeJobIncludeGate.nothingSetToLattice)

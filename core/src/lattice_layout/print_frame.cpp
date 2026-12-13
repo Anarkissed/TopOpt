@@ -287,7 +287,12 @@ void turn_lattice_region(const PrintFrame& f, JobLatticeRegion& r) {
   // outline_uv is in (frame_u, frame_w): unchanged.
 }
 void turn_groups(const PrintFrame& f, std::vector<JobLoadGroup>& gs) {
-  for (JobLoadGroup& g : gs) g.force = f.dir_to_print(g.force);
+  for (JobLoadGroup& g : gs) {
+    g.force = f.dir_to_print(g.force);
+    // A load at a point (release 29): his move is a model-frame direction, turned as the force is. Only when given,
+    // so a group without it keeps its defaults untouched.
+    if (g.has_point_offset) g.point_offset = f.dir_to_print(g.point_offset);
+  }
 }
 }  // namespace
 

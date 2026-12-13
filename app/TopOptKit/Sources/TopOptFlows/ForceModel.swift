@@ -235,6 +235,12 @@ public struct ForceModel: Equatable, Sendable, Codable {
     public internal(set) var loadFlips: Set<UUID>? = nil
     /// ★ Loads and lists §7 (ExtraLoads.swift): each load group's further loads. nil = one load per group, byte-identical.
     public internal(set) var extraLoadMap: [UUID: [ExtraLoad]]? = nil
+    /// ★ Release 30, load placement (LoadPlacement.swift): each group's first load's move from the middle of its faces (mm, model
+    /// frame), set by the gizmo and the wizard on an Aim load. nil = on the faces, byte-identical.
+    public internal(set) var loadPoints: [UUID: SIMD3<Float>]? = nil
+    /// ★ Release 30: the wizard's mm / in switch, remembered in the project (nil = millimetres, byte-identical); an inch import
+    /// starts it in inches.
+    public internal(set) var placeUnit: PartUnit? = nil
 
     /// Per selection-group role/direction/weight, keyed by `SelectionGroup.id`.
     /// A group with no entry here is `.pending`.
@@ -1019,6 +1025,7 @@ extension ForceModel {
         case autoKeepClear          // "Auto keep clear" per group (2026-10-27, optional; nil = on for anchors)
         case loadAims, loadFlips    // ★ B3 (note 5): each load's aim and Flipped (optional; nil = into / away from the face)
         case extraLoads             // ★ Loads and lists §7: each load group's further loads (optional; nil = one load each)
+        case loadPoints, placeUnit  // ★ Release 30, load placement: a first load's move off its faces, the wizard's unit (optional)
     }
 
     public init(from decoder: Decoder) throws {
@@ -1072,6 +1079,8 @@ extension ForceModel {
         loadAims = try c.decodeIfPresent([UUID: LoadAim].self, forKey: .loadAims)
         loadFlips = try c.decodeIfPresent(Set<UUID>.self, forKey: .loadFlips)
         extraLoadMap = try c.decodeIfPresent([UUID: [ExtraLoad]].self, forKey: .extraLoads)
+        loadPoints = try c.decodeIfPresent([UUID: SIMD3<Float>].self, forKey: .loadPoints)
+        placeUnit = try c.decodeIfPresent(PartUnit.self, forKey: .placeUnit)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -1105,6 +1114,8 @@ extension ForceModel {
         try c.encodeIfPresent(loadAims, forKey: .loadAims)
         try c.encodeIfPresent(loadFlips, forKey: .loadFlips)
         try c.encodeIfPresent(extraLoadMap, forKey: .extraLoads)   // ★ Loads and lists §7: only with a second load
+        try c.encodeIfPresent(loadPoints, forKey: .loadPoints)     // ★ Release 30: only with a load moved off its faces
+        try c.encodeIfPresent(placeUnit, forKey: .placeUnit)       // ★ Release 30: only once the unit is set
     }
 }
 

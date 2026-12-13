@@ -263,9 +263,9 @@ public struct LatticeForecast: Equatable, Sendable {
                          + "page will change that.")
                 out.append(combinedPathAvailable
                     ? "The variant was optimized assuming SOLID material, so it was "
-                    + "never asked to leave latticeable members. Run the combined "
-                    + "topology + lattice path instead, which optimizes for the "
-                    + "lattice from the start."
+                    + "never asked to leave latticeable members. Run topology and "
+                    + "lattice together instead, which optimizes for the lattice "
+                    + "from the start."   // ★ #362 12-12: no "path" on screen
                     : "The variant was optimized assuming SOLID material, so it was "
                     + "never asked to leave latticeable members. Latticing it "
                     + "afterwards can only work where the optimizer happened to "

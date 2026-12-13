@@ -16,6 +16,13 @@ namespace fine {
 
 int nthreads();  // fine_finish.cpp: set_threads, else the machine's cores (at most 8)
 
+// THE FINISH'S MEMORY DIET (12-11): a map or a scratch given back once its last reader is done (its memory, not
+// only its size).
+template <class V>
+void drop(V& v) {
+  V().swap(v);
+}
+
 // STAGE 7 STEP 12 FIX: a pass's map softened before it is meshed, at the pass's grams: the proxy it takes is put
 // back by one more shift. `cells(shift)` makes the map at a shift, `search(target)` finds the shift for a target
 // proxy; *shift comes in at the pass's own and goes out at the new one.

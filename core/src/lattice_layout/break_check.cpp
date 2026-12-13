@@ -778,6 +778,13 @@ BreakResult organic_break_check(const BreakAsk& ask) {
     return not_checked("bearing_anchors",
                        "the strength job holds the part on bearing anchors (pressing only, free to slide); the check holds a face "
                        "fixed in every direction, so it cannot give this job's answer");
+  // Release 29 (the reviewer's ruling (2), 12-09): a load placed beyond its faces gives them its moment as well as its
+  // force; the check spreads the force over the faces by area and has no moment, so it is not checked until it can
+  for (std::size_t i = 0; i < ask.loads.size(); ++i)
+    if (ask.loads[i].at_point)
+      return not_checked("point_load", "load group " + std::to_string(i + 1) +
+                                           " is placed beyond its faces, so they carry the turn it gives as well as its force; "
+                                           "the check spreads a force over its faces only, so it cannot give this job's answer");
   if (ask.fixed_faces.empty()) return not_checked("no_load", "the strength job holds the part by no face the check can read");
   if (ask.loads.empty()) return not_checked("no_load", "the strength job has no force on a face the check can read");
   try {

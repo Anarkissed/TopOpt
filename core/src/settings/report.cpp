@@ -256,6 +256,29 @@ void emit_variant(std::string& out, const VariantReport& v,
       }
       out += "]";
     }
+    // Release 29 (C, D): written only when something was dropped / joined by a kept part.
+    auto v3j = [](const Vec3& p) {
+      return "[" + num_json(p.x) + ", " + num_json(p.y) + ", " + num_json(p.z) + "]";
+    };
+    auto pieces = [&](const std::vector<DroppedPiece>& ps) {
+      std::string o = "[";
+      for (std::size_t i = 0; i < ps.size(); ++i) {
+        const DroppedPiece& d = ps[i];
+        o += std::string(i ? ", " : "") + "{\"center_mm\": " + v3j(d.center_mm) +
+             ", \"box_min_mm\": " + v3j(d.box_min_mm) + ", \"box_max_mm\": " +
+             v3j(d.box_max_mm) + ", \"grams\": " + num_json(d.grams) +
+             ", \"share\": " + num_json(d.share) + ", \"touches_kept_part\": " +
+             (d.touches_kept_part ? "true" : "false") + "}";
+      }
+      return o + "]";
+    };
+    if (!v.dropped_pieces.empty()) out += ", \"dropped_pieces\": " + pieces(v.dropped_pieces);
+    if (v.dropped_more_count > 0)
+      out += ", \"dropped_pieces_more\": {\"count\": " + std::to_string(v.dropped_more_count) +
+             ", \"grams\": " + num_json(v.dropped_more_grams) +
+             ", \"share\": " + num_json(v.dropped_more_share) + "}";
+    if (!v.joined_by_kept_part.empty())
+      out += ", \"joined_by_kept_part\": " + pieces(v.joined_by_kept_part);
     out += "}";
   }
   if (!v.scenarios.empty())  // LOAD SCENARIOS: every scenario's certification

@@ -84,6 +84,7 @@ struct LatticeBandChipView: View {
         .accessibilityIdentifier("band-chip-\(placement.decision.key)")
         .popover(isPresented: $isOpen) {
             LatticeBandChipCard(placement: placement, onChoose: onChoose, onDefault: onDefault)
+                .dsTouchSpace()   // his 12-11: a popover's own touch space (TouchTarget.swift)
         }
     }
 }

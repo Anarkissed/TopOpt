@@ -20,10 +20,13 @@ public struct ExtraLoad: Equatable, Sendable, Codable, Identifiable {
     /// Its own aim (nil: into / away from the face), stored in the Push sense like the first load's (`LoadAim`).
     public var aim: LoadAim?
     public var flipped: Bool
+    /// ★ Release 30, load placement: its move from the middle of the faces (mm, model frame), set on an Aim load; nil = on the
+    /// faces (no key in the file).
+    public var point: SIMD3<Float>?
 
     public init(id: UUID = UUID(), direction: LoadDirection = .gravity, weightKg: Double = ForceModel.defaultWeightKg,
-                aim: LoadAim? = nil, flipped: Bool = false) {
-        self.id = id; self.direction = direction; self.weightKg = weightKg; self.aim = aim; self.flipped = flipped
+                aim: LoadAim? = nil, flipped: Bool = false, point: SIMD3<Float>? = nil) {
+        self.id = id; self.direction = direction; self.weightKg = weightKg; self.aim = aim; self.flipped = flipped; self.point = point
     }
 }
 
@@ -74,6 +77,10 @@ extension ForceModel {
     }
     public mutating func setExtraWeight(_ group: UUID, _ id: UUID, kg: Double) {
         updateExtraLoad(group, id) { $0.weightKg = Swift.min(Self.maxWeightKg, Swift.max(Self.minWeightKg, kg)) }
+    }
+    /// ★ Release 30: a further load's move off its faces (nil or zero: on them).
+    public mutating func setExtraPoint(_ group: UUID, _ id: UUID, _ p: SIMD3<Float>?) {
+        updateExtraLoad(group, id) { $0.point = p.flatMap { simd_length($0) > 0 ? $0 : nil } }
     }
     public mutating func setExtraAim(_ group: UUID, _ id: UUID, _ aim: LoadAim?) {
         updateExtraLoad(group, id) { $0.aim = aim == .face ? nil : aim }

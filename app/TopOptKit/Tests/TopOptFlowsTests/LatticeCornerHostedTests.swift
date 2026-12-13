@@ -77,7 +77,8 @@ final class LatticeCornerHostedTests: XCTestCase {
         // ★ note 21's five, then his 11-16 pair: how the lattice view keeps up (Live preview / Click to refresh preview)
         // ★ his 11-20 ask (acca75e3): "Run the stress check" leads the ⌃ when the lattice follows the stresses
         let stress = LatticeLayoutPreview.needsStress(p.lattice) ? [StressCheckCopy.menuTitle] : []
-        let five = stress + ["Lattice the original part", "Optimize, then lattice", "Lattice an optimized result", "Preview only", "Export\u{2026}",
+        // ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): "Optimize, then lattice" is gone from here
+        let five = stress + ["Lattice the original part", "Lattice an optimized result", "Preview only", "Export\u{2026}",
                     LatticePreviewMode.live, LatticePreviewMode.refresh,
                     LatticePreviewMode.printAccurate]   // ★ his ask 11-21: the quick Draft or the print file's own lattice
         XCTAssertEqual(offered.count, five.count, "★ note 21's five + his 11-16 pair + his 11-21 switch: \(offered)")
@@ -109,7 +110,10 @@ final class LatticeCornerHostedTests: XCTestCase {
             XCTAssertEqual(panel.width, DSParts.panelWidth, accuracy: 0.5, "★ §4.19: 348 pt")
             // ★ RE-PINNED (release 28 fix a, 362 11-30): the Setup-page rows left the panel on Topology only (he named Topology);
             // the Lattice stage's panel keeps release 27's rows, Quality, Plate and Plastic with them
-            for row in ["quality", "plate", "gravity", "compute", "units", "minimizePlastic", "printParameters", "material"] {
+            // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the Plastic row is gone from every panel. Was: …, "units",
+            // "minimizePlastic", "printParameters", …
+            XCTAssertNil(h.frames.all["settingsRow-minimizePlastic"], "★ no Plastic row on the Lattice stage either")
+            for row in ["quality", "plate", "gravity", "compute", "units", "printParameters", "material"] {
                 XCTAssertNotNil(h.frames.all["settingsRow-\(row)"], "prism \(prism): ★ the \(row) row")
             }
             XCTAssertNil(h.frames.all["settingsRow-designBox"], "★ Allow growth here is Topology's (the Lattice stage has zones)")

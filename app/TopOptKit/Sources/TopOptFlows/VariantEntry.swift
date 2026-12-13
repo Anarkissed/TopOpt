@@ -238,7 +238,8 @@ public enum VariantEntry {
             out.append(.designBoxRun)
         }
         if f.modelPath?.isEmpty ?? true { out.append(.modelFileMissing) }
-        if !f.workerSelected { out.append(.noWorkerSelected) }
+        // ★ his 12-11 ("lattices ... run on the iPad alone as well"): no Mac chosen is no longer a block — this iPad runs the
+        // same job (`RelatticeOnDevice`). `workerSelected` stays a fact; `.noWorkerSelected` is never returned now.
         // `f.runInFlight` no longer inserts a block: the lattice page is SETUP, and
         // setup is free. The dispatching action reads `latticeActionWaits` instead.
         return out.map { $0.reason }
@@ -295,7 +296,7 @@ public struct ResultsReplacementPrompt: Equatable, Sendable, Identifiable {
         let lightest = masses.min()
         let mass = lightest.map { String(format: " (lightest %.1f g)", $0) } ?? ""
         return ResultsReplacementPrompt(
-            message: "Optimizing again replaces the \(n) result\(n == 1 ? "" : "s") "
+            message: "Running again replaces the \(n) result\(n == 1 ? "" : "s") "
                    + "this project already has\(mass). They can’t be brought back.",
             variantCount: n)
     }
@@ -400,7 +401,7 @@ public enum LatticeCoreCapability {
     /// The sentence the app shows when "Rim only" is chosen. It states the fact and
     /// the remedy, and it is shown BEFORE the run, not in a receipt afterwards.
     public static let rimOnlyProducesNothingReason =
-        "“Rim only” dresses the edges where flat faces meet, and an optimized part "
+        "“Rim only” dresses the edges where flat faces meet, and a designed part "
         + "has none — its surface comes from the voxel grid. On this part it emits "
         + "nothing at all: choose Full skin for a woven surface, or None to say so "
         + "deliberately"

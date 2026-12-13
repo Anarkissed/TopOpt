@@ -114,9 +114,57 @@ int main() {
               (std::string("positive words: ") + w.code).c_str());
       }
     }
-    CHECK(n == 15 && codes.size() == 15, "15 codes, each once");
+    // Release 29 (F1/F2, "not held"): not_held, moves_too_far, anchor_line and
+    // kept_part_loose joined the 15.
+    CHECK(n == 19 && codes.size() == 19, "19 codes, each once");
+    const FailureWords* kp = failure_words("kept_part_loose");
+    CHECK(kp != nullptr && std::string(kp->title) == "Join your protected face" &&
+              std::string(kp->cause) ==
+                  "One protected face ended up on a piece that doesn't touch any anchor face, "
+                  "so nothing holds it." &&
+              std::string(kp->fix) == "Pick a heavier version, or add an anchor on that piece." &&
+              !kp->show_me,
+          "kept_part_loose reads as ruled");
+    CHECK(failure_code_for_rejection(
+              "not held: one of your kept parts is not joined to the part") == "kept_part_loose",
+          "the kept-part reason maps to kept_part_loose");
+    const FailureWords* al = failure_words("anchor_line");
+    CHECK(al != nullptr && std::string(al->title) == "Widen the anchor" &&
+              std::string(al->cause) == "This part touches its anchors only along one line." &&
+              std::string(al->fix) == "Anchor a face, or add a second anchor." && !al->show_me,
+          "anchor_line reads as ruled");
+    CHECK(failure_code_for_rejection(
+              "not held: the part touches its anchors only along a line, so it can turn") ==
+              "anchor_line",
+          "the hinge reason maps to anchor_line");
+    const FailureWords* nh = failure_words("not_held");
+    CHECK(nh != nullptr && std::string(nh->title) == "Anchor this part" &&
+              std::string(nh->cause) ==
+                  "This part doesn't touch any anchor face, so nothing holds it." &&
+              std::string(nh->fix) == "Add an anchor on it, or join it to an anchored piece.",
+          "not_held reads as ruled");
+    const FailureWords* mf = failure_words("moves_too_far");
+    CHECK(mf != nullptr && std::string(mf->title) == "Check the anchors" &&
+              std::string(mf->cause) ==
+                  "Under its load this part moves more than ten times its own size." &&
+              std::string(mf->fix) == "Hold it with a larger anchor, or lower the load.",
+          "moves_too_far reads as ruled");
+    CHECK(failure_code_for_rejection("not held: the part reaches no anchor") == "not_held" &&
+              failure_code_for_rejection("not held: a loaded piece reaches no anchor") ==
+                  "load_unheld" &&
+              failure_code_for_rejection("not held: the part moves more than ten times its "
+                                         "own size under the load") == "moves_too_far",
+          "the three not-held reasons map to their codes");
+    CHECK(failure_code_for_rejection(
+              "Scenario “Side”: not held: a loaded piece reaches no anchor") ==
+                  "load_unheld" &&
+              failure_code_for_rejection(
+                  "Scenario “Side”: not held: the part reaches no anchor") == "not_held",
+          "a not-held reason under a scenario's name maps to the same code");
     const FailureWords* w = failure_words("load_unheld");
     CHECK(w != nullptr && std::string(w->title) == "Join this piece" &&
+              std::string(w->cause) ==
+                  "This loaded piece doesn't touch any anchor face, so nothing holds it." &&
               std::string(w->fix) == "Join it to the rest of the part, or add an anchor on it.",
           "load_unheld reads as he approved it");
     CHECK(failure_words("not_strong_enough") == nullptr,

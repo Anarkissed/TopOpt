@@ -144,6 +144,10 @@ struct FunctionSurfaceReport {
   // found at necks thinner than w, and all the voxels stamped after joining them.
   double neck_floor_mm = 0.0, neck_s = 0.0;
   long long neck_places = 0, neck_voxels = 0;
+  // Release 29 (F2): carrying_body_shells found Fixture voxels but no printed body
+  // holding one (BodyShells::none_held); the export carries the largest shell as
+  // before and finish_and_recheck refuses the version.
+  bool none_held = false;
 };
 
 // An edge used by more than two triangles AS WRITTEN (TOReview 12-01 07:14Z; TOSolver's trial

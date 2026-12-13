@@ -106,14 +106,17 @@ final class LatticeBarrierModelTests: XCTestCase {
                                              fallbackMM: s.paintDepthMM)
         XCTAssertEqual(depth, 7.0, accuracy: 1e-12)
 
+        // ★ RE-PINNED by release 29 item 1 (LatticeReview's spec, approved 12-01): a slab is a lattice role's — Topology's
+        // Protect makes none (the Lattice stage reads only its loads and anchors), so `isProtected` and `protected` are gone
         let slabs = LatticeSlabDepth.slabs(
-            groups: sel.groups, roles: s.groupRoles,
-            isProtected: { _ in true }, perGroupDepthMM: s.groupDepthMM,
+            groups: sel.groups, roles: s.groupRoles, perGroupDepthMM: s.groupDepthMM,
             fallbackMM: s.paintDepthMM, runFaceID: { Int($0) })
         XCTAssertEqual(slabs.count, 1)
         XCTAssertEqual(slabs[0].faceID, 16)
         XCTAssertEqual(slabs[0].depthMM, 7.0, accuracy: 1e-12)
-        XCTAssertTrue(slabs[0].protected)
+        XCTAssertTrue(LatticeSlabDepth.slabs(groups: sel.groups, roles: [:], perGroupDepthMM: s.groupDepthMM,
+                                             fallbackMM: s.paintDepthMM, runFaceID: { Int($0) }).isEmpty,
+                      "★ no lattice role, no slab")
     }
 
     /// The mismatch detector, with the maintainer's own numbers.

@@ -44,6 +44,20 @@ struct ScenarioReport {
   double weak_share = 0.0;         // |the weak springs' force| / |its load|
 };
 
+// Release 29 (C, D) — one body the export dropped, or one piece of the version joined
+// to the rest only through a kept part (VariantReport::dropped_pieces /
+// joined_by_kept_part). Coordinates in mm, in the solve grid's frame, the frame the
+// file is meshed in. `grams` are PRINTED grams (the version's own basis); `share` is
+// the piece's printed voxels over all printed voxels of the version before any drop.
+struct DroppedPiece {
+  Vec3 center_mm{0.0, 0.0, 0.0};
+  Vec3 box_min_mm{0.0, 0.0, 0.0};
+  Vec3 box_max_mm{0.0, 0.0, 0.0};
+  double grams = 0.0;
+  double share = 0.0;
+  bool touches_kept_part = false;
+};
+
 struct BridgeHoldReport {
   double size_mm = 0.0;      // (2 x radius + 1) x voxel spacing
   double hold_margin = 0.0;  // the bridge's own effective margin under the hold load
@@ -182,6 +196,12 @@ struct FinishBlock {
   double roughness_before_mm = 0.0, roughness_after_mm = 0.0;
   bool verdict_changed = false;
   std::string verdict_reason;
+  // Release 29 (F2): the export's carrying_body_shells found Fixture voxels and no Load
+  // voxel but no printed body holding a Fixture voxel (not written).
+  bool none_held = false;
+  // Release 29 (E): a printed voxel inside a keep region lies on a body that reaches no
+  // anchor (MinimizePlasticVariant::kept_part_loose; not written).
+  bool kept_part_loose = false;
   double seconds = 0.0;  // the [finish] log line's time (not written: report.json is rerun-identical)
 };
 
@@ -352,6 +372,17 @@ struct VariantReport {
   // how many voxel layers were added to get there (at most 3), and whether it held
   // (a bridge that did not is lifted again, and items 47 / the belt judge the rung).
   std::vector<BridgeHoldReport> bridge_holds;
+  // Release 29 (C): the bodies the export dropped (specks included), the 64 largest,
+  // largest first; the rest summed in dropped_more_* (count 0: none). Empty when none
+  // was dropped (nothing is written then).
+  std::vector<DroppedPiece> dropped_pieces;
+  long long dropped_more_count = 0;
+  double dropped_more_grams = 0.0;
+  double dropped_more_share = 0.0;
+  // Release 29 (D): only for a job with keep regions: for each piece of the drawn part
+  // (keep-region voxels left out) the version splits into two or more pieces, every
+  // such piece but the largest (64 at most, largest first). Empty: nothing written.
+  std::vector<DroppedPiece> joined_by_kept_part;
   // LOAD SCENARIOS: every scenario's certification (empty when the job has none).
   std::vector<ScenarioReport> scenarios;
   long long lost_anchor_voxels = 0;

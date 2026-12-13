@@ -63,19 +63,14 @@ _spec.loader.exec_module(bracket)
 CHOSEN_FACE_SIDE = "x-"
 
 
-def strengthen(j):
-    j["loads"]["minimize_plastic"] = False
-    j["loads"]["redesign"] = "strengthen"
-
-
 # (run name, setting, value, number, the job change) — ONE setting changed from the defaults (make_bracket.DEFAULTS).
+# ★ Stage 7 step 16 (his fork 2 pick b): the Plastic (Strengthen) and Generative runs went with their rows. The stage 7 rows
+# (Process, Starts to try, Member size, Round tube members, Full strength check, Exact shape) get their runs once the app
+# sends the carve job (steps 9 and 18); until then they show the default bracket.
 RUNS = [
     ("default", "default", "", None, lambda j: None),
     ("quality-balanced", "quality", "balanced", None, lambda j: j.__setitem__("resolution", 96)),
     ("quality-fine", "quality", "fine", None, lambda j: j.__setitem__("resolution", 128)),
-    ("plastic-strengthen", "plastic", "strengthen", None, strengthen),
-    # Generative rides only with Strengthen (release 26); its Off is the Strengthen run (an alias in the manifest)
-    ("generative-on", "generative", "on", None, lambda j: (strengthen(j), j["loads"].__setitem__("generative", True))),
     # ★ his ruling (release 28): Safety margin's pictures are the menu's three presets only (SafetyMargin.presets: 150 / 200 /
     # 300 %); 150 % is the default run. There is no 400.
     ("margin-200", "safety_margin", "", 2.0, lambda j: j["loads"].__setitem__("safety_margin", 2.0)),
@@ -457,8 +452,6 @@ def main():
             p["number"] = number
         pictures.append(p)
         say(f"{name}: picture of {len(tris)} triangles")
-    if "plastic-strengthen" in results:
-        pictures.append({"setting": "generative", "value": "off", "mesh": "plastic-strengthen.tosm"})
     for value, side in (("as_placed", "z-"), ("chosen_face", CHOSEN_FACE_SIDE)):
         pictures.append({"setting": "plate", "value": value, "mesh": "default.tosm", "bed": side})
         dp, dt = thin(read_stl(os.path.join(args.work, "default", "out", results["default"]["stl"])))

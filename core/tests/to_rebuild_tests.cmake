@@ -180,6 +180,12 @@ target_link_libraries(test_to_failure_notice PRIVATE topopt)
 target_include_directories(test_to_failure_notice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_test(NAME to_failure_notice COMMAND test_to_failure_notice)
 
+# Release 28: a load at a point, shared by geometry (force by area, moment by area x distance):
+# sums exact, the point at the centroid = today's loads bit for bit, a collinear patch refused.
+add_executable(test_to_load_point tests/unit/test_to_load_point.cpp)
+target_link_libraries(test_to_load_point PRIVATE topopt)
+add_test(NAME to_load_point COMMAND test_to_load_point)
+
 # Stage 1, M6 (LatticeReview for TOReview): on the strength grid, the protected skin against the lattice cubes, the
 # switch off and `face` (jobs A and B as test_to_stage1_lattice_check makes them). Prints the counts, pins nothing.
 #   ctest -C Long -R to_stage1_lattice_masks
@@ -281,3 +287,29 @@ endif()
 add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
 target_link_libraries(test_to_fine_finish PRIVATE topopt)
 add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
+
+# Stage 7 step 20: the app's frames.bin reader on hand-made files (stored and deflated). Pure C++, under a second.
+add_executable(test_to_carve_frames_read tests/unit/test_to_carve_frames_read.cpp)
+target_link_libraries(test_to_carve_frames_read PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_read PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_read PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
+
+# Carve memory, fix 1 (brief_carve_memory B1): the level set's table worked out when needed (plsm_basis.hpp
+# PlsmPsiTable) gives every row, product and fit of the stored tables, byte for byte. Pure C++/std, seconds.
+add_executable(test_plsm_psi_table tests/unit/test_plsm_psi_table.cpp)
+target_link_libraries(test_plsm_psi_table PRIVATE topopt)
+add_test(NAME plsm_psi_table COMMAND test_plsm_psi_table)
+
+# Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
+# frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
+# engine's own writer (to_carve_frames.inc). Under a second.
+add_executable(test_to_carve_frames_write tests/unit/test_to_carve_frames_write.cpp)
+target_link_libraries(test_to_carve_frames_write PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_write PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_write PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_write COMMAND test_to_carve_frames_write)

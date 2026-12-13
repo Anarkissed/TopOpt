@@ -68,9 +68,10 @@ public enum VersionChanges {
         if let m = newModel { out.append(.init(.changed, .goal, "New model: \(m.fileName)", phrase: "New model")) }
 
         // goal and stage
-        let minA = a.minimizePlastic ?? true, minB = b.minimizePlastic ?? true
-        if minA != minB {
-            let goal = minB ? "Minimize plastic" : "Strengthen"
+        // ★ stage 7 step 17: the Process (Topology Optimization │ Generative Design), in full; an old version's Plastic
+        // keeps the label it was made with, and an old Minimize run reads the same as Topology Optimization (nothing changed)
+        if VersionProcessWords.key(a) != VersionProcessWords.key(b) {
+            let goal = VersionProcessWords.words(b)
             out.append(.init(.changed, .goal, "Goal: \(goal)", phrase: goal))
         }
         let stageA = stage(a.lattice), stageB = stage(b.lattice)
@@ -121,6 +122,20 @@ public enum VersionChanges {
         if (a.projectCADFaces ?? true) != (b.projectCADFaces ?? true) {
             out.append(.init(.changed, .other, (b.projectCADFaces ?? true) ? "CAD faces on" : "CAD faces off"))
         }
+        // ★ stage 7 step 16: the Setup page's stage 7 rows, each by its name (the Process is the goal's line above)
+        let ca = a.carve ?? CarveSettings(), cb = b.carve ?? CarveSettings()
+        if ca.starts != cb.starts { out.append(.init(.changed, .other, "Starts to try \(ca.starts) → \(cb.starts)")) }
+        if ca.memberSize != cb.memberSize { out.append(.init(.changed, .other, "Member size: \(cb.memberSize.title)")) }
+        if ca.roundTubes != cb.roundTubes {
+            out.append(.init(.changed, .other, cb.roundTubes ? "Round tube members on" : "Round tube members off"))
+        }
+        if ca.fullCheck != cb.fullCheck { out.append(.init(.changed, .other, "Full strength check: \(cb.fullCheck.title)")) }
+        if ca.exactShape != cb.exactShape { out.append(.init(.changed, .other, "Final shape: \(cb.exactShape.title)")) }
+        // ★ stage 7 step 16 follow-ups: Soft floor and the Finish section's Rounded edges, by name
+        if ca.softFloor != cb.softFloor { out.append(.init(.changed, .other, cb.softFloor ? "Soft floor on" : "Soft floor off")) }
+        if ca.roundedEdges != cb.roundedEdges {
+            out.append(.init(.changed, .other, "Rounded edges: \(cb.roundedEdges.title)"))
+        }
 
         // ★ notes28: the safety margin and the load scenarios (the same groups only: a scenario names its groups by id)
         let sameGroups = Set(a.selection.groups.map(\.id)) == Set(b.selection.groups.map(\.id))
@@ -134,7 +149,7 @@ public enum VersionChanges {
         if out.isEmpty, settingsOnly(a) != settingsOnly(b) {
             var x = settingsOnly(a), y = settingsOnly(b)
             x.id = y.id; x.name = y.name; x.savedAt = y.savedAt; x.optimized = y.optimized
-            x.latticePageManual = y.latticePageManual; x.schemaVersion = y.schemaVersion
+            x.latticePageManual = y.latticePageManual; x.schemaVersion = y.schemaVersion; x.notesSeen = y.notesSeen
             x.modelFileName = y.modelFileName; x.originalFileName = y.originalFileName
             // two copies set up apart (other group ids) are compared group to group by the lines above (by id, by name, by
             // the same faces), never by their ids

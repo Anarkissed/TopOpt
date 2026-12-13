@@ -146,6 +146,9 @@ public enum PrintCheckJobs {
     public static let recheckMeshName = "recheck.stl"
     /// The analyze job's report with the block.
     public static let analysisName = "analysis.json"
+    /// ★ Release 29 (F1): core's analyze writes its report in every outcome — and, when it refuses the part as not held, only
+    /// its report (exit 0, verdict REJECTED, the reason in `rejected_variants`, no analysis.json).
+    public static let analysisReportName = "analysis_report.json"
     /// A topology re-check's ceiling (one solve; about a minute on his stand).
     public static let recheckCeilingSeconds: TimeInterval = 30 * 60
 
@@ -208,15 +211,38 @@ public enum PrintCheckJobs {
                                           data: mesh))
         let jobURL = try w.submit(parts)
         onJob(jobURL)
-        let state = try w.wait(jobURL, ceiling: recheckCeilingSeconds, failed: "The strength could not be checked",
-                               doneFile: analysisName, isCancelled: isCancelled, onState: { _, _ in })
+        let state: [String: Any]
+        do {
+            state = try w.wait(jobURL, ceiling: recheckCeilingSeconds, failed: "The strength could not be checked",
+                               doneFile: analysisReportName, isCancelled: isCancelled, onState: { _, _ in })
+        } catch let f as LatticeFileRun.Failure where !f.transient && !isCancelled() {
+            // ★ TO stage 5, section 7: an analyze that ended on an error says why in its own report
+            if let n = reportNotice(w, jobURL) { throw FailureNoticeError(n, message: f.description) }
+            throw f
+        }
         guard let d = try w.fetch(jobURL, analysisName), let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
               o["orientation_recheck"] != nil else {
+            // ★ Release 29 (F1): refused as not held — no analysis.json; its report's reason, said at once (never waited for)
+            if let n = reportNotice(w, jobURL) { throw FailureNoticeError(n, message: n.cause) }
             throw LatticeFileRun.Failure("The Mac checked it but its answer could not be read")
         }
         let t = RunTiming.fromWorker(createdAt: state["created_at"] as? Double, startedAt: state["started_at"] as? Double,
                                      finishedAt: state["finished_at"] as? Double)
         return (o, t.map { $0.queuedSeconds + $0.solveSeconds })
+    }
+
+    /// ★ TO stage 5 section 7 / release 29 (F1): the reason an analyze job's own report gives, in its words — a failed run's
+    /// `failure` block, else the last refused version's (not held: "Anchor this part"); nil when it gives none.
+    static func reportNotice(_ w: LatticeFileRun.Worker, _ jobURL: URL) -> FailureNotice? {
+        guard let d = w.file(jobURL, analysisReportName) else { return nil }
+        return reportNotice(analysisReport: d)
+    }
+
+    public static func reportNotice(analysisReport d: Data) -> FailureNotice? {
+        guard let r = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return nil }
+        if let n = FailureNotice.parse(r["failure"]), n.hasWords { return n }
+        if let n = FailureNotice.lastRefused(report: r), n.hasWords { return n }
+        return nil
     }
 
     /// A topology result checked standing along `up`: the result on screen (`outcome`, its selected variant `variant`) with

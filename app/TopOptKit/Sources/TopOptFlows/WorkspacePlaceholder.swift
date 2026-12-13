@@ -56,6 +56,11 @@ public struct WorkspacePlaceholder: View {
     /// discovered by Bonjour. Owned here so the choice + discovery live for the
     /// workspace session; nil `activeRemote` → the on-device bridge runner (unchanged).
     @StateObject private var compute = ComputeLocationModel()
+    /// ★ The Quality list's memory figures on this iPad: the part's own grid per Quality (#362 12-12), worked out off the
+    /// main thread once per part, design box or settings change.
+    @ObservedObject private var qualityMemory = CarveQualityMemory.shared
+    /// The memory check before Run is working the job out off the main thread: a second tap waits for it.
+    @State private var carveMemoryChecking = false
     /// The lattice viewer proxy (handoff 2026-07-28): shades the part surface by local
     /// lattice DENSITY instead of rendering the ~316k-triangle-and-up lattice mesh the
     /// device cannot hold. Off by default; when on, feeds the density tints into the
@@ -522,6 +527,14 @@ public struct WorkspacePlaceholder: View {
     /// and carries the ladder, the sim and the receipt, which the wizard
     /// deliberately does not.
     @State private var showLatticeWizard = false
+    /// ★ STEP 22 (his 12-11): the shape Send to Lattice sent to a project with no lattice type yet, held while the splash asks;
+    /// a Structural or Aesthetic pick opens the variant page on it.
+    @State private var sendToLatticeHeld: SendToLatticeHeld?
+    /// ★ his 12-12: a Flexible project's setup while a send's splash asks (picking Flexible again keeps it)
+    @State private var flexibleBeforeSend: FlexibleStageSettings?
+    /// ★ #362 (12-11): the shape a send is still opening (from the call until its page is up, the splash's wait included) — a
+    /// repeat call for it in that window is ignored (step 21's hand-off and a tap must never make two versions).
+    @State private var sendToLatticeOpening: SendToLatticeShape?
     /// ★ his iPad notes 11-10 (img 3): the Lattice page's Sample is up — the part is covered (`LatticeSampleShowingKey`).
     @State private var latticeSampleUp = false
     /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
@@ -769,7 +782,7 @@ public struct WorkspacePlaceholder: View {
         // ★ B4 (L1 amended): the selector on first entry — one type per project
         !editFaces.isEditing && LatticeTypeSelector.isShown(onLatticeStage: stage == .lattice || showLatticePage,
                                     typeInUse: project.lattice.stageMode)
-            && project.lattice.flexible == nil   // Flexible is answered too (FlexibleSettings.swift)
+            && (project.lattice.flexible == nil || sendToLatticeHeld != nil)   // Flexible is answered too (FlexibleSettings.swift) — ★ his 12-12: a send asks again
     }
 
     /// ★★★ THROW AWAY EVERYTHING DONE UNDER THIS MODE AND ASK AGAIN (maintainer,
@@ -820,13 +833,22 @@ public struct WorkspacePlaceholder: View {
     /// ★ B3 (note 5): the load whose Direction waits for a tap on the part ("Pick on the part"), and the one showing Details
     @State private var aimPickGroup: UUID? = nil
     @State private var aimDetailsGroup: UUID? = nil
-    /// ★ B3 (note 5): the load whose arrow handle is being dragged, and whether its free end was the tail when the drag began
-    @State private var aimDragGroup: UUID? = nil
-    @State private var aimDragFromTail = true
     /// ★ Loads and lists §6: the aim pop-up and, after its Done, the arrow's gizmo (a shared holder, not more @State here).
     @ObservedObject private var aimPopups = AimPopups.shared
+    /// ★ TO stage 5, section 7: the failure pop-up's "Show me" marks its place through the same shared spot as the print
+    /// file's refusal (LatticeFileSpot), its lit area with it (a shared holder, not more @State here).
+    @ObservedObject private var fileSpot = LatticeFileSpot.shared
+    /// ★ Stage 7 step 18: the carve runs, one per version (a shared holder, not more @State here); the running screen reads
+    /// this version's.
+    @ObservedObject private var carveRuns = CarveRunCenter.shared
     /// ★ B3: "Delete lattice stage" is asking (the clear-all confirm)
     @State private var deleteLatticeStageAsk = false
+    /// ★ Stage 7 step 18: the carve run whose finished screen he closed.
+    @State private var closedCarveRun: UUID?
+    /// ★ STEP 21: the pick whose finished shape is on the regular Results page (a new pick shows the path again).
+    @State private var carvePickOnResults: UUID?
+    /// ★ step 21: this workspace's Send to Lattice hook (CarveRunCenter), cleared by its token when the workspace goes
+    @State private var carveSendToken: UUID?
     /// ★ B3 (#362's note 1): whether the run being asked for carries the lattice (Topology's Optimize: no)
     @State private var runWithLattice = false
     /// ★ B3 (#362's condition 20:42Z): the flavour of the run that last STARTED — its Try again re-runs it as it was, whatever
@@ -899,6 +921,8 @@ public struct WorkspacePlaceholder: View {
                     if open, project.lattice.flexible != nil { showLatticeWizard = false; showFlexiblePage = true }
                 }
                 .onAppear { if FlexibleNewProject.takeLatticeStage(for: project.id) { goToStage(.lattice) } }   // Flexible (PR #362) H45: New TopOpt's Flexible tab lands on the Flexible Lattice stage
+                // ★ step 21: a shape is sent to Lattice only while a workspace is up (Home leaves it waiting)
+                .onDisappear { if let t = carveSendToken { CarveRunCenter.shared.clearSendToLattice(t) } }
                 // B3: Save as new project runs in the copy as it opens (RerunCard; as #362's H50c)
                 .onAppear {
                     model.cornerDrawers.close()   // ★ his 11-22: a page opens with no corner drawer up (as its @State did)
@@ -906,6 +930,14 @@ public struct WorkspacePlaceholder: View {
                     topoNotice.version = versionLabel   // ★ B3: "v8 is ready"
                     learnWhatThisVersionRanWith()   // ★ B5 (note 3): "Same settings as v6" after a reopen
                     VersionEditWatch.shared.watch(project, model: model)   // ★ his 11-23: an edit on a result's version moves on
+                    carveSendToken = CarveRunCenter.shared.setSendToLattice { run, r in sendCarvePickToLattice(run, r) }   // ★ step 21
+                    // ★ his 12-12: a carve whose first step already fails offers "Allow growth here" (this version's run only)
+                    if let t = carveSendToken {
+                        CarveRunCenter.shared.setAllowGrowth(token: t, open: { project.id }) { allowGrowthAndOpenSetup() }
+                    }
+                    CarveRunCenter.shared.pickUpStopped()   // ★ stage 7 step 18: "Picking up where it stopped" (the iPad)
+                    restoreCarveResults()   // ★ step 21: Results has the version's latest done carve path after a relaunch
+                    resumeCarveHandOff()   // ★ step 21: an "Optimize, then Lattice" shape that waited is sent now
                     if RerunCard.takeRunOnOpen(for: project.id) { let l = RerunCard.takeRunOnOpenLattice(); if canOptimize(lattice: l) { startRun(lattice: l) } else { model.toast = RerunCard.copyNotReadyToast } }
                     // B4: a copy made to choose a lattice type (or the lattice card's Save as new) opens on Lattice
                     if let toast = LatticeStageOpen.take(for: project.id) { goToStage(.lattice); if !toast.isEmpty { model.toast = toast } }
@@ -1360,6 +1392,7 @@ public struct WorkspacePlaceholder: View {
                           layoutBars: newEngineDrawn ? newEngine.drawn(stressField: stressViewOn ? latticeStressField : nil,
                                                                        stressKey: latticeStressFieldKey) : nil,   // ★ the new engine's bars, in the old preview's colour key (Install 3)
                           flexibleLattice: flexibleMain.layer(project, stage: stage, pageUp: fullScreenPageUp))   // Flexible (PR #362) H3: the main page's lattice + its squish loop (FlexibleMainStage.swift)
+                .failureSpot(failureSpotLit)   // ★ TO stage 5, section 7: a failure's "Show me" — its place lit while its marker is up
                 .onEmptyTap { emptyTapClears() }   // ★ his iPad 10-26 (5): a tap on empty space clears the selection
                 .latticeGrowth(newEngineDrawn ? newEngine.growth : nil)   // ★ his 11-22: watch the Organic lattice grow
                 .latticeBuild(newEngineDrawn ? newEngine.build : nil)   // ★ notes29: a regular lattice built on screen, floor by floor
@@ -1694,11 +1727,24 @@ public struct WorkspacePlaceholder: View {
                     // Written straight away: the choice is permanent, so it must not
                     // depend on some later save to survive a relaunch.
                     model.persistCurrentProject()
+                    flexibleBeforeSend = nil
+                    if let held = sendToLatticeHeld { sendToLatticeHeld = nil; openSentShape(held) }   // ★ STEP 22: on the sent shape
                 } onChooseFlexible: {
                     project.lattice.flexible = .newSetup()   // Flexible (PR #362) H38': a new setup reads nothing in from Topology (his Img7)
                     showLatticeWizard = false   // Flexible (PR #362) H38: choosing Flexible lands on the Lattice page; the Squish page never opens by itself (his answer)
-                    model.persistCurrentProject()
-                } onExit: { exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                    // ★ R2-B1: no save before the owner's setup is back — a save of a new setup on a version with a result made a new
+                    // empty version and asked to describe it; a send's splash on a Flexible project saves only to clear a sent shape
+                    let restore = sendToLatticeHeld != nil ? flexibleBeforeSend : nil, dropShape = project.sentShape != nil
+                    if let kept = restore { project.lattice.flexible = kept }   // ★ his 12-12: a send's splash on a Flexible project keeps its setup
+                    if dropShape { project.sentShape = nil; leaveSentShapeOnStage() }   // ★ his 12-12: a Flexible version never holds a sent shape
+                    if restore == nil || dropShape { model.persistCurrentProject() }
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil; flexibleBeforeSend = nil   // ★ STEP 22: Flexible opens its own page, as today (no variant path there)
+                } onExit: {
+                    // ★ his 12-12: a send's splash on a Flexible project leaves Flexible as it was (back on Topology)
+                    let keepFlexible = sendToLatticeHeld != nil && project.lattice.flexible != nil
+                    sendToLatticeHeld = nil; sendToLatticeOpening = nil; flexibleBeforeSend = nil
+                    if keepFlexible { goToStage(.topology) } else { exitLatticeWithoutType() }   // ★ B3 (his answer 11-03): leave with no lattice
+                }
                 .transition(.opacity)
                 .zIndex(50)
                 // ★ B4: the reset's one-step Undo, over the selector it brought up
@@ -1835,18 +1881,19 @@ public struct WorkspacePlaceholder: View {
             if viewerMesh != nil { orientationGizmo }
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
+            // ★ stage 7 step 18: the carve's running screen (this version's run; an old version's keeps going on its own)
+            if let cr = carveRuns.run(for: project.id), cr.id != closedCarveRun {
+                CarveRunScreen(run: cr, onClose: { closedCarveRun = cr.id },
+                               onOpenResults: { openTopologyPage(.results) })   // ★ his 12-11: picking is on Results
+            }
             RunScreen(model: run,                               // M7.7: progress card + failure sheets
                       materialName: project.material,
                       resolution: runResolution,
                       onRetry: { startRun(lattice: startedRunWithLattice) },   // ★ B3: the run that failed, as it was
                       version: versionLabel,   // ★ T5: the card's overline names it
-                      onStrengthen: {   // ★ TO rebuild A-05: the setup's own [Minimize │ Strengthen] (its guard too), then the run
-                          if project.minimizePlastic, StrengthenRoute.line(workerSelected: compute.wantsRemote) != nil {
-                              model.toast = StrengthenRoute.onDeviceToast; return
-                          }
-                          project.minimizePlastic = false
-                          startRun(lattice: false)
-                      })
+                      // ★ his 12-12 (too-weak option 3): "Allow growth here" — the growth box around the part, then Setup
+                      onAllowGrowth: { allowGrowthAndOpenSetup() },
+                      onShowMe: { showFailurePlace($0) })   // ★ TO stage 5, section 7
                 // ★ notes25: the print file's chain ends while the cards' host is away (a full-screen page up, gravity being set)
                 // — its stop is still said at once in the centred pop-up
                 .onChange(of: run.phase) { ph in
@@ -1864,7 +1911,18 @@ public struct WorkspacePlaceholder: View {
             // Sidecar ended his app) — it opens as the app comes back; one already up stays
             // ★ notes25 (his 11-23, Img 4/5): each stage's Results shows its OWN result — Topology a Topology run's, the Lattice
             // stage a print file's (RunModel.outcome(lattice:)); one version keeps both
-            if let outcome = stageOutcome, outcome.variants.contains(where: { $0.accepted }), !viewOriginal,
+            // ★ step 21 (his 12-11): Topology's Results page for a carve run — the model large, the bar, Pick, the finish
+            if stage == .topology, !viewOriginal, !showTopologySetupPage, let cr = carveResult,
+               model.sceneActive || model.resultsMounted.mounted {
+                CarveResultsScreen(run: cr, camera: cameraModel, projectName: project.name,
+                                   topLeftBlock: AnyView(ZStack(alignment: .topLeading) {   // the top-left block and the tab row,
+                                       resultsTopLeftBlock.padding(.top, chromeGeometry.safeTop)   // in their usual places
+                                       topologyCapsuleOverlay
+                                   }),
+                                   onFinished: { flow, r, mesh in showPickedOnResults(flow, r, mesh) })
+                    .onAppear { model.resultsMounted.mounted = true }
+                    .onDisappear { model.resultsMounted.mounted = false }
+            } else if let outcome = stageOutcome, outcome.variants.contains(where: { $0.accepted }), !viewOriginal,
                model.sceneActive || model.resultsMounted.mounted {
                 ResultsScreen(projectName: project.name, outcome: outcome,
                               materialName: project.material,
@@ -1906,10 +1964,13 @@ public struct WorkspacePlaceholder: View {
                               // page): the selected variant's own field rides in as the
                               // demand field; the results overlay steps aside so the
                               // page (mounted above the workspace stage) is visible.
-                              onLattice: { idx in
-                                  viewOriginal = true
-                                  openLatticePage(variantIndex: idx)
-                              },
+                              // ★ release 30, stage 7 step 22: it is Send to Lattice (`sendToLattice`), on Topology's
+                              // Results only (the Lattice stage's Results are a print file's); a TEMPORARY button there
+                              // until step 21's results screen calls `sendToLattice` itself
+                              onLattice: stage == .topology ? { (idx: Int) in
+                                  // ★ step 21: a picked carve shape goes by the carve's own send (step 22's)
+                                  if let (cr, r) = carvePickShownOnResults { cr.sendToLattice(r) } else { sendTopologyResultToLattice(idx) }
+                              } : nil,
                               // AJ2: the entry is DECIDED HERE, before the page can be
                               // reached, and a blocked one carries its own reason on the
                               // disabled control. (★ B4: Smooth's entry went with its page.)
@@ -1924,7 +1985,8 @@ public struct WorkspacePlaceholder: View {
                               takeOpenOn: { defer { resultsOpenOn = nil }; return resultsOpenOn },
                               // ★ B4 (app-map §3.5, Q1): "v7 results" and Pick this — the Library's chosen result
                               version: versionLabel,
-                              pickedVariant: stageOutcomeIsLast ? ResultsPick.accepted(model.library.chosenResult(folder: project.id), in: outcome) : nil,   // ★ the part's chosen (★ notes25: of the last run's result)
+                              pickedVariant: carvePickShownOnResults != nil ? 0 : stageOutcomeIsLast ? ResultsPick.accepted(model.library.chosenResult(folder: project.id), in: outcome) : nil,   // ★ the part's chosen (★ notes25: of the last run's result)
+                              onBackToPath: carvePickShownOnResults.map { (cr, _) in { carvePickOnResults = nil; cr.closePick() } },
                               onPick: model.library.version(project.id) == nil || !stageOutcomeIsLast ? nil : { v in
                                   if let r = ResultsPick.all(v, in: outcome) { model.library.pick(folder: project.id, result: r) }
                               },
@@ -1932,9 +1994,12 @@ public struct WorkspacePlaceholder: View {
                               printUp: PrintDraw.up(frame: PrintReportFacts.of(report: outcome.reportJSON).frame,
                                                     orientation: project.buildOrientation, gravity: force.gravity),
                               chosenFace: !project.buildOrientation.isInferredFromGravity,
-                              orientation: printOrientationHost(for: outcome),   // ★ notes27 P6/P7: "Print orientation"
+                              // ★ notes27 P6/P7: "Print orientation" — not on a sent shape's result (it would check and keep the part's)
+                              orientation: outcome.latticeReport?.onSentShape == true ? nil : printOrientationHost(for: outcome),
                               placeName: { [project] in project.padPlaceName($0) },   // ★ TO rebuild: each pad's face by its plain name
-                              certify: stage == .lattice ? certifyCard : nil)   // ★ Organic cut 2: his certify wizard (★ notes25: the print file's, in the Lattice stage)
+                              firstSight: { [project, model] in model.firstSight(ofNote: $0, in: project) },   // ★ release 29 (12-09 B)
+                              certify: stage == .lattice ? certifyCard : nil,   // ★ Organic cut 2: his certify wizard (★ notes25: the print file's, in the Lattice stage)
+                              flexible: LibraryTileWords.isFlexible(project.lattice))   // ★ #362 (12-11): the tile's Flexible test
                     .ignoresSafeArea()
                     .onAppear { startCertifyWalk(); model.resultsMounted.mounted = true }   // ★ 11-23
                     .onDisappear { model.resultsMounted.mounted = false }
@@ -1945,7 +2010,8 @@ public struct WorkspacePlaceholder: View {
             // is Topology's page, reached from its capsule and its "Open Results" line.
             // ★ B3: on Topology the capsule rides over its Results page too (the way back to Setup),
             // and a landed run says so here — it never opens Results by itself.
-            if stage == .topology, !fullScreenPageUp, viewerMesh != nil, topologyResultsPageUp, !resultsFullScreen { topologyCapsuleOverlay }
+            if stage == .topology, !fullScreenPageUp, viewerMesh != nil, topologyResultsPageUp, !resultsFullScreen,
+               carveResult == nil { topologyCapsuleOverlay }   // ★ step 21: the carve Results page draws it, scaled with the page
             // ★ his notes 11-23: and the Lattice stage's over its Results (a print file's), the way back to editing
             if stage == .lattice, !fullScreenPageUp, viewerMesh != nil, latticeResultsPageUp, !resultsFullScreen,
                model.sceneActive || model.resultsMounted.mounted { latticeCapsuleOverlay }
@@ -2069,6 +2135,11 @@ public struct WorkspacePlaceholder: View {
         guard pendingReplacement == nil else { return }   // ★ B3 (#362's condition 1): the re-run card is up — it answers first
         moveOnIfEdited()   // ★ his 11-23: no re-run card, the next version
         guard canLatticeThis else { return }
+        if sentShapeUp {   // ★ his 12-11: the stage on a sent shape lattices that shape (the variant page's job)
+            if let prompt = ResultsReplacementPrompt.forNewRun(existing: latticeOutcome) { pendingLatticeRerun = prompt; return }
+            startRelatticeRun()
+            return
+        }
         guard let request = model.makeLatticeRunRequest() else {
             model.toast = "Import a part and set a lattice region first."
             return
@@ -2087,6 +2158,7 @@ public struct WorkspacePlaceholder: View {
 
     /// The lattice request, started (the re-run card's "Re-run the lattice here").
     private func startLatticeRequest() {
+        if sentShapeUp, canLatticeThis { startRelatticeRun(); return }   // ★ his 12-11: the sent shape's run
         guard canLatticeThis, let request = model.makeLatticeRunRequest() else {
             model.toast = "Import a part and set a lattice region first."
             return
@@ -2471,12 +2543,91 @@ public struct WorkspacePlaceholder: View {
         if project.surfaceMakeWhole(hit.piece).isEmpty { model.toast = TinyCutPiece.toast }
     }
 
+    /// What the Quality list's memory figures depend on: the part, its design box and the carve settings. Nil where nothing
+    /// is worked out (a Mac, a remote run, no part).
+    private var qualityMemoryKey: String? {
+        guard !compute.wantsRemote, CarveDevice.availableGB != nil, let file = project.importedFile else { return nil }
+        return "\(file.path)|\(project.quality.rawValue)|\(String(describing: project.designBox))|"
+            + String(describing: project.carve)
+    }
+
+    /// ★ #362 12-12: the Quality list's figures for this part, off the main thread (CarveQualityMemory).
+    private func refreshQualityMemory() {
+        guard let key = qualityMemoryKey, let request = model.makeRunRequest(lattice: false) else { return }
+        qualityMemory.refresh(key: key, request: request, settings: project.carve)
+    }
+
     private var latticeRerunBinding: Binding<Bool> {
         Binding(get: { pendingLatticeRerun != nil }, set: { if !$0 { pendingLatticeRerun = nil } })
     }
 
+    /// ★ STAGE 7 STEP 18: Optimize's carve_path job, built from this version's Setup settings (CarveJob, B2's keys), run where
+    /// Runs on says (the Mac's worker; this iPad once the bridge carries the carve) and followed on the running screen. On
+    /// this iPad the run must fit its memory first. The setup it runs with is recorded on the version (his 12-08 versioning:
+    /// a fingerprinted edit then makes a new version, and this one keeps running on its own setup).
+    private func startCarveRun(_ request: RunRequest, thenLattice: Bool = false) {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let runID = store.newRunID()
+        let remote = compute.activeRemote
+        var settings = project.carve
+        // ★ his 12-12 (12i): on this iPad the job says "pick" (a saved "alongside" runs as Picked step only)
+        settings.exactShape = settings.exactShape.runs(onThisIPad: remote == nil)
+        guard let jobDict = try? CarveJob.job(request, settings: settings, run: runID),
+              let data = try? CarveJob.data(jobDict) else {
+            model.toast = "Can’t start — import a model and choose a material first."
+            return
+        }
+        let job = CarveRunJob(projectID: project.id, run: runID, jobJSON: data, modelPath: request.modelPath,
+                              projectName: request.projectName, process: settings.process, exact: settings.exactShape,
+                              seeds: CarveJob.seeds(settings),
+                              resolution: (jobDict["resolution"] as? Int) ?? request.resolution,
+                              materialsPath: request.materialsPath, rulesPath: request.rulesPath)
+        let begin: () -> Void = {
+            project.carveSetup = CarveSetupFingerprint.of(job: jobDict, modelPath: request.modelPath)
+            model.persistCurrentProject()
+            closedCarveRun = nil
+            let cr = CarveRunCenter.shared.start(job, versionLabel: versionLabel ?? "", exact: settings.exactShape,
+                                                 runner: CarveRunFlow.runner(remote: remote), store: store)
+            cr.startsThenLattice(thenLattice)   // ★ step 21: kept with the run (and its hand-off, #362's round 5) from the start
+        }
+        guard remote == nil, CarveDevice.availableGB != nil else { begin(); return }
+        // This iPad: the memory check before Run. The Quality list's figure for this part and Quality when it has one;
+        // else the job is worked out off the main thread (the bridge imports the part; #362 12-12).
+        if let key = qualityMemoryKey, let need = qualityMemory.figure(key: key, quality: project.quality) {
+            if carveMemoryFits(need) { begin() }
+            return
+        }
+        guard !carveMemoryChecking else { return }
+        carveMemoryChecking = true
+        Task { @MainActor in
+            let need = await CarveRunFlow.memoryNeedGBOffMain(job)
+            carveMemoryChecking = false
+            if carveMemoryFits(need) { begin() }
+        }
+    }
+
+    /// Whether a run of `needGB` fits this iPad's room now (os_proc_available_memory); when not, his memory pop-up.
+    private func carveMemoryFits(_ needGB: Double) -> Bool {
+        guard let free = CarveDevice.availableGB else { return true }
+        guard CarveDevice.fits(needGB: needGB, availableGB: free) else {
+            AppPopups.shared.show(CarveRunWords.memoryTitle, CarveRunWords.memoryText(needGB: needGB, freeGB: free))
+            return false
+        }
+        return true
+    }
+
+    /// ★ His 12-12 (too-weak option 3): "Allow growth here" — what the Design Box chip does: a growth box around the part,
+    /// its handles shown, then Setup at its row, ready to run.
+    private func allowGrowthAndOpenSetup() {
+        if let mesh = viewerMesh { project.designBox.enable(around: mesh.bounds) }
+        topoDesignBoxShown = true
+        openTopologyPage(.setup)
+        topologySetupLastRow = .designBox
+    }
+
     private func startRun(lattice: Bool) {
         guard canOptimize(lattice: lattice) else { return }
+        if LatticeFileSpot.shared.lit != nil { LatticeFileSpot.shared.clear() }   // ★ TO stage 5, section 7: the last failure's place goes
         // ★ B1 (note 4): a remembered Mac that is not found yet is looked for first, never refused as missing
         if compute.wantsRemote, compute.activeRemote == nil { macRetryLattice = lattice; findTheMac { startRun(lattice: lattice) }; return }
         // Pre-flight (099 D3): if EVERY load group is zero-force or on a sub-voxel
@@ -2506,6 +2657,15 @@ public struct WorkspacePlaceholder: View {
         if let no = StrengthenRoute.refusal(for: request, workerSelected: compute.wantsRemote) { model.toast = no; return }   // Flexible (PR #362) H56m: redesign to strengthen (overnight plan 2026-10-25) — no design box: one line, nothing sent
         if let no = LoadScenarioRule.refusal(for: request, workerSelected: compute.wantsRemote) { model.toast = no; return }   // ★ load scenarios: core's own words, before the send
         if stoppedForTinyPiece(request) { return }   // ★ his 11-16 (Install 3): the fix line says it, with its one tap
+        // ★ stage 7 step 18: Topology's Optimize runs the carve_path job (on a Mac through the worker; on this iPad once the
+        // bridge carries it)
+        // ★ step 21: "Optimize, then Lattice" too: the carve, then the lightest passing shape finished and sent to Lattice
+        // (the carve job takes no lattice block: core refuses "lattice" on the carve modes)
+        if stage == .topology, CarveRunFlow.runsTheCarve(remote: compute.activeRemote != nil) {
+            lastRunRequest = request
+            startCarveRun(lattice ? (model.makeRunRequest(lattice: false) ?? request) : request, thenLattice: lattice)
+            return
+        }
         lastRunRequest = request   // Optimize greys out until the inputs change
         startedRunWithLattice = lattice   // ★ B3: a failed run's Try again keeps this run's flavour
         runCouldntFinish = false; lastRunWasLattice = false   // ★ B1 (O1)
@@ -2573,7 +2733,13 @@ public struct WorkspacePlaceholder: View {
         // underneath reads through, which is the whole point of turning the
         // view on.
         let roleAlpha: Float = stressViewOn ? Self.stressUnderlayAlpha : 1
-        for g in selection.groups where !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
+        // ★ release 29 (his 12-09: "You should see only the topology colours when the topology selections modal is open"; the
+        // reviewer's reading 12-09): on Lattice Setup the faces wear ONE stage's colours — Topology's (Protect included) while
+        // its Topology panel is open, the Lattice stage's own (the last loop) while it is closed. Display only; Flexible keeps
+        // Topology's list and is unchanged.
+        let latticeColoursOnly = latticeSetupUp && !latticeTopologyOpen && project.usesLatticeList
+        var topologyLit: Set<FaceID> = []
+        for g in selection.groups where !latticeColoursOnly && !project.groupView.isHidden(g.id) && scenarioDraws(g.id) {   // ★ load scenarios
             let c = force.tint(for: g)
             var v = SIMD4<Float>(Float(c.r), Float(c.g), Float(c.b), roleAlpha)
             // ★ an anchor switched off in the open scenario is drawn DIMMED (addendum 03:32), never hidden
@@ -2582,14 +2748,18 @@ public struct WorkspacePlaceholder: View {
             for f in groupTintedFaces(g) where SelectionArrowRule.pieceDrawn(group: g.id, piece: Int(f), hidden: hiddenPieces) {
                 // ★ his ask 2026-10-26: one piece picked — it keeps the group's colour, the group's other faces fade
                 tints[f] = picked == nil || picked == Int(f) ? v : SIMD4<Float>(v.x, v.y, v.z, v.w * 0.35)
+                topologyLit.insert(f)
             }
         }
         // Handoff 124 — a protected face gets the UNIQUE protect mint-teal, applied
         // AFTER the role tints so it wins: the mesh shader recognises this exact
         // colour and draws a CROSSHATCH over the face ("preserved", distinct from the
         // red clearance VOLUMES that read "forbidden").
+        // ★ release 29 item 1 (his answer 12-09: "remove it"): Topology's page draws it, and Lattice Setup while its Topology
+        // panel is open (his 12-09, above); the rest of the Lattice stage and its preview draw no Protect colour
+        // (`protectColourShows`)
         let p = Self.protectFaceRGB
-        for g in selection.groups where force.isProtected(g.id)
+        for g in selection.groups where protectColourShows(g.id)
                 && !project.groupView.isHidden(g.id) {
             for f in groupTintedFaces(g) {
                 tints[f] = SIMD4<Float>(p.x, p.y, p.z, roleAlpha)
@@ -2610,8 +2780,23 @@ public struct WorkspacePlaceholder: View {
                 }
             }
         }
-        if LatticeSetupHandles.recordLive { LatticeSetupHandles.latticeTinted = lit }
+        if LatticeSetupHandles.recordLive {
+            LatticeSetupHandles.latticeTinted = lit
+            LatticeSetupHandles.topologyTinted = topologyLit
+            LatticeSetupHandles.protectTinted = Set(tints.filter { $0.value.x == p.x && $0.value.y == p.y && $0.value.z == p.z }.keys)
+        }
         return tints
+    }
+
+    /// ★ release 29 item 1 (his answer 12-09, "remove it"): TOPOLOGY'S PROTECT COLOUR (the mint-teal crosshatch) IS TOPOLOGY'S
+    /// — drawn on Topology's page, and (his 12-09: "You should see only the topology colours when the topology selections
+    /// modal is open") on Lattice Setup while its Topology panel is open. The rest of the Lattice stage and its preview
+    /// (Lattice Setup with the panel closed, the Lattice page and the strut preview's tints, all fed from `roleTints`) draw
+    /// none: the Lattice stage reads only Topology's loads and anchors. Display only. Flexible's lattice still reads Protect
+    /// (`latticeReadsProtect`), so its stage keeps the colour.
+    private func protectColourShows(_ group: UUID) -> Bool {
+        (stage == .topology && !showLatticePage) || (latticeSetupUp && latticeTopologyOpen)
+            ? force.isProtected(group) : project.latticeReadsProtect(group)
     }
 
     /// ★ EVERY FACE A GROUP CONTAINS — BY EITHER MEMBERSHIP.
@@ -3581,28 +3766,45 @@ public struct WorkspacePlaceholder: View {
 
             // ── MOVABLE (pill): each load group's weight pill at its arrow tail ──
             if let mesh = viewerMesh {
+                // ★ release 30: the arrows' tags stand in a column along each arrow — the pill may start beside that column
+                let arrowScreens = topologyViewUp && topoForcesShown && visible.groupPrimitives && !legendDrilledIn
+                    ? loadArrowScreens(proj) : []
                 for g in loadGroups where SelectionArrowRule.groupShows(g.id, selectedGroup: selection.activeGroupID) {
                     if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
                         let active = g.id == selection.activeGroupID
                         let anchor = CGPoint(x: arrow.tail.x, y: arrow.tail.y - (active ? 26 : 0))
                         // ★ 10-28: the ACTIVE pill carries its Gravity / Push / Pull row under it — the whole stack is kept clear
                         let size = active ? Self.loadPillActiveSize : Self.loadPillSize
+                        let tagXs = arrowScreens.filter { $0.load.group == g.id }.map(\.tag.x)
+                        var spots: [CGPoint] = []
+                        if let lo = tagXs.min(), let hi = tagXs.max() {
+                            let dx = size.width / 2 + LoadArrowLayout.touch / 2 + 8
+                            spots = [anchor, CGPoint(x: hi + dx, y: anchor.y), CGPoint(x: lo - dx, y: anchor.y)]
+                        }
                         elements.append(KeepOutElement(id: "load.\(g.id.uuidString)", anchor: anchor,
                                                        bounds: size, touch: size,
-                                                       priority: .pill, maxShift: Self.keepOutMaxShift))
+                                                       priority: .pill, candidates: spots, maxShift: Self.keepOutMaxShift))
                     }
                 }
             }
         }
 
-        // ── ★ B3 (note 5): the selected load's aim handle, at its arrow's free end — the pills keep clear of it ──
-        // ★ Loads and lists §5: each Push / Pull load's handle (the first keeps its key)
-        if let g = aimHandleGroup {
-            for l in project.loads(of: g) where l.kind != .gravity {
-                guard let arrow = loadArrowEnds(g, l, proj: proj) else { continue }
-                elements.append(KeepOutElement(id: "aimHandle.\(l.id)", anchor: aimHandlePoint(g, l, arrow),
-                                               bounds: Self.aimHandleTouch, touch: Self.aimHandleTouch,
-                                               priority: aimDragGroup == g.id ? .activeDrag : .handle, maxShift: 0))
+        // ── ★ Release 30: the arrows' tags, and the picked one's wizard button and "+" — fixed; the pills keep clear of them ──
+        if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+            let screens = loadArrowScreens(proj)
+            let touch = CGSize(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
+            for s in screens {
+                elements.append(KeepOutElement(id: "loadTag.\(s.id)", anchor: s.tag, bounds: touch, touch: touch,
+                                               priority: .handle, maxShift: 0))
+            }
+            if let s = screens.first(where: \.picked), project.groupView.canEdit(s.load.group) {
+                let slots = loadButtonSlots(s, screens, size: proj.viewportSize)
+                if let w = slots.wizard {
+                    elements.append(KeepOutElement(id: "loadWizard.\(s.id)", anchor: w, bounds: touch, touch: touch,
+                                                   priority: .handle, maxShift: 0))
+                }
+                elements.append(KeepOutElement(id: "loadPlus.\(s.id)", anchor: slots.plus, bounds: touch, touch: touch,
+                                               priority: .handle, maxShift: 0))
             }
         }
 
@@ -3892,7 +4094,9 @@ public struct WorkspacePlaceholder: View {
         }
         .onChange(of: stage) { s in
             if s == .lattice { openLatticeSettingsIfUnconfigured() }
+            if s == .lattice { showSentShapeOnStage() } else { leaveSentShapeOnStage() }   // ★ his 12-11: the sent shape
         }
+        .onAppear { showSentShapeOnStage() }   // ★ his 12-11: a version reopened on its Lattice stage, on its sent shape
         // ★ notes28: the session's lattice settings saved on the Lattice stage (settings first): its lattice view comes on
         .onChange(of: latticeSettingsSavedThisSession) { saved in if saved { latticeViewComesOn() } }
         // ★★ THE PREVIEW GOING OFF ENDS THE VIEWS THAT LIVE ON IT (his 2026-10-01). Five paths
@@ -4212,6 +4416,286 @@ public struct WorkspacePlaceholder: View {
         // The page is gone; a forecast still in flight is about settings nobody is
         // looking at, and the answer would describe a variant that has been left.
         latticeForecast.clear()
+        showSentShapeOnStage()   // ★ his 12-11: the stage's own sent shape, when this version has one
+    }
+
+    // MARK: ★ SEND TO LATTICE (release 30, stage 7 step 22; his 12-10 "Definitely A")
+
+    /// ★ SEND TO LATTICE — THE ONE ENTRY a finished pick goes to the Lattice stage by (step 21's results screen calls it).
+    /// It opens the Lattice stage on the pick's OWN shape through the existing "Lattice this variant" path: the variant
+    /// page (`showLatticePage`) with this context, so the shape is drawn, face tapping is off (an optimized shape has no
+    /// faces: `LatticeVariantAuthoring`), zone boxes place the lattice, and its run is `startRelatticeRun`'s
+    /// `lattice_variant` job on this design.bin — no lattice code changes.
+    /// - design: the pick's design.bin. The new engine's pick: the finish's one-variant design.bin (stage 7 step 14);
+    ///   today's Topology result: the run's retained ladder container.
+    /// - job: the job document the pick was made under (its load case; the lattice job is built from it).
+    /// - requestedVolumeFraction: which block of the container (nil: its only one, the new engine's pick).
+    /// - field: the run's own von Mises field when it kept one (Auto density with no sim, B6); nil when it kept none.
+    /// - machine: where the pick was solved (an on-device result kept no design file: the entry says so).
+    /// The entry is gated exactly as "Lattice this variant" is (`VariantEntry.lattice`, AJ2): a blocked one opens nothing
+    /// and says why in the centred pop-up.
+    func sendToLattice(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],
+                       variantIndex: Int = 0, requestedVolumeFraction: Double? = nil, massGrams: Double = 0,
+                       field: LatticeDemandField? = nil, machine: SolvingMachine) {
+        let block = DesignContainerBlock.read(design).flatMap { c -> DesignContainerBlock? in
+            if let vf = requestedVolumeFraction { return c.blocks.first { $0.requestedVolumeFraction == vf } }
+            return c.blocks.count == 1 ? c.blocks[0] : nil
+        }
+        let shape = SendToLatticeShape(variantIndex: variantIndex, fingerprint: block?.fingerprint)
+        guard !SendToLatticeRule.ignoresRepeat(opening: sendToLatticeOpening, sending: shape) else { return }   // ★ already opening
+        let facts = VariantEntryFacts(
+            hasGeometry: !meshVertices.isEmpty && !meshIndices.isEmpty, machine: machine,
+            retainedJob: job, retainedDesign: design, runGeneratedLattice: false,
+            modelPath: project.importedFile?.path, workerSelected: compute.wantsRemote,
+            runInFlight: run.phase == .running,
+            requestedVolumeFraction: block?.requestedVolumeFraction ?? requestedVolumeFraction ?? 0)
+        let gate = VariantEntry.lattice(facts)
+        guard gate.enabled else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.blocked(gate.reason))
+            return
+        }
+        guard let ctx = LatticeVariantContext.fromPick(
+            design: design, job: job, meshVertices: meshVertices, meshIndices: meshIndices, runName: project.name,
+            variantIndex: variantIndex, requestedVolumeFraction: requestedVolumeFraction, massGrams: massGrams,
+            field: field) else {
+            AppPopups.shared.show(SendToLatticeCopy.title, SendToLatticeCopy.unreadable)
+            return
+        }
+        sendToLatticeOpening = shape   // in flight until its page is up (`openSentShape`) or the splash is left
+        goToStage(.lattice)   // ★ his ruling: the Lattice STAGE, on that shape
+        if showLatticePage { closeLatticePage() }   // an earlier send's page steps aside
+        let held = SendToLatticeHeld(
+            context: ctx, field: field,
+            mesh: ViewerMesh(vertices: meshVertices, indices: meshIndices, faceIDs: [], faceGeometry: [],
+                             pseudoFaces: false, smoothShaded: true))
+        // ★ his 12-11 (corrected): no lattice chosen yet → the splash asks (today's first-visit rule), the shape held for the pick;
+        // a lattice already chosen → that lattice opens on the sent shape at once, as a NEW VERSION (the old one kept)
+        // ★ his 12-12 ("Just leave it going to the splash screen"): a Flexible project asks too — Flexible has no path for a
+        // sent shape, so nothing is kept and no version is made until a Structural or Aesthetic pick
+        guard !SendToLatticeRule.splashAsks(typeChosen: project.lattice.stageMode != nil) else {
+            sendToLatticeHeld = held
+            flexibleBeforeSend = project.lattice.flexible
+            return
+        }
+        sendToLatticeHeld = nil
+        // the version chip's own "Save and start a new version" (VersionMoves.swift): this version saved and kept as it is, the
+        // workspace moved in place to the next one — only for a Library version (outside the Library there are no versions)
+        if model.library.mode == .library, model.library.version(project.id) != nil, run.phase != .running {
+            model.saveAndStartNewVersion()
+        }
+        openSentShape(held)
+    }
+
+    /// ★ STEP 22 → ★ his 12-11 ("It should just be sent to the Lattice Stage!"): the sent shape goes to the Lattice STAGE itself
+    /// — saved on the version (`ProjectModel.sentShape`), drawn by the stage, its Lattice button's run made on it. Also the
+    /// splash's Structural / Aesthetic pick.
+    private func openSentShape(_ held: SendToLatticeHeld) {
+        project.sentShape = SendToLatticeShape(variantIndex: held.context.variantIndex, fingerprint: held.context.designFingerprint)
+        model.persistCurrentProject()
+        if let art = held.context.artifacts {   // the shape kept beside this version (the send's new one holds no result)
+            try? model.store.saveSentShape(Self.sentShapeOutcome(held), jobJSON: art.jobJSON, designBin: art.designBin, id: project.id)
+        }
+        showOnStage(held)
+        viewOriginal = true   // the stage opens on its Setup (Results never opens by itself)
+        // ★ #362 (12-11): the shape is up — after this turn a send works as today (a repeat in the same turn was ignored)
+        DispatchQueue.main.async { sendToLatticeOpening = nil }
+    }
+
+    /// The sent shape's state on the stage — what the variant page sets for a variant (no organic spans: a pick carries none).
+    private func showOnStage(_ held: SendToLatticeHeld) {
+        latticeOrganicSpans = nil
+        latticeOrganicReceipt = nil
+        latticePageVariantField = held.field
+        latticeVariantContext = held.context
+        latticeVariantMesh = held.mesh
+        if showStrutPreview, latticeViewsUp, project.lattice.enabled { buildStrutScene() }   // ★ the stopgap: laid in the shape
+    }
+
+    /// ★ his 12-11: the Lattice stage on this version's sent shape (`ProjectModel.sentShape`), read from what the version keeps
+    /// beside it — after a reopen, a trip to Topology and back, or the old page closing. Nothing is
+    /// shown when the version no longer holds that shape (the stage works on the part as imported, as before).
+    private func showSentShapeOnStage() {
+        guard stage == .lattice, !showLatticePage, let sent = project.sentShape else { return }
+        guard let held = sentShapeHeld(sent) else { return }
+        showOnStage(held)
+    }
+
+    /// Leaving the Lattice stage: the stage's shape state goes (Topology draws the part); the version keeps the sent shape.
+    /// ★ his 12-11 YES ("Lattice the original part"): the version's Lattice stage goes back to the part as imported — the sent
+    /// shape is no longer its shape (face tapping, the new engine's preview and the ordinary run as for any part). Nothing is
+    /// deleted: results stay where they are, and the shape's kept files stay beside the version unread (a later send writes
+    /// over them).
+    private func latticeTheOriginalPart() {
+        project.sentShape = nil
+        leaveSentShapeOnStage()
+        model.persistCurrentProject()
+        if showStrutPreview, latticeViewsUp, project.lattice.enabled, !newEngineOwnsPreview { buildStrutScene() }
+    }
+
+    private func leaveSentShapeOnStage() {
+        guard !showLatticePage, latticeVariantContext != nil else { return }
+        latticeVariantContext = nil
+        latticeVariantMesh = nil
+        latticePageVariantField = nil
+        strutScene = nil   // ★ the stopgap: the shape's lattice goes with it (the part's is baked again where it is wanted)
+    }
+
+    /// The sent shape as Send to Lattice built it, from what the version keeps beside it (`ProjectStore.saveSentShape`) — the
+    /// same reading the send made; nil when the version no longer holds that shape.
+    private func sentShapeHeld(_ sent: SendToLatticeShape) -> SendToLatticeHeld? {
+        guard let kept = model.store.loadSentShape(id: project.id), let v = kept.shape.variants.first else { return nil }
+        let o = kept.shape
+        let field: LatticeDemandField? = v.vonMisesField.isEmpty ? nil : LatticeDemandField(
+            vonMises: v.vonMisesField, stressTensor: v.stressTensorField.map(Double.init),
+            nx: o.gridNx, ny: o.gridNy, nz: o.gridNz, origin: o.gridOrigin, spacingMM: o.spacing,
+            provenance: .variant(runName: project.name, variantIndex: sent.variantIndex, date: nil))
+        guard let ctx = LatticeVariantContext.fromPick(
+            design: kept.designBin, job: kept.jobJSON, meshVertices: v.meshVertices, meshIndices: v.meshIndices, runName: project.name,
+            variantIndex: sent.variantIndex, requestedVolumeFraction: v.requestedVolumeFraction, massGrams: v.massGrams,
+            field: field), ctx.designFingerprint == sent.fingerprint else { return nil }
+        return SendToLatticeHeld(context: ctx, field: field,
+                                 mesh: ViewerMesh(vertices: v.meshVertices, indices: v.meshIndices, faceIDs: [], faceGeometry: [],
+                                                  pseudoFaces: false, smoothShaded: true))
+    }
+
+    /// The sent shape as one result to keep: its mesh and its stress field (with the field's grid).
+    private static func sentShapeOutcome(_ held: SendToLatticeHeld) -> OptimizeOutcome {
+        let c = held.context, f = held.field
+        let v = OptimizeVariant(requestedVolumeFraction: c.requestedVolumeFraction, achievedVolumeFraction: c.achievedVolumeFraction,
+                                massGrams: c.massGrams, supportVolumeVoxels: 0, meshTriangleCount: c.meshIndices.count / 3,
+                                worstCaseMargin: c.worstCaseMargin, accepted: c.accepted, v3Passes: c.accepted,
+                                meshVertices: c.meshVertices, meshIndices: c.meshIndices,
+                                vonMisesField: f?.vonMises ?? [], stressTensorField: (f?.stressTensor ?? []).map(Float.init))
+        return OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: c.accepted ? 1 : 0,
+                               voxelVolumeMM3: 0, gridNx: f?.nx ?? 0, gridNy: f?.ny ?? 0, gridNz: f?.nz ?? 0,
+                               gridOrigin: f?.origin ?? .zero, spacing: f?.spacingMM ?? 0)
+    }
+
+    /// One result's design, job, shape and field, as Send to Lattice reads them.
+    private func sentShapeInputs(_ o: OptimizeOutcome, index: Int)
+        -> (v: OptimizeVariant, design: Data, job: Data, field: LatticeDemandField?) {
+        let v = o.variants[index]
+        let art = project.relatticeArtifacts
+        let field: LatticeDemandField? = v.vonMisesField.isEmpty ? nil : LatticeDemandField(
+            vonMises: v.vonMisesField, stressTensor: v.stressTensorField.map(Double.init),
+            nx: o.gridNx, ny: o.gridNy, nz: o.gridNz, origin: o.gridOrigin, spacingMM: o.spacing,
+            provenance: .variant(runName: project.name, variantIndex: index, date: nil))
+        return (v, art?.designBin ?? Data(), art?.jobJSON ?? Data(), field)
+    }
+
+    /// The Lattice stage is on a sent shape (not the old page): its Lattice button lattices the shape.
+    private var sentShapeUp: Bool {
+        stage == .lattice && !showLatticePage && project.sentShape != nil && latticeVariantContext != nil
+            && project.usesLatticeList   // ★ never on Flexible (it has no path for a sent shape)
+    }
+
+    /// ★ STEP 21: a finished carve pick through Send to Lattice — the finish's own design.bin (step 14), its job (the load
+    /// case, the carve's own sections off), its shape, its field and grams (`CarveLatticeHandOff`). This version's runs only.
+    /// Whether it took the shape (another version's run is left waiting for that version's open).
+    private func sendCarvePickToLattice(_ run: CarveRun, _ r: CarveFinishedResult) -> Bool {
+        guard run.job.projectID == project.id else { return false }
+        do {
+            let h = try CarveLatticeHandOff.read(r, store: run.store, runName: project.name)
+            closedCarveRun = run.id   // the run's screen steps aside for the Lattice stage (its splash or its page)
+            sendToLattice(design: h.design, job: h.job, meshVertices: h.vertices, meshIndices: h.indices,
+                          massGrams: h.grams, field: h.field,
+                          machine: .dispatched(remote: !(run.runner is BridgeCarveRunner),
+                                               workerName: compute.selectedWorkerName))
+        } catch {
+            AppPopups.shared.show(CarvePickWords.latticeReadTitle, CarvePickWords.latticeReadText,
+                                  log: (error as? TopOptError)?.message ?? error.localizedDescription)
+        }
+        return true
+    }
+
+    /// ★ STEP 21: this version's carve run with frames, for its Results page.
+    private var carveResult: CarveRun? {
+        carveRuns.run(for: project.id).flatMap { $0.bar != nil && ($0.pick == nil || $0.pick?.id != carvePickOnResults) ? $0 : nil }
+    }
+
+    /// ★ STEP 21: the run and finished shape now on the regular Results page (already picked: Send to Lattice is live).
+    private var carvePickShownOnResults: (CarveRun, CarveFinishedResult)? {
+        guard let cr = carveRuns.run(for: project.id), let f = cr.pick, f.id == carvePickOnResults,
+              let r = f.result, r.holds else { return nil }
+        return (cr, r)
+    }
+
+    /// ★ STEP 21 (his 12-11 note): a picked carve shape, finished and holding, on the regular Results page — its mesh,
+    /// its printed grams and the finish's own check (which already counts the infill, so the page's knockdown is undone).
+    /// The share of the part is the shape's enclosed volume over the imported part's.
+    private func showPickedOnResults(_ flow: CarvePickFlow, _ r: CarveFinishedResult, _ mesh: ViewerMesh) {
+        guard carvePickOnResults != flow.id else { return }
+        let shape = (vertices: mesh.positions, indices: mesh.indices.map { Int32(bitPattern: $0) })
+        let part = viewerMesh.map { ($0.positions, $0.indices.map { Int32(bitPattern: $0) }) }
+        let knockdown = FailureLoad.infillKnockdown(percent: Double(project.printParams.infillPercent))
+        Task { @MainActor in
+            let made = await Task.detached(operation: { () -> (mesh: (vertices: [Float], indices: [Int32]), share: Double) in
+                let whole = part.map { MeshExport.meshVolume(vertices: $0.0, indices: $0.1) } ?? 0
+                let mine = MeshExport.meshVolume(vertices: shape.vertices, indices: shape.indices)
+                return (shape, whole > 0 ? min(1, max(0, mine / whole)) : 0)
+            }).value
+            guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
+            // ★ #362's round 2 (R1): replaceOutcome does nothing while this version's own run goes: wait for it, so the
+            // page only switches once the picked shape is the one Results shows
+            while project.run.phase == .running {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard carveRuns.run(for: project.id)?.pick?.id == flow.id else { return }
+            }
+            let margin = (r.margin ?? 0) / (knockdown > 0 ? knockdown : 1)
+            var picked = OptimizeVariant(requestedVolumeFraction: made.share, achievedVolumeFraction: made.share,
+                                         massGrams: r.grams ?? 0, supportVolumeVoxels: 0,
+                                         meshTriangleCount: made.mesh.indices.count / 3, worstCaseMargin: margin, accepted: true,
+                                         v3Passes: r.passes, meshVertices: made.mesh.vertices, meshIndices: made.mesh.indices)
+            // ★ the reviewer's ruling (12-11): Results shows EXACTLY the finish check's margin (carve.json), never one worked
+            // back through the infill knockdown (ShownMargin reads this first)
+            picked.marginEffective = r.margin
+            // ★ #362's review B1: REPLACE (a second pick, or a version with an older result, shows THIS shape; restore is
+            // a no-op once a result is there)
+            project.run.replaceOutcome(OptimizeOutcome(variants: [picked], stoppedOnMargin: false, cancelled: false,
+                                                       acceptedCount: 1), lattice: false)
+            carvePickOnResults = flow.id
+        }
+    }
+
+    /// ★ STEP 21: Topology has Results: the old engine's variants, or a carve run's frames.
+    private var hasTopologyResults: Bool { acceptedVariantCount > 0 || carveResult != nil }
+
+    /// ★ STEP 21: the version's latest done carve path made again (after a relaunch), closed, for its Results page.
+    private func restoreCarveResults() {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
+        let exact = project.carve.exactShape.runs(onThisIPad: compute.activeRemote == nil)   // ★ his 12-12 (12i)
+        if let cr = CarveRunCenter.shared.restoreLatest(store: store, versionLabel: versionLabel ?? "", exact: exact,
+                                                        runner: CarveRunFlow.runner(remote: compute.activeRemote),
+                                                        keptJob: { run in
+            request.value.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
+        }) {
+            closedCarveRun = cr.id
+        }
+    }
+
+    /// ★ STEP 21: this version is open again: an "Optimize, then Lattice" shape that waited (Home, the app closed, iOS's
+    /// stop) is sent now, its run made again from its kept job when the app was closed.
+    private func resumeCarveHandOff() {
+        let store = CarveFrameStore(projectID: project.id, store: model.library.store)
+        let request = LazyRunRequest { model.makeRunRequest(lattice: false) }   // ★ #362's review N10: only when needed
+        let exact = project.carve.exactShape.runs(onThisIPad: compute.activeRemote == nil)   // ★ his 12-12 (12i)
+        CarveRunCenter.shared.resumeHandOffs(store: store, versionLabel: versionLabel ?? "", exact: exact,
+                                             runner: CarveRunFlow.runner(remote: compute.activeRemote)) { run in
+            request.value.flatMap { CarveRunJob.kept(run: run, store: store, request: $0, exact: exact) }
+        }
+    }
+
+    /// ★ STEP 22, TEMPORARY (step 21's results screen takes its place): today's Topology result's picked version through Send
+    /// to Lattice — the run's retained container and job, the variant's own shape and field. `accepted` is Results' accepted
+    /// variant index (Pick this), turned into the run's own index.
+    private func sendTopologyResultToLattice(_ accepted: Int) {
+        guard let o = topologyOutcome, let index = ResultsPick.all(accepted, in: o) else { return }
+        let a = sentShapeInputs(o, index: index)
+        sendToLattice(design: a.design, job: a.job,
+                      meshVertices: a.v.meshVertices, meshIndices: a.v.meshIndices, variantIndex: index,
+                      requestedVolumeFraction: a.v.requestedVolumeFraction, massGrams: a.v.massGrams,
+                      field: a.field, machine: SolvingMachine.of(o))
     }
 
     /// LATTICE THIS VARIANT (bar Z7). Submits the `lattice_variant` job against
@@ -4237,7 +4721,7 @@ public struct WorkspacePlaceholder: View {
         guard let ctx = latticeVariantContext, let art = ctx.artifacts else { return nil }
         // The regions as the stage sends them (bar Z11; ruling a, 2026-09-30): each face wall
         // as its full prism on the original part, face_id included as provenance, so core's
-        // depth tie checks it against the protection this variant's run froze.
+        // depth tie checks it against the protection this job carries (★ release 29 item 1: the skins').
         let emission = given ?? project.variantLatticeJobRegions()
         // ★ RULING (c) (2026-09-30): no include wall ⇒ no document — core would lattice the
         // WHOLE variant. The backstop for all three callers (the forecast, Check sizes, the
@@ -4255,9 +4739,15 @@ public struct WorkspacePlaceholder: View {
         // validates as a fraction in (0, 1]. On the maintainer's growth run the
         // rung is 1.1 and every attempt died at schema validation. Both values
         // now come from the variant itself.
+        // ★ release 29 item 1, fork 1 (the reviewer 12-09, (a)): the variant's protections are the main Lattice job's — the
+        // anchors' skins from this emission, never Topology's Protect from the retained run (only the loads and anchors pass
+        // to the Lattice stage)
         guard let spec = project.latticeRunSpec(emission: emission),
               let json = try? RelatticeJobBuilder.build(
-                original: art.jobJSON, variant: ctx, lattice: spec) else { return nil }
+                original: art.jobJSON, variant: ctx, lattice: spec,
+                protections: project.variantJobProtections(
+                    emission: emission, wholePart: spec.wholePart,
+                    resolution: RelatticeJobBuilder.resolution(of: art.jobJSON) ?? project.quality.resolution)) else { return nil }
         // ★ RULING 3 (2026-09-30): core's OWN parser on this very document — the same core the
         // worker runs (RelatticeRun refuses a worker whose fingerprint differs) — so a job core
         // refuses (an old run's protection at another depth than the wall today) is said before
@@ -4290,7 +4780,7 @@ public struct WorkspacePlaceholder: View {
             facesWithoutShape: e.skippedFaces, regionsWithoutShape: e.skippedRegionNames,
             refusal: LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled, regions: e.regions)
                 ?? LatticeStructuralSteppedGate.refusal(project.lattice))
-        guard pass.refusal == nil, showLatticePage, compute.activeRemote != nil,
+        guard pass.refusal == nil, showLatticePage || sentShapeUp, compute.activeRemote != nil,   // ★ his 12-11: on the stage too
               latticeVariantContext?.artifacts != nil, let job = relatticeJobJSON(emission: e) else { return pass }
         pass.coreRefusal = job.coreRefusal
         if job.coreRefusal == nil { pass.forecastJob = job.json }
@@ -4375,10 +4865,9 @@ public struct WorkspacePlaceholder: View {
         }
         // ★ B1 (note 4): a remembered Mac not found yet is looked for first
         if compute.wantsRemote, compute.activeRemote == nil { findTheMac { startRelatticeRun() }; return }
-        guard let config = compute.activeRemote else {
-            model.toast = "Latticing a variant runs on a Mac worker — pick one in Compute."
-            return
-        }
+        // ★ his 12-11 ("I definitely want lattices to be able to run on the iPad alone as well"): no Mac chosen → this iPad
+        // runs the same job (`RelatticeOnDevice`); a Mac chosen → the worker, as before
+        let config = compute.activeRemote
         guard let file = project.importedFile else {
             model.toast = "Can’t re-lattice — the model file is missing."
             return
@@ -4404,14 +4893,15 @@ public struct WorkspacePlaceholder: View {
         let regionsWithoutShape = job.regionsWithoutShape
         guard moved.isEmpty else {
             model.toast = "Can’t re-lattice: the load case changed (\(moved.joined(separator: ", "))). "
-                + "This job must certify under the load case the variant was optimized under."
+                + "This job must certify under the load case the variant was made under."
             return
         }
         // ★ B4 (T2): a re-lattice NO LONGER opens Results — the run lands as a dot and a message
-        let inputs = RelatticeRun.Inputs(
-            config: config, modelPath: file.path, jobJSON: job.json,
+        let inputs = config.map { RelatticeRun.Inputs(
+            config: $0, modelPath: file.path, jobJSON: job.json,
             designBin: art.designBin, projectName: project.name,
-            requestedVolumeFraction: ctx.requestedVolumeFraction)
+            requestedVolumeFraction: ctx.requestedVolumeFraction) }
+        let modelPath = file.path, designBin = art.designBin, jobJSON = job.json, vf = ctx.requestedVolumeFraction
         // THE RECEIPT WAS BEING THROWN AWAY (task
         // 2026-08-05-lattice-retention-app-control, S4). `RelatticeRun.run` has
         // always fetched the variant's graded lattice receipt and this call site
@@ -4423,8 +4913,16 @@ public struct WorkspacePlaceholder: View {
         // the per-region rows the job asked for (`report_region_cells`, set by Auto's posture)
         // are the rows kept — a second, unresolved build here would have dropped them.
         let echo = job.spec
-        run.runner = { _, _, _ in
-            let result = try RelatticeRun.run(inputs)
+        run.runner = { req, progress, _ in
+            let result: RelatticeResult
+            if let inputs {
+                result = try RelatticeRun.run(inputs)
+            } else {
+                _ = progress(0, 1, 0)   // one tick, as every on-device lattice run gives (no iterations to relay)
+                result = try RelatticeOnDevice.run(jobJSON: jobJSON, designBin: designBin, modelPath: modelPath,
+                                                   requestedVolumeFraction: vf, materialsPath: req.materialsPath,
+                                                   rulesPath: req.rulesPath)
+            }
             // ★ THE ORGANIC PREVIEW'S SOURCE (2026-09-02): the run's emitted spans and
             // its receipt, kept for the next bake. An unparseable or empty span file is
             // nil — the preview then falls back to the trace and SAYS so, rather than
@@ -4457,10 +4955,19 @@ public struct WorkspacePlaceholder: View {
                 planLaid: result.planLaid,   // ★ K4: the plan as laid, when the job carried one
                 finishLines: LatticeReport.finishLines(receipt: result.receiptJSON)))   // ★ B7 slice 2 (ruling 3)
         }
-        guard let request = model.makeRunRequest() else { return }
-        if stoppedForTinyPiece(request) { model.toast = TinyCutPiece.toast; return }   // ★ his 11-16 (Install 3): no fix line here
-        closeLatticePage()
-        run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        guard let made = model.makeRunRequest() else { return }
+        if stoppedForTinyPiece(made) { model.toast = TinyCutPiece.toast; return }   // ★ his 11-16 (Install 3): no fix line here
+        // ★ his 12-11: on the stage's sent shape the result is the Lattice stage's (Topology's stays as it was)
+        let onStage = sentShapeUp
+        let request = onStage ? made.onSentShapeRun() : made
+        // ★ the Lattice stage's run: Latticing on its button, a failure on Lattice, its Results opened when it lands
+        if onStage { runCouldntFinish = false; lastRunWasLattice = true; LatticeLayoutPreview.sentShapeJob = job.json }
+        if showLatticePage { closeLatticePage() }
+        if config != nil {
+            run.start(request, remote: true, workerName: compute.selectedWorkerName)
+        } else {
+            run.start(request.withJobMode("lattice_variant"))   // ★ his 12-11: here, a lattice run (the run card says Latticing)
+        }
     }
 
     private var latticePageOverlay: some View {
@@ -4506,11 +5013,8 @@ public struct WorkspacePlaceholder: View {
                             }
                             if on, strutScene == nil { buildStrutScene() }
                         }),
-                    baseCanOptimize: canOptimize(lattice: true),
-                    baseSummary: force.optimizeSummary(
-                        in: selection.groups,
-                        latticeRoleGroups: latticeRoleGroupIDs),
-                    onOptimize: { requestRun(lattice: true) },
+                    // ★ release 30, stage 7 step 22 (his 12-10 "Definitely A"): the page's own Optimize (the old ladder,
+                    // then the lattice, in one job) is gone; a shape comes here by Send to Lattice (`sendToLattice`)
                     onRelattice: { startRelatticeRun() },
                     onClose: { closeLatticePage() },
                     onBackToSetup: { closeLatticePage() },
@@ -5623,7 +6127,7 @@ public struct WorkspacePlaceholder: View {
     /// the old engine"), and not for Organic (`LatticeLayoutPreview.draws`; his "keep it alive"). There the old engine's bake
     /// never runs (`buildStrutScene`), even with Lattice Settings open over the page.
     private var newEngineOwnsPreview: Bool {
-        appSettings.newEngineTest && stage == .lattice && !showLatticePage && !flexibleMain.owns(project, stage)
+        appSettings.newEngineTest && stage == .lattice && !showLatticePage && !sentShapeUp && !flexibleMain.owns(project, stage)
             && project.importedFile != nil && LatticeLayoutPreview.draws(project.lattice)
     }
     private var newEngineOn: Bool { newEngineAsked && LatticeLayoutPreview.draws(project.lattice) }   // ★ Organic: the old preview
@@ -5723,9 +6227,10 @@ public struct WorkspacePlaceholder: View {
             h.combine(g.id)
             for f in g.faces { h.combine(f) }
             for r in g.regionIDs { h.combine(r) }      // ★ a group has TWO memberships
-            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin, a Protect's take it off them
+            // ★ release 27 item 3: an Anchor's faces carry the fixed-face skin. ★ release 29 item 1: Protect reaches only
+            // Flexible's lattice (`latticeReadsProtect`), so on the lattice list it bakes nothing again
             h.combine(force.kind(for: g.id).isAnchor)
-            h.combine(force.isProtected(g.id))
+            h.combine(project.latticeReadsProtect(g.id))
         }
         for r in project.faceRegions.regions { h.combine(r.id) }
         let l = project.lattice
@@ -5840,7 +6345,11 @@ public struct WorkspacePlaceholder: View {
             NSLog("DIAG organic bake: superseding the running bake (in flight %d, refining %d) — generation %d",
                   strutBakeInFlight ? 1 : 0, strutRefining ? 1 : 0, strutBakeGeneration + 1)
         }
-        guard let mesh = viewerMesh else { return }
+        // ★ his 12-11 (the R30 stopgap): on a sent shape the lattice is laid IN THE SHAPE — its own mesh, graded from its own
+        // field (`latticeStressField`), clipped by the walls and zones marked on the part (regions are volumes in space), as
+        // core's lattice_variant lattices the design. An imported part: its own mesh, as before.
+        guard let mesh = sentShapeUp ? latticeVariantMesh : viewerMesh else { return }
+        LatticeLayoutPreview.oldEngineBakeMesh = mesh.signature.contentHash   // (a test's look at what was laid in)
         // ★★★ NOTHING MOVED ⇒ NOTHING IS REBUILT (see `organicBakeFingerprint`). The
         // comparison is the WHOLE of what a bake reads — `previewBakeInputs`, which is
         // every lattice setting with the two fields a bake WRITES stripped out, plus the
@@ -6299,6 +6808,8 @@ public struct WorkspacePlaceholder: View {
                 }
                 // ★ Install 3: the new engine took over while it ran — its picture is not the one drawn
                 if newEngineOwnsPreview, !LatticeLayoutPreview.controlOldBakeUnderNewEngine { return }
+                LatticeLayoutPreview.oldEngineBakeLatticed = scene.interiorVoxelCount   // (a test's look)
+                LatticeLayoutPreview.oldEngineBakeInside = scene.partInteriorVoxelCount
                 strutScene = scene
                 latticeThinWalls = thinWalls
                 latticeThinWallTints = thinGlow
@@ -7097,7 +7608,7 @@ public struct WorkspacePlaceholder: View {
     /// blocky: round holes come out faceted and flat walls stair-stepped.
     /// Projection snaps the exported surface back onto the geometry you drew.
     static let cadFacesWhat =
-        "The optimiser works on a grid of cubes, so its result is slightly "
+        "The run works on a grid of cubes, so its result is slightly "
         + "blocky — round holes come out faceted, flat walls stair-stepped. "
         + "This snaps the exported surface back onto the shapes you actually "
         + "drew."
@@ -7115,7 +7626,7 @@ public struct WorkspacePlaceholder: View {
     static let cadFacesOffNote =
         "OFF — you get the raw voxel shape: visibly stair-stepped, and holes "
         + "that may not pass a gauge. Useful when you want to see exactly what "
-        + "the optimiser produced, with nothing moved."
+        + "the run produced, with nothing moved."
 
 
     private var gravityChip: some View {
@@ -7225,7 +7736,7 @@ public struct WorkspacePlaceholder: View {
                 project.designBox.disable()
             } else if let mesh = viewerMesh {
                 project.designBox.enable(around: mesh.bounds)
-                model.toast = "Allow growth here on — drag the handles to size the space the optimizer can grow into"
+                model.toast = "Allow growth here on — drag the handles to size the space the run can grow into"
             }
         } label: {
             HStack(spacing: DS.Space.s) {
@@ -7263,7 +7774,7 @@ public struct WorkspacePlaceholder: View {
                 boxDragDebug.toggle()
                 model.toast = boxDragDebug ? "Box-drag diagnostics ON" : "Box-drag diagnostics off"
             }
-            Text("Drag the green handles to size the space the optimizer may grow material into — it can extend past the part.")
+            Text("Drag the green handles to size the space the run may grow material into — it can extend past the part.")
                 .dsStyle(DS.TypeScale.footnote)
                 .foregroundStyle(DS.Color.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
@@ -7275,7 +7786,7 @@ public struct WorkspacePlaceholder: View {
                 Button {
                     if let mesh = viewerMesh {
                         project.designBox.addKeepOut(around: mesh.bounds)
-                        model.toast = "Keep-out added — the optimizer must leave this region empty"
+                        model.toast = "Keep-out added — the run keeps this region empty"
                     }
                 } label: { designBoxPanelButton("nosign", "Add keep-out") }
                     .buttonStyle(.plain)
@@ -11547,6 +12058,7 @@ public struct WorkspacePlaceholder: View {
                     }
                 }
                 .padding(DS.Space.ml)
+                .dsTouchSpace()   // his 12-11: a popover's own touch space (TouchTarget.swift)
             }
             }
             VStack(alignment: .leading, spacing: 3) {
@@ -12330,7 +12842,7 @@ public struct WorkspacePlaceholder: View {
             // latticing it — core's `lattice.regions` are geometry predicates and
             // a region is a voxel set (PR 331 §6). Three words, not silence.
             if !project.latticeReachesTheRun(ref), role != nil {
-                Text(LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id)))
+                Text(LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id)))
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(DS.Color.warning.color)
                     .padding(.vertical, 2).padding(.horizontal, 5)
@@ -12654,7 +13166,7 @@ public struct WorkspacePlaceholder: View {
         let removable: Bool = { if case .primitive = ref { return false }; return true }()
         VStack(alignment: .leading, spacing: 0) {
             DSRow(.face, key: "latticeFace-\(ref.key)", name: project.latticeRowName(ref),
-                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: force.isProtected(g.id))
+                  value: picked ? nil : frozen ? LatticeSectorOutline.notLatticedWords(protected: project.latticeReadsProtect(g.id))
                       : value.isEmpty ? nil : value,
                   selected: picked, tag: latticeAlsoIn(ref, g),
                   // ★ B6 N2 — ★ 11-09 (2.1): only where its prism (and so its handle) is drawn
@@ -12888,7 +13400,8 @@ public struct WorkspacePlaceholder: View {
                         .background(DSParts.publish("latticeTopologyLine"))
                     Spacer(minLength: 0)
                     // ★ his iPad notes 11-22 ("NOTHING cuts into the modal"): release (2)'s two notes (a result's re-lattice keeps
-                    // every group; Protect and Keep clear still apply to switched-off groups) are this (i)'s words now
+                    // every group; Keep clear still applies to switched-off groups — release 29: Protect no longer reaches the
+                    // lattice) are this (i)'s words now
                     InfoPopoverButton(text: TopologyViewCopy.panelInfo, id: "latticeTopologyInfo", label: "About these switches")
                         .background(DSParts.publish("latticeTopologyInfo"))
                 }
@@ -13103,7 +13616,7 @@ public struct WorkspacePlaceholder: View {
         let drawer = LatticeRegionDrawer.make(
             card: card,
             depthMM: project.latticeSlabDepthMM(ref, in: g.id),
-            held: force.isProtected(g.id),
+            held: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: the lattice list shows no Protect
             latticeReachesTheRun: project.latticeReachesTheRun(ref),
             perRegionDensity: perRegionDensity,
             densityFirst: aesthetic && project.lattice.singleCellMembers,
@@ -13220,7 +13733,7 @@ public struct WorkspacePlaceholder: View {
         }
         return LatticeFaceRoleGate.block(
             kind: force.kind(for: g.id),
-            protected: force.isProtected(g.id),
+            protected: project.latticeReadsProtect(g.id),   // ★ release 29 item 1: Flexible's alone
             // EXPLICIT only — an anchored bore's AUTO bolt clearance is a derived
             // default, not a declaration, and must not refuse a real anchor.
             keepClearOn: force.keepClearAffix(for: g.id) == .on)
@@ -14056,8 +14569,8 @@ public struct WorkspacePlaceholder: View {
             // kept material is solid or latticed is the Lattice page's decision,
             // exactly as for any other kept material. Say the freeze, and say
             // where the other decision lives.
-            .help(on ? "Protected — the optimizer may not change this face's shape. Solid or latticed is set on the Lattice page. Tap to turn it off."
-                     : "Protect — freeze this face's skin so the optimizer may not reshape it. It does not decide solid vs latticed.")
+            .help(on ? "Protected — the run keeps this face's shape as drawn. Solid or latticed is set on the Lattice page. Tap to turn it off."
+                     : "Protect — keep this face's skin as drawn through the run. It does not decide solid vs latticed.")
         }
     }
 
@@ -14086,7 +14599,7 @@ public struct WorkspacePlaceholder: View {
                         on ? Color.clear : DS.Color.strokeSubtle.color, lineWidth: 1)))
             }
             .buttonStyle(.plain)
-            .help(on ? "Keep clear is on — the optimizer won’t grow material in this volume. Tap to turn it off."
+            .help(on ? "Keep clear is on — the run keeps this volume empty. Tap to turn it off."
                      : "Keep clear — reserve this volume as empty for a bolt head / washer / mating face.")
         }
     }
@@ -14181,34 +14694,49 @@ public struct WorkspacePlaceholder: View {
         return (tail, tip)
     }
 
-    /// ★ §5: one load's 3D arrow (model frame).
+    /// ★ §5: one load's 3D arrow (model frame), as the view draws it (★ release 30: sized for the screen, cascaded).
     private func loadArrow3D(_ g: SelectionGroup, _ l: GroupLoad) -> LoadArrow3D? {
+        if let proj = projection, let s = loadArrowScreens(proj).first(where: { $0.id == l.id }) { return s.arrow }
         guard let mesh = viewerMesh, let anchor = project.loadAnchorModel(g), let a = project.loadArrowDirection(g, l) else { return nil }
-        let arrow = LoadArrow3D(anchor: anchor, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
-                                length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
-        return projection.map { onScreenLength(arrow, $0) } ?? arrow
+        return LoadArrow3D(anchor: anchor + l.activeOffset, direction: a.dir, tipAtAnchor: a.tipAtAnchor,
+                           length: LoadArrow3D.length(forRadius: mesh.bounds.radius), colour: force.tint(for: g))
     }
 
-    /// ★ §5: sized to the part, but never longer on screen than the flat arrow it replaces (zoomed in, its free end and its
-    /// handle stay by the faces, on the screen).
-    static let arrowMaxPoints: CGFloat = 74
-    private func onScreenLength(_ a: LoadArrow3D, _ proj: CameraProjection) -> LoadArrow3D {
-        guard let p0 = proj.project(settledWorld(a.anchor)),
-              let p1 = proj.project(settledWorld(a.anchor + a.direction * a.length)) else { return a }
-        let s = hypot(p1.x - p0.x, p1.y - p0.y)
-        guard s > Self.arrowMaxPoints else { return a }
-        var b = a
-        b.length = a.length * Float(Self.arrowMaxPoints / s)
-        return b
+    /// ★ Release 30 (his 12-09 notes: "The arrow should be a lot bigger and easier to see - there should also be
+    /// differentiators between different loads ... They shouldn't be covering each other"; his design 12-10): every shown load's
+    /// arrow on screen — a sixth of the view's height at any zoom, each pointing at its own true point; the picked one solid, the
+    /// others ghosts cascading behind it where they pile up; a lettered tag at each free end.
+    private func loadArrowScreens(_ proj: CameraProjection) -> [LoadArrowScreen] {
+        var items: [(load: GroupLoad, arrow: LoadArrow3D, letter: String, name: String)] = []
+        for g in loadGroups where !project.groupView.isHidden(g.id) {
+            let ls = project.loads(of: g)
+            for a in project.loadArrows3D([g]) {
+                let i = ls.firstIndex { $0.id == a.load.id } ?? 0
+                items.append((a.load, a.arrow, LoadArrowLayout.letter(groupName: g.name, loadIndex: i),
+                              g.name + (i > 0 ? " \u{00B7} " + ExtraLoadCopy.title(i) : "")))
+            }
+        }
+        return LoadArrowLayout.layout(items, picked: pickedLoadID, presented: aimPopups.presented,
+                                      viewHeight: proj.viewportSize.height,
+                                      bounds: CGRect(origin: .zero, size: proj.viewportSize)) { proj.project(settledWorld($0)) }
+    }
+
+    /// ★ Release 30: the picked load — the selected group's, the one he picked (its first, else).
+    private var pickedLoadID: String? {
+        guard let g = activeGroup, force.kind(for: g.id).isLoad else { return nil }
+        let ls = project.loads(of: g)
+        if let p = aimPopups.picked, ls.contains(where: { $0.id == p }) { return p }
+        return ls.first?.id
     }
 
     /// ★ Loads and lists §5 (his "make it 3D"): the shown loads' 3D arrows for the scene, lit and culled for the camera it is
-    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn.
+    /// drawn from, and the key that changes with them. nil where Topology's arrows are not drawn. ★ Release 30: every load
+    /// group's (in the open scenario), the picked one solid, the rest ghosts.
     private var loadArrowFaces: (faces: [Float]?, key: Int) {
         guard !Self.controlFlatArrows, visible.groupPrimitives, !legendDrilledIn, !topologyViewUp || topoForcesShown,
               force.phase == .edit, let proj = projection else { return (nil, 0) }
-        let groups = loadGroups.filter { SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }
-        let arrows = project.loadArrows3D(groups).map { onScreenLength($0.arrow, proj) }
+        let screens = loadArrowScreens(proj)
+        let arrows = screens.map { s -> LoadArrow3D in var a = s.arrow; a.ghost = s.ghost; return a }
         guard let first = arrows.first, let p = proj.project(settledWorld(first.anchor)),
               let ray = proj.ray(throughViewPoint: p) else { return (nil, 0) }
         let toCamera = settleQuat.inverse.act(-ray.dir)
@@ -14309,17 +14837,12 @@ public struct WorkspacePlaceholder: View {
                     // ★ B3: the Forces view hides the weight pills (the pending chip stays — it is how a face gets a role)
                     // ★ B3 (note 5): the selected Push / Pull load's round handle, at its arrow's free end: drag it to aim
                     // ★ Loads and lists §5: one handle per Push / Pull load, at its 3D arrow's free end; a "+" beside the first adds a load
-                    if topologyViewUp, topoForcesShown, let g = aimHandleGroup {   // ★ 11-22: Lattice's Topology view too
-                        ForEach(project.loads(of: g).filter { $0.kind != .gravity }) { l in
-                            if let arrow = loadArrowEnds(g, l, proj: proj) { aimHandle(g, l, arrow: arrow, proj: proj) }
-                        }
-                        if let first = project.loads(of: g).first, let a = loadArrow3D(g, first),
-                           let free = proj.project(settledWorld(a.freeEnd)) {
-                            addLoadOnArrow(g, at: free)
-                        }
+                    // ★ Release 30 (his 12-09 notes, his design 12-10): every load's arrow takes a touch (a tap picks it, a hold
+                    // lists a pile) and wears its lettered tag; the picked Aim load has its gizmo and its wizard button (the rotate
+                    // handle is gone); the picked load has its "+"; the hold list by the finger (★ 11-22: Lattice's Topology view too)
+                    if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+                        loadArrowControls(proj, size: geo.size)
                     }
-                    // ★ Loads and lists §6: after the aim pop-up's Done, the load's arrow wears the rotate-only gizmo
-                    loadAimGizmo(proj)
                     ForEach((!topologyViewUp || topoForcesShown ? loadGroups : []).filter {
                         SelectionArrowRule.groupShows($0.id, selectedGroup: selection.activeGroupID) }) { g in   // ★ his iPad 10-26 (2)(4)
                         if let arrow = loadArrowGeometry(g, mesh: mesh, proj: proj) {
@@ -14342,6 +14865,9 @@ public struct WorkspacePlaceholder: View {
                             .position(center)
                             .withdrawn(withdrawn)
                         }
+                    }
+                    if topologyViewUp, topoForcesShown, visible.groupPrimitives, !legendDrilledIn {
+                        loadHoldListOverlay(proj, size: geo.size)
                     }
                 }
             }
@@ -14378,7 +14904,7 @@ public struct WorkspacePlaceholder: View {
             Button {
                 force.setKeepClearAffix(g.id, .on)
                 selection.clearActive()
-                model.toast = "Keep clear — the optimizer won't grow material in this volume"
+                model.toast = "Keep clear — the run keeps this volume empty"
             } label: {
                 chipLabel("nosign", "Keep clear")
                     .foregroundStyle(Self.clearanceTint)
@@ -14396,7 +14922,7 @@ public struct WorkspacePlaceholder: View {
             Button {
                 force.setProtected(g.id, true)
                 selection.clearActive()
-                model.toast = "Protected — the optimizer may not reshape this face. Solid or latticed is set on the Lattice page."
+                model.toast = "Protected — the run keeps this face as drawn. Solid or latticed is set on the Lattice page."
             } label: {
                 chipLabel("shield.lefthalf.filled", "Protect")
                     .foregroundStyle(Self.protectTint)
@@ -14736,11 +15262,15 @@ public struct WorkspacePlaceholder: View {
 
     /// ★ B1 (note 38, the app half): an anchor, load or protection holds a piece left with no faces (core would refuse the
     /// job with its own text: "face region 107 …"). One line on the button, before anything is sent.
-    private var emptyRegionRefusal: String? {
+    private var emptyRegionRefusal: String? { emptyRegionRefusal(protect: { force.isProtected($0) }) }
+
+    /// The same, counting Protect where the run sends it: Topology's runs (`force.isProtected`), or ★ release 29 item 1 the
+    /// Lattice stage's own run, which sends no Topology Protect on the lattice list (`latticeReadsProtect`).
+    private func emptyRegionRefusal(protect: (UUID) -> Bool) -> String? {
         guard !FaceRegionSend.empty(project.faceRegions.regions).isEmpty else { return nil }
         for g in selection.groups {
             let k = force.kind(for: g.id)
-            guard k.isAnchor || k.isLoad || force.isProtected(g.id) else { continue }
+            guard k.isAnchor || k.isLoad || protect(g.id) else { continue }
             if g.regionIDs.contains(where: { project.runRegionIDs([$0]).isEmpty }) { return FaceRegionSend.refusalLine }
         }
         return nil
@@ -14762,14 +15292,16 @@ public struct WorkspacePlaceholder: View {
         // With the box off this line used to name only the load case, so the one
         // place the user sees before pressing Optimize said nothing about the fact
         // that the run would GROW material rather than remove it.
-        let mode = LadderMode.of(minimizePlastic: project.minimizePlastic)
+        // ★ Stage 7 step 17 (his 12-07 names): the line names the Process in full ("Topology Optimization · 2 anchors ·
+        // 1 load"); "minimize plastic" went with the Plastic row.
+        let mode = project.carve.process.title
         let a = force.anchorCount(in: selection.groups), l = force.loadCount(in: selection.groups)
         if a > 0 && l > 0 {
             let base = "\(a) anchor\(a > 1 ? "s" : "") · \(l) load\(l > 1 ? "s" : "")"
                 + (force.hasScenarios ? " · \(force.scenarioList.count) scenarios" : "")   // ★ T5 (mockup #topo-corner)
-            return mode.summaryToken + " · " + base
+            return mode + " · " + base
         }
-        if project.minimizePlastic { return mode.summaryToken + " · self-weight" }
+        if project.minimizePlastic { return mode + " · self-weight" }
         return "needs an anchor and a load"
     }
 
@@ -14874,14 +15406,25 @@ public struct WorkspacePlaceholder: View {
     /// was emitted, and an exclude-only list would have latticed the whole part but those walls.
     /// (An organic Fit with no include wall — "OFFER, NEVER SUBSTITUTE", ruling Aug 5 — is the
     /// same refusal and was already said in these words first; its own branch was unreachable.)
-    static let wholePartSummary = "Whole part · no optimization"
+    static let wholePartSummary = "Whole part · as drawn"
 
     private var latticeStageRefusal: String? {
-        LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
+        // ★ his 12-11: the variant job's gate; then the type, as the old lattice maker takes it (the variant page's check)
+        if sentShapeUp { return project.variantLatticeJobRefusal() ?? sentShapeTypeRefusal }
+        return LatticeJobIncludeGate.refusal(latticeEnabled: project.lattice.enabled,
                                       regions: project.latticeJobRegions().regions, wholePart: project.latticeStartsWhole)
             ?? latticeSettingsRefusal
-            ?? emptyRegionRefusal   // ★ B1 (note 38): the lattice run sends the same regions
+            ?? emptyRegionRefusal(protect: { project.latticeReadsProtect($0) })   // ★ B1 (note 38): the regions it sends
             ?? organicButtonRefusal   // ★ Organic cut 1: off until the export install
+    }
+
+    /// A sent shape is latticed by the older lattice maker (lattice_variant): a type it does not make says so in the
+    /// picker's own sentence, as the variant page did.
+    private var sentShapeTypeRefusal: String? {
+        guard project.lattice.enabled else { return nil }
+        return LatticeTypeCatalog.stageRefusal(project.lattice.topologyID,
+                                               structural: (project.lattice.stageMode ?? .structural) == .structural,
+                                               newEngine: false)
     }
 
     var canLatticeThis: Bool {
@@ -14897,7 +15440,7 @@ public struct WorkspacePlaceholder: View {
         // ★ his iPad notes 11-08: Start from − lattices the whole part (minus No lattice), whatever the face count
         if project.latticeStartsWhole { return Self.wholePartSummary }
         let n = project.latticeJobRegions().regions.filter { $0.role == .include }.count
-        return "\(n) region\(n > 1 ? "s" : "") · no optimization"
+        return "\(n) region\(n > 1 ? "s" : "") · as drawn"
     }
 
     /// The stage's own Optimize in today's bar (Edit faces, the other stages): ★ B3 — on Topology it is topology only.
@@ -15023,11 +15566,11 @@ extension WorkspacePlaceholder {
     var latticeResultsPageUp: Bool { !viewOriginal && latticeResultCount > 0 }
 
     /// The Results page is up: open (not "Original"), and there is something on it.
-    var topologyResultsPageUp: Bool { !viewOriginal && acceptedVariantCount > 0 }
+    var topologyResultsPageUp: Bool { !viewOriginal && hasTopologyResults }   // ★ step 21: a carve run's Results too
 
     /// The page the capsule lights.
     private var topologyPage: TopologyPage {
-        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: acceptedVariantCount > 0, setupOpen: showTopologySetupPage)
+        TopologyPage.current(resultsOpen: !viewOriginal, hasResults: hasTopologyResults, setupOpen: showTopologySetupPage)
     }
 
     /// ★ TO Settings page: a capsule segment's page — Optimize (the Selections, today's page), Setup (the settings page) or
@@ -15040,14 +15583,17 @@ extension WorkspacePlaceholder {
             model.cornerDrawers.close()
             topologySetupLastRow = nil   // the sample opens on the default run
             showTopologySetupPage = true
-        case .results: showTopologySetupPage = false; viewOriginal = false
+        case .results:
+            showTopologySetupPage = false; viewOriginal = false
+            if let cr = carveRuns.run(for: project.id) { closedCarveRun = cr.id }   // ★ step 21: Results shows it, not the run screen
+            resumeCarveHandOff()   // … and a shape that waited for Lattice is sent
         }
     }
 
     /// ● Topology ⌄ | Optimize | Setup | Results | ✂ (★ TO Settings page: the app-wide law, StageTabLaw) — where the lattice
     /// and surface stages put their back button.
     @ViewBuilder var topologyCapsuleOverlay: some View {
-        let has = acceptedVariantCount > 0
+        let has = hasTopologyResults   // ★ step 21: a carve run's Results too
         let gate = LatticeEntryButtonGate.compute(gravitySet: force.gravityIsSet,
                                                   anchors: force.anchorCount(in: selection.groups),
                                                   loads: force.loadCount(in: selection.groups))
@@ -15391,7 +15937,7 @@ extension WorkspacePlaceholder {
                     id: "topology-split-optimize-lattice") {
                 if thenLattice { macNotAnswering = false; runCouldntFinish = false; requestRun(lattice: true) }
             },
-            .action("Lattice the part (no optimization)", line: summary, enabled: ok || marks || opensType, id: "topology-split-lattice") {
+            .action("Lattice the part (as drawn)", line: summary, enabled: ok || marks || opensType, id: "topology-split-lattice") {
                 if ok { requestLatticeRun() } else if marks { goToWallMarking() } else if opensType { goToLatticeType() }
             },
         ]
@@ -15519,7 +16065,6 @@ extension WorkspacePlaceholder {
     private var topologySetupRows: some View {
         let rows = TopologySetupRow.visible(protectCount: force.explicitProtectCount(in: selection.groups),
                                             isStep: isStepPart, designBoxDrawn: visible.designBox,
-                                            strengthen: !project.minimizePlastic,   // ★ release 26: Generative with Strengthen
                                             topologyStage: stage == .topology)   // ★ release 28: the Lattice stage keeps its rows
         // ★ LOOK PER SCREEN (T3): the rows of §4.3's panel (DSPanel draws the header: the chevron and "Settings")
         return VStack(alignment: .leading, spacing: DS.Space.s) {
@@ -15552,6 +16097,8 @@ extension WorkspacePlaceholder {
     /// the red control only: Allow growth here is the Selections panel's DESIGN BOXES now).
     private func topologySetupDrawer(_ row: TopologySetupRow) -> AnyView? {
         switch row {
+        // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine show their time as an estimate
+        case .quality where project.carve.timeEstimate(project.quality) != nil: return AnyView(qualityEstimateLine)
         case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
         case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
         case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
@@ -15562,21 +16109,29 @@ extension WorkspacePlaceholder {
 
     // MARK: ★ TO Settings page (release 28) — Topology's Setup page
 
-    /// Topology's Setup page (TOSettingsPage): his six rows, each through the panel's own control and drawer.
+    /// Topology's Setup page (TOSettingsPage): his rows, each through the panel's own control and drawer. ★ Stage 7 step 16:
+    /// the rows shown follow the Process (Starts to try for Generative Design, Exact shape for Topology Optimization).
     private var topologySetupPage: some View {
         let ask = topologySetupAsk
-        return TOSettingsPage(rows: TopologySetupRow.page(strengthen: !project.minimizePlastic),
+        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
                               control: { AnyView(topologySettingsValue($0)) },
                               drawer: { topologySetupDrawer($0) },
                               ask: ask.ask, askTitle: ask.title, askWords: ask.words,
                               reset: { resetTopologySetup() })
             // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
             .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
-            .onChange(of: project.minimizePlastic) { _ in topologySetupLastRow = .minimizePlastic }
-            .onChange(of: project.generative) { _ in topologySetupLastRow = .generative }
             .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
             .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
             .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
+            // ★ stage 7 step 16: the new rows (no pictures yet: the default bracket)
+            .onChange(of: project.carve.process) { _ in topologySetupLastRow = .process }
+            .onChange(of: project.carve.starts) { _ in topologySetupLastRow = .starts }
+            .onChange(of: project.carve.memberSize) { _ in topologySetupLastRow = .memberSize }
+            .onChange(of: project.carve.roundTubes) { _ in topologySetupLastRow = .roundTubes }
+            .onChange(of: project.carve.fullCheck) { _ in topologySetupLastRow = .fullCheck }
+            .onChange(of: project.carve.exactShape) { _ in topologySetupLastRow = .exactShape }
+            .onChange(of: project.carve.softFloor) { _ in topologySetupLastRow = .softFloor }
+            .onChange(of: project.carve.roundedEdges) { _ in topologySetupLastRow = .roundedEdges }
     }
 
     /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
@@ -15584,12 +16139,6 @@ extension WorkspacePlaceholder {
         guard let row = topologySetupLastRow else { return (.defaults, "", "") }
         switch row {
         case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
-        case .minimizePlastic:
-            let m = project.minimizePlastic
-            return (.init(setting: "plastic", value: m ? "minimize" : "strengthen"), row.title, m ? "Minimize" : "Strengthen")
-        case .generative:
-            let on = project.generative
-            return (.init(setting: "generative", value: on ? "on" : "off"), row.title, on ? "On" : "Off")
         case .safetyMargin:
             let v = force.safetyMarginValue
             return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
@@ -15599,21 +16148,35 @@ extension WorkspacePlaceholder {
                     PrintOrientationWords.plateValue(project.buildOrientation))
         // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
         case .calmSurface: return (.defaults, "", "")
+        // ★ stage 7 step 16: the new rows have no pictures yet (their runs need the carve job): the default bracket
         default: return (.defaults, "", "")
         }
     }
 
-    /// Reset all (asked in place on the page): his six settings back to a new part's — Fast, Minimize, Generative off, the
-    /// Safety margin every new part starts with (Library ⋯ › Settings), as placed, Calm surface Off.
+    /// Reset all (asked in place on the page): his settings back to a new part's — Fast, the Safety margin every new part
+    /// starts with (Library ⋯ › Settings), as placed, Calm surface Off. ★ Stage 7 step 16: and his stage 7 defaults —
+    /// Topology Optimization, 3 starts, Bold, round tubes Off, Step ends, Picked step only (`CarveSettings()`).
     private func resetTopologySetup() {
         project.quality = .fast
-        project.minimizePlastic = true
+        project.carve = CarveSettings()
+        project.minimizePlastic = true   // (the old Plastic and Generative, never on the page, back to Topology Optimization)
         project.generative = false
         force.setSafetyMargin(appSettings.safetyMargin)
         safetyCustomDraft = nil
         project.buildOrientation.plateUp = nil
         project.calmSurface = CalmSurface()
         topologySetupLastRow = nil
+    }
+
+    /// ★ Stage 7 step 16 (his fork 6 pick b): Balanced and Fine's time, as an estimate, under the Quality row.
+    private var qualityEstimateLine: some View {
+        let words = project.carve.timeEstimate(project.quality) ?? ""   // ★ his 12-12: the same with Soft floor on
+        return Text(words).font(.system(size: 11.5)).foregroundStyle(DS.Color.textTertiary.color)
+            .lineLimit(1)
+            .said(words)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .background(DSParts.publish("qualityEstimate"))
+            .accessibilityIdentifier("topology-setup-qualityEstimate")
     }
 
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
@@ -15661,14 +16224,20 @@ extension WorkspacePlaceholder {
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
             Menu {
-                ForEach(RunQuality.allCases, id: \.self) { q in
-                    Button { project.quality = q } label: { Text("\(q.title) \u{00B7} \(q.detail)") }
+                // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
+                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
+                        id: \.self) { q in
+                    // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
+                    Button { project.quality = q } label: {
+                        Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+                    }
                 }
             } label: {
                 DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
                            systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
             }
             .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .task(id: qualityMemoryKey) { refreshQualityMemory() }
         case .plate:
             Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
                 DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
@@ -15685,18 +16254,39 @@ extension WorkspacePlaceholder {
                 DSValueBox("\(gravityDirectionLabel) \u{00B7} Change", systemImage: "arrow.down.to.line")
             }
             .buttonStyle(.plain)
-        case .minimizePlastic:
-            // ★ the mockup's [Minimize │ Strengthen] (it was a check chip); the same guard: strengthen runs on the Mac
-            SegmentedGlass([.init(true, "Minimize"), .init(false, "Strengthen")],
-                           selection: Binding(get: { project.minimizePlastic }, set: { want in
-                               let macOnly = StrengthenRoute.line(workerSelected: compute.wantsRemote)
-                               if project.minimizePlastic, !want, macOnly != nil { model.toast = StrengthenRoute.onDeviceToast; return }
-                               project.minimizePlastic = want
-                           }), small: true)   // ★ T3: the mockup's small segments (.seg.sm)
-        case .generative:
-            // ★ release 26 (his 11-29): the switch under Plastic, shown only while Strengthen is chosen; off by default,
-            // saved with the project, sent as loads.generative beside loads.redesign (AppModel.makeRunRequest)
-            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        // ★ stage 7 step 16 (his 12-07 picks): the Plastic [Minimize │ Strengthen] and Generative rows are gone; the stage 7
+        // rows, each the mockup's small segments, their words the plan's
+        case .process:
+            stage7Segments(.process, DesignProcess.allCases.map { ($0, $0.title) },
+                           get: { project.carve.process }, set: { project.carve.process = $0 })
+        case .starts:
+            stage7Segments(.starts, CarveSettings.startsRange.map { ($0, "\($0)") },
+                           get: { project.carve.starts }, set: { project.carve.starts = $0 })
+        case .memberSize:
+            stage7Segments(.memberSize, MemberSize.allCases.map { ($0, $0.title) },
+                           get: { project.carve.memberSize }, set: { project.carve.memberSize = $0 })
+        case .roundTubes:
+            stage7Segments(.roundTubes, [(false, "Off"), (true, "On")],
+                           get: { project.carve.roundTubes }, set: { project.carve.roundTubes = $0 })
+        case .fullCheck:
+            stage7Segments(.fullCheck, StrengthCheckFrames.allCases.map { ($0, $0.title) },
+                           get: { project.carve.fullCheck }, set: { project.carve.fullCheck = $0 })
+        case .exactShape:
+            // ★ his 12-12 (12i, then 14b): Runs on this iPad hides the whole row (TopologySetupRow.page); a Mac shows both
+            let here = compute.choice == .local   // Runs on says this iPad (a chosen Mac shows both, found or not)
+            stage7Segments(.exactShape, ExactShape.offered(onThisIPad: here).map { ($0, $0.title) },
+                           get: { project.carve.exactShape.runs(onThisIPad: here) }, set: { project.carve.exactShape = $0 })
+        // ★ stage 7 step 16 follow-ups: Soft floor (Off while this build's engine refuses it; its (i) says when it comes)
+        // and the Finish section's Rounded edges
+        case .softFloor:
+            stage7Segments(.softFloor, [(false, "Off"), (true, "On")],
+                           get: { project.carve.softFloor && CarveSettings.softFloorInThisBuild },
+                           set: { if CarveSettings.softFloorInThisBuild { project.carve.softFloor = $0 } })
+                .disabled(!CarveSettings.softFloorInThisBuild)
+                .opacity(CarveSettings.softFloorInThisBuild ? 1 : 0.45)
+        case .roundedEdges:
+            stage7Segments(.roundedEdges, RoundedEdges.allCases.map { ($0, $0.title) },
+                           get: { project.carve.roundedEdges }, set: { project.carve.roundedEdges = $0 })
         case .calmSurface:
             // ★ release 27 item 2 (calm-surface.md): [Off │ Manual]; Manual opens Strength and Bump size under the row.
             // Auto comes the release after.
@@ -15708,7 +16298,8 @@ extension WorkspacePlaceholder {
         case .units:
             // ★ T3 (U9): [kg │ lb │ N] (★ B5, Q12 Units (a): N, display only)
             SegmentedGlass(WeightUnit.allCases.map { .init($0, $0.label) },
-                           selection: Binding(get: { force.unit }, set: { force.unit = $0 }), small: true)
+                           selection: Binding(get: { force.unit }, set: { force.unit = $0 }), small: true,
+                           fingerWide: true)   // ★ his 12-12 (10a): "lb" takes a full 44 pt tap
                 .background(CornerPairStyle.publish("settingsUnits"))
                 .accessibilityIdentifier("topology-setup-units")
         case .protectSkin:
@@ -15747,6 +16338,18 @@ extension WorkspacePlaceholder {
             .accessibilityIdentifier("topology-setup-calmSurface")
     }
 
+    /// ★ Stage 7 step 16: a stage 7 row's segments — the mockup's small segments (SegmentedGlass, as Calm surface's), its
+    /// words published while a test records (hosted tests have no accessibility tree), its frame published for a real tap.
+    private func stage7Segments<V: Hashable>(_ row: TopologySetupRow, _ options: [(V, String)], get: @escaping () -> V,
+                                             set: @escaping (V) -> Void) -> some View {
+        let chosen = options.first { $0.0 == get() }?.1 ?? ""
+        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true)
+            .said(options.map(\.1).joined(separator: " \u{2502} "))
+            .said("\(row.title): \(chosen)")
+            .background(DSParts.publish("toSettingsControl-\(row.rawValue)"))
+            .accessibilityIdentifier("topology-setup-\(row.rawValue)")
+    }
+
     @ViewBuilder private func topologySetupControl(_ row: TopologySetupRow) -> some View {
         switch row {
         case .quality: qualityChip
@@ -15755,9 +16358,8 @@ extension WorkspacePlaceholder {
         case .gravity: gravityChip.simultaneousGesture(TapGesture().onEnded { setupPanelOpen = false })
         case .compute: ComputeLocationControl(compute: compute)
         case .units: unitToggle
-        case .minimizePlastic: minimizePlasticChip
-        case .generative:   // ★ release 26: the same switch as the Settings panel's row
-            DSSwitch(isOn: project.generative, key: "settingsGenerative", small: true) { project.generative.toggle() }
+        // ★ stage 7 step 16: the Setup page's own rows (topologySettingsValue draws them); never a chip
+        case .process, .starts, .memberSize, .roundTubes, .fullCheck, .exactShape, .softFloor, .roundedEdges: EmptyView()
         case .calmSurface: calmSurfaceSegments   // ★ release 27: the same segments as the Settings panel's row
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the same menu as the Setup page's row
         case .protectSkin:   // ★ exact Protect (ruling 2026-10-26 23:44): the (i) says which faces come out exact
@@ -15994,7 +16596,7 @@ extension WorkspacePlaceholder {
                                // ★ a group under another scenario's folder: that scenario opens first (the 3D shows the open one)
                                if scenariosApply, force.hasScenarios, !force.showsInActiveScenario(id),
                                   let sc = force.scenarioList.first(where: { force.group(id, isIn: $0.id) }) { openScenario(sc.id) }
-                               if selection.activeGroupID == id { leaveGroupEditing() } else { selection.setActive(id) }
+                               if selection.activeGroupID == id { leaveGroupEditing() } else { selection.setActive(id); aimPopups.picked = nil }   // ★ release 30: its first load
                            },
                            askDelete: { topoDeleteAsk = $0 },
                            confirmDelete: { confirmTopologyTrash() },
@@ -16107,7 +16709,7 @@ extension WorkspacePlaceholder {
                 loadRows(g)   // ★ B3 (note 5): Kind, Weight, Direction
                 // ★ Loads and lists §7: each further load's own rows, and "Add a load"
                 ExtraLoadRows(project: project, group: g, canEdit: project.groupView.canEdit(g.id),
-                              aim: { openAim(g, load: $0) })   // ★ §6: its "Aim", and made Push or Pull
+                              aim: { openAim(g, load: $0, makeAim: $1) })   // ★ §6: its "Aim" (★ release 30: an Aim load at once)
             }
             // ★ his ask 2026-10-26 + his iPad 14:13: every face its own card, picked one at a time, with its own eye and trash
             VStack(spacing: PieceRowPick.spacing) {
@@ -16183,7 +16785,7 @@ extension WorkspacePlaceholder {
                     Button(choices[0]) { force.setAim(g.id, nil); aimPickGroup = nil }
                     ForEach(0..<3, id: \.self) { i in Button(choices[1 + i]) { force.setAim(g.id, .axis(i)); aimPickGroup = nil } }
                     Button(LoadAimCopy.pick) { aimPickGroup = g.id; model.toast = LoadAimCopy.pickHint }
-                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil) }   // ★ Loads and lists §6: the aim pop-up
+                    Button(LoadAimCopy.aim) { aimPickGroup = nil; openAim(g, load: nil, makeAim: true) }   // ★ Loads and lists §6: the aim pop-up
                     Divider()
                     Toggle(LoadAimCopy.flippedTitle, isOn: Binding(get: { force.aimIsFlipped(g.id) },
                                                                     set: { force.setFlipped(g.id, $0) }))
@@ -16239,56 +16841,166 @@ extension WorkspacePlaceholder {
         if d != .gravity, was == .gravity { openAim(g, load: nil) }
     }
 
-    /// ★ §6: the aim pop-up for one of the group's loads (nil: the first).
-    private func openAim(_ g: SelectionGroup, load: UUID?) {
-        guard let l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+    /// ★ §6: the load wizard for one of the group's loads (nil: the first). ★ Release 30: from the Direction menu's "Aim"
+    /// (`makeAim`) the load becomes an Aim load at once — its direction kept as its own — so its gizmo is there without the
+    /// wizard (his 12-09: "The gizmo should be present at all times").
+    private func openAim(_ g: SelectionGroup, load: UUID?, makeAim: Bool = false) {
+        guard var l = project.loads(of: g).first(where: { $0.load == load }), l.kind != .gravity else { return }
+        if makeAim, !l.isAim, let a = project.loadArrowDirection(g, l) {
+            project.setLoadAim(l, force: a.dir)
+            l = project.currentLoad(l) ?? l
+        }
+        if selection.activeGroupID != g.id { selection.setActive(g.id) }
         aimPopups.show(l)
     }
 
-    /// ★ Loads and lists §7: any of its loads a Push or a Pull.
-    private var aimHandleGroup: SelectionGroup? {
-        guard force.phase == .edit, let g = activeGroup, project.loads(of: g).contains(where: { $0.kind != .gravity }),
-              loadGroups.contains(where: { $0.id == g.id }), project.groupView.canEdit(g.id) else { return nil }
-        return g
-    }
-    static let aimHandleTouch = CGSize(width: 44, height: 44)
-    /// The load's free end on screen: its tail when the tip presses into the face, else its tip.
-    private func aimHandlePoint(_ g: SelectionGroup, _ l: GroupLoad, _ arrow: (tail: CGPoint, tip: CGPoint)) -> CGPoint {
-        (loadArrow3D(g, l)?.tipAtAnchor ?? true) ? arrow.tail : arrow.tip
-    }
-    /// The published frame of a load's handle: the first load's keeps the group's key.
-    static func aimHandleKey(_ l: GroupLoad) -> String { "aimHandle-" + l.id }
+    static let loadOverlaySpace = "loadOverlays"
 
-    /// ★ Loads and lists §5 (his "the exact handle found on every other primitive for consistency"): the primitives' round
-    /// handle (`DragHandle`'s look, ⟲) at the 3D arrow's free end, a 44 pt target. A drag aims the arrow in the plane facing
-    /// the camera, stepped (LoadAimMath.stepped) — the arrow and the job's vector follow as he drags.
-    @ViewBuilder private func aimHandle(_ g: SelectionGroup, _ l: GroupLoad, arrow: (tail: CGPoint, tip: CGPoint),
-                                       proj: CameraProjection) -> some View {
-        let at = aimHandlePoint(g, l, arrow)
-        Image(systemName: "arrow.triangle.2.circlepath")
-            .font(.system(size: 16, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
-            .frame(width: DragHandle.size, height: DragHandle.size)
-            .background(Circle().fill(DS.Color.accent.color).overlay(Circle().strokeBorder(Color.white.opacity(0.8), lineWidth: 2)))
-            .dsShadow(DS.Shadow.panel)
-            .frame(width: Self.aimHandleTouch.width, height: Self.aimHandleTouch.height)
-            .contentShape(Circle())
-            .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .named(Self.loadOverlaySpace))
-                .onChanged { v in
-                    if aimDragGroup != g.id { aimDragGroup = g.id; aimDragFromTail = loadArrow3D(g, l)?.tipAtAnchor ?? true }
-                    aimLoad(g, l, finger: v.location, proj: proj)
+    // MARK: ★ Release 30: the arrows' controls (his 12-09 notes; his design 12-10; plan load-placement-plan.md §2–§3)
+
+    /// Every shown load's arrow takes a touch — a tap picks it, a hold on a pile shows its bar; the picked load wears its
+    /// lettered tag (★ round 3, his 12-11: "get rid of ... the Icons with initials (T2/T3). Only icons that associate to the object
+    /// that is selected are visible": a ghost has no tag, its free end only a 44 pt target with no mark); the picked Aim load has
+    /// its gizmo and its wizard button (beside the arrow, never on it, a gap all round); the picked load has the "+" that adds a
+    /// load. The gizmo takes touches only on its handles, so a ghost behind it is still tappable.
+    @ViewBuilder private func loadArrowControls(_ proj: CameraProjection, size: CGSize) -> some View {
+        let screens = loadArrowScreens(proj)
+        let picked = screens.first(where: \.picked)
+        let canEdit = picked.map { project.groupView.canEdit($0.load.group) } ?? false
+        ForEach(screens, id: \.id) { s in
+            Color.clear
+                .frame(width: size.width, height: size.height)
+                .contentShape(LoadArrowTouchShape(a: s.anchorPt, b: s.freePt, tag: s.tag))
+                .gesture(SpatialTapGesture().onEnded { v in   // ★ the arrow nearest the finger (a pile's ghosts a finger apart)
+                    if !aimPopups.holdJustEnded { pickLoad((LoadArrowLayout.hits(v.location, in: screens).first ?? s).load) }
+                })
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
+                .accessibilityHidden(true)   // its tag is the button
+                .position(x: size.width / 2, y: size.height / 2)
+        }
+        ForEach(screens, id: \.id) { s in   // ★ the tag: a 44 pt button on the picked load; a hold shows the pile's bar
+            if s.picked {
+                Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
+                    LoadArrowTag(letter: s.letter, colour: s.arrow.colour, solid: !s.ghost)
+                        .background(CornerPairStyle.publish(Self.loadTagKey(s.id)))
+                        .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch)
+                        .contentShape(Circle())
                 }
-                .onEnded { _ in aimDragGroup = nil })
-            .background(GeometryReader { geo in
-                Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.aimHandleKey(l): geo.frame(in: .global)])
-            }.allowsHitTesting(false))
-            .accessibilityLabel("Aim \(g.name)")
-            .accessibilityIdentifier("aim-handle-" + l.id)
-            .position(at)   // last: the hit area and the published frame are the 44 pt ring's, never the stage's (orbit stays free)
+                .buttonStyle(.plain)
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
+                .accessibilityLabel("Pick \(s.groupName)")
+                .accessibilityIdentifier("load-tag-\(s.id)")
+                .position(s.tag)
+            } else {   // ★ round 3: a ghost's free end, a 44 pt target with no mark: a tap picks it, a hold shows the pile's bar
+                Button { if !aimPopups.holdJustEnded { pickLoad(s.load) } } label: {
+                    Color.clear.frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch).contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .modifier(LoadHoldGuard(id: s.id) { loadHoldGesture(s, screens, holding: $0) })
+                .background(CornerPairStyle.publish(Self.loadGhostEndKey(s.id)))
+                .accessibilityLabel("Pick \(s.groupName)")
+                .accessibilityIdentifier("load-ghost-\(s.id)")
+                .animation(reduceMotion ? nil : DS.Motion.emphasized, value: s.tag)   // ★ the presented one lifts and settles back (snapped with Reduce Motion)
+                .position(s.tag)
+            }
+        }
+        loadAimGizmo(proj, picked)
+        // ★ round 3 (his "What gets added should literally just be a scroll bar"): while a hold is on, only its bar is added
+        if let s = picked, canEdit, aimPopups.hold == nil, let g = selection.groups.first(where: { $0.id == s.load.group }) {
+            let slots = loadButtonSlots(s, screens, size: size)
+            if let w = slots.wizard { loadWizardButton(s).position(w) }
+            addLoadOnArrow(g, at: slots.plus)
+        }
     }
 
-    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — beside the first load's free end.
-    private func addLoadOnArrow(_ g: SelectionGroup, at free: CGPoint) -> some View {
-        Button { force.addExtraLoad(g.id) } label: {
+    /// ★ The hold's bar beside the pile — drawn over the pills (the last of the load overlays). ★ Round 3 (his 12-11): only a slim
+    /// scroll bar, one stop a load in its shade, no names.
+    @ViewBuilder private func loadHoldListOverlay(_ proj: CameraProjection, size: CGSize) -> some View {
+        if let h = aimPopups.hold {
+            let screens = loadArrowScreens(proj)
+            let colours = h.ids.compactMap { id in screens.first { $0.id == id }?.arrow.colour }
+            if colours.count == h.ids.count {
+                LoadHoldBar(colours: colours, index: h.index)
+                    .position(LoadHoldBar.centre(at: h.at, count: colours.count, start: h.start, bounds: CGRect(origin: .zero, size: size)))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    static func loadTagKey(_ id: String) -> String { "loadTag-" + id }
+    static func loadGhostEndKey(_ id: String) -> String { "loadGhostEnd-" + id }
+
+    /// The picked arrow's wizard button (an Aim load's) and its "+", each in the first free slot round its free end.
+    private func loadButtonSlots(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], size: CGSize) -> (wizard: CGPoint?, plus: CGPoint) {
+        LoadArrowLayout.buttonSlots(for: s, in: screens, bounds: CGRect(origin: .zero, size: size))
+    }
+
+    /// ★ His "a singular button to enter the load positioning wizard ... that does *not* cover the actual arrow and has a buffer
+    /// around it at all times - and has a unique icon": crosshairs, a 44 pt target.
+    private func loadWizardButton(_ s: LoadArrowScreen) -> some View {
+        Button { aimPopups.show(s.load) } label: {
+            Image(systemName: "scope").font(.system(size: 19, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(s.arrow.colour.color, lineWidth: 2)))
+                .dsShadow(DS.Shadow.panel)
+                .frame(width: LoadArrowLayout.touch, height: LoadArrowLayout.touch).contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .background(GeometryReader { geo in
+            Color.clear.preference(key: ChromeKeepOutKey.self, value: [Self.loadWizardButtonKey(s.id): geo.frame(in: .global)])
+        }.allowsHitTesting(false))
+        .accessibilityLabel("Place \(s.groupName)")
+        .accessibilityIdentifier("load-wizard-button-\(s.id)")
+    }
+
+    static func loadWizardButtonKey(_ id: String) -> String { "loadWizardButton-" + id }
+
+    /// A load picked (a ghost's tap, the hold list's release): its group selected, and it the picked one.
+    private func pickLoad(_ l: GroupLoad) {
+        if selection.activeGroupID != l.group { selection.setActive(l.group) }
+        aimPopups.picked = l.id
+    }
+
+    /// ★ His design (12-10): "Tap-and-hold on a pile ... slide, and release picks"; ★ round 3 (his 12-11): a slim bar beside the
+    /// pile, up the bar up the cascade. The load under the thumb is presented — lifted along its own line, solid — and settles
+    /// back as the thumb moves on.
+    /// ★ (The independent review of round 3, finding 6) `holding`: on while the hold is on — SwiftUI resets it on a cancel as on
+    /// the end, so `LoadHoldGuard` lets a cancelled hold go.
+    private func loadHoldGesture(_ s: LoadArrowScreen, _ screens: [LoadArrowScreen], holding: GestureState<Bool>) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.4)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace)))
+            .updating(holding) { v, on, _ in if case .second(true, _) = v { on = true } }
+            .onChanged { v in
+                guard case .second(true, let d) = v else { return }
+                if aimPopups.hold == nil {
+                    let at = d?.startLocation ?? s.tag
+                    let under = LoadArrowLayout.hits(at, in: screens).first ?? s
+                    let pile = LoadArrowLayout.pile(at: at, in: screens).map(\.id)
+                    let ids = pile.contains(under.id) ? pile : [under.id] + pile
+                    let start = ids.firstIndex(of: under.id) ?? 0
+                    withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.hold = .init(ids: ids, index: start, start: start, at: at) }
+                    ClearanceHaptics.grab()
+                }
+                guard var h = aimPopups.hold, let d else { return }
+                let i = LoadHoldBar.index(start: h.start, translation: d.translation.height, count: h.ids.count)
+                if i != h.index {
+                    h.index = i
+                    withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.hold = h }
+                    ClearanceHaptics.detent()
+                }
+            }
+            .onEnded { _ in
+                if let id = aimPopups.presented, let l = screens.first(where: { $0.id == id })?.load { pickLoad(l) }
+                withAnimation(reduceMotion ? nil : DS.Motion.emphasized) { aimPopups.endHold() }
+                ClearanceHaptics.release()
+            }
+    }
+
+    /// ★ Loads and lists §7: "A '+' by the arrow adds another load" — ★ release 30: in a free slot by the picked arrow's end; the
+    /// new load is picked and brought to the middle of the Selections list.
+    private func addLoadOnArrow(_ g: SelectionGroup, at p: CGPoint) -> some View {
+        Button { ExtraLoadRows.added(project, g.id) } label: {
             Image(systemName: "plus").font(.system(size: 15, weight: .bold)).foregroundStyle(DS.Color.textPrimary.color)
                 .frame(width: 30, height: 30)
                 .background(Circle().fill(DS.Surface.panel.color).overlay(Circle().strokeBorder(g.color.color, lineWidth: 2)))
@@ -16300,32 +17012,18 @@ extension WorkspacePlaceholder {
         }.allowsHitTesting(false))
         .accessibilityLabel(ExtraLoadCopy.add)
         .accessibilityIdentifier("load-add-on-arrow-\(g.id.uuidString)")
-        .position(x: free.x + 48, y: free.y)
+        .position(p)
     }
 
-    /// ★ B3 (note 5): the handle under the finger → the load's aim (the force's world direction, back into the stored Push sense).
-    /// ★ §7: any of the group's loads.
-    func aimLoad(_ g: SelectionGroup, _ l: GroupLoad, finger: CGPoint, proj: CameraProjection) {
-        guard l.kind != .gravity, let now = project.currentLoad(l), let anchor = project.loadAnchorModel(g),
-              let nm = project.loadArrowNormal(g, aim: now.aim),
-              let world = LoadAimMath.dragged(finger: finger, base: settledWorld(anchor), into: aimDragFromTail, projection: proj)
-        else { return }
-        var push = settleQuat.inverse.act(world)
-        if now.kind == .pull { push = -push }
-        if now.flipped { push = -push }
-        let aim = LoadAimMath.stepped(push, base: -nm)
-        if let id = now.load { force.setExtraAim(g.id, id, aim) } else { force.setAim(g.id, aim) }
-    }
-    static let loadOverlaySpace = "loadOverlays"
-
-    /// ★ Loads and lists §6: after the aim pop-up's Done, the load's 3D arrow wears the positioning gizmo — rotate only (his
-    /// "this time with the positioning gizmo"): its rotation ribbons turn the arrow about its anchor; a grab elsewhere orbits.
-    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection) -> some View {
+    /// ★ Release 30 (his 12-09: "The gizmo should be present at all times, allowing for movement at any point without going into
+    /// the wizard"; his answers 2–3, 12-10): the picked Aim load's gizmo, at its point — the primitives' gizmo (Keep clear's): its
+    /// arrows, squares and hub move the load (1 mm or 0.05 in notches), its ribbons turn it (15° notches). It takes touches only
+    /// on its handles, so what is behind it (a ghost, the part's orbit) still takes the rest.
+    @ViewBuilder private func loadAimGizmo(_ proj: CameraProjection, _ picked: LoadArrowScreen?) -> some View {
         #if canImport(MetalKit)
-        if let l = aimPopups.gizmo, let now = project.currentLoad(l), now.kind != .gravity, selection.activeGroupID == l.group,
-           let g = selection.groups.first(where: { $0.id == l.group }), let a = loadArrow3D(g, now),
-           let center = proj.project(settledWorld(a.anchor)) {
+        if let s = picked, s.load.isAim, project.groupView.canEdit(s.load.group) {
             let box = Self.gizmoBoxSize
+            let center = s.anchorPt
             ZStack(alignment: .topLeading) {
                 TransformGizmoMetalView(camera: cameraModel, settle: gizmoSettleMatrix, activeId: gizmoActiveId)
                     .frame(width: box, height: box)
@@ -16333,55 +17031,54 @@ extension WorkspacePlaceholder {
                     .position(center)
                 Color.clear
                     .frame(width: box, height: box)
-                    .contentShape(Rectangle())
-                    .gesture(loadAimGizmoGesture(proj, load: now, anchor: a.anchor, boxCenter: center, boxSize: box))
+                    .contentShape(GizmoHandleShape(rotation: gizmoRotation))
+                    .gesture(loadAimGizmoGesture(proj, load: s.load, anchor: s.arrow.anchor, boxCenter: center, boxSize: box))
+                    .background(CornerPairStyle.publish("loadAimGizmo"))
                     .position(center)
-                CornerPairStyle.small(AimPopupCopy.done, id: "load-aim-gizmo-done") { aimPopups.gizmo = nil }
-                    .background(CornerPairStyle.publish("loadAimGizmoDone"))
-                    .position(x: center.x, y: center.y - box / 2 - 4)
             }
-            .background(CornerPairStyle.publish("loadAimGizmo"))
         }
         #else
         EmptyView()
         #endif
     }
 
-    /// The gizmo's one gesture: a ribbon grabbed turns the load's direction about the ribbon's axis through its anchor; a grab
-    /// on anything else (rotate only) or on empty space orbits the camera.
+    /// The gizmo's one gesture: a ribbon turns the load's direction about the ribbon's axis through its point; an arrow, a
+    /// square or the hub moves the point — each in its notches, with a click on each.
     private func loadAimGizmoGesture(_ proj: CameraProjection, load l: GroupLoad, anchor: SIMD3<Float>,
                                      boxCenter: CGPoint, boxSize: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loadOverlaySpace))
             .onChanged { v in
-                if gizmoDrag == nil && !gizmoBoxOrbiting && gizmoBoxDragLast == nil {
+                if gizmoDrag == nil && gizmoBoxDragLast == nil {
+                    gizmoBoxDragLast = v.location
                     let local = CGPoint(x: v.startLocation.x - (boxCenter.x - boxSize / 2), y: v.startLocation.y - (boxCenter.y - boxSize / 2))
-                    if let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
-                       case .rotate = hit, let ray = modelRay(proj, at: v.location),
-                       let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
-                       let dir = project.loadArrowDirection(g, now)?.dir {
-                        gizmoActiveId = gizmoActiveIdValue(hit)
-                        gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
-                                                        startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
-                                                        grab: ray, viewDir: ray.dir)
-                        gizmoRotTickStep = 0
-                        ClearanceHaptics.grab()
-                    } else {
-                        gizmoBoxOrbiting = true
-                    }
-                    gizmoBoxDragLast = v.location
-                }
-                if gizmoBoxOrbiting {
-                    let last = gizmoBoxDragLast ?? v.startLocation
-                    cameraModel.orbit(dx: Float(v.location.x - last.x), dy: Float(v.location.y - last.y))
-                    gizmoBoxDragLast = v.location
-                    return
+                    guard let hit = TransformGizmo.pick(point: local, in: CGSize(width: boxSize, height: boxSize), rotation: gizmoRotation),
+                          let ray = modelRay(proj, at: v.startLocation),
+                          let g = selection.groups.first(where: { $0.id == l.group }), let now = project.currentLoad(l),
+                          let dir = project.loadArrowDirection(g, now)?.dir else { return }
+                    gizmoActiveId = gizmoActiveIdValue(hit)
+                    gizmoDrag = PrimitiveGizmo.Drag(handle: gizmoHandle(for: hit, orientation: matrix_identity_float3x3),
+                                                    startCenter: SIMD3<Double>(anchor), startAxis: SIMD3<Double>(dir),
+                                                    grab: ray, viewDir: ray.dir)
+                    aimPopups.gizmoStartOffset = now.activeOffset
+                    aimPopups.gizmoLastNotch = nil
+                    gizmoRotTickStep = 0
+                    ClearanceHaptics.grab()
                 }
                 guard let drag = gizmoDrag, let ray = modelRay(proj, at: v.location), let now = project.currentLoad(l) else { return }
-                let out = drag.resolve(currentRay: ray)
-                project.setLoadAim(now, force: SIMD3<Float>(out.axis))
-                let deg = acos(min(1, abs(simd_dot(PrimitiveGizmo.unit(drag.startAxis), PrimitiveGizmo.unit(out.axis))))) * 180 / .pi
-                let step = Int(deg / 15)
-                if step != gizmoRotTickStep { if step > gizmoRotTickStep { ClearanceHaptics.detent() }; gizmoRotTickStep = step }
+                if drag.handle.isRotate {
+                    guard let t = LoadPlacementMath.notchedTurn(drag, currentRay: ray) else { return }
+                    project.setLoadAim(now, force: SIMD3<Float>(t.dir))
+                    let step = Int((t.deg / 15).rounded())
+                    if step != gizmoRotTickStep { ClearanceHaptics.detent(); gizmoRotTickStep = step }
+                } else {
+                    let o = LoadPlacementMath.notchedMove(drag, currentRay: ray, startOffset: aimPopups.gizmoStartOffset,
+                                                          unit: force.placeUnitShown)
+                    if o != aimPopups.gizmoLastNotch {
+                        if aimPopups.gizmoLastNotch != nil { ClearanceHaptics.detent() }
+                        aimPopups.gizmoLastNotch = o
+                        project.setLoadPoint(now, offset: o)
+                    }
+                }
             }
             .onEnded { _ in
                 let wasDragging = gizmoDrag != nil
@@ -16389,7 +17086,6 @@ extension WorkspacePlaceholder {
                 if wasDragging { ClearanceHaptics.release() }
             }
     }
-
 
     /// ★ B3 (note 5): "Pick on the part" — the tap's point aims the waiting load (from its centre toward the point). True: taken.
     private func takeAimPick(at point: SIMD3<Float>?) -> Bool {
@@ -16515,7 +17211,7 @@ extension WorkspacePlaceholder {
                          tertiaryTitle: LatticeResultsTab.title, tertiary: { leaveLatticeCells(); viewOriginal = false },
                          greyed: mode == nil ? [.primary, .secondary] : [],
                          menuRows: rows,
-                         editFaces: { openEditFaces() },
+                         editFaces: { if !sentShapeUp { openEditFaces() } },   // ★ his 12-11: a sent shape has no faces
                          changeType: { askChangeLatticeType() },
                          hidden: LatticeResultsTab.hidden(hasResult: latticeResultCount > 0))
                 .onDeleteStage { deleteLatticeStageAsk = true }
@@ -16615,8 +17311,9 @@ extension WorkspacePlaceholder {
         if model.saveAsNewProjectForLattice(id: project.id) == nil { model.toast = RerunCard.copyFailedToast }
     }
 
-    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) its five, in the design's order: Lattice the original
-    /// part · Optimize, then lattice · Lattice an optimized result › · Preview only · Export…
+    /// The lattice split: the Lattice run button, and ⌃ — ★ B6 s1 (note 21) in the design's order: Lattice the original part ·
+    /// Lattice an optimized result › · Preview only · Export… (★ release 30, stage 7 step 22, his 12-10 "Definitely A": its
+    /// "Optimize, then lattice" went with the Lattice page's Optimize)
     var latticeSplit: some View {
         HStack(spacing: DSParts.cornerGap) {   // §4.18, 12 pt apart
             // ★ Organic cut 2 (his certify wizard): once every pop-up has gone through, his re-check question is asked here
@@ -16631,7 +17328,6 @@ extension WorkspacePlaceholder {
 
     /// The Lattice ⌃'s rows (★ his 11-22: its drawer's — the menu's items, gates and taps, in its order).
     var latticeMoreItems: [CornerMoreItem] {
-        let thenLattice = optimizeThenLatticeOK
         let results = latticeResultChoices
         // ★ B2 (Q3 (c)) → B6: what the lattice builds on ("on −35 %") is ⌃'s to say now, under the result it came from
         let builtOn = LatticeStageCopy.builtOn(achievedVolumeFraction: latticeVariantContext?.achievedVolumeFraction)
@@ -16641,13 +17337,15 @@ extension WorkspacePlaceholder {
                                  line: latticeSim.phase == .running ? StressCheckCopy.menuRunning : StressCheckCopy.menuLine,
                                  enabled: latticeSim.phase != .running, id: "lattice-split-stress") { runNewEngineStressCheck(force: true) })
         }
-        items.append(.action(LatticeSetupCopy.original, line: latticeThisSummary, enabled: canLatticeThis, id: "lattice-split-core") {
-            requestLatticeRun()
-        })
-        items.append(.action(TopologyRunCopy.optimizeThenLattice, line: optimizeThenLatticeLine, enabled: thenLattice,
-                             id: "lattice-split-optimize") {
-            if thenLattice { macNotAnswering = false; runCouldntFinish = false; requestRun(lattice: true) }
-        })
+        if sentShapeUp {
+            // ★ his 12-11 YES: on a sent shape, "Lattice the original part" puts this version's Lattice stage back on the part
+            // as imported (nothing deleted); the shape's own run is the stage's Lattice button
+            items.append(.action(LatticeSetupCopy.original, id: "lattice-split-original") { latticeTheOriginalPart() })
+        } else {
+            items.append(.action(LatticeSetupCopy.original, line: latticeThisSummary, enabled: canLatticeThis, id: "lattice-split-core") {
+                requestLatticeRun()
+            })
+        }
         // no results yet: a greyed line; with results, "›" opens them in place
         items.append(.list(LatticeSetupCopy.optimizedResult,
                            line: results.isEmpty ? LatticeSetupCopy.noResults
@@ -16956,6 +17654,46 @@ extension WorkspacePlaceholder {
         } else {
             AppPopups.shared.show(p.title, p.text, log: log, action: acts.first)
         }
+    }
+
+    /// ★ TO stage 5, section 7 ("Show me", his 10-24: "I don't see face numbers. Show me"): the failure's place on the part as
+    /// drawn — its faces, the job's loads and anchors, or the part inside its box (FailureSpotPaint) — lit, the view turned to
+    /// it, and the marker beside it (its tap raises the pop-up again; its x takes the light away). Never a face number.
+    func showFailurePlace(_ n: FailureNotice) {
+        viewOriginal = true
+        guard let mesh = stageMesh, !mesh.isEmpty else { return }
+        let place = n.place
+        var runFaces = Set(place.faces)
+        if place.loadAndAnchors {   // the job's loads and anchors, as the run knew them
+            let lc = project.loadCase()
+            runFaces.formUnion(lc.anchorFaceIDs)
+            runFaces.formUnion(lc.loadGroups.flatMap(\.faceIDs))
+        }
+        let ids = project.effectivePaintFaceIDs() ?? mesh.faceIDs
+        var lit = ids.count == mesh.triangleCount
+            ? FailureSpotPaint.lit(faceIDs: ids, runFaces: runFaces, runFaceID: { Int(project.runFaceID($0)) })
+            : [Bool](repeating: false, count: mesh.triangleCount)
+        var boxes: [FailureSpotPaint.Box] = []
+        if let b = place.box {
+            let box = FailureSpotPaint.Box(lo: SIMD3<Float>(b.lo), hi: SIMD3<Float>(b.hi))
+            boxes.append(box)
+            for (i, on) in FailureSpotPaint.lit(flatPositions: mesh.flat.positions, inside: box).enumerated()
+            where on && i < lit.count { lit[i] = true }
+        }
+        let d = FailureSpotPaint.drawing(flatPositions: mesh.flat.positions, flatNormals: mesh.flat.normals, lit: lit, boxes: boxes)
+        let b = mesh.bounds
+        // ★ release 29 (the reviewer's 12-09 C): turned to FACE the place (an underside from below), with the part around it:
+        // from its side, a little from above (or below), at the whole part's distance — never one face filling the screen
+        cameraModel.adopt(FailureSpotPaint.camera(cameraModel.camera, showing: d, centre: b.center, settle: settleQuat,
+                                                  radius: b.radius))
+        let run = self.run
+        LatticeFileSpot.shared.mark(d.centre, version: project.id, reopen: { run.showAgain(n) }, lit: d)
+    }
+
+    /// The lit place of a failure's "Show me", while its marker is up on this part.
+    var failureSpotLit: FailureSpotPaint.Drawing? {
+        guard let s = fileSpot.spot, s.version == project.id else { return nil }
+        return fileSpot.lit
     }
 
     /// ★ notes25 ("Show me"): the view turns to the spot (the part's own mm) and the spot is marked on the part.
@@ -17377,5 +18115,23 @@ extension WorkspacePlaceholder {
         if VersionViewOpen.controlReopensSettings, home == .lattice, saved?.stage == WorkspaceStage.lattice.rawValue,
            saved?.page == VersionViewState.pageCells, project.lattice.stageMode != nil { showLatticeWizard = true }
         VersionViewOpen.settled[project.id] = home.rawValue
+    }
+}
+
+/// ★ STEP 22 (his 12-11): the shape Send to Lattice sent, held while the Lattice splash asks which lattice.
+private struct SendToLatticeHeld {
+    let context: LatticeVariantContext
+    let field: LatticeDemandField?
+    let mesh: ViewerMesh
+}
+
+/// ★ #362's review N10: a run request made once, and only when a kept carve job needs it (never twice per open).
+@MainActor final class LazyRunRequest {
+    private let make: () -> RunRequest?
+    private var made: RunRequest??
+    init(_ make: @escaping () -> RunRequest?) { self.make = make }
+    var value: RunRequest? {
+        if let m = made { return m }
+        let r = make(); made = .some(r); return r
     }
 }

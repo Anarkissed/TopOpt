@@ -56,6 +56,7 @@ extension ProjectStore {
         copy.name = name
         copy.savedAt = now
         copy.optimized = nil
+        copy.forgetMadeWithBeforeStage7()   // ★ stage 7 step 16: the copy has not run; it is its Process
         try save(copy, modelSource: model)
         return copy
     }

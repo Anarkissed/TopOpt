@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -65,6 +66,282 @@ std::array<double, 24> element_dofs(const VoxelGrid& grid, const FeaSolution& so
 }
 
 }  // namespace
+
+// NOT HELD (release 29, F1): see analyze.hpp. A piece is a 26-connected group of the
+// voxels that get an element in the solve (every non-Empty voxel); it reaches an
+// anchor when one of its nodes is in `bcs` (fixed or spring, not released), and it is
+// loaded when one of its nodes carries a non-zero load. Rule 3 (the reviewer's ruling
+// of 12-09): a loaded piece whose anchor nodes (each counted once) all lie on one line
+// of the node grid, one node or two included, is a CANDIDATE (the line test is exact,
+// on integer node indices). It is refused only when its own loads turn it about that
+// line: the loads' moment about the line, taken along the line (about the node, any
+// axis, for one node), is above kNotHeldTurnShare times the sum of |load| times the
+// piece's size. Phase 1 is one flood over every piece; with no candidate it is all
+// that runs. Phase 2 floods only the candidates again, up to 250 at a time marked
+// 2 + b in `seen`, gives each load entry to the marked piece its node touches, and
+// decides. Memory: one byte per node (anchor / loaded bits), one per voxel (seen),
+// a flood stack that grows on demand, of 32-bit voxel indices where the grid allows,
+// and a small record per candidate.
+namespace {
+// A piece's anchor nodes, seen one at a time: are they all on one line?
+struct AnchorLine {
+  long long p0[3] = {0, 0, 0}, d[3] = {0, 0, 0};  // the first node and a direction
+  int seen = 0;                                   // 0, 1 (a node) or 2 (a line)
+  bool off_line = false;                          // a third node off that line
+  void add(const long long q[3]) {
+    if (off_line) return;
+    if (seen == 0) {
+      for (int a = 0; a < 3; ++a) p0[a] = q[a];
+      seen = 1;
+      return;
+    }
+    const long long e[3] = {q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]};
+    if (seen == 1) {
+      if (e[0] == 0 && e[1] == 0 && e[2] == 0) return;  // the same node
+      for (int a = 0; a < 3; ++a) d[a] = e[a];
+      seen = 2;
+      return;
+    }
+    // On the line through p0 along d exactly when d x e = 0.
+    off_line = d[1] * e[2] - d[2] * e[1] != 0 || d[2] * e[0] - d[0] * e[2] != 0 ||
+               d[0] * e[1] - d[1] * e[0] != 0;
+  }
+};
+
+// A loaded piece whose anchor nodes lie on one line: a candidate for rule (iii).
+struct LineCandidate {
+  std::size_t seed = 0;  // a voxel of the piece
+  AnchorLine line;
+  // Filled in phase 2, in node-index units:
+  double m[3] = {0.0, 0.0, 0.0};  // the loads' moment about p0
+  double s = 0.0;                 // the sum of |value| of the loads
+  int lo[3] = {0, 0, 0}, hi[3] = {-1, -1, -1};  // the piece's voxel box
+};
+
+// Flood the piece of `seed` over non-Empty voxels whose mark is `from`, setting it to
+// `to`; with `box`, also take the piece's voxel bounding box.
+template <typename Index>
+void remark_piece(const VoxelGrid& grid, std::vector<unsigned char>& seen,
+                  std::vector<Index>& stack, std::size_t seed, unsigned char from,
+                  unsigned char to, int* lo, int* hi) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  seen[seed] = to;
+  stack.assign(1, static_cast<Index>(seed));
+  while (!stack.empty()) {
+    const std::size_t idx = static_cast<std::size_t>(stack.back());
+    stack.pop_back();
+    const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
+    const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) %
+                                   static_cast<std::size_t>(ny));
+    const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) *
+                                          static_cast<std::size_t>(ny)));
+    if (lo != nullptr) {
+      const int p[3] = {i, j, k};
+      for (int a = 0; a < 3; ++a) {
+        lo[a] = std::min(lo[a], p[a]);
+        hi[a] = std::max(hi[a], p[a]);
+      }
+    }
+    for (int dk = -1; dk <= 1; ++dk)
+      for (int dj = -1; dj <= 1; ++dj)
+        for (int di = -1; di <= 1; ++di) {
+          const int ni = i + di, nj = j + dj, nk = k + dk;
+          if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz) continue;
+          const std::size_t nidx = grid.index(ni, nj, nk);
+          if (seen[nidx] != from || grid.tags[nidx] == VoxelTag::Empty) continue;
+          seen[nidx] = to;
+          stack.push_back(static_cast<Index>(nidx));
+        }
+  }
+}
+
+// Do the candidate's own loads turn it about its anchor line (or node)?
+bool loads_turn_it(const LineCandidate& c) {
+  double turn = 0.0;
+  if (c.line.seen == 2) {
+    const double d[3] = {static_cast<double>(c.line.d[0]), static_cast<double>(c.line.d[1]),
+                         static_cast<double>(c.line.d[2])};
+    const double dn = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    turn = std::fabs(c.m[0] * d[0] + c.m[1] * d[1] + c.m[2] * d[2]) / dn;
+  } else {
+    turn = std::sqrt(c.m[0] * c.m[0] + c.m[1] * c.m[1] + c.m[2] * c.m[2]);
+  }
+  double l2 = 0.0;
+  for (int a = 0; a < 3; ++a) {
+    const double e = static_cast<double>(c.hi[a] - c.lo[a] + 1);
+    l2 += e * e;
+  }
+  return turn > kNotHeldTurnShare * c.s * std::sqrt(l2);
+}
+
+// At most this many candidates are marked at once (the marks 2 .. 251 fit a byte).
+constexpr std::size_t kLineCandidateBatch = 250;
+
+template <typename Index>
+int not_held_flood(const VoxelGrid& grid, const std::vector<unsigned char>& node_flag,
+                   const std::vector<NodalLoad>& loads) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const long long nnx = static_cast<long long>(nx) + 1, nny = static_cast<long long>(ny) + 1;
+  std::vector<unsigned char> seen(grid.voxel_count(), 0);
+  std::vector<Index> stack;
+  int pieces = 0, held_pieces = 0;
+  bool loaded_unheld = false;
+  std::vector<LineCandidate> candidates;
+  for (std::size_t seed = 0; seed < grid.voxel_count(); ++seed) {
+    if (seen[seed] || grid.tags[seed] == VoxelTag::Empty) continue;
+    ++pieces;
+    unsigned char reach = 0;  // bit 1: an anchor node, bit 2: a loaded node
+    AnchorLine line;
+    seen[seed] = 1;
+    stack.assign(1, static_cast<Index>(seed));
+    while (!stack.empty()) {
+      const std::size_t idx = static_cast<std::size_t>(stack.back());
+      stack.pop_back();
+      const int i = static_cast<int>(idx % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((idx / static_cast<std::size_t>(nx)) %
+                                     static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(idx / (static_cast<std::size_t>(nx) *
+                                            static_cast<std::size_t>(ny)));
+      for (const int n : fea_element_nodes(grid, i, j, k)) {
+        const unsigned char f = node_flag[static_cast<std::size_t>(n)];
+        reach |= f;
+        if ((f & 1) && !line.off_line) {
+          const long long q[3] = {n % nnx, (n / nnx) % nny, n / (nnx * nny)};
+          line.add(q);
+        }
+      }
+      for (int dk = -1; dk <= 1; ++dk)
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int di = -1; di <= 1; ++di) {
+            const int ni = i + di, nj = j + dj, nk = k + dk;
+            if (ni < 0 || nj < 0 || nk < 0 || ni >= nx || nj >= ny || nk >= nz) continue;
+            const std::size_t nidx = grid.index(ni, nj, nk);
+            if (seen[nidx] || grid.tags[nidx] == VoxelTag::Empty) continue;
+            seen[nidx] = 1;
+            stack.push_back(static_cast<Index>(nidx));
+          }
+    }
+    if (reach & 1) {
+      ++held_pieces;
+      if ((reach & 2) && !line.off_line) {
+        LineCandidate c;
+        c.seed = seed;
+        c.line = line;
+        candidates.push_back(c);
+      }
+    } else if (reach & 2) {
+      loaded_unheld = true;
+    }
+  }
+  if (pieces == 0) return 0;
+  if (held_pieces == 0) return kNotHeldNoAnchor;
+  if (loaded_unheld) return kNotHeldLoadedPiece;
+  if (candidates.empty()) return 0;
+
+  // Phase 2 (rule (iii)): only the candidates, in batches. Each batch's pieces are
+  // marked 2 + b, every load entry is given to the piece its node touches, and each
+  // piece is refused only when its own loads turn it about its line.
+  const int node_count = fea_node_count(grid);
+  for (std::size_t b0 = 0; b0 < candidates.size(); b0 += kLineCandidateBatch) {
+    const std::size_t b1 = std::min(candidates.size(), b0 + kLineCandidateBatch);
+    for (std::size_t c = b0; c < b1; ++c) {
+      LineCandidate& lc = candidates[c];
+      lc.lo[0] = nx;
+      lc.lo[1] = ny;
+      lc.lo[2] = nz;
+      remark_piece(grid, seen, stack, lc.seed, 1, static_cast<unsigned char>(2 + (c - b0)),
+                   lc.lo, lc.hi);
+    }
+    for (const NodalLoad& l : loads) {
+      if (l.node < 0 || l.node >= node_count || l.value == 0.0) continue;
+      const long long q[3] = {l.node % nnx, (l.node / nnx) % nny, l.node / (nnx * nny)};
+      unsigned char mark = 0;
+      for (int dk = -1; dk <= 0 && mark < 2; ++dk)
+        for (int dj = -1; dj <= 0 && mark < 2; ++dj)
+          for (int di = -1; di <= 0 && mark < 2; ++di) {
+            const long long vi = q[0] + di, vj = q[1] + dj, vk = q[2] + dk;
+            if (vi < 0 || vj < 0 || vk < 0 || vi >= nx || vj >= ny || vk >= nz) continue;
+            const unsigned char s =
+                seen[grid.index(static_cast<int>(vi), static_cast<int>(vj), static_cast<int>(vk))];
+            if (s >= 2) mark = s;
+          }
+      if (mark < 2) continue;
+      LineCandidate& lc = candidates[b0 + (mark - 2)];
+      const double r[3] = {static_cast<double>(q[0] - lc.line.p0[0]),
+                           static_cast<double>(q[1] - lc.line.p0[1]),
+                           static_cast<double>(q[2] - lc.line.p0[2])};
+      double f[3] = {0.0, 0.0, 0.0};
+      if (l.component >= 0 && l.component < 3) f[l.component] = l.value;
+      lc.m[0] += r[1] * f[2] - r[2] * f[1];
+      lc.m[1] += r[2] * f[0] - r[0] * f[2];
+      lc.m[2] += r[0] * f[1] - r[1] * f[0];
+      lc.s += std::fabs(l.value);
+    }
+    for (std::size_t c = b0; c < b1; ++c)
+      if (loads_turn_it(candidates[c])) return kNotHeldAnchorLine;
+    if (b1 < candidates.size())
+      for (std::size_t c = b0; c < b1; ++c)
+        remark_piece(grid, seen, stack, candidates[c].seed,
+                     static_cast<unsigned char>(2 + (c - b0)), 1, nullptr, nullptr);
+  }
+  return 0;
+}
+}  // namespace
+
+int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
+                        const std::vector<NodalLoad>& loads) {
+  const int node_count = fea_node_count(grid);
+  std::vector<unsigned char> node_flag(static_cast<std::size_t>(node_count), 0);
+  for (const DirichletBC& b : bcs) {
+    if (b.node < 0 || b.node >= node_count) continue;  // the solve's own check speaks
+    if (b.spring > 0.0 && b.released) continue;         // a released spring holds nothing
+    node_flag[static_cast<std::size_t>(b.node)] |= 1;
+  }
+  for (const NodalLoad& l : loads) {
+    if (l.node < 0 || l.node >= node_count || l.value == 0.0) continue;
+    node_flag[static_cast<std::size_t>(l.node)] |= 2;
+  }
+  return grid.voxel_count() <= std::numeric_limits<std::uint32_t>::max()
+             ? not_held_flood<std::uint32_t>(grid, node_flag, loads)
+             : not_held_flood<std::size_t>(grid, node_flag, loads);
+}
+
+bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm) {
+  return max_u_mm > kDisplacementSanityRatio * diagonal_mm;
+}
+
+bool moves_more_than_its_size(const VoxelGrid& grid, const std::vector<double>& density,
+                              const std::vector<double>& displacement_field) {
+  double max_u = 0.0;
+  const std::vector<double>& u = displacement_field;
+  for (std::size_t n = 0; n + 2 < u.size(); n += 3)
+    max_u = std::max(max_u, std::sqrt(u[n] * u[n] + u[n + 1] * u[n + 1] + u[n + 2] * u[n + 2]));
+  int lo[3] = {grid.nx, grid.ny, grid.nz}, hi[3] = {-1, -1, -1};
+  for (int k = 0; k < grid.nz; ++k)
+    for (int j = 0; j < grid.ny; ++j)
+      for (int i = 0; i < grid.nx; ++i) {
+        const std::size_t idx = grid.index(i, j, k);
+        if (grid.tags[idx] == VoxelTag::Empty || !(density[idx] > kIso)) continue;
+        const int p[3] = {i, j, k};
+        for (int d = 0; d < 3; ++d) {
+          lo[d] = std::min(lo[d], p[d]);
+          hi[d] = std::max(hi[d], p[d]);
+        }
+      }
+  if (hi[0] < 0) return false;
+  double diag2 = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    const double e = static_cast<double>(hi[d] - lo[d] + 1) * grid.spacing;
+    diag2 += e * e;
+  }
+  const double diag = std::sqrt(diag2);
+  if (!displacement_beyond_sanity(max_u, diag)) return false;
+  std::fprintf(stderr,
+               "[not held] the part moves %.4g mm, %.4g times its own size (%.4g mm); "
+               "the bound is %.4g\n",
+               max_u, max_u / diag, diag, kDisplacementSanityRatio);
+  return true;
+}
 
 double infill_margin_knockdown(double infill_percent) {
   return infill_margin_knockdown(infill_percent, kKnockdownExponent, kKnockdownFloor);

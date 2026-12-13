@@ -462,6 +462,7 @@ struct LibraryHomeView: View {
         .sheet(isPresented: $settingsOpen, onDismiss: { AppSettings.shared.applyAccent() }) {
             AppSettingsView(settings: AppSettings.shared, projection: ViewProjection.shared, compute: compute,
                             storage: { settingsOpen = false; go(.storage) }, done: { settingsOpen = false })
+                .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
         }
         .confirmationDialog("Ungroup the Library?", isPresented: $confirmUngroup, titleVisibility: .visible) {
             Button("Ungroup", role: .destructive, action: ungroup)
@@ -529,7 +530,7 @@ struct LibraryHomeView: View {
                     // ★ notes28: a draft's changes worked out now from both folders (they were the ones at filing)
                     let changed = draft ? library.changes(of: v, in: part).count : 0
                     Text(!draft ? library.shortTitle(of: v, in: part)
-                         : changed == 0 ? "Not optimized yet" : "\(changed) change\(changed == 1 ? "" : "s") since v\(v.parentNumber ?? v.number)")
+                         : changed == 0 ? "Not run yet" : "\(changed) change\(changed == 1 ? "" : "s") since v\(v.parentNumber ?? v.number)")
                         .dsStyle(DS.TypeScale.caption).foregroundStyle(DS.Color.textTertiary.color)
                 }
                 Spacer()
@@ -749,6 +750,7 @@ struct ProjectFolderView: View {
         .overlay { if exportOpen, let project { exportSheet(project) } }
         .sheet(isPresented: Binding(get: { !library.exportedFiles.isEmpty }, set: { if !$0 { library.exportedFiles = [] } })) {
             ShareSheet(items: library.exportedFiles)
+                .dsTouchSpace()   // his 12-11: a sheet's own touch space (TouchTarget.swift)
         }
         .alert("Rename project", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
@@ -822,7 +824,7 @@ struct LibraryPartCard: View {
     /// ★ A chosen result names itself instead (mockup #lib-project: "PA12 · picked v7b").
     static func line(material: String, optimized: Bool, chosen: String? = nil) -> String {
         if let chosen { return material + " · picked " + chosen }
-        return optimized ? material : material + " · not optimized yet"
+        return optimized ? material : material + " · not run yet"
     }
 
     /// The version strip; ★ the chosen result's version in the accent.
@@ -908,7 +910,7 @@ struct PartFolderView: View {
         case .all: break
         case .top: done = done.filter { $0.marks.contains { $0.stars >= 4 } }
         case .print: done = done.filter { $0.marks.contains(where: \.printThis) }
-        case .strong: done = done.filter { $0.summary?.contains(where: \.accepted) == true }
+        case .strong: done = done.filter { $0.summary?.contains(where: LibraryTileWords.strongEnough) == true }   // ★ #362: the tile's rule
         }
         // ★ a version whose every result is hidden goes (one still reading its results stays)
         if rejected != .shown { done = done.filter { v in v.summary == nil ? rejected == .hidden : !shown(v).isEmpty } }

@@ -774,6 +774,25 @@ void review_fixes() {
     const BreakResult r = organic_break_check(x->ask);
     check(r.verdict == "not_checked" && r.not_checked == "bearing_anchors", "review 3: a job on bearing anchors is not checked");
   }
+  {   // release 29, the reviewer's ruling (2): a load placed beyond its faces (its moment is not carried) is not checked; the
+      // same ask with the load on its faces is unchanged
+    auto x = made("R29P", {{0, 0, 0, 2, 1, 1}}, {1, 0, 0});
+    const BreakResult plain = organic_break_check(x->ask);
+    x->ask.loads.push_back(x->ask.loads.front());
+    x->ask.loads.back().at_point = true;
+    const BreakResult r = organic_break_check(x->ask);
+    std::printf("release 29 point: %s %s (%s); without the point: %s %s, first break %.4f\n", r.verdict.c_str(), r.not_checked.c_str(),
+                r.why.c_str(), plain.verdict.c_str(), plain.not_checked.c_str(), plain.first_resolved.multiple);
+    check(!r.ok && r.verdict == "not_checked" && r.not_checked == "point_load" && r.why.find("load group 2") != std::string::npos &&
+              r.json.find("\"reason\": \"point_load\"") != std::string::npos,
+          "release 29: a load at a point is not checked (\"point_load\", naming its group)");
+    x->ask.loads.back().at_point = false;
+    x->ask.loads.pop_back();
+    const BreakResult again = organic_break_check(x->ask);
+    check(plain.ok && plain.verdict == "pass" && plain.not_checked.empty() && again.ok && again.verdict == plain.verdict &&
+              again.first_resolved.multiple == plain.first_resolved.multiple,
+          "release 29: a load on its faces is checked as before");
+  }
   {   // 13: the loaded face falls 0.15 voxel into a layer INSIDE the grid (a bar 4.03 long under a plate that runs on to
       // x = 6, so the grid holds the layer 4.0 to 4.2): the face is still found
     auto x = made("R13", {{0, 0, 0, 4.03, 2, 2}, {0, 0, 1.99, 6, 2, 3}}, {1, 0, 0});

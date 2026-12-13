@@ -45,9 +45,14 @@
 // round is in two or more pieces BEFORE the rejoin is marked as the split; the path goes on past it.
 #pragma once
 
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "topopt/carve_words.hpp"  // the carve's words on screen (release 30, his 12-12 answer)
 #include "topopt/job.hpp"
 #include "topopt/materials.hpp"
 #include "topopt/settings.hpp"
@@ -99,6 +104,25 @@ enum class CarveCheckFrames {
 // "step_ends" / "every_frame" -> CarveCheckFrames. False for any other name.
 bool carve_check_frames_from_name(const std::string& name, CarveCheckFrames* out);
 const char* carve_check_frames_name(CarveCheckFrames rule);
+
+// THE APP'S LIVE RUN (stage 7 step 15, the engine half). One frame as it goes to frames.bin: the numbers of its FRAME
+// line, and where its record sits in the file. `start_seed` is the start's own seed (a redo's: its input start).
+struct CarveFrameEvent {
+  int start_seed = 0;
+  int step = 0, round = 0;
+  std::uint32_t flags = 0;  // as in frames.bin (to_carve_frames.inc): step end 1, grams checked 2, margin checked 4,
+                            // margin about 8, first split 16, path end 32, fails 64, breaks 128
+  int pieces = 0;
+  double share = 0.0, grams = -1.0, margin = -1.0;
+  double seconds = 0.0;      // since the carve began (a resumed start carries on from the stopped run's last frame)
+  std::uint64_t offset = 0;  // its record in frames.bin
+  std::uint32_t bytes = 0;
+};
+// What a carve throws when its cancel flag was seen: the round under way ends, nothing after it is written. The
+// start's files keep every step end made before it.
+struct CarveCancelled : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 
 struct CarveOptions {
   // THE START (stage 7 step 2; to_carve_start.inc). -1: the start is the file `fill` (below). 0: the main blob
@@ -176,6 +200,17 @@ struct CarveOptions {
   // after it) loads it here first, and its steps are the stopped run's, byte for byte. Empty: the
   // limit starts from the start fill, as before.
   std::string resume_state;
+  // RESUME A STOPPED START (stage 7 step 15, the engine half): carry on in this start's own folder from its last
+  // step end, as `resume.json` there records it (written at each step end that is not the path's end). The start
+  // is made again from its seed (the same bytes), the step designs, the frame list, frames.bin up to that step's
+  // end frame, the remove-only limit and the numbers carried between steps are read back, and the steps after it
+  // run as the unbroken run would run them: the same step designs, byte for byte. Not for a redo.
+  bool resume = false;
+  // The app's live run: read once a round (the round under way ends, then CarveCancelled); each frame as it is
+  // written; each round as it ends (step, round). All optional; none changes a design.
+  const std::atomic<bool>* cancel = nullptr;
+  std::function<void(const CarveFrameEvent&)> on_frame;
+  std::function<void(int step, int round)> on_round;
 
   // Set by carve_redo_job (below) only; a path leaves them as they are.
   int step_base = 0;           // the steps are numbered from this (a redo of path step k is step k)
@@ -226,6 +261,10 @@ struct CarveRedoAsk {
   int settle_rounds = 10, settle_cap = 300, snap_every = 5;
   int threads = -1;  // -1: the input run's own
   bool frames_stl = false;  // TEST ONLY
+  // Stage 7 step 15: the app's live run (CarveOptions').
+  const std::atomic<bool>* cancel = nullptr;
+  std::function<void(const CarveFrameEvent&)> on_frame;
+  std::function<void(int step, int round)> on_round;
 };
 CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                               const SettingsRules& rules, const CarveRedoAsk& ask);
@@ -264,8 +303,80 @@ struct CarveFinishAsk {
   std::string round_box = "floor";  // finish.round_box: "floor", "walls", "off"
   int threads = 0;                  // the finish's threads (0: the machine's cores, at most 8); the bytes never change
   bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
+  bool no_thin = false;             // TEST ONLY (--finish-no-thin): the weld's input not thinned first (mesh_thin.hpp)
+  bool whole_weld = false;          // TEST ONLY (--finish-whole-weld): the whole file welded, not near the keeps only
 };
 CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                                 const SettingsRules& rules, const CarveFinishAsk& ask);
+
+// THE JOB MODES (stage 7 step 9; to_carve_job.inc; the keys in stage-7-app-plan.md section B2, parsed and checked by
+// parse_job into JobDescription::carve). `topopt-cli run <job.json> --runs DIR` with mode "carve_path",
+// "carve_redo" or "carve_finish" runs the carve the dev doors run, the keys mapped one to one:
+//   carve_path   -> carve_job, one start after another (carve.start_seeds; Topology Optimization the main blob
+//                   once), into <runs>/<carve.run>/start<seed>/: carve.rungs, carve.step_end (B2's "preview10" is
+//                   CarveStepEnd::Net10), carve.settle, carve.snap_every, carve.check_frames; Generative Design is
+//                   remove only;
+//   carve_redo   -> carve_redo_job (input.*, carve.settle, carve.snap_every);
+//   carve_finish -> carve_finish_job (input.*, finish.tubes, finish.round_box, finish.grid_resolution).
+// The FRAME, REDO and FINISH lines go to stdout as the engine makes them, then one CARVE line (run, mode, process,
+// role, state, starts, passes, setup_hash). Inputs are named by run, start, step and round, never by a file path.
+// Before anything runs: the run id must be new in the runs folder; a redo's input must be a Topology Optimization
+// preview on this grid, a finish's a final frame (a final path's or a redo's), a final's preview a preview with
+// the same process, seeds and steps; and their setup_hash (job_setup_hash) must be this job's, else "the setup
+// changed since this preview". The run's record, <runs>/<carve.run>/run.json, is written before the first start
+// and at the end (and goes into each start's carve.json as "job"): run, mode, process, role, exact, step_end,
+// check_frames, soft_floor, resolution and resolution_used, setup_hash, the pairing (preview_run, input,
+// input_frame), every start's seed, kind and state, the run's state, and a redo's or finish's passes and reason.
+// A start that fails is recorded and the next one runs; throws JobError when the job is refused or no start made
+// a result.
+struct CarveModeAsk {
+  std::string runs_dir;  // the project's runs folder (the worker's --runs; the iPad bridge passes its own)
+  int threads = 0;       // > 0: the solver's threads (topopt-cli --threads); 0: each engine's own default
+  // STAGE 7 STEP 15 (the engine half). `resume`: carry on the STOPPED run `carve.run` (carve_run_state "stopped"; a
+  // carve_path only): its finished starts are kept, a start stopped after a step end carries on from it
+  // (CarveOptions::resume), a start with none runs from its beginning. The job must be the run's own (its setup
+  // fingerprint). `cancel` (read once a round), `on_frame`, `on_round`: CarveOptions'.
+  bool resume = false;
+  const std::atomic<bool>* cancel = nullptr;
+  std::function<void(const CarveFrameEvent&)> on_frame;
+  std::function<void(int start_seed, int step, int round)> on_round;
+};
+struct CarveModeResult {
+  std::string run_json;                // <runs>/<carve.run>/run.json
+  std::vector<std::string> summaries;  // each start's carve.json that was made
+  std::string state;                   // "done" (at least one start made its result), "cancelled", "failed"
+  bool passes = true;                  // carve_redo / carve_finish: the result passes (B2)
+  int failed_starts = 0;
+  bool cancelled = false;              // the cancel flag was seen: run.json says "cancelled"; nothing is thrown
+  bool resumed = false;                // a stopped run carried on
+};
+CarveModeResult carve_mode_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
+                               const SettingsRules& rules, const CarveModeAsk& ask);
+
+// A RUN'S STATE, FROM ITS FILES ALONE (stage 7 step 15): "none" (no run.json), "done", "cancelled", "failed", or
+// "stopped": its record says it was running (nothing is running it now: the caller does not ask about a run it is
+// running) and a carve_path start kept work to carry on from (a finished start, or a step end), so
+// carve_mode_job with `resume` carries it on. A stopped redo or finish has no step end to carry on from: "failed"
+// (run it again).
+std::string carve_run_state(const std::string& runs_dir, const std::string& run);
+
+// HOW MUCH MEMORY ONE CARVE RUN TAKES, in GB of 2^30 bytes (TOSurface 12-12, measured): it goes with the grid's
+// cubes (nx*ny*nz after the design box pads the part's grid), not with the resolution: 0.25 GiB + 9 KiB a cube, at
+// least 0.5 GiB (the measured peak with a margin of at least 1.21x; the finish takes less than its carve). Its
+// starts run one after another, so they do not add.
+double carve_memory_gb_for_cubes(long long cubes);
+// The grid a carve of `job` runs on (carve_job's own setup up to its grid: the part imported from job_dir, no
+// solve). Throws JobError when the part does not import or the job does not set up.
+struct CarveGridSize {
+  int nx = 0, ny = 0, nz = 0;
+  long long cubes = 0;
+  double spacing_mm = 0.0;
+};
+CarveGridSize carve_grid_size(const JobDescription& job, const std::string& job_dir);
+// The job's own grid, at its root resolution: the figure to check before a run.
+double carve_memory_estimate_gb(const JobDescription& job, const std::string& job_dir);
+// When only the resolution is known: a cube-shaped grid (resolution^3 cubes). A part with a large design box can
+// pass it; a slim part takes far less. Prefer the job's own figure.
+double carve_memory_estimate_gb(int resolution);
 
 }  // namespace topopt

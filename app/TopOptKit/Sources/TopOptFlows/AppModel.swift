@@ -34,6 +34,9 @@ public final class AppModel: ObservableObject {
     /// gravity + run), OWNED here so it survives navigation (M7.x-persist-a). Nil on
     /// Home before any project is opened.
     @Published public private(set) var project: ProjectModel?
+    /// ★ Release 30, load placement: the unit his last picked mesh was imported in (a STEP file: millimetres). A new part's
+    /// load wizard starts in it (`ForceModel.placeUnit`).
+    public private(set) var importUnit: PartUnit = .millimetres
     /// Live projects keyed by their `RecentProject.id`, so opening a recent within
     /// this launch restores the exact in-progress state rather than an empty one.
     var projectsById: [UUID: ProjectModel] = [:]   // ★ notes 11-23: internal (AppModel+Results)
@@ -42,9 +45,8 @@ public final class AppModel: ObservableObject {
 
     /// The chosen print process; selects the material family offered.
     @Published public var process: ProcessKind = .fdm
-    /// Import-draft "minimize plastic" toggle, carried into the new project. On →
-    /// pursue material reduction; off → just handle the forces. Default on.
-    @Published public var minimizePlastic = true
+    // ★ Stage 7 step 16 (his fork 2 pick b): the sheet's "Minimize plastic" toggle went with the Plastic row; a new project
+    // starts as Topology Optimization (the Setup page's Process).
     /// Import-draft optimize resolution/quality, carried into the new project.
     @Published public var quality: RunQuality = .fast
     /// Selected material name per family (kept independently so switching the
@@ -358,8 +360,11 @@ public final class AppModel: ObservableObject {
     /// not a second builder: the load case, the resolution, the material, the
     /// protections and the lattice block must be the ones the user configured,
     /// and re-authoring them is how two front-ends drift.
+    /// ★ release 29 item 1 (LatticeReview's spec, approved 12-01): the Lattice stage's checked job reads only Topology's loads
+    /// and anchors — its protections are the fixed-face skins alone (`ProjectModel.latticeStageProtections`), never Topology's
+    /// Protect. Flexible keeps today's request (not in this item).
     public func makeLatticeRunRequest() -> RunRequest? {
-        guard let base = makeRunRequest() else { return nil }
+        guard let base = makeRunRequest(lattice: true, latticeStage: true) else { return nil }
         return base.withJobMode("lattice_part")
     }
 
@@ -367,12 +372,22 @@ public final class AppModel: ObservableObject {
     /// lattice block, whatever the Lattice stage left switched on. The lattice rides only the runs that say so (⌃ "Optimize,
     /// then lattice", the Lattice stage's and page's own Optimize), so the default keeps every other caller as it was.
     public func makeRunRequest(lattice withLattice: Bool = true) -> RunRequest? {
+        makeRunRequest(lattice: withLattice, latticeStage: false)
+    }
+
+    /// `latticeStage`: the Lattice stage's own checked job (`makeLatticeRunRequest`), which reads no Topology Protect.
+    private func makeRunRequest(lattice withLattice: Bool, latticeStage: Bool) -> RunRequest? {
         guard let project, let file = project.importedFile,
               let materialsPath, let rulesPath else { return nil }
         // ★ ONE emission for the protections AND the lattice regions (ruling 2): a protected,
         // latticed face is protected to the depth its prism emits, so both read the same regions
-        let emission = project.latticeJobRegions()
-        let protections = project.faceProtectionSpecs(emission: emission)
+        let main = project.latticeJobMainRegions()
+        // ★ release 29 (the reviewer's fork 2, 12-09, (a)): Topology's own Optimize that carries the lattice ("Optimize, then
+        // lattice", the Lattice page's Optimize) is Topology's run, started where his Protect is set — it sends release 28's
+        // request byte for byte (`topologyLatticeJobRegions`: Protect keep and skin as release 28 laid them), so a Protect +
+        // Anchor whole face is protected at his Protect depth there, never the skin's D (LatticeReview's B1)
+        let topologyRun = withLattice && !latticeStage
+        let emission = topologyRun ? project.topologyLatticeJobRegions(main: main) : project.latticeJobRegions(main: main)
         // The lattice block, gated by the core-read certifiable limits (handoff
         // 2026-07-29-lattice-mode-ui). runSpec returns nil unless lattice mode is on and
         // the settings are runnable-as-certified, so a non-lattice project yields the
@@ -392,10 +407,26 @@ public final class AppModel: ObservableObject {
         let latticeSpec = withLattice ? project.latticeRunSpec(emission: emission) : nil
         // ★ release 27 item 3: the fixed-face skins' protections ride a job that carries the lattice, and only one — each at
         // the deepest face region naming its face that core keeps in `regions` (its depth tie); Topology's own Optimize sends
-        // exactly what it did
-        let jobProtections = latticeSpec.map {
-            project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart)
-        } ?? protections
+        // exactly what it did.
+        // ★ release 29 item 1: Topology's Protect is Topology's — its Optimize, and the Optimize that carries the lattice (with
+        // no lattice block it reads the lattice groups' own slabs, never a skin); the Lattice stage's checked job reads none
+        // of it (`latticeStageProtections`). Flexible keeps today's request.
+        let jobProtections: FaceProtectionSpecs
+        if latticeStage, project.usesLatticeList {
+            jobProtections = latticeSpec.map { project.latticeStageProtections(emission: emission, wholePart: $0.wholePart) }
+                ?? ([], FaceProtection.defaultDepthMM, [], [], [], [])
+        } else if topologyRun {
+            // ★ fork 2: release 28's reading of release 28's emission, as 4ce123c2 sent it
+            let protections = project.faceProtectionSpecs(emission: emission, topologyProtect: true)
+            jobProtections = latticeSpec.map {
+                project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart, topologyProtect: true)
+            } ?? protections
+        } else {
+            let protections = project.faceProtectionSpecs(emission: latticeSpec == nil ? main : emission)
+            jobProtections = latticeSpec.map {
+                project.withAnchorSkin(protections, emission: emission, wholePart: $0.wholePart)
+            } ?? protections
+        }
         // ★ B6 (note 23b): a job carrying the lattice leaves out the Topology groups switched off in Lattice Setup
         let leftOut = latticeSpec == nil ? [] : project.latticeLeftOutGroups
         let lc = project.loadCase(leavingOut: leftOut)
@@ -681,7 +712,6 @@ public final class AppModel: ObservableObject {
         pendingUnitPath = nil
         pendingDiagnostics = nil
         importRefusal = nil
-        minimizePlastic = true   // reset the draft toggle to the default
         quality = .fast
         importSheetPresented = true
     }
@@ -706,6 +736,7 @@ public final class AppModel: ObservableObject {
     /// raises the unit question, because neither format carries a unit the core
     /// can trust.
     public func pickedFile(atPath path: String, displayName: String? = nil) {
+        importUnit = .millimetres   // ★ release 30: until a mesh's unit question says otherwise
         let name = displayName ?? (path as NSString).lastPathComponent
         let lower = path.lowercased()
         let isSTEP = lower.hasSuffix(".step") || lower.hasSuffix(".stp")
@@ -745,6 +776,7 @@ public final class AppModel: ObservableObject {
     @discardableResult
     public func resolveUnits(_ unit: PartUnit) -> Bool {
         guard let path = pendingUnitPath, let prompt = pendingUnitPrompt else { return false }
+        importUnit = unit   // ★ release 30: the load wizard starts in it
         pendingUnitPrompt = nil
         pendingUnitPath = nil
         // The ORIGINAL file's verdict: a rescale rewrites a clean, already-welded
@@ -919,9 +951,9 @@ public final class AppModel: ObservableObject {
         let pm = ProjectModel(id: recent.id, name: name, material: material,
                               process: process, importedFile: file, importedMesh: importedMesh,
                               paramsLocked: false)
-        pm.minimizePlastic = minimizePlastic
         pm.quality = quality
         AppSettings.shared.apply(to: &pm.force)   // ★ B5 (Q12): the new part starts from the app's default margin
+        if importUnit != .millimetres { pm.force.setPlaceUnit(importUnit) }   // ★ release 30: the wizard starts in its unit
         projectsById[recent.id] = pm
         project = pm
         recentProjects.insert(recent, at: 0)
@@ -1046,6 +1078,7 @@ public final class AppModel: ObservableObject {
         var d = live
         d.id = fresh ? UUID() : (VersionDraftLinks.usable(libraryDrafts[project.id], store) ?? UUID())
         d.optimized = nil
+        d.forgetMadeWithBeforeStage7()   // ★ stage 7 step 16: a draft has not run; it is its Process
         d.savedAt = now()
         let model = project.modelSourceURL ?? URL(fileURLWithPath: store.modelPath(id: project.id, fileName: live.modelFileName))
         do { try store.save(d, modelSource: model) } catch {

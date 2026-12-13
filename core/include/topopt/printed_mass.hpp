@@ -20,6 +20,8 @@
 
 #include <vector>
 
+#include "topopt/build_frame.hpp"  // BuildFrameRotation (release 29, C)
+#include "topopt/report.hpp"  // DroppedPiece (release 29, C)
 #include "topopt/voxel.hpp"
 
 namespace topopt {
@@ -64,5 +66,64 @@ inline constexpr double kStage2BottomSkinMm = 0.6;
 PrintedMass printed_mass_shell(const VoxelGrid& grid, const std::vector<double>& density,
                                double iso, double wall_mm, double top_mm, double bottom_mm,
                                double infill_percent, double material_density_g_cm3);
+
+// ---- Release 29 (C, D, E): what the export drops, read from the grid's bodies -----
+
+// The grams basis a version's grams are on (analyze.cpp): the shell model at the job's
+// walls, skins and infill (stage 2, no lattice), else the solid volume.
+struct PieceGramsBasis {
+  bool shell = false;
+  double wall_mm = 0.0, top_mm = 0.0, bottom_mm = 0.0;
+  double infill_percent = 100.0;
+  double material_density_g_cm3 = 1.0;
+};
+
+// The kept part's voxels: every voxel of the drawn part (`part`, grid-indexed) whose
+// centre lies inside a keep region, the voxels the load case freezes (loadcase.cpp,
+// item KEEP). The region's air is not a kept part. Empty when `keeps` is.
+std::vector<char> keep_voxel_mask(const VoxelGrid& grid, const std::vector<KeepRegion>& keeps,
+                                  const std::vector<char>& part);
+
+// Per body, 1 when the export drops it: carrying_body_shells' own decision on the grid.
+// With a Load and a Fixture voxel, or a Fixture voxel and no Load voxel (and some body
+// holding one), every body that carries nothing; otherwise (or when no body carries)
+// every body but the largest, as the single largest shell is kept.
+std::vector<char> dropped_bodies(const PrintedBodies& bodies);
+
+// A piece carried into the frame the file is written in when its version is baked
+// (export_variant_mesh's rotate_mesh, the same rotation): the centre rotated, the box
+// the axis-aligned box of its eight rotated corners.
+void piece_to_build_frame(DroppedPiece& piece, const BuildFrameRotation& rotation);
+
+struct PieceList {
+  std::vector<DroppedPiece> listed;  // the `max_listed` largest, largest first
+  long long more_count = 0;          // the rest, summed
+  double more_grams = 0.0;
+  double more_share = 0.0;
+};
+// The bodies `dropped` marks, each with its centre, box, printed grams (one shell pass
+// over a field holding only them), share of all printed voxels, and whether it has a
+// voxel inside or 26-adjacent to a keep voxel (`keep_mask`, may be empty).
+PieceList dropped_piece_list(const VoxelGrid& grid, const PrintedBodies& bodies,
+                             const std::vector<char>& dropped, const std::vector<char>& keep_mask,
+                             const PieceGramsBasis& basis, std::size_t max_listed = 64);
+
+// Release 29 (E): a grid with a Fixture voxel, and a printed keep voxel on a body that
+// holds no Fixture voxel. False when `keep_mask` is empty or no Fixture voxel is tagged.
+bool kept_part_loose(const PrintedBodies& bodies, const std::vector<char>& keep_mask);
+
+// Release 29 (D): the drawn part (`drawn`, grid-indexed) and the version's kept bodies
+// (those `dropped` does not mark) each flooded 26-connected with the keep voxels left
+// out. Pieces are grouped by (drawn piece, full printed body with the keep voxels): two
+// pieces of one group are joined only through kept voxels. For each group of two or
+// more, every piece but the largest (64 at most, largest first). A version piece's
+// drawn piece is the first one the drawn flood meets it in (a piece wholly outside the
+// drawn part, in a design box, has none and is not listed).
+std::vector<DroppedPiece> joined_by_kept_part(const VoxelGrid& grid, const PrintedBodies& bodies,
+                                              const std::vector<char>& dropped,
+                                              const std::vector<char>& keep_mask,
+                                              const std::vector<char>& drawn,
+                                              const PieceGramsBasis& basis,
+                                              std::size_t max_listed = 64);
 
 }  // namespace topopt

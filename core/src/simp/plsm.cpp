@@ -697,8 +697,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   }
 
   // ── the basis ─────────────────────────────────────────────────────────────
-  const PlsmCsr Psi = plsm_build_A(nx, ny, nz, L, basis, threads);
-  const PlsmCsr PsiT = plsm_transpose(Psi, threads);
+  // CARVE MEMORY (brief_carve_memory B1): the table worked out when needed, not stored twice (plsm_basis.hpp
+  // PlsmPsiTable): every product and every sum as the two stored tables gave them, so the same bytes.
+  const PlsmPsiTable psi_table(nx, ny, nz, L, basis, threads);
+  const PlsmPsiView Psi = psi_table.A();
+  const PlsmPsiView PsiT = psi_table.At();
   std::vector<double> psi_sum(n, 0.0);
   {
     const std::vector<double> ones(L.count(), 1.0);
@@ -1254,6 +1257,21 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // NET MOVE (PlsmOptions::settle_span > 1): the last settle_span counted shapes, oldest first, as
   // the design cells' occupancy (float, in the measure's cell order).
   const bool settle_net = settle_on && plsm.settle_span > 1;
+  // ★ THE CALM SURFACE WITH THE CAREFUL STEP END (stage 7, the sample study of 12-12, the coordinator's (4)):
+  // with the calm term on, plastic moves (not remove only) and the per-round settle stop (settled10), the
+  // re-fit is left out. The calm term reads phi across the skin (phi / |grad phi| over a band of 3 cubes),
+  // and between re-fits it bends phi's slope there; each re-fit puts the slope back to one, the calm push
+  // changes, and the skin moves again. On the bracket's careful step the skin itself (the cubes changing
+  // side of 0.5) moved 0.05-0.12 of a cube every round, most in the round after each re-fit, against the
+  // 0.0237 line, and the step ran to the 300-round cap (a re-fit every 10 rounds or half the move limit
+  // alike; the re-fit reported moving the skin 3.7 mm rms, 0.45 mm without the calm term). With no re-fit
+  // the same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
+  // only: the re-fit runs as written (the same bytes).
+  const bool calm_no_refit = calm_on && settle_on && !settle_net && !ro_on;
+  if (calm_no_refit)
+    std::fprintf(stderr,
+                 "[calm] the careful step end: no re-fit while the calm surface is on (each re-fit changes the "
+                 "calm term's push, and the skin would move again every few rounds)\n");
   std::deque<std::vector<float>> settle_net_ring;
   if (settle_net)
     std::fprintf(stderr,
@@ -1275,8 +1293,14 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  "moved more than %.3f of a cube (%.3f mm) since it was built, and every %d rounds\n",
                  plsm.map_move_cubes, plsm.map_move_cubes * h, plsm.map_every);
   }
+  // CARVE MEMORY (brief_carve_memory B2; fea.hpp MgMapAsideScope): while the step runs, a solve outside the state
+  // solves (the margin probe's, a frame's own estimate) sets the idle kept map aside before it builds its own solver,
+  // so the two never sit side by side; the next round builds a fresh map, the kept one byte for byte.
+  std::optional<MgMapAsideScope> map_aside;
+  if (map_keeper) map_aside.emplace(map_keeper.get());
   std::vector<double> map_occ;
   int map_it = 0, map_moved = 0, map_every_n = 0, map_fresh = 0, map_rounds = 0, map_built_rounds = 0;
+  int map_after_aside = 0, map_aside_seen = 0;
   // THE SOFT FLOOR (stage 7 step 10c; PlsmOptions::soft_floor_band_mm): each design cell's push factor near the
   // design box's faces (empty: off, nothing below reads it). The distance to kept cells is a 3x3x3 chamfer (two
   // passes), in mm.
@@ -1568,11 +1592,15 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
       break;
     }
     if (map_keeper) {  // stage 7 step 10b: a map built this round is now the kept one; this round's shape is its
+      const int aside_now = map_keeper->counts().set_aside;
+      const bool was_aside = aside_now > map_aside_seen;
+      map_aside_seen = aside_now;
       if (map_scope->built() > 0) {
         map_occ = occ;
         map_it = it;
         ++map_built_rounds;
-        if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
+        if (map_why == nullptr && was_aside) ++map_after_aside;  // B2: set aside for another solver since
+        else if (map_why == nullptr) ++map_fresh;  // the kept map could not serve (fea.hpp MgMapKeeper::Counts)
         else if (map_why[0] == 'm') ++map_moved;
         else if (map_why[0] == 'e') ++map_every_n;
       }
@@ -2300,7 +2328,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // probe certifies (iteration 10, 20 ...) -- the one that ships -- is a freshly
     // re-normalised function (Wei 2018; research 3a candidate 3).
     const bool refit_now =
-        plsm.refit_every > 0 &&
+        plsm.refit_every > 0 && !calm_no_refit &&
         (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
     if (refit_now) {
       settle_refit_it = it;  // the soft floor's quiet count (step 10c fix); read only with the soft floor on
@@ -2581,16 +2609,18 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     const MgMapKeeper::Counts mc = map_keeper->counts();
     std::fprintf(stderr,
                  "[map] step vf %.4g: %d rounds, %d on a fresh coarse map (the first round, %d as the shape "
-                 "moved, %d every %d rounds, %d as the kept map could not serve); state solves: %d on a kept "
+                 "moved, %d every %d rounds, %d after it was set aside for another solver (%d times in all), %d as "
+                 "the kept map could not serve); state solves: %d on a kept "
                  "map (%d made again for new stiffness, %.0f cubes changed and %.0f of %d level-1 columns summed "
                  "again each on average; %.0f ms a solve), %d built one (%.0f ms a solve); kept maps that did not "
                  "carry their solve (made again) %d; not usable %d\n",
                  options.volume_fraction, map_rounds, map_built_rounds, map_moved, map_every_n, plsm.map_every,
-                 map_fresh, mc.kept, mc.updated,
+                 map_after_aside, mc.set_aside, map_fresh, mc.kept, mc.updated,
                  mc.updated > 0 ? static_cast<double>(mc.elements_updated) / mc.updated : 0.0,
                  mc.updated > 0 ? static_cast<double>(mc.columns_updated) / mc.updated : 0.0, mc.columns,
                  mc.kept > 0 ? mc.ms_kept / mc.kept : 0.0, mc.built, mc.built > 0 ? mc.ms_built / mc.built : 0.0,
                  mc.redone, mc.unusable);
+    map_aside.reset();  // before the keeper it points at
     map_keeper.reset();
   }
 

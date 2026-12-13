@@ -47,7 +47,9 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     char area[64];
     std::snprintf(area, sizeof area, "%.0f mm\u00B2 needs support", now.area_mm2);
     std::string reason;
-    if (a.accepted)
+    if (!r.not_held.empty())
+      reason = r.not_held;  // release 29 (F1): not held says so, never a margin
+    else if (a.accepted)
       reason = "Strong enough printed this way: " + x(a.margin_effective) + " (needs " +
                x(r.margin_required) + "); " + area;
     else if (a.margin.interlayer <= a.margin.in_plane)
@@ -519,7 +521,23 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     options.stress_reading_mm = reading_size_for_job_mm(job.material);
   const KnockdownSpec knockdown = knockdown_spec_for(options);
 
+  // LOAD SCENARIOS (rulings 2026-10-26 03:45 and 12:46): EVERY scenario certified on
+  // this design (the export, for strengthen's verify), the worst governs. Their supports
+  // and loads on the certified grid (the design box's when a mesh was voxelized onto
+  // it), the weak springs sized for the material. One load case: the one solve, as
+  // always.
+  std::vector<SimpScenario> cert_scenarios =
+      loadcase && !options.scenarios.empty()
+          ? sized_scenarios(expand_for_mesh ? domain.scenarios : options.scenarios,
+                            material.youngs_modulus_mpa, cert_grid.spacing)
+          : std::vector<SimpScenario>();
   // ── THE single analysis solve — no optimization ─────────────────────────────
+  // NOT HELD (release 29, F1b), the backstop for a weakly held body, on this BINARY
+  // design only (analyze.hpp kDisplacementSanityRatio: never on a density solve):
+  // every converged certification solve (each scenario's, in order) whose part moves
+  // more than ten times its own size is not accepted, decided here, before the
+  // scenario reports and the verdict are built; the first one names the reason.
+  std::size_t certify_calls = 0;
   auto certify_one = [&](const std::vector<DirichletBC>& cbcs,
                          const std::vector<NodalLoad>& cloads) {
     auto solve = [&](const StressView* view, const std::vector<NodalLoad>& l) {
@@ -542,22 +560,36 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
         score_orientations, resolve_build_direction_is_inferred(options),
         bake_plan.auto_apply, /*printed_iso=*/0.5, /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, view);
     };
+    // Release 29 F1b: the reading this call returns (after any hinge retry below) is checked once.
+    auto held = [&](FixedDesignAnalysis r) {
+      const std::size_t call = certify_calls++;
+      if (!r.non_convergent &&
+          moves_more_than_its_size(design_grid, density, r.displacement_field)) {
+        r.accepted = false;
+        if (result.not_held.empty())
+          result.not_held = call < cert_scenarios.size()
+                                ? scenario_not_held_reason(cert_scenarios[call].name,
+                                                           kNotHeldMovesTooFar)
+                                : std::string(kNotHeldMovesTooFarReason);
+      }
+      return r;
+    };
     // STAGE 7 STEP 8 FIX (2): a solve that could not converge because of HINGES is solved again with them out of
     // the solve (hinge_retry.hpp). A solve that converged is never touched.
-    if (job.lattice.present) return solve(nullptr, cloads);
+    if (job.lattice.present) return held(solve(nullptr, cloads));
     const bool grouped = &cloads == &loads;
     HingeRetry hr;
     FixedDesignAnalysis fa = certify_with_hinge_retry(
         design_grid, density, cbcs, cloads, grouped ? load_group_sizes : std::vector<std::size_t>{},
         grouped ? load_group_ids : std::vector<std::size_t>{}, solve, &hr);
-    if (!hr.tried) return fa;
+    if (!hr.tried) return held(std::move(fa));
     if (hr.rejected) {
       std::fprintf(stderr,
                    "[analyze] the solve did not converge; %lld cube(s) of this file are joined to the supports only "
                    "by an edge or a corner (a hinge), and they carry %.3g %% of a load group's force, more than its "
                    "share: no reading\n",
                    hr.out_cubes, 100.0 * hr.moved_share);
-      return fa;
+      return held(std::move(fa));
     }
     char moved_note[160] = "";
     if (hr.moved)
@@ -570,18 +602,8 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
                  "an edge or a corner (a hinge): solved again with them out of the solve (their grams still count)%s\n",
                  hr.out_cubes, moved_note);
     if (fa.non_convergent) std::fprintf(stderr, "[analyze] ... and that solve did not converge either: no reading\n");
-    return fa;
+    return held(std::move(fa));
   };
-  // LOAD SCENARIOS (rulings 2026-10-26 03:45 and 12:46): EVERY scenario certified on
-  // this design (the export, for strengthen's verify), the worst governs. Their supports
-  // and loads on the certified grid (the design box's when a mesh was voxelized onto
-  // it), the weak springs sized for the material. One load case: the one solve, as
-  // always.
-  std::vector<SimpScenario> cert_scenarios =
-      loadcase && !options.scenarios.empty()
-          ? sized_scenarios(expand_for_mesh ? domain.scenarios : options.scenarios,
-                            material.youngs_modulus_mpa, cert_grid.spacing)
-          : std::vector<SimpScenario>();
   // TO rebuild stage 1 (face loads only; the voxel path is untouched): a loaded node
   // with no material around it in this file (load_void_nodes.hpp). A small share of
   // a group moves to the group's nearest loaded node with material; more refuses the
@@ -622,6 +644,44 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
       return result;  // result.analysis stays the default: not accepted, margin 0
     }
   }
+  // NOT HELD (release 29, F1, rules (i) and (ii); analyze.hpp solve_not_held_rule):
+  // right before the certification, on the grid, bcs and loads each solve would be
+  // given (every scenario's own). A design not held in any one is refused here with
+  // the reason, through the rejected route above: no solve, no stress field, no
+  // fields.bin; only analysis_report.json.
+  {
+    std::string why;
+    if (cert_scenarios.empty()) {
+      why = not_held_reason(solve_not_held_rule(design_grid, cert_bcs, loads));
+    } else {
+      for (const SimpScenario& sc : cert_scenarios)
+        if (const int rule = solve_not_held_rule(design_grid, sc.bcs, sc.loads); rule != 0) {
+          why = scenario_not_held_reason(sc.name, rule);
+          break;
+        }
+    }
+    if (!why.empty()) {
+      std::fprintf(stderr, "[not held] %s: no solve run\n", why.c_str());
+      result.not_held = why;
+      result.margin_required = options.margin_stop;
+      VariantReport vr;
+      vr.accepted = false;
+      vr.margin_required = options.margin_stop;
+      vr.rejection_reason = why;
+      JobReport report;
+      report.material = job.material;
+      report.rejected.push_back(vr);
+      std::error_code ec;
+      std::filesystem::create_directories(out_dir, ec);
+      if (ec)
+        throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+                       ec.message());
+      result.report_json = job_report_json(report);
+      result.report_path = join_path(out_dir, "analysis_report.json");
+      write_text_file(result.report_path, result.report_json);
+      return result;  // result.analysis stays the default: not accepted, no field
+    }
+  }
   std::vector<ScenarioFields> an_scenario_fields;
   if (cert_scenarios.empty()) {
     result.analysis = certify_one(cert_bcs, loads);
@@ -636,6 +696,9 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     result.scenarios = std::move(sc.reports);
     result.unheld_scenario = std::move(sc.unheld);
   }
+  // F1b (certify_one above): a scenario that moved too far refuses the version even
+  // when another scenario governs the margin.
+  if (!result.not_held.empty()) result.analysis.accepted = false;
   const FixedDesignAnalysis& a = result.analysis;
   // The orientation this re-analysis certifies, and the rotation the exported
   // geometry carries (empty when the export stays in model coordinates).
@@ -1064,8 +1127,11 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
   vr.contact_released = a.contact_released;
   vr.contact_load_share = a.contact_load_share;
   vr.scenarios = result.scenarios;  // LOAD SCENARIOS (empty when none)
+  // NOT HELD (release 29, F1b) names its own rule first: the part moved more than ten
+  // times its size, so no other reason describes it.
   if (!a.accepted)
-    vr.rejection_reason = !load_path_ok ? std::string(kLoadPathNotConnectedReason)
+    vr.rejection_reason = !result.not_held.empty() ? result.not_held
+                          : !load_path_ok ? std::string(kLoadPathNotConnectedReason)
                           : !result.unheld_scenario.empty()
                               ? scenario_unheld_reason(result.unheld_scenario)
                           : a.contact_held_by_sliding ? std::string(kAnchorsSlidingReason)

@@ -201,6 +201,26 @@ public final class ProjectModel: ObservableObject {
     /// set), so it lives outside `lattice`: never an undo step, never a rebake, never a draft (`LibrarySettings.same`).
     @Published public var latticePageManual = false
 
+    /// ★ Release 29 (the reviewer's 12-09 B): the notes seen on this version's results, kept in its project file (`snapshot`).
+    /// Only this version's own count (`VersionNotesSeen.version` == `id`): after a move to the next version (`becomeVersion`),
+    /// or in a copied file, nothing is seen yet. Not published: never a redraw, never an undo step.
+    public var notesSeen: VersionNotesSeen?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (`ProjectSnapshot.sentShape`); nil: the
+    /// stage works on the part as imported.
+    @Published public var sentShape: SendToLatticeShape?
+
+    /// The note `key` was seen on this version.
+    public func hasSeenNote(_ key: String) -> Bool { notesSeen?.contains(key, in: id) ?? false }
+
+    /// Mark `key` seen on this version. True the first time (the note is said), false once seen.
+    @discardableResult
+    public func markNoteSeen(_ key: String) -> Bool {
+        guard !hasSeenNote(key) else { return false }
+        let mine = notesSeen.flatMap { $0.version == id ? $0.keys : nil } ?? []
+        notesSeen = VersionNotesSeen(version: id, keys: mine + [key])
+        return true
+    }
+
     /// THE ARTIFACTS A RE-LATTICE NEEDS (task 2026-08-02-lattice-a-variant): the
     /// EXACT job document that produced this project's current results, and that
     /// run's `design.bin` (each variant's own density field).
@@ -261,12 +281,23 @@ public final class ProjectModel: ObservableObject {
     /// "Minimize plastic": pursue material reduction (the variant ladder). On with
     /// no forces → self-weight removal; on with forces → removal under the forces;
     /// off with forces → one conservative force-adequate variant. Default on.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone and every project opens as Topology Optimization, so
+    /// this stays true; the run's request still reads it until step 18 builds the new job. (The true-loads report's
+    /// Strengthen button still sets it false until step 18 replaces that button.)
     @Published public var minimizePlastic = true
-    /// Release 26: "Generative" on the strengthen side (stage 6's search for the lightest part that meets the margin).
-    /// Shown only while "Redesign to strengthen" is chosen (his 11-29); off by default; saved with the project.
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone; nothing sets it, so it stays false.
     @Published public var generative = false
     /// ★ Release 27 item 2: Calm surface (Off / Manual), saved with the project.
     @Published public var calmSurface = CalmSurface()
+    /// ★ Stage 7 step 16: the Setup page's Process, Starts to try, Member size, Round tube members, Full strength check and
+    /// Exact shape, saved with the project.
+    @Published public var carve = CarveSettings()
+    /// ★ Stage 7 step 16: how this version was made before stage 7 (its file's Plastic and Generative), kept only while its
+    /// results are the ones it ran with, so the Library keeps its label. Never shown, never sent.
+    public var madeWithBeforeStage7: MadeWithBeforeStage7?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint this version's carve runs were made with; nil until
+    /// one starts. A fingerprinted edit on a version with runs makes the next version (`moveToNextVersionIfCarveSetupChanged`).
+    public var carveSetup: String?
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -398,8 +429,14 @@ public final class ProjectModel: ObservableObject {
         self.restoreWarning = Self.unresolvableGroupsWarning(
             selection: snapshot.selection, faceCount: importedMesh.faceCount)
         self.force = snapshot.force
-        self.minimizePlastic = snapshot.minimizePlastic ?? true
-        self.generative = snapshot.generative ?? false   // ★ release 26
+        // ★ Stage 7 step 16 (his fork 2 pick b, plan section C "What old saved projects open as"): an old file's Plastic
+        // (Strengthen) and Generative are read and ignored — the project opens as Topology Optimization. A version that RAN
+        // with them keeps them as its record (`madeWithBeforeStage7`), so the Library keeps the label it was made with.
+        self.minimizePlastic = true
+        self.generative = false
+        self.madeWithBeforeStage7 = MadeWithBeforeStage7.read(snapshot)
+        self.carve = snapshot.carve ?? CarveSettings()   // ★ stage 7 step 16
+        self.carveSetup = snapshot.carveSetup   // ★ stage 7 step 18
         self.calmSurface = snapshot.calmSurface ?? CalmSurface()   // ★ release 27
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
@@ -412,6 +449,8 @@ public final class ProjectModel: ObservableObject {
         self.projectCADFaces = snapshot.projectCADFaces ?? true
         self.faceRegions = snapshot.faceRegions ?? FaceRegionModel()
         self.latticePageManual = snapshot.latticePageManual ?? false   // ★ 11-10 (img08)
+        self.notesSeen = snapshot.notesSeen   // ★ release 29 (12-09 B): the notes seen (this version's own count only)
+        self.sentShape = snapshot.sentShape   // ★ #362: the shape the Lattice stage works on
         self.newModel = snapshot.newModel   // ★ Upload new version (decision 12): a group that found no face stays until he picks
         self.buildOrientation.plateUp = snapshot.plateUp   // ★ notes27: the face he chose for the bed, kept with the project
         if let lost = snapshot.newModel?.lostGroups, !lost.isEmpty { self.selection.keepWhenEmpty(Set(lost)) }
@@ -774,9 +813,7 @@ public final class ProjectModel: ObservableObject {
                 // out as (0, 0, −F) while the pre-flight, guessing +Y, said OK. Refused, it carries
                 // no load at all, and Optimize is blocked with the reason (`loadGroupDiagnoses`).
                 if case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f),
-                                       regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
         }
@@ -793,6 +830,43 @@ public final class ProjectModel: ObservableObject {
         return (anchors, loads, SIMD3<Double>(up), SIMD3<Double>(plate), anchorRegions)
     }
 
+    /// ★ Release 30, load placement (his 12-09 notes; core's load at a point, release 29): the job's entries for one load group.
+    /// No load moved off its faces: one entry, the group's sum (`loadDirection`), exactly as before. Otherwise the loads go by
+    /// where they act — the loads that share a place add up in one entry, a moved place carrying core's `point_offset_mm` — all
+    /// on the group's own faces (core shares each point's force and moment over them).
+    func loadGroupSpecs(_ g: SelectionGroup, total f: SIMD3<Float>) -> [TopOptKit.LoadGroupSpec] {
+        let faces = g.faces.map { Int(resolvedRunFaceID($0)) }, regions = runRegionIDs(g.regionIDs)
+        guard let parts = loadForceParts(g), parts.contains(where: { $0.offset != .zero }) else {
+            return [.init(faceIDs: faces, force: SIMD3<Double>(f), regionIDs: regions)]
+        }
+        var places: [SIMD3<Float>] = [], sums: [SIMD3<Float>] = []
+        for p in parts {
+            if let i = places.firstIndex(of: p.offset) { sums[i] += p.force } else { places.append(p.offset); sums.append(p.force) }
+        }
+        return zip(places, sums).map { o, s in
+            TopOptKit.LoadGroupSpec(faceIDs: faces, force: SIMD3<Double>(s), regionIDs: regions,
+                                    pointOffsetMM: o == .zero ? nil : SIMD3<Double>(o))
+        }
+    }
+
+    /// ★ Release 30: each of a group's loads, its own force (N, model frame) and the move it acts at; nil when refused.
+    func loadForceParts(_ g: SelectionGroup) -> [(force: SIMD3<Float>, offset: SIMD3<Float>)]? {
+        let ls = loads(of: g)
+        guard let first = ls.first, case let .load(direction, _) = force.kind(for: g.id) else { return nil }
+        func normal(_ d: LoadDirection, _ aim: LoadAim?) -> SIMD3<Float>? {
+            guard d != .gravity else { return SIMD3<Float>(0, 0, 1) }
+            if case .vector(let v) = loadNormalVerdict(g, d, aim: aim) { return v }
+            return nil
+        }
+        guard let n = normal(direction, force.aim(for: g.id)), let f0 = force.loadForceVectorModel(g.id, groupNormal: n) else { return nil }
+        var out: [(force: SIMD3<Float>, offset: SIMD3<Float>)] = [(f0, first.activeOffset)]
+        for (e, l) in zip(force.extraLoads(g.id), ls.dropFirst()) {
+            guard let en = normal(e.direction, e.aim), let ef = force.extraForceVectorModel(e, groupNormal: en) else { return nil }
+            out.append((ef, l.activeOffset))
+        }
+        return out
+    }
+
     /// ★ LOAD SCENARIOS — each scenario's ON anchors and its own loads, as `loadCase()` resolves them (job
     /// `loads.scenarios`). Empty with fewer than two scenarios, so the job stays exactly today's.
     public func scenarioWires(leavingOut: Set<UUID> = []) -> [LoadScenarioWire] {
@@ -807,8 +881,7 @@ public final class ProjectModel: ObservableObject {
                     anchors.append(contentsOf: g.faces.map { Int(resolvedRunFaceID($0)) })
                     anchorRegions.append(contentsOf: runRegionIDs(g.regionIDs))   // ★ B3: its switch now reaches core
                 } else if kind.isLoad, force.group(g.id, isIn: s.id), case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f), regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
             return LoadScenarioWire(name: s.name, anchorFaceIDs: anchors, loadGroups: loads, anchorRegionIDs: anchorRegions)
@@ -935,13 +1008,21 @@ public final class ProjectModel: ObservableObject {
         return ProtectKeepRegions.regions(faces, in: mesh, outwardMM: growth ? 0 : Swift.max(1.0, 1.5 * voxel))
     }
 
-    /// The same, reading the given emission — the one the job's lattice regions come from.
-    public func faceProtectionSpecs(emission: LatticeRegionEmission.Result)
+    /// The same, reading the given emission — the one the job's lattice regions come from (on a job with no lattice block,
+    /// the lattice groups' own, `latticeJobMainRegions`: AppModel.makeRunRequest).
+    /// ★ release 29 item 1: TOPOLOGY'S OWN. The Lattice stage's checked job never reads it (`latticeStageProtections`). A
+    /// protected face no lattice group with a role names, and no region of the job names, keeps his Protect depth — the
+    /// depth the Protect keep's region gave it before the Lattice stage stopped reading Protect (it held exactly that face
+    /// at exactly this depth), so Topology's own job is the bytes it was (LatticeReview's M2). Flexible: as before.
+    /// `topologyProtect` (★ release 29, the reviewer's fork 2): the emission is release 28's, Protect keep included
+    /// (`topologyLatticeJobRegions`, Topology's Optimize that carries the lattice), so the depth is read as release 28 read it.
+    public func faceProtectionSpecs(emission: LatticeRegionEmission.Result, topologyProtect: Bool = false)
         -> (faceIDs: [Int], depthMM: Double, depthsMM: [Double],
             regionIDs: [RegionID], regionDepthsMM: [Double], viewerFaceIDs: [FaceID]) {
         guard viewerMesh != nil else {
             return ([], force.faceProtectDepthMM, [], [], [], [])
         }
+        let named: Set<FaceID>? = !topologyProtect && usesLatticeList && lattice.enabled ? latticeRoleWholeFaces() : nil
         var ids: [Int] = []
         var depths: [Double] = []
         var regionIDs: [RegionID] = []
@@ -961,7 +1042,8 @@ public final class ProjectModel: ObservableObject {
                 // what keeps R4 true when two faces of one group hold two depths.
                 let run = Int(resolvedRunFaceID(f))
                 // ★ ruling 2: the depth its slab emits, when the run lattices a prism on it
-                let d = emission.slabDepthMM(runFaceID: run) ?? (latticed
+                let own = named.map { !$0.contains(f) } ?? false   // ★ release 29: no lattice group names it
+                let d = emission.slabDepthMM(runFaceID: run) ?? (latticed && !own
                     ? LatticeSlabDepth.depthMM(
                         ref: .face(group: g.id, face: f), group: g.id,
                         perSelectable: lattice.selectableDepthMM,
@@ -3024,6 +3106,21 @@ public final class ProjectModel: ObservableObject {
         latticeJobRegions()
     }
 
+    /// ★ release 29 item 1, fork 1 (the reviewer's ruling 12-09, (a)): "LATTICE THIS VARIANT" DROPS TOPOLOGY'S PROTECT and
+    /// carries the anchors' skins only — the same protections as the main Lattice job (`latticeStageProtections`, and their
+    /// keep regions as that job's request makes them, `protectKeepRegions`), from the variant's own emission. His rule, word
+    /// for word: only the loads and anchors pass to the Lattice stage. So the retained Topology run's `loads.face_protections`
+    /// and `keep_regions` never reach the variant's job (`RelatticeJobBuilder.Protections`), and core's tie no longer sets his
+    /// Protect depth against a skin's D on a Protect + Anchor whole face. `resolution`: the grid the variant was solved on (the
+    /// retained document's). Flexible (not in this item): nil, the retained document's protections as before.
+    public func variantJobProtections(emission: LatticeRegionEmission.Result, wholePart: Bool,
+                                      resolution: Int) -> RelatticeJobBuilder.Protections? {
+        guard usesLatticeList else { return nil }
+        let p = latticeStageProtections(emission: emission, wholePart: wholePart)
+        return .init(faceIDs: p.faceIDs, depthMM: p.depthMM, depthsMM: p.depthsMM, regionIDs: p.regionIDs,
+                     regionDepthsMM: p.regionDepthsMM, keepRegions: protectKeepRegions(p, resolution: resolution))
+    }
+
     /// ★★ THE ONE LATTICE SPEC (maintainer, 2026-09-30, ruling b): what the stage's Optimize /
     /// Lattice request carries (`AppModel.makeRunRequest`) and what a variant's re-lattice
     /// carries (`relatticeJobJSON` — its run, forecast and Check sizes — and the run's receipt
@@ -3127,10 +3224,11 @@ public final class ProjectModel: ObservableObject {
     }
 
     /// A switched-off Load or Hold that also carries Protect or Keep clear: its load or hold leaves the lattice job, its
-    /// Protect and Keep clear stay ((b)), and one plain line says so.
+    /// Protect and Keep clear stay ((b)), and one plain line says so. ★ release 29 item 1: on the lattice list its Keep clear
+    /// only — Topology's Protect never reaches the lattice job (`latticeReadsProtect`).
     public var latticeSwitchedOffStillProtects: Bool {
         let off = latticeLeftOutGroups
-        return selection.groups.contains { off.contains($0.id) && (force.isProtected($0.id) || keepClearIsOn($0)) }
+        return selection.groups.contains { off.contains($0.id) && (latticeReadsProtect($0.id) || keepClearIsOn($0)) }
     }
 
     /// ★★ THE ORGANIC WINDOW THE JOB CARRIES, as core reads it (item 2, measured 2026-10-06):
@@ -3181,20 +3279,84 @@ public final class ProjectModel: ObservableObject {
         usesLatticeList ? latticeListRoles() : topologyGatedLatticeRoles()
     }
 
-    public func latticeJobRegions() -> LatticeRegionEmission.Result {
-        let main = latticeJobMainRegions()
+    public func latticeJobRegions() -> LatticeRegionEmission.Result { latticeJobRegions(main: latticeJobMainRegions()) }
+
+    /// The same, from the lattice groups' own regions already read (`latticeJobMainRegions`).
+    func latticeJobRegions(main: LatticeRegionEmission.Result) -> LatticeRegionEmission.Result {
         guard lattice.enabled else { return main }
-        // ★★ his iPad notes 11-09 (2.3): what Topology protects stays solid under the lattice
-        let keep = latticeProtectKeeps()
-        // ★ release 27 item 3: every fixed face solid one cell deep (LatticeAnchorSkin.swift), after the regions it is sized by
+        // ★ release 27 item 3: every fixed face solid one cell deep (LatticeAnchorSkin.swift), after the regions it is sized by.
+        // ★ release 29 item 1: Topology's Protect adds nothing here (the Lattice stage reads only its loads and anchors).
         let skin = latticeAnchorSkinRegions(main: main)
+        guard !skin.isEmpty else { return main }
+        return .init(regions: main.regions + skin, skippedFaces: main.skippedFaces,
+                     skippedRegionNames: main.skippedRegionNames)
+    }
+
+    /// ★ release 29 (the reviewer's fork 2, 12-09, (a)): TOPOLOGY'S OWN OPTIMIZE THAT CARRIES THE LATTICE ("Optimize, then
+    /// lattice", and the Lattice page's own Optimize: `AppModel.makeRunRequest(lattice: true)`) is Topology's run, started where
+    /// his Protect is set — so its request is release 28's (4ce123c2), byte for byte: this emission is release 28's
+    /// `latticeJobRegions` — the lattice groups' own regions, his iPad notes 11-09 (2.3)'s Protect keep
+    /// (`topologyProtectKeeps`), and the fixed-face skin as release 28 laid it (`latticeAnchorSkinPlan(topologyProtect:)`). So
+    /// a Protect + Anchor whole face is protected at his Protect depth P there, never the skin's D (LatticeReview's B1). The
+    /// Lattice stage's own jobs, the print file and every preview read `latticeJobRegions` (no Protect).
+    func topologyLatticeJobRegions(main: LatticeRegionEmission.Result) -> LatticeRegionEmission.Result {
+        guard lattice.enabled else { return main }
+        let keep = topologyProtectKeeps()
+        let skin = latticeAnchorSkinRegions(main: main, topologyProtect: true)
         guard !keep.isEmpty || !skin.isEmpty else { return main }
         return .init(regions: main.regions + keep + skin, skippedFaces: main.skippedFaces,
                      skippedRegionNames: main.skippedRegionNames)
     }
 
-    /// The job's lattice regions from the lattice groups alone — no Protect keep, no fixed-face skin. The skin's default depth
-    /// is read from these (the cell the run may lay, the includes that name a fixed face).
+    /// The Protect keep's group, in the emission only (its keys never reach a row): a fixed id, so the job is stable.
+    static let protectKeepGroupID = UUID(uuidString: "50E7EC70-0000-4000-8000-000000000001")!
+
+    /// ★★ his iPad notes 11-09 (2.3), RELEASE 28'S PROTECT KEEP — read now by Topology's own Optimize that carries the lattice
+    /// alone (`topologyLatticeJobRegions`, the reviewer's fork 2; restored from 4ce123c2 as it was): each protected face that no
+    /// lattice group with a role names is a No-lattice region at the Protect skin depth (core: exclude beats include), so that
+    /// run's lattice stops that far under it. A face a lattice group names keeps that group's say. The protection's depth
+    /// reads this emission (`faceProtectionSpecs`), so core's depth tie holds. Lattice Setup's list only: Flexible's jobs keep
+    /// their bytes.
+    private func topologyProtectKeeps() -> [LatticeRegionSpec] {
+        guard usesLatticeList, let mesh = viewerMesh else { return [] }
+        func whole(_ g: SelectionGroup) -> [FaceID] {
+            g.faces + g.regionIDs.flatMap { rid -> [FaceID] in
+                guard let r = faceRegions.region(rid), r.cuts.isEmpty, r.parts.isEmpty else { return [] }
+                return latticeRegionMembers(rid) ?? []
+            }
+        }
+        var named = Set<FaceID>()
+        for lg in latticeGroups where lattice.groupRoles[lg.id] != nil { named.formUnion(whole(lg)) }
+        var faces: [FaceID] = []
+        var seen = named
+        for g in selection.groups where force.isProtected(g.id) {
+            for f in whole(g) where !seen.contains(f) { seen.insert(f); faces.append(f) }
+        }
+        guard !faces.isEmpty else { return [] }
+        let id = Self.protectKeepGroupID, depth = force.faceProtectDepthMM
+        // ★ built once per input (the run's request is asked for on view passes too)
+        var h = Hasher()
+        h.combine(faces); h.combine(depth); h.combine(mesh.triangleCount); h.combine(mesh.faceIDs.count)
+        let key = h.finalize()
+        if let m = protectKeepMemo, m.key == key { return m.regions }
+        let built = LatticeRegionEmission.regions(
+            groups: [SelectionGroup(id: id, name: "Protect", colorIndex: 0, faces: faces)],
+            roles: [id: .exclude],
+            primitives: { _ in [] },
+            includePrimitives: [],
+            faceDepthMM: depth,
+            groupDepthMM: { _ in depth },
+            runFaceID: { [weak self] f in Int(self?.resolvedRunFaceID(f) ?? f) },
+            facets: { f in LatticeFaceFacets.facets(face: f, in: mesh) },
+            resolve: resolvedLatticeFace).regions
+        protectKeepMemo = (key, built)
+        return built
+    }
+    /// The last Protect keeps built, by their inputs' hash (`topologyProtectKeeps`).
+    private var protectKeepMemo: (key: Int, regions: [LatticeRegionSpec])?
+
+    /// The job's lattice regions from the lattice groups alone — no fixed-face skin. The skin's default depth is read from
+    /// these (the cell the run may lay, the includes that name a fixed face).
     func latticeJobMainRegions() -> LatticeRegionEmission.Result {
         guard lattice.enabled else { return .init(regions: [], skippedFaces: 0) }
         let resolvedPrims: (UUID) -> [(prim: ManualPrimitive, depthMM: Double)] = { gid in
@@ -3242,58 +3404,40 @@ public final class ProjectModel: ObservableObject {
         return main
     }
 
-    /// TEST CONTROL (his iPad notes 11-09, 2.3): the rule before — Topology's Protect never reached a lattice job.
-    nonisolated(unsafe) public static var controlProtectNotKept = false
-    /// The Protect keep's group, in the emission only (its keys never reach a row): a fixed id, so the job is stable.
-    static let protectKeepGroupID = UUID(uuidString: "50E7EC70-0000-4000-8000-000000000001")!
+    // ★★ release 29 item 1 (LatticeReview's spec, approved by the reviewer as written 12-01 08:12Z): THE LATTICE STAGE READS
+    // ONLY TOPOLOGY'S LOADS AND ANCHORS. Topology's Protect is Topology's own — its Optimize, and the Optimize that carries
+    // the lattice, freeze the faces it holds (`faceProtectionSpecs`) — and nothing in the Lattice stage reads it: no Protect
+    // region in the job's lattice (`latticeJobRegions`: his iPad notes 11-09 (2.3)'s Protect keep is gone), no Protect in the
+    // checked job's protections (`latticeStageProtections`), none in the fixed-face skin (an Anchor face or piece Protect
+    // also holds is skinned at D like any other, LatticeAnchorSkin), so none in the print file or the previews; and the
+    // Lattice list, the role gate, the depths and the rows read it only through `latticeReadsProtect`, which is false on the
+    // list. Loads, anchors and the auto Keep clear pass through as before. Flexible is not in this item: it keeps today's
+    // reading. Older projects: no new migration and no notice (a face protected only in Topology is now latticed like any
+    // face); the one reading left is the lattice list's MIGRATION (LatticeList's `topologyGatedLatticeRoles`, kept by
+    // LatticeReview's ruling): it runs at every load of a snapshot with no list, and the list's getter re-reads live Protect
+    // through it until a list exists, so a group an older run latticed on a Protect keeps its lattice — the group's own role,
+    // never the Protect, reaches the job.
+    // ★ The reviewer's rulings 12-09: fork 1 (a) — "Lattice this variant" carries the Lattice stage's protections, not the
+    // retained run's (`variantJobProtections`); fork 2 (a) — Topology's own Optimize that carries the lattice is Topology's
+    // run and sends release 28's request byte for byte, Protect keep included (`topologyLatticeJobRegions`).
 
-    /// ★★ his iPad notes 11-09 (2.3): "Lattice is visible on the green 'Protect faces' inside the hole of the 2040
-    /// extrusion area. That should not be happening." Topology's Protect — the Protect skin depth his Settings set (5 mm)
-    /// — never reached a lattice job: core lattices a frozen collar like any other material (frozen ≠ solid, task
-    /// 2026-08-04), and exact Protect re-cuts the optimized shape only, never the lattice. So his Group 2's 13 mm prism ran
-    /// through the wall and opened the slot's protected faces — in the run as in the preview, which agree. Now each
-    /// protected face that no lattice group with a role names is a No-lattice region at the Protect skin depth (the
-    /// exclude a Protect-skin group already runs as; core: exclude beats include), so the lattice stops that far under
-    /// it, and under Start from − too. A face a lattice group names keeps that group's say (Lattice on a protected face
-    /// is the barrier model, LatticeSlabDepth). The protection's depth reads this emission (`faceProtectionSpecs`), so
-    /// core's depth tie holds. Lattice Setup's list only: Flexible's jobs keep their bytes.
-    private func latticeProtectKeeps() -> [LatticeRegionSpec] {
-        guard usesLatticeList, !Self.controlProtectNotKept, let mesh = viewerMesh else { return [] }
-        func whole(_ g: SelectionGroup) -> [FaceID] {
-            g.faces + g.regionIDs.flatMap { rid -> [FaceID] in
-                guard let r = faceRegions.region(rid), r.cuts.isEmpty, r.parts.isEmpty else { return [] }
-                return latticeRegionMembers(rid) ?? []
-            }
-        }
-        var named = Set<FaceID>()
-        for lg in latticeGroups where lattice.groupRoles[lg.id] != nil { named.formUnion(whole(lg)) }
-        var faces: [FaceID] = []
-        var seen = named
-        for g in selection.groups where force.isProtected(g.id) {
-            for f in whole(g) where !seen.contains(f) { seen.insert(f); faces.append(f) }
-        }
-        guard !faces.isEmpty else { return [] }
-        let id = Self.protectKeepGroupID, depth = force.faceProtectDepthMM
-        // ★ the emission runs on every view pass that asks for the job's regions: the keeps are built once per input
-        var h = Hasher()
-        h.combine(faces); h.combine(depth); h.combine(mesh.triangleCount); h.combine(mesh.faceIDs.count)
-        let key = h.finalize()
-        if let m = protectKeepMemo, m.key == key { return m.regions }
-        let built = LatticeRegionEmission.regions(
-            groups: [SelectionGroup(id: id, name: "Protect", colorIndex: 0, faces: faces)],
-            roles: [id: .exclude],
-            primitives: { _ in [] },
-            includePrimitives: [],
-            faceDepthMM: depth,
-            groupDepthMM: { _ in depth },
-            runFaceID: { [weak self] f in Int(self?.resolvedRunFaceID(f) ?? f) },
-            facets: { f in LatticeFaceFacets.facets(face: f, in: mesh) },
-            resolve: resolvedLatticeFace).regions
-        protectKeepMemo = (key, built)
-        return built
+    /// Whether the Lattice stage counts Topology's Protect on `group`: never on the lattice list (Structural / Aesthetic /
+    /// Organic); Flexible, which still lattices Topology's own groups, as before.
+    public func latticeReadsProtect(_ group: UUID) -> Bool { !usesLatticeList && force.isProtected(group) }
+
+    /// The Lattice stage's checked job's protections (`AppModel.makeLatticeRunRequest`): the fixed-face skins alone
+    /// (`withAnchorSkin`), each at its own depth — no Topology Protect, and no Protect depth of his (the one global depth is the
+    /// default, `FaceProtection.defaultDepthMM`).
+    public func latticeStageProtections(emission: LatticeRegionEmission.Result, wholePart: Bool) -> FaceProtectionSpecs {
+        withAnchorSkin(([], FaceProtection.defaultDepthMM, [], [], [], []), emission: emission, wholePart: wholePart)
     }
-    /// The last Protect keeps built, by their inputs' hash (`latticeProtectKeeps`).
-    private var protectKeepMemo: (key: Int, regions: [LatticeRegionSpec])?
+
+    /// The whole faces (`anchorSkinWholeFaces`) the lattice groups with a role name — where the lattice has its own say.
+    func latticeRoleWholeFaces() -> Set<FaceID> {
+        var named = Set<FaceID>()
+        for lg in latticeGroups where lattice.groupRoles[lg.id] != nil { named.formUnion(anchorSkinWholeFaces(lg)) }
+        return named
+    }
 
     /// ★ release 27 item 3 (LatticeReview's spec 11-30, answer 5a): THE FIXED-FACE SKIN ON THE OLD JOB — each fixed face's
     /// skin (`latticeAnchorSkinFaces`) is a No-lattice region at its depth, built from the face's own outline through the
@@ -3303,9 +3447,11 @@ public final class ProjectModel: ObservableObject {
     /// keeps its bytes. One synthetic group: each face's depth is its own selectable depth, so its key names the face.
     /// ★ #362's review 2: an anchor's Edit faces piece rides the same group as a region, so the emission's own piece path
     /// clips it to the piece exactly as a lattice group's piece is (`regionMembers` / `regionCuts`), at the piece's depth.
-    private func latticeAnchorSkinRegions(main: LatticeRegionEmission.Result) -> [LatticeRegionSpec] {
+    /// `topologyProtect` (★ release 29, the reviewer's fork 2): release 28's plan, for Topology's own Optimize that carries the
+    /// lattice (`topologyLatticeJobRegions`); it keeps its own memo, so the stage's and that run's never evict each other.
+    private func latticeAnchorSkinRegions(main: LatticeRegionEmission.Result, topologyProtect: Bool = false) -> [LatticeRegionSpec] {
         guard usesLatticeList, !lattice.isOrganic, let mesh = viewerMesh else { return [] }
-        let plan = latticeAnchorSkinPlan(main: main)
+        let plan = latticeAnchorSkinPlan(main: main, topologyProtect: topologyProtect)
         let skin = plan.faces, pieces = plan.pieces
         guard !skin.isEmpty || !pieces.isEmpty else { return [] }
         let id = LatticeAnchorSkin.groupID
@@ -3320,7 +3466,7 @@ public final class ProjectModel: ObservableObject {
         }
         h.combine(mesh.triangleCount); h.combine(mesh.faceIDs.count)
         let key = h.finalize()
-        if let m = anchorSkinMemo, m.key == key { return m.regions }
+        if let m = topologyProtect ? topologySkinMemo : anchorSkinMemo, m.key == key { return m.regions }
         let built = LatticeRegionEmission.regions(
             groups: [SelectionGroup(id: id, name: "Solid skin", colorIndex: 0, faces: skin.map(\.face),
                                     regionIDs: pieces.map(\.region))],
@@ -3335,11 +3481,13 @@ public final class ProjectModel: ObservableObject {
             regionCuts: { [weak self] rid, f in self?.latticeRegionCutSets(rid, face: f) ?? [[]] },
             facets: { f in LatticeFaceFacets.facets(face: f, in: mesh) },
             resolve: resolvedLatticeFace).regions
-        anchorSkinMemo = (key, built)
+        if topologyProtect { topologySkinMemo = (key, built) } else { anchorSkinMemo = (key, built) }
         return built
     }
     /// The last fixed-face skins built, by their inputs' hash (`latticeAnchorSkinRegions`).
     private var anchorSkinMemo: (key: Int, regions: [LatticeRegionSpec])?
+    /// The same for Topology's own Optimize that carries the lattice (release 28's plan, `topologyProtect`).
+    private var topologySkinMemo: (key: Int, regions: [LatticeRegionSpec])?
 
     /// ★ A face region the lattice CAN consume: a union of WHOLE faces (no cuts, no
     /// parts) — its member faces, each emitted as its own prism under the region's key.
@@ -4174,7 +4322,11 @@ public final class ProjectModel: ObservableObject {
         return ProjectSnapshot(id: id, name: name, material: material, process: process,
                                modelFileName: modelFileName, originalFileName: file.name,
                                savedAt: savedAt, selection: selection, force: force,
-                               minimizePlastic: minimizePlastic, quality: quality,
+                               // ★ stage 7 step 16: the Plastic row is gone, so a new project writes no Plastic. Only an
+                               // old version that ran with it keeps its record (its label); and until step 18 replaces the
+                               // true-loads report's Strengthen button, a run it starts is recorded as Strengthen.
+                               minimizePlastic: minimizePlastic ? madeWithBeforeStage7?.minimizePlastic : false,
+                               quality: quality,
                                optimized: hasResults, printParams: printParams,
                                designBox: designBox,
                                // ★★★ PERSIST WHAT HE CONFIGURED, NOT ONLY WHAT HE ARMED
@@ -4212,10 +4364,18 @@ public final class ProjectModel: ObservableObject {
                                newModel: newModel.map { var n = $0; n.lostGroups = lostFaceGroups.map(\.id); return n },
                                // ★ notes27: the face he chose for the bed (nil: as placed, never written)
                                plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 },
-                               // ★ release 26: Generative, written only when on
-                               generative: generative ? true : nil,
+                               // ★ stage 7 step 16: the Generative row is gone; only an old version that ran with it
+                               // keeps its record
+                               generative: madeWithBeforeStage7?.generative,
                                // ★ release 27: Calm surface, written only when Manual
-                               calmSurface: calmSurface.manual ? calmSurface : nil)
+                               calmSurface: calmSurface.manual ? calmSurface : nil,
+                               // ★ release 29 (12-09 B): the notes seen on this version, written once one is (its own only)
+                               notesSeen: notesSeen.flatMap { $0.version == id && !$0.keys.isEmpty ? $0 : nil },
+                               // ★ stage 7 step 16: written only when a row differs from his defaults
+                               carve: carve == CarveSettings() ? nil : carve,
+                               // ★ stage 7 step 18: the setup its carve runs were made with (nil until one starts)
+                               carveSetup: carveSetup,
+                               sentShape: sentShape)   // ★ #362: nil (never written) unless a shape was sent
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

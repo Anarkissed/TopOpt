@@ -87,6 +87,7 @@ public struct RootView: View {
         .overlay { AppPopupLayer() }   // ★ his 11-20: every error a centred pop-up in plain English (AppPopup.swift)
         .overlay { VersionDescriptionLayer() }   // ★ notes28: his words for a version, a centred editor (VersionDescriptions.swift)
         .numberPadNote { model.toast = $0 }   // ★ B2 (U15, U17): a pad in a sheet says what it kept, above the sheet
+        .dsTouchSpace()   // his 12-11: every shared control's 44 pt touch area, gaps split between neighbours (TouchTarget.swift)
         .task {
             model.loadMaterials()
             // Ask for notification permission at app runtime (not in AppModel.init,
@@ -263,6 +264,7 @@ public struct RootView: View {
                 .background(CornerPairStyle.publish("sheet"))   // ★ B2 (U17): the lane keeps its notifications off the sheet
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11: what a sheet covers takes no touch area while it is up (TouchTarget.swift)
     }
 
     private var importOverlay: some View {
@@ -275,6 +277,7 @@ public struct RootView: View {
             GlassSheet { ImportSheet(model: model) }
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11 (TouchTarget.swift)
         .animation(DS.Motion.sheetIn, value: model.importSheetPresented)
     }
 
@@ -296,6 +299,7 @@ struct PrintParamsOverlay: View {
                 .background(CornerPairStyle.publish("sheet"))   // ★ B2 (U17): the lane keeps its notifications off the sheet
                 .transition(.scale(scale: 0.97).combined(with: .opacity))
         }
+        .dsTouchCover(1)   // his 12-11 (TouchTarget.swift)
         .animation(DS.Motion.sheetIn, value: model.printParamsSheetPresented)
     }
 }

@@ -140,8 +140,9 @@ struct LatticeRunButtonFlow: View {
     var body: some View {
         let l = look()
         DSRunButton(l.title, subtitle: l.subtitle, state: l.state, key: "latticeButton", progress: l.progress) {
-            // ★ notes25 (his Img 1): while the Mac's chain goes, the tap brings its one card back (never a second card)
-            if mac.isMaking(projectID) { mac.reopen(); return }
+            // ★ notes25 (his Img 1): while the Mac's chain goes, never a second card. ★ His 12-11 ruling (chip only): the
+            // card comes back from the chip at the top (BackgroundWorkChip), no longer from this button
+            if mac.isMaking(projectID) { return }
             tap(l.tap)
         }
             .background(l.marker.map { CornerPairStyle.publish($0) })

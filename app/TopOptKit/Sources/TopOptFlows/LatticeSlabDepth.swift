@@ -76,40 +76,34 @@ public enum LatticeSlabDepth {
     public struct Slab: Equatable, Sendable {
         public let faceID: Int
         public let depthMM: Double
-        /// Whether this face is held against TO (protect) as well as latticed.
-        public let protected: Bool
-        public init(faceID: Int, depthMM: Double, protected: Bool) {
+        public init(faceID: Int, depthMM: Double) {
             self.faceID = faceID
             self.depthMM = depthMM
-            self.protected = protected
         }
     }
 
     /// Every face that carries a slab, in selection order, deduped by face id.
     ///
-    /// `roles` is `LatticeSettings.groupRoles`; a group is protected per
-    /// `isProtected`. A face contributes a slab when its group carries a lattice
-    /// role, is protected, or both — because both roles are expressed as a depth
-    /// into the part and the run needs the same number for either.
+    /// `roles` is `LatticeSettings.groupRoles`. A face contributes a slab when its
+    /// group carries a lattice role. ★ release 29 item 1 (LatticeReview's spec,
+    /// approved 12-01): Topology's Protect makes no slab — the Lattice stage reads
+    /// only Topology's loads and anchors (`ProjectModel.latticeReadsProtect`).
     public static func slabs(groups: [SelectionGroup],
                              roles: [UUID: LatticeGroupRole],
-                             isProtected: (UUID) -> Bool,
                              perGroupDepthMM: [UUID: Double],
                              fallbackMM: Double,
                              runFaceID: (FaceID) -> Int) -> [Slab] {
         var out: [Slab] = []
         var seen = Set<Int>()
         for g in groups {
-            let hasRole = roles[g.id] != nil
-            let prot = isProtected(g.id)
-            guard hasRole || prot else { continue }
+            guard roles[g.id] != nil else { continue }
             let d = depthMM(group: g.id, perGroup: perGroupDepthMM,
                             fallbackMM: fallbackMM)
             for f in g.faces {
                 let id = runFaceID(f)
                 if seen.contains(id) { continue }
                 seen.insert(id)
-                out.append(Slab(faceID: id, depthMM: d, protected: prot))
+                out.append(Slab(faceID: id, depthMM: d))
             }
         }
         return out

@@ -12,5 +12,15 @@
 	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>TopOpt finds your Mac worker on the local network so you can run optimizations on it.</string>
+	<!-- Stage 7 step 18: a long carve run in the app picks up from its last step end in iOS's background time
+	     (BGProcessingTask, CarveBackgroundWork), when the iPad is idle and charging. -->
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.nadim.topopt.carve</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>processing</string>
+	</array>
 </dict>
 </plist>

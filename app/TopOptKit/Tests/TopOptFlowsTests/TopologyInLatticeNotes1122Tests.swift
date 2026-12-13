@@ -81,7 +81,8 @@ final class TopologyInLatticeRulesTests: XCTestCase {
         XCTAssertEqual(WorkspaceStageVisibility.of(.lattice, editingFaces: true, topologyInLattice: true), .editingFaces)
         // the two notes that sat in the panel are its (i)'s words now
         XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.resultKeepsGroups))
-        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.protectStillApplies))
+        // ★ RE-PINNED by release 29 item 1: Keep clear's words alone (Protect no longer reaches the lattice job)
+        XCTAssertTrue(TopologyViewCopy.panelInfo.contains(LatticeSetupCopy.keepClearStillApplies))
         XCTAssertEqual(TopologyViewCopy.hideKeepClears, "Hide keep clears")
         XCTAssertLessThanOrEqual(TopologyViewCopy.hideKeepClears.split(separator: " ").count, 5, "his 5-word rule")
     }
@@ -228,7 +229,7 @@ final class TopologyInLatticeNotes1122Tests: XCTestCase {
             XCTAssertEqual(AimPopups.shared.open?.group, c, "\(what): ★ the aim pop-up opens")
             AimPopups.shared.close()
             h.pump(0.5)
-            _ = try h.onScreen("aimHandle-\(c.uuidString)", "\(what): ★ its arrow's handle on the part, in Lattice Setup")
+            _ = try h.onScreen("loadTag-\(c.uuidString)", "\(what): ★ its arrow's tag on the part, in Lattice Setup (release 30: the rotate handle is gone)")
             try type(h, "numberField-loadWeight-\(c.uuidString)", "25", panel: "latticeTopologyPanel")
             XCTAssertEqual(p.force.kind(for: c).weightKg ?? 0, 25, accuracy: 1e-6, "\(what): ★ the weight typed here")
 
@@ -246,7 +247,7 @@ final class TopologyInLatticeNotes1122Tests: XCTestCase {
             XCTAssertFalse(LatticeSetupHandles.drawnPrisms.isEmpty, "\(what): ★ the prisms back")
             XCTAssertFalse(latticeHandles(h).isEmpty, "\(what): ★ their handles back")
             XCTAssertNil(h.frames.all["view-\(TopologyViewCopy.hideKeepClears)"], "\(what): Topology's views gone")
-            XCTAssertNil(h.frames.all["aimHandle-\(c.uuidString)"], "\(what): Topology's arrows gone")
+            XCTAssertNil(h.frames.all["loadTag-\(c.uuidString)"], "\(what): Topology's arrows gone")
 
             // ★ (a): the Topology stage shows the very same change
             try h.pickFromMenu("capsuleMenu", "Topology", what: "\(what): the stage menu")
@@ -476,11 +477,11 @@ final class TopologyInLatticeNotes1122Tests: XCTestCase {
             p.force.setDirection(top, .push)
             p.selection.setActive(top)
             h.pump(1)
-            _ = try h.onScreen("aimHandle-\(top.uuidString)", "\(what): the Top's arrow handle")
+            _ = try h.onScreen("loadTag-\(top.uuidString)", "\(what): the Top's arrow tag")
             try h.tap("view-Forces-on", "\(what): Forces", settle: 1)
-            XCTAssertNil(h.frames.all["aimHandle-\(top.uuidString)"], "\(what): ★ Forces hides it")
+            XCTAssertNil(h.frames.all["loadTag-\(top.uuidString)"], "\(what): ★ Forces hides it")
             try h.tap("view-Forces", "\(what): Forces again", settle: 1)
-            _ = try h.onScreen("aimHandle-\(top.uuidString)", "\(what): ★ and shows it")
+            _ = try h.onScreen("loadTag-\(top.uuidString)", "\(what): ★ and shows it")
 
             p.selection.clearActive()   // (a picked group draws only its own shapes: the Top has none)
             try h.tap("view-\(TopologyViewCopy.hideKeepClears)-on", "\(what): Hide keep clears, off", settle: 1)

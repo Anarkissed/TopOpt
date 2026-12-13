@@ -46,6 +46,29 @@ final class OrganicStrengthAnswerTests: XCTestCase {
         }
     }
 
+    /// ★ Release 29 (his 12-09: "Yes. Place whatever text is there now."): core's "point_load" (a load placed beyond the face)
+    /// reads as his words in the Checks line, the Details "Why" row and the export line, with its (i). Temporary until the
+    /// break check reads a load at a point (LatticeReview's release 30 fix).
+    func testPointLoadReadsAsHisWordsEverywhere() throws {
+        let why = "Load sits beyond the face"
+        let more = "The strength check reads loads on the face itself. Move the load onto the face to check it."
+        let r = report(answer: #"{"by": "break", "accepted": false, "verdict": "not_checked", "reason": "point_load"}"#,
+                       brk: #"{"verdict": "not_checked", "reason": "point_load", "first_break": null}"#)
+        let a = answer(r)
+        XCTAssertEqual(OrganicStrengthAnswer.reasonWords("point_load"), why)
+        XCTAssertEqual(a.check().title, "Strength not checked")
+        XCTAssertEqual(a.check().detail, why, "the Checks line")
+        XCTAssertEqual(a.check().info, more, "the Checks line's (i)")
+        let rows = a.rows(loadKg: 2, unit: .kg, infillPercent: 20, plastic: nil)
+        XCTAssertEqual(rows.first { $0.label == "Why" }?.value, why, "the Details Why row")
+        XCTAssertEqual(rows.first { $0.label == "Strength" }?.info, more, "the Details (i)")
+        let file = try XCTUnwrap(LatticeFileReport.parse(try JSONSerialization.data(withJSONObject: r)))
+        XCTAssertEqual(file.strength?.line, "Strength not checked \u{00B7} " + why, "the export line")
+        // red control: a reason with no (i) of its own keeps none
+        XCTAssertNil(answer(report(answer: #"{"by": "break", "accepted": false, "verdict": "not_checked", "reason": "too_big"}"#,
+                                   brk: #"{"verdict": "not_checked"}"#)).check().info)
+    }
+
     func testNotProvenWordsCloseToLimitNullAndUnknownReason() {
         let a = answer(report(
             answer: #"{"by": "break", "accepted": false, "verdict": "not_proven", "reason": "", "pass_line": 1.5, "pass_allowance": 1.5}"#,

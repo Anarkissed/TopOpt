@@ -142,6 +142,77 @@ struct AnalysisKnobs {
   int thickness_cap_voxels = 32;                    // the member-width transform's reach (width-aware gate, regime guard)
 };
 
+// ── NOT HELD (release 29, F1): a piece is held only when it reaches a support.
+// Applied by analyze_job alone (the CLI `analyze` verb, finish_and_recheck and the
+// other analyze_job callers), right before each certification solve it makes, with
+// that solve's own grid, bcs and loads. analyze_fixed_design, the optimiser and the
+// lattice / organic / bridge callers never apply it.
+//
+// A PIECE is a 26-connected (shared-node) group of the voxels that get an ELEMENT in
+// that solve: every non-Empty voxel of the grid. On analyze_job's binary design these
+// are exactly the printed pieces. A piece REACHES AN ANCHOR when one of its element
+// nodes is in `bcs`: a fixed component or a spring (scenario weak spring, bearing
+// spring), but not an entry marked released on input. A piece is LOADED when one of
+// its element nodes carries a non-zero entry of `loads`.
+//
+// Refused: (i) no piece reaches an anchor; (ii) a loaded piece reaches no anchor;
+// (iii) a loaded piece whose anchor nodes (each node counted once, whatever its
+// components) all lie on one line of the node grid, one node or two included, AND
+// whose own loads turn it about that line (a hinge; the reviewer's ruling, 12-09).
+// The line is decided exactly on integer node indices (the cross product of index
+// differences is zero). The turn: in node-index units, M = the sum over the piece's
+// load entries (those on a node of one of its elements, self-weight included) of
+// (node - p0) x load, p0 its first anchor node; on a line along d the turn is
+// |M . d| / |d|, on one node it is |M|. Refused when the turn is above
+// kNotHeldTurnShare x (the sum of |load| over those entries) x the diagonal of the
+// piece's voxel box. A line-held piece whose loads do not turn it (a clamp along a
+// row with the load along that row) goes to the solve as it did before. Checked
+// after (i) and (ii).
+// Under self-weight every node of every piece carries load, so there EVERY piece must
+// reach an anchor: a held part beside one floating crumb of the re-check's voxels is
+// refused by (ii) (base refused such a file too: its solve ran to the CG cap). An
+// unloaded piece that reaches no anchor (external loads only) is left as it is.
+inline constexpr int kNotHeldNoAnchor = 1;
+inline constexpr int kNotHeldLoadedPiece = 2;
+inline constexpr int kNotHeldMovesTooFar = 3;
+inline constexpr int kNotHeldAnchorLine = 4;  // rule (iii)
+// Rule (iii)'s "small share" (the reviewer's, 12-09): one part in a thousand of the
+// piece's total load times its size. Rounding in the sums is about 1e-12 of that; a
+// load that really turns the piece (across the row, with an arm) reads 0.01 to 1.
+// Between the two the piece goes to the solve as it did at base. Chosen large on
+// purpose: letting a doubtful piece through costs only the older words from the
+// solve; refusing one refuses a part base solved.
+inline constexpr double kNotHeldTurnShare = 1e-3;
+// 0 when held, else kNotHeldNoAnchor, kNotHeldLoadedPiece or kNotHeldAnchorLine
+// (checked in that order). No solve; one flood
+// fill over the grid. When the grid has no element at all it returns 0 (the
+// solver's own "no stiffness" refusal stays the one that speaks). A bcs or loads
+// entry whose node is outside the grid is ignored (the solve's own check speaks).
+int solve_not_held_rule(const VoxelGrid& grid, const std::vector<DirichletBC>& bcs,
+                        const std::vector<NodalLoad>& loads);
+// F1b, the backstop for a weakly held body: after a converged solve, refused when
+// max |u| (mm, over the displacement field) is more than this many times the
+// diagonal of the printed voxels' bounding box (mm). Measured (stage 1b, 4ce123c2,
+// production solver, made grids at h = 1 mm): held made parts at the required margin
+// read 0.012 to 0.108; a held part overloaded ten times reads 1.08; self-weight reads
+// 5e-7 to 3.4e-5. An unheld body never converges (the solve runs to its cap), so this
+// bound is a backstop for weakly held bodies only; no made solve reaches it.
+// Not applied to density solves: there, material joined to the body only through
+// floor elements moves many times the part's size by construction (5.7x on a made
+// held case at base), so the bound would change the optimiser's rungs. It is applied
+// by analyze_job alone, to every converged certification solve of its binary design
+// (each scenario's), before the scenario reports and the verdict are built.
+inline constexpr double kDisplacementSanityRatio = 10.0;
+// The bound's decision, alone: true when max_u_mm > kDisplacementSanityRatio x diagonal_mm.
+bool displacement_beyond_sanity(double max_u_mm, double diagonal_mm);
+// The bound on one converged binary analysis: max |u| over `displacement_field` (mm)
+// against the diagonal of the bounding box of `grid`'s printed voxels (non-Empty,
+// density > 0.5). analyze_fixed_design zeroes the field on every node that touches
+// no printed voxel, so only printed nodes count. True (with one log line of the
+// numbers) when it is beyond.
+bool moves_more_than_its_size(const VoxelGrid& grid, const std::vector<double>& density,
+                              const std::vector<double>& displacement_field);
+
 // The certification outputs of one fixed-design analysis. Field-for-field the
 // subset of MinimizePlasticVariant that the recovery block fills (von_mises_field,
 // stress_tensor_field, displacement_field, mass_grams, support_volume_voxels,
