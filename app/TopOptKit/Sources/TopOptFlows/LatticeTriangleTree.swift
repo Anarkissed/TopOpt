@@ -15,7 +15,9 @@ import simd
 /// value. A subtree is passed over only when its box is farther than the best so far plus a slack far above the routine's
 /// rounding, so no triangle that could win (or tie) is skipped.
 ///
-/// The scatter is kept for every shape whose scatter work is small (every part the preview drew before): `useTree`.
+/// Which path runs is set by the scatter's own work (`useTree`), not by the shape: a carve's finished shape always takes the
+/// tree, and so does any part whose work is over the budget — e.g. the Flexible preview's band of 6 voxels at 128 takes it
+/// from ~35–40 k triangles. Either path gives the same answer, bit for bit (LatticeTriangleTreeTests).
 struct LatticeTriangleTree {
 
     /// Tests only: force the tree (true) or the scatter (false) whatever the work; nil = by the work.
@@ -50,7 +52,7 @@ struct LatticeTriangleTree {
         slackMM = 1e-4 * (largest + far) + 1e-9
         let cen = triLo.indices.map { (triLo[$0] + triHi[$0]) * 0.5 }
         var nds: [Node] = []
-        nds.reserveCapacity(2 * ord.count / Swift.max(1, leafSize) + 2)
+        nds.reserveCapacity(ord.count + 2)   // midpoint leaves often hold fewer than leafSize: ~N nodes, so no doubling
         nds.append(Node(lo: .zero, hi: .zero, first: 0, count: 0))
         var work: [(node: Int, start: Int, end: Int)] = [(0, 0, ord.count)]
         while let (ni, s, e) = work.popLast() {

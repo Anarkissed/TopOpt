@@ -1061,6 +1061,7 @@ public enum LatticeBandFields {
         let GF = GridSpec(origin: fOrigin, h: hf, nx: fd.0, ny: fd.1, nz: fd.2)
         let reachF = c + 3 * hf
         let matF = material(GF, reach: 3 * hf)
+        triTree = nil   // its last use: frees it (~140 MB on a 1.7 M-triangle carve) before the fine band and texture steps
         lap("materialF", &tl)
         var bandF = scatter(GF, reach: reachF, wantGrade: false, pcs: pieces)
         if !tiles.isEmpty {

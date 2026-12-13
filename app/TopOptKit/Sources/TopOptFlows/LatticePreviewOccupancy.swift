@@ -382,12 +382,14 @@ public enum LatticePreviewOccupancy {
             work += Double(i1 - i0 + 1) * Double(j1 - j0 + 1) * Double(k1 - k0 + 1)
         }
         if LatticeTriangleTree.useTree(scatterWork: work) {
-            var tlo = [SIMD3<Double>](repeating: .zero, count: triCount), thi = tlo
-            for t in 0..<triCount {
-                let a = pos(indices[t * 3]), b = pos(indices[t * 3 + 1]), c = pos(indices[t * 3 + 2])
-                tlo[t] = SIMD3<Double>(simd_min(a, simd_min(b, c))); thi[t] = SIMD3<Double>(simd_max(a, simd_max(b, c)))
-            }
-            let tree = LatticeTriangleTree(lo: tlo, hi: thi, keep: { _ in true })
+            let tree: LatticeTriangleTree = {   // the boxes are freed once the tree is built (~107 MB on a carve)
+                var tlo = [SIMD3<Double>](repeating: .zero, count: triCount), thi = tlo
+                for t in 0..<triCount {
+                    let a = pos(indices[t * 3]), b = pos(indices[t * 3 + 1]), c = pos(indices[t * 3 + 2])
+                    tlo[t] = SIMD3<Double>(simd_min(a, simd_min(b, c))); thi[t] = SIMD3<Double>(simd_max(a, simd_max(b, c)))
+                }
+                return LatticeTriangleTree(lo: tlo, hi: thi, keep: { _ in true })
+            }()
             let limit = Double(farValue)
             dist2.withUnsafeMutableBufferPointer { buf in
                 DispatchQueue.concurrentPerform(iterations: occ.nz) { k in

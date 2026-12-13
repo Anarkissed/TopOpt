@@ -25,7 +25,6 @@ final class LatticeTriangleTreeHostedTests: XCTestCase {
 
     func testANormalPartsLatticePreviewIsTheSameBeforeAndAfter() throws {
         guard let dir = ProcessInfo.processInfo.environment["APP_BUILD_SHOT_DIR"] else { throw XCTSkip("pictures only") }
-        var latticed: [Int] = []   // the old bake's count: -1, never run
         for (tree, name) in [(false, "before_normal_part_lattice_preview_scatter_3d.png"),
                              (true, "after_normal_part_lattice_preview_tree_3d.png")] {
             LatticeTriangleTree.forced = tree
@@ -35,17 +34,17 @@ final class LatticeTriangleTreeHostedTests: XCTestCase {
             p.lattice.flexible = nil
             p.lattice.chooseLatticeType(.aesthetic)
             if let c = p.selection.groups.first(where: { $0.name == "Group C" }) { p.force.makeAnchor(c.id) }
+            // counted from BEFORE the host (the review, 12-13): a reset after the taps would hide a bake that ran during them
+            let bakes0 = LatticeLayoutPreview.oldEngineBakes
             let h = AppBuildHost(WorkspacePlaceholder(model: r.app, project: p), size: AppBuildHost.landscape11, test: self)
             h.pump(3)
             if h.frames.all["capsuleLattice"] == nil { try h.pickFromMenu("capsuleMenu", "Aesthetic", what: "the Lattice stage"); h.pump(1) }
             if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
-            LatticeLayoutPreview.oldEngineBakeLatticed = -1
             if h.frames.all["view-Lattice preview-on"] == nil { try h.tap("view-Lattice preview", "the lattice preview", settle: 1.5) }
             if h.frames.all["latticeSettingsPanel"] != nil { try h.tap("capsuleLattice", "the page's Save", settle: 1.5) }
             h.pump(20)   // the new engine lays it (0.3 s in Release)
-            XCTAssertEqual(LatticeLayoutPreview.oldEngineBakeLatticed, -1,
-                           "★ premise (Install 3): the new engine draws an imported part; the old bake, where the tree is, never runs")
-            latticed.append(LatticeLayoutPreview.oldEngineBakeLatticed)
+            XCTAssertEqual(LatticeLayoutPreview.oldEngineBakes, bakes0,
+                           "★ premise (Install 3): the new engine draws an imported part; the old bake never runs")
             try CarvePickHostedTests.shot3D(h, name)
         }
         LatticeTriangleTree.forced = nil

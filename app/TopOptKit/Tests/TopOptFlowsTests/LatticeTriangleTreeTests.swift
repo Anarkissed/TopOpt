@@ -41,17 +41,25 @@ final class LatticeTriangleTreeTests: XCTestCase {
          ("lumpy sphere", lumpySphere(seg: 96))]
     }
 
+    /// Both bands its callers use: 3 voxels (the band preview's default) and 6 (the Flexible preview, FlexibleLatticeField,
+    /// and LatticeSDFMetal's unselected faces) — the wider band is the one that sends imported parts of ~35–40 k triangles
+    /// to the tree. Plus a shape whose triangles are smaller than a voxel (a 40 mm cube tiled 100 × 100 a side, at 48).
     func testThePartsSignedDistanceIsTheSameBitForBit() {
-        for (name, mesh) in Self.fixtures() {
-            for maxDim in [48, 96] {
+        let subVoxel = ("triangles smaller than a voxel", LatticeWizardSample.cube(edgeMM: 40, at: .zero, subdiv: 100), [48])
+        for (name, mesh, dims) in Self.fixtures().map({ ($0.0, $0.1, [48, 96]) }) + [subVoxel] {
+            for maxDim in dims {
                 let occ = LatticePreviewOccupancy.occupancy(positions: mesh.positions, indices: mesh.indices, bounds: mesh.bounds,
                                                             maxDim: maxDim)
-                LatticeTriangleTree.forced = false
-                let scatter = LatticePreviewOccupancy.signedDistance(positions: mesh.positions, indices: mesh.indices, like: occ)
-                LatticeTriangleTree.forced = true
-                let tree = LatticePreviewOccupancy.signedDistance(positions: mesh.positions, indices: mesh.indices, like: occ)
-                let differ = zip(scatter.values, tree.values).filter { $0.0.bitPattern != $0.1.bitPattern }.count
-                XCTAssertEqual(differ, 0, "★ \(name) at \(maxDim): \(differ) of \(occ.count) voxels differ")
+                for band in [3, 6] {
+                    LatticeTriangleTree.forced = false
+                    let scatter = LatticePreviewOccupancy.signedDistance(positions: mesh.positions, indices: mesh.indices, like: occ,
+                                                                         bandVoxels: band)
+                    LatticeTriangleTree.forced = true
+                    let tree = LatticePreviewOccupancy.signedDistance(positions: mesh.positions, indices: mesh.indices, like: occ,
+                                                                      bandVoxels: band)
+                    let differ = zip(scatter.values, tree.values).filter { $0.0.bitPattern != $0.1.bitPattern }.count
+                    XCTAssertEqual(differ, 0, "★ \(name) at \(maxDim), band \(band): \(differ) of \(occ.count) voxels differ")
+                }
             }
         }
     }
@@ -87,7 +95,7 @@ final class LatticeTriangleTreeTests: XCTestCase {
         }
     }
 
-    /// The scatter is kept for every shape whose scatter work is small: the band tests' box never takes the tree.
+    /// The path is set by the scatter's work, not the shape: small work stays on the scatter, a carve's takes the tree.
     func testAnOrdinaryPartKeepsTheScatter() {
         XCTAssertFalse(LatticeTriangleTree.useTree(scatterWork: 5_000_000), "an ordinary part's work stays on the scatter")
         XCTAssertTrue(LatticeTriangleTree.useTree(scatterWork: 1_200_000_000), "a real carve's work takes the tree")

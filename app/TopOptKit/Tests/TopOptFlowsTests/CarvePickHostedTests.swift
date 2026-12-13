@@ -508,7 +508,8 @@ final class CarvePickHostedTests: XCTestCase {
                      Date().timeIntervalSince(sent) - 3, facesBake, LatticeLayoutPreview.oldEngineBakeLatticed,
                      LatticeLargeShapePreviewTests.footprintMB().peak))
         XCTAssertGreaterThanOrEqual(LatticeLayoutPreview.oldEngineBakeLatticed, 0, "★ the strut preview came, Lattice faces marked")
-        XCTAssertNotEqual(LatticeLayoutPreview.oldEngineBakeMesh, partHash, "★ laid in the carve's shape, not the part")
+        let partHash1 = try XCTUnwrap(partHash, "premise: the part's mesh, so 'not the part' means something")
+        XCTAssertNotEqual(LatticeLayoutPreview.oldEngineBakeMesh, partHash1, "★ laid in the carve's shape, not the part")
         try Self.shot3D(h, "10c_real_carve_lattice_faces_marked_3d.png")
         // 2 — Start from − (the whole shape): a carve's members are thin, so Structural (5 cells across a wall) leaves them all
         // solid and says so — that picture too, then the app's own offer, "Switch to Aesthetic" (2 cells across)
