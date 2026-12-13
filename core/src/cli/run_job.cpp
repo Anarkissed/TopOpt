@@ -35,6 +35,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <new>  // std::bad_alloc (the carve finish's check_code, to_carve_finish.inc)
 #include <numeric>
 #include <optional>
 #include <queue>
@@ -145,10 +146,10 @@ std::string mesh_file_name(const std::string& prefix, double requested_vf,
 
 void write_text_file(const std::string& path, const std::string& text) {
   std::ofstream out(path, std::ios::binary);
-  if (!out) throw JobError("cannot open output file for writing: " + path);
+  if (!out) throw JobWriteError("cannot open output file for writing: " + path);
   out << text;
   out.flush();
-  if (!out) throw JobError("failed writing output file: " + path);
+  if (!out) throw JobWriteError("failed writing output file: " + path);
 }
 
 // Resolve a list of GEOMETRIC face selectors against an imported model to the

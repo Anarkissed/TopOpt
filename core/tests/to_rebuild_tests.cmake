@@ -325,6 +325,18 @@ target_compile_definitions(test_carve_soft_floor_job PRIVATE
   SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
 add_test(NAME carve_soft_floor_job COMMAND test_carve_soft_floor_job)
 
+# THE FINISH'S CHECK CODE (release 30; his decision via #362 12-12): a finish whose full check gives no reading says why
+# in carve.json's "check_code" (free_space, out_of_memory, check_shape_unusable, engine_fault; absent when it read),
+# and still writes run.json and carve.json (the app's contract); records that cannot be written end with "Free space,
+# then run again". The L bracket made in code, grid 16, a Generative Design input of one step, its finishes through
+# carve_mode_job (a TEST ONLY stand-in gives each code its cause). Seconds.
+add_executable(test_carve_check_code tests/validation/test_carve_check_code.cpp)
+target_link_libraries(test_carve_check_code PRIVATE topopt)
+target_compile_definitions(test_carve_check_code PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_check_code COMMAND test_carve_check_code)
+
 # Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
 # frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
 # engine's own writer (to_carve_frames.inc). Under a second.

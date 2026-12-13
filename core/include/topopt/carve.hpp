@@ -290,7 +290,12 @@ CarveJobResult carve_redo_job(const JobDescription& job, const std::string& job_
 //   8 the full strength check; the printed grams matched to the step's own checked grams within 0.5 % (the last
 //     pass run again aimed at the miss, at most three times).
 // `passes` is false, with the reason, when a kept part is missing or loose in the file, the check holds under the
-// job's safety margin, or the file is not clean; such a file is never offered. Writes to
+// job's safety margin, or the file is not clean; such a file is never offered. When the check gives no reading,
+// carve.json's "check_code" says why (carve_words.hpp section 3; release 30): "free_space", "out_of_memory",
+// "check_shape_unusable" or "engine_fault"; passes is then false and carve.json is still written (with free_space
+// the big files are given back first: finished.stl and finished_check/ removed, no finished.fill.f64 and no
+// design.bin; the reason is "Free space, then run again"). A carve.json that cannot be written ends the finish with
+// "Free space, then run again" (CarveScreenError). Writes to
 // `<runs_dir>/<run_id>/start<input.start>/`: finished.stl, finished.fill.f64 (+ .json), finished_check/, and
 // carve.json with mode "carve_finish", the input, every kept part, passes and the reason; one `FINISH ...` line
 // on stdout. Refused for now: `finish.keep_as_is` and a frame on another grid (both step 12b).
@@ -305,6 +310,9 @@ struct CarveFinishAsk {
   bool keep_stages = false;         // TEST ONLY: each stage's own file written too (stage_<name>.stl)
   bool no_thin = false;             // TEST ONLY (--finish-no-thin): the weld's input not thinned first (mesh_thin.hpp)
   bool whole_weld = false;          // TEST ONLY (--finish-whole-weld): the whole file welded, not near the keeps only
+  // TEST ONLY (test_carve_check_code): called in place of the full check's analyze_job; its result or its throw is
+  // the check's, so a test can give each check_code its cause. Empty: the check itself.
+  std::function<AnalyzeJobResult()> check_stand_in;
 };
 CarveJobResult carve_finish_job(const JobDescription& job, const std::string& job_dir, const MaterialLibrary& materials,
                                 const SettingsRules& rules, const CarveFinishAsk& ask);
@@ -340,6 +348,8 @@ struct CarveModeAsk {
   const std::atomic<bool>* cancel = nullptr;
   std::function<void(const CarveFrameEvent&)> on_frame;
   std::function<void(int start_seed, int step, int round)> on_round;
+  // TEST ONLY (test_carve_check_code): a carve_finish's CarveFinishAsk::check_stand_in.
+  std::function<AnalyzeJobResult()> finish_check_stand_in;
 };
 struct CarveModeResult {
   std::string run_json;                // <runs>/<carve.run>/run.json
