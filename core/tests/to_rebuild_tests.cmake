@@ -315,6 +315,16 @@ target_compile_definitions(test_carve_random_start PRIVATE
   SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
 add_test(NAME carve_random_start COMMAND test_carve_random_start)
 
+# THE SOFT FLOOR FROM THE JOB (stage 7 step 10c; the app's switch): a Topology Optimization carve_path job with
+# "carve.soft_floor": true runs with it on (the record, carve.json's band, the recipe), its redo keeps the run's, and
+# off stays off. The L bracket made in code, grid 16, one step, through carve_mode_job. Seconds.
+add_executable(test_carve_soft_floor_job tests/validation/test_carve_soft_floor_job.cpp)
+target_link_libraries(test_carve_soft_floor_job PRIVATE topopt)
+target_compile_definitions(test_carve_soft_floor_job PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_soft_floor_job COMMAND test_carve_soft_floor_job)
+
 # Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
 # frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
 # engine's own writer (to_carve_frames.inc). Under a second.

@@ -360,6 +360,10 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
         if (c.snap_every_stated) o.snap_every = c.snap_every;
         carve_check_frames_from_name(c.check_frames, &o.check_frames);
         o.remove_only = !to;  // Generative Design is remove only
+        // THE SOFT FLOOR (stage 7 step 10c): carve.soft_floor, as recorded and hashed above (Topology Optimization
+        // only, with a design box: parse_job refuses it otherwise); the part's own band. A redo takes its run's from
+        // the run's recipe (carve_redo_job).
+        o.soft_floor = soft_floor;
         o.threads = ask.threads > 0 ? ask.threads : 0;
         return carve_job(job, job_dir, sd, materials, rules, o);
       });

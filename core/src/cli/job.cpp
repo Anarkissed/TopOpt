@@ -903,7 +903,6 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
   auto not_in_build = [](const std::string& what, const std::string& step) {
     schema_fail(what + " is not in this build: " + step + " is not on this branch yet");
   };
-  if (c.soft_floor) not_in_build("\"carve.soft_floor\": true", "the soft floor (stage 7 step 10c)");
   if (c.resolution_fallback > 0)
     not_in_build("\"carve.resolution_fallback\"", "the preview's grid fallback (stage 7 step 12b)");
   if (c.keep_as_is) not_in_build("\"finish.keep_as_is\": true", "\"Keep it as it is\" (stage 7 step 12b)");
