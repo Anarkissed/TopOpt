@@ -59,7 +59,12 @@ final class TOSampleLink {
         }
     }
 
-    func push() { player.update(Self.screen(run, settings: settings)) }
+    func push() {
+        guard !Self.heldForTests else { return }
+        player.update(Self.screen(run, settings: settings))
+    }
+    /// Test hook: the page's sample is fed by the test (a saved real run), not by the run model.
+    nonisolated(unsafe) static var heldForTests = false
 
     static func ask(_ s: TOSampleSettings) -> TOSampleAsk {
         TOSampleAsk(settings: s.carve, calm: s.calm, margin: s.margin)
@@ -98,7 +103,7 @@ final class TOSampleLink {
 
     /// A's landing as the page plays it: the frame, its checked numbers, and its finished file once the finish is done (with
     /// the finished part's own numbers, shown whether they pass or not).
-    static func goal(_ l: TOSampleLanding, finish: TOSampleFinish?) -> TOSampleGoal {
+    nonisolated static func goal(_ l: TOSampleLanding, finish: TOSampleFinish?) -> TOSampleGoal {
         switch l {
         case .shape(let sh):
             if case .done(let r) = finish {

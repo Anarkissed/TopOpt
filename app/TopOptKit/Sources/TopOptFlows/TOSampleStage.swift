@@ -235,14 +235,14 @@ struct TOSampleWhyLink: View {
     }
 }
 
-/// The card's words (plan 1 section 5: his yes to the draft with its three changes, and to the numbers following the sample's
-/// load) and its two before/after picture pairs (TOSolver's app-ready pictures, step 9 of the 50 mm box).
+/// The card's words (plan 1 section 5: his yes to the draft with its three changes; the load line follows the sample's load)
+/// and its two before/after picture pairs. ★ His answer 12-13 ("c"): the four pictures are retaken at 54 N on the sample's
+/// 150 % stop shape, grams-matched (builder A, agent-scratch/tosurface/sample/pics_i54/), each with its own strength and
+/// grams: when they come, their files replace why/*.png and their numbers replace `pictures` below. Until then the 40 N
+/// pictures show, their strength × 40/54 (the shapes do not depend on the load's size; the strength scales with one over it).
 enum TOSampleWhy {
     /// The sample's load (BUILD_BRIEF: 54 N, agreed 12-12).
     static let loadN = 54.0
-    /// The pictures' runs were made at 40 N; the shapes do not depend on the load's size, and the strength scales exactly with
-    /// one over it (TOSolver's 12-12 study), so each picture's strength at the sample's load is its 40 N check × 40 / 54.
-    static let picturesLoadN = 40.0
 
     static var paragraphs: [String] {
         let kg = loadN / 9.80665
@@ -265,20 +265,21 @@ enum TOSampleWhy {
     static var text: String { paragraphs.joined(separator: "\n\n") }
 
     struct Picture: Equatable {
+        /// why/<file>.png in the bundle.
         let file: String
         let caption: String
-        /// The check at 40 N and the printed grams, as his approved card shows them (TOSolver 12-11, s12b_clear/pics/app).
-        let holds40: Double
+        /// Its check at the sample's load (times the load) and its printed grams.
+        let holds: Double
         let grams: Double
-        var holds: Double { holds40 * picturesLoadN / loadN }
-        /// "Holds 1.88× · 20.8 g".
+        /// "Holds 1.54× · 22.9 g".
         var line: String { TOSampleWords.holds(holds) + String(format: " \u{00B7} %.1f g", grams) }
     }
+    /// PROVISIONAL until builder A's 54 N pictures come (see above): the approved 40 N numbers × 40/54.
     static let pictures: [Picture] = [
-        Picture(file: "keep_clear_without", caption: "Without Keep clear", holds40: 2.54, grams: 20.8),
-        Picture(file: "keep_clear_with", caption: "With Keep clear", holds40: 1.57, grams: 20.8),
-        Picture(file: "box_30mm", caption: "30 mm design box", holds40: 1.44, grams: 20.9),
-        Picture(file: "box_50mm", caption: "50 mm design box", holds40: 1.57, grams: 20.8),
+        Picture(file: "keep_clear_without", caption: "Without Keep clear", holds: 2.54 * 40 / 54, grams: 20.8),
+        Picture(file: "keep_clear_with", caption: "With Keep clear", holds: 1.57 * 40 / 54, grams: 20.8),
+        Picture(file: "box_30mm", caption: "30 mm design box", holds: 1.44 * 40 / 54, grams: 20.9),
+        Picture(file: "box_50mm", caption: "50 mm design box", holds: 1.57 * 40 / 54, grams: 20.8),
     ]
 
     @MainActor static func open() {

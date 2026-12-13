@@ -1,6 +1,7 @@
 // TOSampleTests — ★ release 30, the live TO Setup sample, builder A's half (TOSampleRecipe, TOSampleStops, TOSampleRun):
 // the recipe pinned to TOSolver's mkjob.py, the stop mapping, and the run model over a stub runner (no engine).
 import XCTest
+import TopOptKit   // CarveFrameFlags (the engine's frame flags) is TopOptKit's
 @testable import TopOptFlows
 
 // MARK: - fixtures
