@@ -65,12 +65,24 @@ CarveRunRecord carve_read_run_record(const std::string& runs_dir, const std::str
   return r;
 }
 
-// A run's text written whole: to <path>.part, then renamed over <path>.
+// A run's text written whole: to <path>.part, then renamed over <path>. A record that cannot be written (a full disk,
+// or a folder that cannot be written) ends the run with "Free space, then run again" (carve_words.hpp; release 30,
+// the finish's check_code contract: when even run.json cannot be written, the worker's failure block says so).
 void carve_write_whole(const std::string& path, const std::string& text) {
-  write_text_file(path + ".part", text);
+  try {
+    write_text_file(path + ".part", text);
+  } catch (const JobWriteError& e) {
+    std::error_code rm;
+    std::filesystem::remove(path + ".part", rm);
+    throw CarveScreenError(kCarveFreeSpace, std::string("the run's record could not be written: ") + e.what());
+  }
   std::error_code ec;
   std::filesystem::rename(path + ".part", path, ec);
-  if (ec) throw JobError("cannot write " + path + ": " + ec.message());
+  if (ec) {
+    std::error_code rm;
+    std::filesystem::remove(path + ".part", rm);
+    throw CarveScreenError(kCarveFreeSpace, "cannot write " + path + ": " + ec.message());
+  }
 }
 
 // The "job" object of a start's carve.json, added at its end (the engine's own fields stay as written). A file that
@@ -413,6 +425,7 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
       f.tubes = c.tubes;
       f.round_box = c.round_box;
       f.threads = ask.threads > 0 ? ask.threads : 0;
+      f.check_stand_in = ask.finish_check_stand_in;  // TEST ONLY (empty: the check itself)
       return carve_finish_job(job, job_dir, materials, rules, f);
     });
   }

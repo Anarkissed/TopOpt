@@ -10,6 +10,9 @@
 // 2. A FAILED CARVE RUN: one plain sentence (carve_screen_sentence). The CLI prints it last on stderr as
 //    "MESSAGE: <sentence>" (the worker sends only that sentence as the job's message); the iPad bridge puts it in
 //    BridgeError::message. The technical text stays in the log (stderr, worker.log, the bridge's log).
+// 3. THE FINISH'S CHECK CODE (his decision via #362, 12-12): a machine code, never on screen. When the finish's full
+//    check gives no reading, its carve.json says why in "check_code" (absent when the check read normally), in place
+//    of "Its strength check stopped early" (which the finish no longer says), and the app acts on the code.
 
 #include <cmath>
 #include <exception>
@@ -23,6 +26,7 @@
 namespace topopt {
 
 // ── 1. the pick's reasons ──
+// (the finish no longer says the first one: it gives its check code instead, section 3; a redo's pick still does)
 inline constexpr char kCarveCheckStoppedEarly[] = "Its strength check stopped early";  // the full check gave no reading
 inline constexpr char kCarveLosesAPart[] = "Loses a part";                // a kept part comes off, or is not in one printed body
 inline constexpr char kCarveOpenEdges[] = "Print file has open edges";    // the file is not one clean solid
@@ -32,6 +36,21 @@ inline constexpr char kCarveFreeSpace[] = "Free space, then run again";   // a f
 inline constexpr char kCarveSetupChanged[] = "The setup changed: run again";  // the job's setup is not its preview's
 // The CLI's last stderr line on a failed carve job: "MESSAGE: <sentence>" (tools/topopt-worker reads it).
 inline constexpr char kCarveMessagePrefix[] = "MESSAGE: ";
+// ── 3. the finish's check code (to_carve_finish.inc finish_check_code; decided by the exception's type and the check's
+// own result fields, never by its words) ──
+// the check could not make its folder or write a file, or the finished file could not be written for it (a full
+// disk): the reason on screen is kCarveFreeSpace, "Free space, then run again"
+inline constexpr char kCarveCheckFreeSpace[] = "free_space";
+// std::bad_alloc inside the check: release 29's out_of_memory (the app runs the finish once more, then release 29's
+// pop-up); no sentence in the reason
+inline constexpr char kCarveCheckOutOfMemory[] = "out_of_memory";
+// the check read no material in the file (no printed grams: a loaded node with no material beyond the share that may
+// move, a file not held), or the part gives it nothing to hold (fixture faces tagged no voxels): no sentence; the app
+// finishes the next heavier step
+inline constexpr char kCarveCheckShapeUnusable[] = "check_shape_unusable";
+// any other refusal (the model or the file not imported, not watertight, the material, no external load): no
+// sentence, the log only (stderr has the technical text)
+inline constexpr char kCarveCheckEngineFault[] = "engine_fault";
 
 namespace carve_words_detail {
 inline double clamp_number(double x) { return std::isfinite(x) && x > 0.0 ? (x < 1e12 ? x : 1e12) : 0.0; }

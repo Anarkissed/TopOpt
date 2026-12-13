@@ -47,6 +47,20 @@ class JobError : public std::runtime_error {
   explicit JobError(const std::string& msg) : std::runtime_error(msg) {}
 };
 
+// Release 30 (the carve finish's check_code, his decision via #362 12-12): two refusals a caller acts on by their
+// TYPE, never by their words (what() stays the technical text, word for word as before). JobWriteError: a file or
+// folder the job writes could not be made (a full disk, or a folder that cannot be written; write_text_file and
+// analyze's output folder). JobShapeError: the part at this grid gives the job nothing to hold (analyze: fixture faces
+// tagged no voxels). Both are JobErrors: every existing catch is unchanged.
+class JobWriteError : public JobError {
+ public:
+  explicit JobWriteError(const std::string& msg) : JobError(msg) {}
+};
+class JobShapeError : public JobError {
+ public:
+  explicit JobShapeError(const std::string& msg) : JobError(msg) {}
+};
+
 // One geometric fixture-face selector. `kind` is the underlying-surface class;
 // "cylindrical" (the only kind the demo schema defines) matches every B-rep
 // face whose surface is a cylinder with the given radius, within

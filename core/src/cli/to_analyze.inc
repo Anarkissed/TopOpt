@@ -265,7 +265,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
                         ? tag_mesh_face(model_grid, result.model, f, VoxelTag::Fixture)
                         : tag_step_face(model_grid, result.model, f, VoxelTag::Fixture);
     if (tagged == 0)
-      throw JobError(
+      throw JobShapeError(
           "analyze: fixture faces tagged no voxels (resolution too coarse "
           "for the selected faces?)");
     for (const int n : fea_tagged_nodes(model_grid, VoxelTag::Fixture))
@@ -375,7 +375,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
         std::error_code ec;
         std::filesystem::create_directories(out_dir, ec);
         if (ec)
-          throw JobError("analyze: cannot create output directory " + out_dir +
+          throw JobWriteError("analyze: cannot create output directory " + out_dir +
                          ": " + ec.message());
       }
       const std::string stem =
@@ -636,7 +636,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
       std::error_code ec;
       std::filesystem::create_directories(out_dir, ec);
       if (ec)
-        throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+        throw JobWriteError("analyze: cannot create output directory " + out_dir + ": " +
                        ec.message());
       result.report_json = job_report_json(report);
       result.report_path = join_path(out_dir, "analysis_report.json");
@@ -674,7 +674,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
       std::error_code ec;
       std::filesystem::create_directories(out_dir, ec);
       if (ec)
-        throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+        throw JobWriteError("analyze: cannot create output directory " + out_dir + ": " +
                        ec.message());
       result.report_json = job_report_json(report);
       result.report_path = join_path(out_dir, "analysis_report.json");
@@ -712,7 +712,7 @@ AnalyzeJobResult analyze_job(const JobDescription& job, const std::string& job_d
     std::error_code ec;
     std::filesystem::create_directories(out_dir, ec);
     if (ec)
-      throw JobError("analyze: cannot create output directory " + out_dir + ": " +
+      throw JobWriteError("analyze: cannot create output directory " + out_dir + ": " +
                      ec.message());
   }
 

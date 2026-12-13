@@ -497,6 +497,23 @@ const char* finish_kind_words(const char* k) {
   return std::string(k) == "anchor" ? "screw or anchor area" : std::string(k) == "load" ? "load area" : "kept part";
 }
 
+// ── THE CHECK'S CODE (his decision via #362, 12-12; release 30; carve_words.hpp section 3) ─────────────────────────
+// Why a refused check gave no reading, from the exception's TYPE (never its words): std::bad_alloc out_of_memory; a
+// file or folder the check could not write (JobWriteError: write_text_file, analyze's output folder; FieldsWriteError:
+// fields.bin; a file system error; a full disk as a system error) free_space; the part giving the check nothing to
+// hold (JobShapeError: fixture faces tagged no voxels) check_shape_unusable; anything else engine_fault. A check that
+// returns with no printed grams is check_shape_unusable by its own result (below, in the passes).
+const char* finish_check_code(const std::exception& e) {
+  if (dynamic_cast<const std::bad_alloc*>(&e) != nullptr) return kCarveCheckOutOfMemory;
+  if (dynamic_cast<const JobWriteError*>(&e) != nullptr || dynamic_cast<const FieldsWriteError*>(&e) != nullptr ||
+      dynamic_cast<const std::filesystem::filesystem_error*>(&e) != nullptr)
+    return kCarveCheckFreeSpace;
+  if (const auto* s = dynamic_cast<const std::system_error*>(&e))
+    if (s->code() == std::errc::no_space_on_device) return kCarveCheckFreeSpace;
+  if (dynamic_cast<const JobShapeError*>(&e) != nullptr) return kCarveCheckShapeUnusable;
+  return kCarveCheckEngineFault;
+}
+
 }  // namespace
 
 CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::string& job_dir, const MaterialLibrary& materials,
@@ -881,6 +898,7 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   fine::PassReport last_r;
   std::string weld_note;
   CarveCheck chk;
+  std::string check_code;  // why the last check gave no reading (empty: it read; finish_check_code)
   TriangleMesh file;
   std::string passes_json;
   int pass_n = 0;
@@ -900,27 +918,49 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     }
     if (round) rbox.reset();
     file = weld(std::move(m0), &weld_note);
-    write_stl_file(fin_stl, file);
-    if (ask.keep_stages)  // TEST ONLY: and its welded file
+    // the check reads the finished file from disk: a file that cannot be written gives it nothing to read (free_space)
+    std::string unwritten;
+    try {
+      write_stl_file(fin_stl, file);
+    } catch (const StlError& e) {
+      unwritten = e.what();
+    }
+    if (ask.keep_stages && unwritten.empty())  // TEST ONLY: and its welded file
       write_stl_file(join_path(out_dir, "stage_pass" + std::to_string(pass_n + 1) + "_welded.stl"), file);
     std::filesystem::remove_all(chk_dir, ec);
     {
       const auto t0 = std::chrono::steady_clock::now();
       SolverRunState own;
       const fea_detail::RunStateScope own_scope(&own);
-      try {
-        const AnalyzeJobResult ar = analyze_job(job, job_dir, chk_dir, materials, rules, fin_stl, SmoothRequest{});
-        chk.margin = ar.analysis.margin_effective;
-        chk.peak = ar.analysis.max_von_mises;
-        chk.grams = ar.voxel_mass_grams;
-        chk.solid = ar.mesh_mass_grams;
-        chk.refused.clear();
-        if (!(chk.grams > 0.0)) chk.refused = "the check read no material (the file was refused: the lines above say why)";
-      } catch (const std::exception& e) {
-        chk.refused = std::string("the check refused: ") + e.what();
+      check_code.clear();
+      if (!unwritten.empty()) {
+        chk.refused = "the finished file could not be written for the check: " + unwritten;
         chk.margin = -1.0, chk.grams = 0.0;
+        check_code = kCarveCheckFreeSpace;
+      } else {
+        try {
+          const AnalyzeJobResult ar = ask.check_stand_in
+                                          ? ask.check_stand_in()
+                                          : analyze_job(job, job_dir, chk_dir, materials, rules, fin_stl, SmoothRequest{});
+          chk.margin = ar.analysis.margin_effective;
+          chk.peak = ar.analysis.max_von_mises;
+          chk.grams = ar.voxel_mass_grams;
+          chk.solid = ar.mesh_mass_grams;
+          chk.refused.clear();
+          if (!(chk.grams > 0.0)) {
+            chk.refused = "the check read no material (the file was refused: the lines above say why)";
+            check_code = kCarveCheckShapeUnusable;
+          }
+        } catch (const std::exception& e) {
+          chk.refused = std::string("the check refused: ") + e.what();
+          chk.margin = -1.0, chk.grams = 0.0;
+          check_code = finish_check_code(e);
+        }
       }
       chk.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      if (!check_code.empty())
+        std::fprintf(stderr, "[finish] the check gave no reading: check_code %s (%s)\n", check_code.c_str(),
+                     chk.refused.c_str());
     }
     const double miss = chk.grams > 0.0 && have_target ? (chk.grams - target_g) / target_g : 0.0;
     char gm[96];
@@ -949,8 +989,10 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
   // The reason on screen (carve_words.hpp, his words 12-12), joined as sentences: the strength ("Holds 1.6x; it needs
-  // 2.0x", or "Its strength check stopped early"), then "Loses a part", then "Print file has open edges". The
-  // technical text (each kept part, the check's own words) goes to stderr only (`reason_log`, below).
+  // 2.0x"), then "Loses a part", then "Print file has open edges". The technical text (each kept part, the check's own
+  // words) goes to stderr only (`reason_log`, below). A check with no reading says no strength sentence: its
+  // check_code is in the record instead (his decision via #362 12-12: "Its strength check stopped early" goes), and
+  // with free_space the reason is "Free space, then run again" alone.
   std::string reason_log;
   std::vector<std::string> said;
   for (const FinishPart& p : fc.parts) {
@@ -962,9 +1004,8 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     reason_log += buf;
   }
   const bool loses = !reason_log.empty();
-  if (!chk.refused.empty()) {
-    reason_log += std::string(reason_log.empty() ? "" : "; ") + chk.refused;
-    said.push_back(kCarveCheckStoppedEarly);
+  if (!check_code.empty()) {
+    reason_log += std::string(reason_log.empty() ? "" : "; ") + chk.refused + " (check_code " + check_code + ")";
   } else if (chk.margin < pass_mark) {
     char buf[160];
     std::snprintf(buf, sizeof buf, "%sthe check reads %.2fx, under the job's safety margin %.2fx", reason_log.empty() ? "" : "; ",
@@ -977,21 +1018,48 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
     reason_log += std::string(reason_log.empty() ? "" : "; ") + "the file is not one clean solid";
     said.push_back(kCarveOpenEdges);
   }
+  if (check_code == kCarveCheckFreeSpace) said.assign(1, kCarveFreeSpace);  // alone: the shape is made again after it
   const std::string reason = carve_join_reasons(said);
-  const bool passes = reason.empty();
+  const bool passes = reason.empty() && check_code.empty();
   if (!passes) std::fprintf(stderr, "[finish] does not pass: %s (on screen: \"%s\")\n", reason_log.c_str(), reason.c_str());
+  // FREE SPACE FIRST (check_code free_space): the big files are given back and not made (the finished file, the
+  // check's folder, the coarse fill, design.bin), so the small records (carve.json, then run.json) have the room
+  const bool free_space = check_code == kCarveCheckFreeSpace;
+  if (free_space) {
+    std::filesystem::remove(fin_stl, ec);
+    std::filesystem::remove_all(chk_dir, ec);
+    std::fprintf(stderr, "[finish] free space: finished.stl and finished_check/ removed; no finished.fill.f64, no "
+                 "design.bin; carve.json written with check_code free_space\n");
+  }
   // the coarse fill of the finished shape (the app's own drawing of it, and a later run's start)
   {
     const std::string fp = join_path(out_dir, "finished.fill.f64");
-    std::ofstream(fp, std::ios::binary).write(reinterpret_cast<const char*>(cf.data()), static_cast<std::streamsize>(cf.size() * sizeof(double)));
-    char side[256];
-    std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n", G.origin.x,
-                  G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
-    std::ofstream(fp + ".json") << side;
+    if (!free_space) {
+      std::ofstream(fp, std::ios::binary).write(reinterpret_cast<const char*>(cf.data()), static_cast<std::streamsize>(cf.size() * sizeof(double)));
+      char side[256];
+      std::snprintf(side, sizeof(side), "{\"origin\": [%.17g, %.17g, %.17g], \"h\": %.17g, \"n\": [%d, %d, %d]}\n", G.origin.x,
+                    G.origin.y, G.origin.z, h, G.nx, G.ny, G.nz);
+      std::ofstream(fp + ".json") << side;
+    }
     // the finished file as a design.bin variant on the solve grid, its own check made as lattice_variant_job remakes
-    // it, and that check's fields beside it (step 14, to_carve_design.inc)
-    const CarveDesignWrite dw = carve_write_design(out_dir, setup, domain, materials.at(job.material), file, clean,
-                                                   step_target, step_rounds);
+    // it, and that check's fields beside it (step 14, to_carve_design.inc). With a check_code: not made after
+    // free_space or out_of_memory (its own check would need the same room); after the other two, a throw of its own
+    // is its refusal, so carve.json is still written (the app reads it to act on the code).
+    CarveDesignWrite dw;
+    if (free_space || check_code == kCarveCheckOutOfMemory) {
+      dw.refused = "not made: the finish's check stopped (check_code " + check_code + ")";
+    } else if (!check_code.empty()) {
+      try {
+        dw = carve_write_design(out_dir, setup, domain, materials.at(job.material), file, clean, step_target,
+                                step_rounds);
+      } catch (const std::exception& e) {
+        dw = CarveDesignWrite{};
+        dw.refused = std::string("not made: ") + e.what();
+      }
+    } else {
+      dw = carve_write_design(out_dir, setup, domain, materials.at(job.material), file, clean, step_target,
+                              step_rounds);
+    }
     const char* beside = dw.fields_files.empty()      ? "no fields"
                          : dw.fields_files.size() > 1 ? "fields.bin, scenario_fields.bin"
                                                       : "fields.bin";
@@ -1040,7 +1108,8 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
             ", \"seconds\": " + json_num(r.seconds) + "}";
   }
   json += "],\n  \"grams_passes\": [" + passes_json + "],\n  \"weld\": " + json_str(weld_note) +
-          ",\n  \"file\": {\"stl\": \"finished.stl\", \"triangles\": " + std::to_string(file.triangles.size()) +
+          ",\n  \"file\": {\"stl\": " + json_str(free_space ? "" : "finished.stl") + ", \"triangles\": " +
+          std::to_string(file.triangles.size()) +
           ", \"bodies\": " + std::to_string(fc.bodies) + ", \"shells\": " + std::to_string(fc.shells) +
           ", \"clean\": " + (clean ? "true" : "false") + ", \"anchor_cubes\": " + std::to_string(fc.anchors) +
           ", \"anchor_cubes_held\": " + std::to_string(fc.anchors_held) + ", \"load_cubes\": " + std::to_string(fc.loads) +
@@ -1064,10 +1133,17 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   json += "],\n  \"check\": {\"margin\": " + json_num(chk.margin) + ", \"peak_mpa\": " + json_num(chk.peak) + ", \"printed_grams\": " +
           json_num(chk.grams) + ", \"solid_grams\": " + json_num(chk.solid) + ", \"target_grams\": " + json_num(target_g) +
           ", \"pass_mark\": " + json_num(pass_mark) + ", \"refused\": " + json_str(chk.refused) + ", \"seconds\": " + json_num(chk.seconds) +
-          "},\n  \"passes\": " + (passes ? "true" : "false") + ", \"reason\": " + json_str(reason) + ", \"seconds\": " +
+          "},\n  \"passes\": " + (passes ? "true" : "false") + ", \"reason\": " + json_str(reason) +
+          (check_code.empty() ? std::string() : ", \"check_code\": " + json_str(check_code)) + ", \"seconds\": " +
           json_num(since()) + "\n}\n";
   const std::string summary = join_path(out_dir, "carve.json");
-  write_text_file(summary, json);
+  try {
+    write_text_file(summary, json);
+  } catch (const JobWriteError& e) {  // on screen: "Free space, then run again" (carve_words.hpp)
+    std::error_code rm;
+    std::filesystem::remove(summary, rm);  // never a part-written record
+    throw CarveScreenError(kCarveFreeSpace, std::string("carve finish: the record could not be written: ") + e.what());
+  }
   std::fprintf(stderr,
                "[finish] the file: %d body(ies), %s; anchor cubes %lld of %lld held, load cubes %lld of %lld; %zu kept "
                "parts, %s; %zu loose bod(ies) fall off\n",

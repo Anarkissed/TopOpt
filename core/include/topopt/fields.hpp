@@ -78,6 +78,12 @@ class FieldsError : public std::runtime_error {
  public:
   explicit FieldsError(const std::string& msg) : std::runtime_error(msg) {}
 };
+// fields.bin could not be written or published (a full disk, or a folder that cannot be written). A FieldsError, so
+// every existing catch is unchanged; release 30's carve finish reads the type (check_code "free_space").
+class FieldsWriteError : public FieldsError {
+ public:
+  explicit FieldsWriteError(const std::string& msg) : FieldsError(msg) {}
+};
 
 // The version byte written at the head of fields.bin. Bump when the schema
 // changes; readers reject an unrecognised version rather than misparse.
