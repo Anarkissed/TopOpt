@@ -1,6 +1,7 @@
 // TOSampleTests — ★ release 30, the live TO Setup sample, builder A's half (TOSampleRecipe, TOSampleStops, TOSampleRun):
 // the recipe pinned to TOSolver's mkjob.py, the stop mapping, and the run model over a stub runner (no engine).
 import XCTest
+import TopOptKit   // CarveFrameFlags (the engine's frame flags) is TopOptKit's
 @testable import TopOptFlows
 
 // MARK: - fixtures
@@ -490,7 +491,10 @@ final class TOSampleRunTests: XCTestCase {
         let run = try XCTUnwrap(s.run)
         XCTAssertEqual(s.store.runs(), [run])
         let sent = try XCTUnwrap(runner.jobs.first)
-        var expected = try XCTUnwrap(TOSampleRecipe.job(settings: noFinish(), calm: CalmSurface(), run: run))
+        // the recipe's job as the runner gets it: written (CarveJob.data writes 17 digits, 0.098 as 0.098000000000000004)
+        // and read back (Foundation reads such a number as an NSDecimalNumber, never equal to the Double it came from)
+        let built = try XCTUnwrap(TOSampleRecipe.job(settings: noFinish(), calm: CalmSurface(), run: run))
+        var expected = try XCTUnwrap(try JSONSerialization.jsonObject(with: CarveJob.data(built)) as? [String: Any])
         XCTAssertEqual(sent as NSDictionary, expected as NSDictionary, "★ the recipe's job, as built")
         expected = try XCTUnwrap(s.store.job(run: run))
         XCTAssertEqual(sent as NSDictionary, expected as NSDictionary, "its job is kept with the run")
@@ -589,9 +593,10 @@ final class TOSampleRunTests: XCTestCase {
     /// ★ Generative Design: one version per start, each with its own stops; the % is of the main blob's start.
     func testGenerativeDesignVersionsEachLandOnTheirOwnShape() async throws {
         let s = sample()
+        // each start heavier than every step it carves (a step is a share of its own start's weight, under 1)
         let seed1 = SampleScript(steps: [(3.1, 33), (2.6, 31), (2.2, 29), (1.8, 27), (1.6, 26), (1.3, 25)],
-                                 startHolds: 1.9, startGrams: 31)
-        let seed2 = SampleScript(steps: [(2.6, 32), (2.2, 30), (1.6, 28), (1.45, 27)], startHolds: 2.0, startGrams: 29)
+                                 startHolds: 1.9, startGrams: 40)
+        let seed2 = SampleScript(steps: [(2.6, 32), (2.2, 30), (1.6, 28), (1.45, 27)], startHolds: 2.0, startGrams: 38)
         let runner = StubSampleRunner(disk: disk, scripts: [0: .to54, 1: seed1, 2: seed2])
         s.refresh(TOSampleAsk(settings: CarveSettings(process: .generativeDesign, roundedEdges: .off)), runner: runner,
                   materialsPath: "", rulesPath: "")
