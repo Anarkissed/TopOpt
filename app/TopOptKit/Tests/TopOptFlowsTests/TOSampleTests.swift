@@ -81,7 +81,10 @@ final class StubSampleRunner: CarveRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var _jobs: [[String: Any]] = []
     private var _cancels: [CarveCancel] = []
+    private var _sample: [Bool] = []
     var jobs: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return _jobs }
+    /// Each job's `sample` mark, in order (the Mac worker's multipart field `sample`).
+    var sampleMarks: [Bool] { lock.lock(); defer { lock.unlock() }; return _sample }
     var cancels: [CarveCancel] { lock.lock(); defer { lock.unlock() }; return _cancels }
     var finishPasses = true
 
@@ -90,7 +93,7 @@ final class StubSampleRunner: CarveRunning, @unchecked Sendable {
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
         let j = try XCTUnwrap(try JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any])
-        lock.lock(); _jobs.append(j); _cancels.append(cancel); lock.unlock()
+        lock.lock(); _jobs.append(j); _cancels.append(cancel); _sample.append(job.sample); lock.unlock()
         func write(_ obj: [String: Any], _ url: URL) throws {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONSerialization.data(withJSONObject: obj).write(to: url)
@@ -150,7 +153,7 @@ final class TOSampleRecipeTests: XCTestCase {
 
     /// mkjob.py's sample job, restated (TOSolver 12-13): tools/to-settings-sample/job.json + resolution 32 + force
     /// [0, 0, -54] + mode carve_path + the 5 plsm keys + the carve block (TO: role preview, exact pick; GD: role final,
-    /// starts and seeds) + the rungs.
+    /// starts and seeds) + the rungs; and carve.snap_every 1 (his 12-10 pick, via 362: a frame every round).
     private func mkjob(_ process: DesignProcess, seeds: [Int] = [0, 1, 2], run: String = "r",
                        pushSmooth: Double = 8, calm: [String: Any]? = nil) throws -> NSDictionary {
         let data = try Data(contentsOf: Self.toolsDir.appendingPathComponent("job.json"))
@@ -168,7 +171,7 @@ final class TOSampleRecipeTests: XCTestCase {
         j["mode"] = "carve_path"
         var carve: [String: Any] = ["run": run, "process": process.rawValue,
                                     "role": process == .topologyOptimization ? "preview" : "final",
-                                    "check_frames": "step_ends"]
+                                    "check_frames": "step_ends", "snap_every": 1]
         if process == .topologyOptimization {
             carve["exact"] = "pick"
             carve["rungs"] = [0.35, 0.29, 0.25, 0.21, 0.18, 0.155, 0.135, 0.12, 0.112, 0.105, 0.098, 0.092, 0.085, 0.08,
@@ -233,6 +236,15 @@ final class TOSampleRecipeTests: XCTestCase {
                      "Soft floor is Topology Optimization's only")
     }
 
+    /// ★ His 12-10 pick (via 362): a frame every round, in both processes (the engine's default is 5).
+    func testAFrameEveryRound() throws {
+        XCTAssertEqual(TOSampleRecipe.snapEvery, 1)
+        for p in DesignProcess.allCases {
+            XCTAssertEqual((try built(CarveSettings(process: p))["carve"] as? [String: Any])?["snap_every"] as? Int, 1,
+                           "carve.snap_every 1 (\(p.rawValue))")
+        }
+    }
+
     func testNoSafetyMarginKeyTheCarveGoesTo150() throws {
         let j = try built(CarveSettings())
         XCTAssertNil((j["loads"] as? [String: Any])?["safety_margin"], "★ the path always ends at the 150 % stop")
@@ -255,7 +267,11 @@ final class TOSampleRecipeTests: XCTestCase {
         }
         func ref(_ name: String) throws -> NSDictionary {
             let d = try Data(contentsOf: URL(fileURLWithPath: dir).appendingPathComponent("\(name)/job.json"))
-            return try XCTUnwrap(try JSONSerialization.jsonObject(with: d) as? NSDictionary)
+            var j = try XCTUnwrap(try JSONSerialization.jsonObject(with: d) as? [String: Any])
+            var carve = try XCTUnwrap(j["carve"] as? [String: Any])
+            carve["snap_every"] = 1   // the one key added to his runs' jobs since: his 12-10 pick (a frame every round)
+            j["carve"] = carve
+            return j as NSDictionary
         }
         XCTAssertEqual(try built(CarveSettings()), try ref("l_to_def_TX"))
         XCTAssertEqual(try built(CarveSettings(process: .generativeDesign, starts: 5)), try ref("l_gd_def_GX"))
@@ -267,6 +283,23 @@ final class TOSampleRecipeTests: XCTestCase {
 // MARK: - the sample's own store
 
 final class TOSampleStoreTests: XCTestCase {
+    /// ★ On the Mac worker a sample job carries the field `sample` = "1" (the worker sends no notice for it and keeps
+    /// only the sample's latest carve); a project's carve job carries none, and job.json is the same either way.
+    func testTheMacUploadMarksOnlyTheSamplesJobs() {
+        let job = CarveRunJob(projectID: TOSampleRun.sampleID, run: "r1", jobJSON: Data("{\"mode\":\"carve_path\"}".utf8),
+                              modelPath: "/nowhere/bracket.stl", projectName: "Sample bracket", process: .topologyOptimization,
+                              exact: .pickedStepOnly, seeds: [0], resolution: 32)
+        var marked = job
+        marked.sample = true
+        let plain = WorkerCarveRunner.uploadParts(job, model: Data("solid".utf8))
+        let sample = WorkerCarveRunner.uploadParts(marked, model: Data("solid".utf8))
+        XCTAssertFalse(job.sample, "a carve job is a project's unless it says so")
+        XCTAssertFalse(plain.contains { $0.name == "sample" })
+        XCTAssertEqual(sample.filter { $0.name == "sample" }.map { String(decoding: $0.data, as: UTF8.self) }, ["1"])
+        XCTAssertEqual(sample.filter { $0.name != "sample" }, plain, "every other part as before")
+        XCTAssertEqual(sample.first { $0.name == "runs" }?.data, Data(TOSampleRun.sampleID.uuidString.utf8))
+    }
+
     /// ★ The sample's store writes without a project.json (it is no project); a project's store still refuses.
     func testTheSampleStoreWritesWithoutAProjectAndAProjectStoreStillRefuses() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("TOSampleStoreTests-\(UUID().uuidString)")
@@ -587,6 +620,7 @@ final class TOSampleRunTests: XCTestCase {
         XCTAssertEqual(modes.first, "carve_path")
         XCTAssertEqual(Array(modes.dropFirst()), ["carve_redo", "carve_finish", "carve_redo", "carve_finish",
                                                  "carve_redo", "carve_finish"])
+        XCTAssertEqual(runner.sampleMarks, Array(repeating: true, count: 7), "every job is marked the sample's own")
         let redoSteps = runner.jobs.filter { $0["mode"] as? String == "carve_redo" }
             .map { ($0["input"] as? [String: Any])?["step"] as? Int }
         XCTAssertEqual(redoSteps.first, 3, "★ his own stop (200 %: step 3) is finished first")

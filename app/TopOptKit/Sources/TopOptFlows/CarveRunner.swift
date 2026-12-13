@@ -85,13 +85,18 @@ public struct CarveRunJob: Equatable, Sendable {
     public let resolution: Int
     public var materialsPath: String
     public var rulesPath: String
+    /// ★ Release 30: one of the live TO Setup sample's own jobs (TOSampleRun), never a project's. On the Mac worker it
+    /// goes as the multipart field `sample` = "1" (never a job.json key): the worker posts no notice for it and keeps
+    /// only the sample's latest carve.
+    public var sample: Bool
 
     public init(projectID: UUID, run: String, jobJSON: Data, modelPath: String, projectName: String,
                 process: DesignProcess, exact: ExactShape, seeds: [Int], resolution: Int,
-                materialsPath: String = "", rulesPath: String = "") {
+                materialsPath: String = "", rulesPath: String = "", sample: Bool = false) {
         self.projectID = projectID; self.run = run; self.jobJSON = jobJSON; self.modelPath = modelPath
         self.projectName = projectName; self.process = process; self.exact = exact; self.seeds = seeds
         self.resolution = resolution; self.materialsPath = materialsPath; self.rulesPath = rulesPath
+        self.sample = sample
     }
 
     /// A carve_finish (the pick's finish): the engine never cancels one part way (1-4 minutes at Fast).
@@ -216,12 +221,16 @@ public final class WorkerCarveRunner: CarveRunning, @unchecked Sendable {
         _ = try? await session.data(for: req)
     }
 
-    /// The multipart upload: the model, job.json, the project's name, its faces, and `runs` (the version's id).
+    /// The multipart upload: the model, job.json, the project's name, its faces, and `runs` (the version's id); a
+    /// sample job adds `sample` = "1" (release 30).
     static func uploadParts(_ job: CarveRunJob, model: Data) -> [RemoteRun.UploadPart] {
         var parts = RemoteRun.uploadParts(modelPath: job.modelPath, model: model, jobJSON: job.jobJSON,
                                           projectName: job.projectName)
         parts.append(RemoteRun.UploadPart(name: "runs", filename: nil, contentType: nil,
                                           data: Data(job.projectID.uuidString.utf8)))
+        if job.sample {
+            parts.append(RemoteRun.UploadPart(name: "sample", filename: nil, contentType: nil, data: Data("1".utf8)))
+        }
         return parts
     }
 
