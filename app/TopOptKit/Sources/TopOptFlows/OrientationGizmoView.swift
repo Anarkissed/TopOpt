@@ -305,6 +305,8 @@ public struct OrientationGizmoView: View {
             // spun the view the opposite way it points, and likewise the CW-glyph right
             // arrow (⟳). Flipped: left ⟲ → −rollStep (CCW image), right ⟳ → +rollStep (CW
             // image), so each arrow now rotates the view the way it points.
+            // ★ the re-review of b429705d (item 5): the arrows and Home are shared touch targets, so at the chrome's scale on
+            // a smaller screen each is still a 44 pt tap (plain buttons, they were 36.7 and 28.4 pt on the 11-inch)
             RotateButton(clockwise: false) { roll(by: -Self.rollStep, "Rolled ⟲") }
                 .frame(width: arrow, height: arrow)
                 .position(GizmoLayout.rotateLeftCenter(size))
@@ -412,18 +414,21 @@ private struct RotateButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Canvas { ctx, sz in draw(&ctx, sz) }
-                // Mirror the pair, then spin each into its corner (mock: rotL −45°, rotR +45°).
-                .scaleEffect(x: clockwise ? -1 : 1, y: 1)
-                .rotationEffect(.degrees(clockwise ? 45 : -45))
-                .contentShape(Rectangle())
-                // Soft drop-shadow + faint blue glow (mock's `filter: drop-shadow(…)`), giving
-                // the white gloss its 3D lift off the housing.
-                .shadow(color: .black.opacity(0.55), radius: 5, x: 0, y: 4)
-                .shadow(color: Color(red: 0.55, green: 0.75, blue: 1.0).opacity(0.22), radius: 6)
+        DSTouchTarget(clockwise ? "gizmoRotateRight" : "gizmoRotateLeft") { pad in
+            Button(action: action) {
+                Canvas { ctx, sz in draw(&ctx, sz) }
+                    // Mirror the pair, then spin each into its corner (mock: rotL −45°, rotR +45°).
+                    .scaleEffect(x: clockwise ? -1 : 1, y: 1)
+                    .rotationEffect(.degrees(clockwise ? 45 : -45))
+                    .contentShape(Rectangle())
+                    // Soft drop-shadow + faint blue glow (mock's `filter: drop-shadow(…)`), giving
+                    // the white gloss its 3D lift off the housing.
+                    .shadow(color: .black.opacity(0.55), radius: 5, x: 0, y: 4)
+                    .shadow(color: Color(red: 0.55, green: 0.75, blue: 1.0).opacity(0.22), radius: 6)
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(clockwise ? "Roll view right" : "Roll view left")
         .accessibilityHint("Rotate the view about the viewing axis")
     }
@@ -482,11 +487,14 @@ private struct RotateButton: View {
 private struct HomeButton: View {
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            Canvas { ctx, sz in draw(&ctx, sz) }
-                .contentShape(Rectangle())
+        DSTouchTarget("gizmoHome") { pad in
+            Button(action: action) {
+                Canvas { ctx, sz in draw(&ctx, sz) }
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("Home view")
         .accessibilityHint("Return the camera to the default angle")
     }
