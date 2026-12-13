@@ -184,10 +184,12 @@ struct AppPopupLayer: View {
             Image(systemName: AppInfoGlyph.litSymbol)
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(DS.Color.accent.color)
-            Text(p.title).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("app-popup-title")
-            if !p.text.isEmpty {   // ★ a one-sentence note (its title alone) leaves no empty line, as the warning card does
+            if !p.title.isEmpty {   // ★ his 12-13: a note with no title is its sentence alone, at the text's size
+                Text(p.title).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
+                    .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("app-popup-title")
+            }
+            if !p.text.isEmpty {   // ★ a title-only card leaves no empty line, as the warning card does
                 Text(p.text).dsStyle(DS.TypeScale.body).foregroundStyle(DS.Color.textSecondary.color)
                     .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)

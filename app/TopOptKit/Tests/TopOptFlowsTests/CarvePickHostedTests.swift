@@ -487,6 +487,15 @@ final class CarvePickHostedTests: XCTestCase {
         let notNow = try h.probe("appPopupAction2", "★ Not now")
         XCTAssertEqual(edit.midY, notNow.midY, accuracy: 1, "★ one row")
         XCTAssertLessThan(notNow.midX, edit.midX, "★ Not now on the left, Edit description on the right")
+        // ★ his 12-13 ("such massive text"): the heavier-shape note is the card's text, at the text's size, with no title
+        raise { AppPopups.shared.help("", CarvePickWords.heavierInstead) }
+        _ = try h.onScreen("appPopupText", "★ the note's sentence, drawn as the card's text")
+        raise {
+            AppPopups.shared.choose(VersionDescriptionCopy.savedTitle("v2"), VersionDescriptionCopy.savedText,
+                                    first: (VersionDescriptionCopy.edit, {}), second: (VersionDescriptionCopy.notNow, {}),
+                                    dismiss: nil)
+            AppPopups.shared.current?.info = true
+        }
         let card = try h.onScreen("appPopup", "the info card")
         XCTAssertTrue(card.insetBy(dx: -0.5, dy: -0.5).contains(edit) && card.insetBy(dx: -0.5, dy: -0.5).contains(notNow),
                       "★ both inside the card")
@@ -531,7 +540,7 @@ final class CarvePickHostedTests: XCTestCase {
             AppPopups.shared.current?.info = true
         }
         // ★ #362's round 13: his heavier-shape sentence, a note on the info card (title only)
-        try pic("note_heavier_shape_finished_instead.png") { AppPopups.shared.help(CarvePickWords.heavierInstead, "") }
+        try pic("note_heavier_shape_finished_instead.png") { AppPopups.shared.help("", CarvePickWords.heavierInstead) }
         try pic("version_made.png") {
             AppPopups.shared.choose(VersionDescriptionCopy.newTitle("v3"), VersionDescriptionCopy.newText("v3", from: "v2"),
                                     first: (VersionDescriptionCopy.describe("v3"), {}),

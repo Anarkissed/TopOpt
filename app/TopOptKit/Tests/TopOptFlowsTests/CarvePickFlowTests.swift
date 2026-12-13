@@ -467,7 +467,8 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(inputs.last?["run"] as? String, "run-standin", "on the picked path")
         XCTAssertEqual(inputs.last?["round"] as? String, "end", "the end of the step before")
         XCTAssertEqual(run.selected, scrubbed.index, "★ his scrubbing is never moved")
-        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.heavierInstead, "★ his words, word for word")
+        XCTAssertEqual(AppPopups.shared.current?.text, CarvePickWords.heavierInstead, "★ his words, word for word")
+        XCTAssertEqual(AppPopups.shared.current?.title, "", "★ his 12-13: the card's text at its own size, no title")
         XCTAssertEqual(AppPopups.shared.current?.info, true, "★ his 12-12 rule: a note, on the info card")
         AppPopups.shared.current = nil
     }

@@ -638,8 +638,10 @@ extension CarveRun {
                 await flow.run(next.plan)
             }
             if heavier, case .done = flow.phase {
-                // ★ #362's round 12, his 12-12 rule "a note, not a warning": the info card (like "Now on vN"), his words
-                AppPopups.shared.help(CarvePickWords.heavierInstead, "")
+                // ★ #362's round 12, his 12-12 rule "a note, not a warning": the info card (like "Now on vN"), his words.
+                // ★ His 12-13 ("such massive text"): the sentence is the card's text, at the text's size, with no title
+                // (as a title it was drawn in the large title size)
+                AppPopups.shared.help("", CarvePickWords.heavierInstead)
             } else {
                 flow.say()
             }
