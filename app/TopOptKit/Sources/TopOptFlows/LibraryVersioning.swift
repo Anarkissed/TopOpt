@@ -61,7 +61,12 @@ enum LibrarySettings {
     private static func normalized(_ s: ProjectSnapshot) -> ProjectSnapshot {
         var x = s
         x.optimized = nil
-        x.minimizePlastic = s.minimizePlastic ?? true
+        // ★ stage 7 step 16 (his fork 2 pick b): the Plastic and Generative rows are gone, so a version's old record of them
+        // is no setting a run reads: opening an old version never counts as a change. Only Strengthen (false) still reaches a
+        // run, from the true-loads report's button, until step 18 replaces it.
+        x.minimizePlastic = s.minimizePlastic == false ? false : nil
+        x.generative = nil
+        x.carve = s.carve == CarveSettings() ? nil : s.carve   // ★ stage 7 step 16: left out = his defaults
         x.quality = s.quality ?? .fast
         x.printParams = s.printParams ?? .fdmDefault
         x.designBox = s.designBox ?? DesignBoxModel()
@@ -70,6 +75,8 @@ enum LibrarySettings {
         x.faceRegions = s.faceRegions ?? FaceRegionModel()
         x.latticePageManual = nil   // ★ 11-10 (img08): the Lattice page's Auto │ Manual is a view pick, never a setting
         x.notesSeen = nil   // ★ release 29 (12-09 B): the notes seen on its results, a view state, never a setting
+        x.carveSetup = nil   // ★ stage 7 step 18: the setup its runs were made with, a record, never a setting
+        x.sentShape = nil   // ★ #362: the sent shape makes its version by Send to Lattice's own rule, never as an edit
         return x
     }
 }

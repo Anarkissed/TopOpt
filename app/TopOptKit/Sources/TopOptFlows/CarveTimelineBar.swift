@@ -38,12 +38,19 @@ public struct CarveTimelineBar: View {
     public let startPosition: Int
     public let startCount: Int
     public let onSelectStart: (Int) -> Void
-    public let onTryAnotherStart: () -> Void
-    public let onPick: (CarveTimelineTrack, CarveTimelineFrame) -> Void
+    /// Nil: the start menu has no "Try another start" (#362, 12-12: never a placeholder; step 21 wires it).
+    public let onTryAnotherStart: (() -> Void)?
+    /// ★ Step 21: false while the run is going (Pick waits for it to end).
+    public let pickEnabled: Bool
+    /// ★ Step 21: the Results page's dock draws its own numbers and "Pick this shape": the bar then is the bar only.
+    public let showsPickRow: Bool
+    /// Nil: no Pick button (#362, 12-12: picking is on the Results page, his 12-11; step 21 wires it).
+    public let onPick: ((CarveTimelineTrack, CarveTimelineFrame) -> Void)?
 
     public init(model: CarveTimelineBarModel, selected: Binding<Int?>, showFinal: Binding<Bool>, startPosition: Int,
-                startCount: Int, onSelectStart: @escaping (Int) -> Void, onTryAnotherStart: @escaping () -> Void,
-                onPick: @escaping (CarveTimelineTrack, CarveTimelineFrame) -> Void) {
+                startCount: Int, onSelectStart: @escaping (Int) -> Void, pickEnabled: Bool = true,
+                showsPickRow: Bool = true, onTryAnotherStart: (() -> Void)?,
+                onPick: ((CarveTimelineTrack, CarveTimelineFrame) -> Void)?) {
         self.model = model
         self._selected = selected
         self._showFinal = showFinal
@@ -51,6 +58,8 @@ public struct CarveTimelineBar: View {
         self.startCount = startCount
         self.onSelectStart = onSelectStart
         self.onTryAnotherStart = onTryAnotherStart
+        self.pickEnabled = pickEnabled
+        self.showsPickRow = showsPickRow
         self.onPick = onPick
     }
 
@@ -60,32 +69,37 @@ public struct CarveTimelineBar: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                startChooser
+                if startCount > 0 { startChooser }   // ★ step 21: Topology Optimization has one start, no chooser
                 Spacer(minLength: 12)
                 if model.process == .topologyOptimization { previewFinal }
             }
             box
+            if showsPickRow {
             HStack {
                 Text(numbers ?? " ")
                     .font(DS.TypeScale.bodyStrong.font)
                     .foregroundStyle(DS.Color.textPrimary.color)
                     .accessibilityIdentifier("carve.timeline.numbers")
                 Spacer(minLength: 12)
-                Button {
-                    if let s = shown { onPick(s.track, s.frame) }
-                } label: {
-                    Text(CarveTimelineWords.pick).font(DS.TypeScale.bodyStrong.font)
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 22)
-                        .frame(minWidth: 88, minHeight: 44)   // the app's 44 pt touch rule (U3)
-                        .background(Capsule().fill(DS.Color.accent.color))
-                        .contentShape(Capsule())
+                if let onPick {
+                    Button {
+                        if let s = shown { onPick(s.track, s.frame) }
+                    } label: {
+                        Text(CarveTimelineWords.pick).font(DS.TypeScale.bodyStrong.font)
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 22)
+                            .frame(minWidth: 88, minHeight: 44)   // the app's 44 pt touch rule (U3)
+                            .background(Capsule().fill(DS.Color.accent.color))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!canPickShown || !pickEnabled)
+                    .opacity(canPickShown && pickEnabled ? 1 : 0.4)
+                    .accessibilityIdentifier("carve.timeline.pick")
+                    .background(DSParts.publish("carveTimelinePick"))
                 }
-                .buttonStyle(.plain)
-                .disabled(!canPickShown)
-                .opacity(canPickShown ? 1 : 0.4)
-                .accessibilityIdentifier("carve.timeline.pick")
             }
+            }   // showsPickRow
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(DS.Surface.bar.color))
@@ -112,8 +126,10 @@ public struct CarveTimelineBar: View {
             ForEach(1...max(startCount, 1), id: \.self) { i in
                 Button(CarveTimelineWords.start(i, of: startCount)) { onSelectStart(i) }
             }
-            Divider()
-            Button(CarveTimelineWords.tryAnotherStart, action: onTryAnotherStart)
+            if let onTryAnotherStart {
+                Divider()
+                Button(CarveTimelineWords.tryAnotherStart, action: onTryAnotherStart)
+            }
         } label: {
             Text(CarveTimelineWords.start(startPosition, of: startCount))
                 .font(DS.TypeScale.callout.font)

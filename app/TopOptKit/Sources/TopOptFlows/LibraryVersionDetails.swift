@@ -37,7 +37,7 @@ enum LibraryVersionFacts {
     /// Every setting the version was run with, one (label, value) each.
     static func settings(_ s: ProjectSnapshot) -> [(String, String)] {
         var rows: [(String, String)] = []
-        rows.append(("Goal", (s.minimizePlastic ?? true) ? "Minimize plastic" : "Strengthen"))
+        rows.append(("Goal", VersionProcessWords.words(s)))   // ★ stage 7 step 17: in full; an old version keeps its label
         let stage = LibraryStyle.stage(s).0
         let mode = s.lattice?.flexible == nil && s.lattice?.enabled == true ? s.lattice?.stageMode?.title : nil
         rows.append(("Type", mode.map { "\(stage) · \($0)" } ?? stage))
@@ -191,7 +191,7 @@ struct LibraryVersionDetailsView: View {
                 if model.runningIDs.contains(v.folderID) {
                     Text("Running").dsStyle(DS.TypeScale.callout).foregroundStyle(DS.Color.textSecondary.color)
                 } else if pending {
-                    Text("Not optimized yet").dsStyle(DS.TypeScale.callout).foregroundStyle(DS.Color.textSecondary.color)
+                    Text("Not run yet").dsStyle(DS.TypeScale.callout).foregroundStyle(DS.Color.textSecondary.color)
                 } else if let n = v.summary?.count, n > 0 {
                     VStack(alignment: .leading, spacing: DS.Space.m) {
                         ForEach(0..<n, id: \.self) { r in resultRow(part, v, r) }

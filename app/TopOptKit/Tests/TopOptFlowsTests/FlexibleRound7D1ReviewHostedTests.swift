@@ -176,7 +176,9 @@ final class FlexibleRound7D1ReviewHostedTests: XCTestCase {
         XCTAssertTrue(topology.isEmpty, "★ SYNC #354 B3: Topology draws no chip column (\(topology.map { "\($0)" }.sorted()))")
         // ★ RE-PINNED (TO Settings page, his 11-30): Quality, Plate and Plastic are Topology's Setup page's rows now
         let setupRows = TopologySetupRow.visible(protectCount: 0, isStep: false, designBoxDrawn: false) + TopologySetupRow.setupPage
-        XCTAssertTrue(Set(setupRows).isSuperset(of: [.quality, .plate, .gravity, .minimizePlastic]),
+        // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the Plastic row is gone; the Process row stands in its place.
+        // Was: [.quality, .plate, .gravity, .minimizePlastic].
+        XCTAssertTrue(Set(setupRows).isSuperset(of: [.quality, .plate, .gravity, .process]),
                       "★ SYNC #354 B3: Topology's Setup rows carry today's column (\(setupRows.map(\.rawValue)))")
         // the Flexible stage (Topology's top-right Lattice button)
         try FlexiblePressFixtures.enterLatticeStage(r.project, click: { click(h, $0) })   // ★ SYNC #354 (89af86dd): no forward buttons since B5 — the ● Topology menu's lattice row

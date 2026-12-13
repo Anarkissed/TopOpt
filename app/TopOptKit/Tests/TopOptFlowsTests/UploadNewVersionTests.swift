@@ -113,7 +113,10 @@ final class UploadNewVersionTests: XCTestCase {
         XCTAssertNil(d.optimized, "a draft: no results yet")
         XCTAssertEqual(d.material, "PETG")
         XCTAssertEqual(d.quality, .balanced)
-        XCTAssertEqual(d.minimizePlastic, false)
+        // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the new version has not run, so it carries no old Plastic — it
+        // runs, and is labelled, as its Process (plan section C). Was: XCTAssertEqual(d.minimizePlastic, false).
+        XCTAssertNil(d.minimizePlastic)
+        XCTAssertEqual(VersionProcessWords.words(d), "Topology Optimization")
         XCTAssertEqual(d.modelFileName, "model.step")
         XCTAssertEqual(d.originalFileName, "Bracket rev2.step")
         XCTAssertEqual(d.selection.groups.first { $0.id == anchor }?.faces, [2], "the anchor moves to the bottom's new number")

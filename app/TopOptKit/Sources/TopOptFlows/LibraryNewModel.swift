@@ -257,6 +257,7 @@ public enum NewModelVersion {
         d.id = id
         d.savedAt = savedAt
         d.optimized = nil
+        d.forgetMadeWithBeforeStage7()   // ★ stage 7 step 16: the new version has not run; it is its Process
         d.modelFileName = modelFileName
         d.originalFileName = originalFileName
         let to: (FaceID) -> [FaceID] = { match.faces(for: $0) }

@@ -38,6 +38,9 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     public var force: ForceModel
     /// The "minimize plastic" toggle. OPTIONAL so pre-existing schema-1 snapshots
     /// (written before this field) still decode — nil is treated as `true`.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone. Still READ (false: a Strengthen run); ignored, the
+    /// project opens as Topology Optimization; written back only on the version that ran with it (`MadeWithBeforeStage7`), so
+    /// that version keeps its label. A new project, draft, version or copy never writes it.
     public var minimizePlastic: Bool?
     /// The optimize resolution/quality. OPTIONAL for the same back-compat reason
     /// (nil → Fast).
@@ -94,7 +97,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// coordinates). nil — never written — when he never chose one (as placed), so older files decode and save as before. A
     /// setting: a new face on a version with a result makes the next version (his 11-23 rule).
     public var plateUp: SIMD3<Float>?
-    /// Release 26: "Generative" on the strengthen side. Written only when ON, so older files decode and save as before.
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone. Still READ, so an old file decodes;
+    /// ignored; written back only on the version that ran with it (`MadeWithBeforeStage7`), never anywhere new.
     public var generative: Bool?
     /// Release 27: Calm surface. Written only when Manual, so older files decode and save as before.
     public var calmSurface: CalmSurface?
@@ -102,6 +106,18 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// note he closed stays closed after a restart. A view state, never a setting (`LibrarySettings.same` leaves it out). nil —
     /// never written — until a note is seen, so older files decode and save as before.
     public var notesSeen: VersionNotesSeen?
+    /// ★ Stage 7 step 16: Process, Starts to try, Member size, Round tube members, Full strength check and Exact shape
+    /// (`CarveSettings`). Written only when one differs from his defaults, so older files decode and save as before; every
+    /// key inside decodes when missing.
+    public var carve: CarveSettings?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint (`CarveSetupFingerprint`) this version's carve runs
+    /// were made with — the version's runs share one setup. nil (never written) until a run starts, so older files decode
+    /// and save as before; a new version, a draft and a copy never carry it (their timeline starts clear).
+    public var carveSetup: String?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (a result of its own Topology run); the
+    /// stage works on it. nil — never written — on every version that was never sent one, so older files decode and save as
+    /// before. Not a setting (`VersionSettings.same` leaves it out): sending makes its own version by its own rule.
+    public var sentShape: SendToLatticeShape?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -112,7 +128,9 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
-                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil) {
+                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil,
+                carve: CarveSettings? = nil, carveSetup: String? = nil,
+                sentShape: SendToLatticeShape? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -137,6 +155,9 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.generative = generative
         self.calmSurface = calmSurface
         self.notesSeen = notesSeen
+        self.carve = carve
+        self.carveSetup = carveSetup
+        self.sentShape = sentShape
     }
 }
 
@@ -331,6 +352,40 @@ public struct ProjectStore {
     public func clearRelatticeArtifacts(id: UUID) {
         try? fm.removeItem(at: runJobURL(id: id))
         try? fm.removeItem(at: runDesignURL(id: id))
+    }
+
+    // MARK: ★ his 12-11 — the shape Send to Lattice sent (the version's Lattice stage works on it)
+
+    /// The sent shape's own result (one variant: its mesh and stress field), and the job and design.bin of the run that made it
+    /// — copied beside the version the send made, which holds no Topology result of its own, so its Lattice stage can draw
+    /// and lattice the shape after a reopen. The design bytes are the run's, unchanged.
+    public func sentShapeURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape.bin") }
+    public func sentShapeJobURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_job.json") }
+    public func sentShapeDesignURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_design.bin") }
+
+    public func saveSentShape(_ shape: OptimizeOutcome, jobJSON: Data, designBin: Data, id: UUID) throws {
+        guard holdsProject(id: id) else { return }
+        try OutcomeCodec.encode(OutcomeCodec.dto(from: shape)).write(to: sentShapeURL(id: id), options: .atomic)
+        try jobJSON.write(to: sentShapeJobURL(id: id), options: .atomic)
+        try designBin.write(to: sentShapeDesignURL(id: id), options: .atomic)
+    }
+
+    /// The next version keeps the sent shape its settings carry (`ProjectSnapshot.sentShape`).
+    public func copySentShape(from: UUID, to: UUID) {
+        guard holdsProject(id: to) else { return }
+        for (a, b) in [(sentShapeURL(id: from), sentShapeURL(id: to)), (sentShapeJobURL(id: from), sentShapeJobURL(id: to)),
+                       (sentShapeDesignURL(id: from), sentShapeDesignURL(id: to))] where fm.fileExists(atPath: a.path) {
+            try? fm.removeItem(at: b)
+            try? fm.copyItem(at: a, to: b)
+        }
+    }
+
+    /// Read them back; nil unless all three are there.
+    public func loadSentShape(id: UUID) -> (shape: OptimizeOutcome, jobJSON: Data, designBin: Data)? {
+        guard let s = try? Data(contentsOf: sentShapeURL(id: id)), let o = try? OutcomeCodec.decode(s),
+              let job = try? Data(contentsOf: sentShapeJobURL(id: id)), !job.isEmpty,
+              let design = try? Data(contentsOf: sentShapeDesignURL(id: id)), !design.isEmpty else { return nil }
+        return (o, job, design)
     }
 
     /// The sidecar files that travel WITH a model file (as `<path><suffix>`), and

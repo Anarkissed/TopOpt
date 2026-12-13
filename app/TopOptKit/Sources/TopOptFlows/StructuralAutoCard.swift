@@ -215,15 +215,15 @@ struct StructuralAutoCard: View {
                     .accessibilityValue(item.done ? "done" : i == steps.current ? "under way" : "to come")
                 }
             }
-            HStack(spacing: DS.Space.m) {
-                PillButton(LatticeMacMakeCopy.background, style: .secondary) { background() }
-                    .fixedSize()
-                    .background(CornerPairStyle.publish("macMakeBackground"))
-                    .accessibilityIdentifier("mac-make-background")
+            HStack(spacing: DS.Space.m) {   // ★ his 12-13: Cancel on the left, "Run in background" on the right
                 PillButton(LatticeMacMakeCopy.cancel, style: .secondary) { cancel() }
                     .fixedSize()
                     .background(CornerPairStyle.publish("macMakeCancel"))
                     .accessibilityIdentifier("mac-make-cancel")
+                PillButton(LatticeMacMakeCopy.background, style: .secondary) { background() }
+                    .fixedSize()
+                    .background(CornerPairStyle.publish("macMakeBackground"))
+                    .accessibilityIdentifier("mac-make-background")
             }
             .padding(.top, DS.Space.xs)
         }

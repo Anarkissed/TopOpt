@@ -337,8 +337,10 @@ class CarveFrameFile {
     out_.open(path, std::ios::binary | std::ios::trunc);
     if (!out_)  // on screen: "Free space, then run again" (carve_words.hpp)
       throw CarveScreenError(kCarveFreeSpace, "carve: cannot write the frames file " + path);
+    errno = 0;
     out_.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
     out_.flush();
+    if (!out_) fail_write("its head");
     at_ = b.size();
   }
   static std::vector<unsigned char> head(const VoxelGrid& G, const CarveTrim& trim) {
@@ -398,10 +400,12 @@ class CarveFrameFile {
     carve_put_f64(b, f.t);
     carve_put_u32(b, static_cast<std::uint32_t>(packed_shown_.size()));
     carve_put_u32(b, 0);
+    errno = 0;
     out_.write(reinterpret_cast<const char*>(b.data()), static_cast<std::streamsize>(b.size()));
     out_.write(reinterpret_cast<const char*>(packed_.data()), static_cast<std::streamsize>(packed_.size()));
     out_.write(reinterpret_cast<const char*>(packed_shown_.data()), static_cast<std::streamsize>(packed_shown_.size()));
     out_.flush();
+    if (!out_) fail_write("frame " + std::to_string(f.round) + " of step " + std::to_string(f.step));
     f.offset = at_;
     f.bytes = static_cast<std::uint32_t>(b.size() + packed_.size() + packed_shown_.size());
     at_ += f.bytes;
@@ -455,6 +459,20 @@ class CarveFrameFile {
 #else
     out = in;
 #endif
+  }
+  // A WRITE THAT FAILS (release 30; a full disk or any other write error): the carve stops with "Free space, then
+  // run again" (carve_words.hpp) and leaves no half-written frames file: it is closed and removed. It is written in
+  // place, not under another name, because it is read while the run goes (the FRAME lines' offsets). Nothing carries
+  // on from it: the start ends "failed", and only a stopped run carries on (carve_run_state).
+  [[noreturn]] void fail_write(const std::string& what) {
+    const int err = errno;
+    out_.close();
+    std::error_code ec;
+    std::filesystem::remove(path_, ec);
+    throw CarveScreenError(kCarveFreeSpace, "carve: cannot write the frames file " + path_ + " (" + what +
+                                                (err != 0 ? ": " + std::string(std::strerror(err)) : std::string()) +
+                                                "): " + (ec ? "it could not be removed: " + ec.message()
+                                                            : std::string("the part written was removed")));
   }
   std::string path_;
   std::size_t n_ = 0;

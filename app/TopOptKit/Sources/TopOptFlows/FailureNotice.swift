@@ -326,20 +326,20 @@ struct FailureNoticeCard: View {
                     .accessibilityIdentifier("failure-notice-details")
                     .background(CornerPairStyle.publish("failureNoticeDetails"))
                 }
-                HStack(spacing: DS.Space.m) {
-                    PillButton(FailureNoticeWords.close, style: .secondary, action: close)
-                        .background(CornerPairStyle.publish("failureNoticeClose"))
-                        .accessibilityIdentifier("failure-notice-close")
-                    if let runAgain {
-                        PillButton(FailureNoticeWords.runAgain, style: showMe == nil ? .primary : .secondary, action: runAgain)
-                            .background(CornerPairStyle.publish("failureNoticeRunAgain"))
-                            .accessibilityIdentifier("failure-notice-run-again")
-                    }
+                PopupButtons(spacing: DS.Space.m) {   // ★ his 12-13: two side by side (Close left), three stacked (Close last)
                     if let showMe {
                         PillButton(FailureNoticeWords.showMe, action: showMe)
                             .background(CornerPairStyle.publish("failureNoticeShowMe"))
                             .accessibilityIdentifier("failure-notice-show-me")
                     }
+                    if let runAgain {
+                        PillButton(FailureNoticeWords.runAgain, style: showMe == nil ? .primary : .secondary, action: runAgain)
+                            .background(CornerPairStyle.publish("failureNoticeRunAgain"))
+                            .accessibilityIdentifier("failure-notice-run-again")
+                    }
+                    PillButton(FailureNoticeWords.close, style: .secondary, action: close)
+                        .background(CornerPairStyle.publish("failureNoticeClose"))
+                        .accessibilityIdentifier("failure-notice-close")
                 }
                 .padding(.top, DS.Space.s)
             }

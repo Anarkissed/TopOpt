@@ -149,8 +149,8 @@ public enum TrueLoadsFailure: Equatable, Sendable {
         }
     }
 
-    /// Only the too-weak pop-up offers Strengthen.
-    public var offersStrengthen: Bool { if case .asDrawn = self { return true } else { return false } }
+    /// ★ His 12-12 (too-weak option 3): only the too-weak pop-up offers "Allow growth here".
+    public var offersAllowGrowth: Bool { if case .asDrawn = self { return true } else { return false } }
 }
 
 // MARK: - the words (every string the true-loads keys put on the screen)
@@ -158,12 +158,17 @@ public enum TrueLoadsFailure: Equatable, Sendable {
 public enum TrueLoadsWords {
     // ── as drawn (A-05) ──
     public static let asDrawnTitle = "Your part needs strengthening"
+    /// ★ His 12-12 approved words (through #362), word for word: ONE wording for the drawn part's card and the carve's
+    /// pop-up. The margin is too high for the part as it is: lower it, or give the design more material.
     public static func asDrawnText(margin: Double, required: Double) -> String {
-        "As drawn, your part holds " + StrengthWords.x(margin) + " its load, and your safety margin asks for "
-            + StrengthWords.x(required) + ". Strengthen redesigns it to reach that, adding as little plastic as it can."
+        "Your part holds " + StrengthWords.x(margin) + " its load. Your " + StrengthWords.x(required) + " safety margin is too "
+            + "high for it as it is. Lower the margin, or give the design more material: allow growth around the part, or "
+            + "thicken it in your CAD."
     }
-    /// The pop-up's button: the setup's own [Minimize │ Strengthen] word.
-    public static let strengthenButton = "Strengthen"
+    /// ★ His 12-12: the carve's pop-up (its FIRST step already fails) says the same words, with its start's own strength.
+    public static func carveStartText(margin: Double, required: Double) -> String { asDrawnText(margin: margin, required: required) }
+    /// ★ His 12-12: the pop-up's button: the growth box around the part, then Setup ("Raise the margin and run" is gone).
+    public static let allowGrowthButton = "Allow growth here"
 
     // ── too small for the nozzle ──
     /// The nozzles the app ever recommends (his 2026-11-26: 0.6, 0.4 and 0.2 mm).

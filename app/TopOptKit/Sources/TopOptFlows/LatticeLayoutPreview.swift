@@ -460,6 +460,14 @@ public final class LatticeLayoutPreview: ObservableObject {
     nonisolated(unsafe) public static var controlOldBakeUnderNewEngine = false
     /// The old engine's bakes the page started (a test's count: none where the new engine draws).
     nonisolated(unsafe) public static var oldEngineBakes = 0
+    /// The content hash of the mesh the old engine's last bake laid its lattice in (a test's look: the sent shape's or the part's).
+    nonisolated(unsafe) public static var oldEngineBakeMesh: UInt64 = 0
+    /// The last lattice_variant document the Lattice stage's button sent for a sent shape (a test's look at what it carries).
+    nonisolated(unsafe) public static var sentShapeJob: Data?
+    /// The latticed voxels of the old engine's last drawn bake (a test's look: 0 = nothing to fill).
+    nonisolated(unsafe) public static var oldEngineBakeLatticed = -1
+    /// …and the inside it found (0 = the banner's "No lattice to show — this part has no inside", `LatticePreviewBanner`).
+    nonisolated(unsafe) public static var oldEngineBakeInside = -1
 
     private var keysAtLay: [Int32: String] = [:]
     /// ★ Install 3: the cells drawer's numbers per face row, from the layout on screen.

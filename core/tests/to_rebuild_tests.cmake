@@ -314,3 +314,14 @@ target_compile_definitions(test_carve_random_start PRIVATE
   MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
   SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
 add_test(NAME carve_random_start COMMAND test_carve_random_start)
+
+# Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
+# frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
+# engine's own writer (to_carve_frames.inc). Under a second.
+add_executable(test_to_carve_frames_write tests/unit/test_to_carve_frames_write.cpp)
+target_link_libraries(test_to_carve_frames_write PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_write PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_write PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_write COMMAND test_to_carve_frames_write)

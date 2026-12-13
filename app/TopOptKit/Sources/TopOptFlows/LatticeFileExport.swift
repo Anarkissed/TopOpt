@@ -453,7 +453,7 @@ public struct LatticeFileStrength: Equatable, Sendable {
         massGrams = num(b["mass_grams"])
         maxEffectiveVonMisesMPa = num(b["max_effective_von_mises_mpa"])
         marginInPlane = num(b["margin_in_plane"])
-        marginInterlayer = num(b["margin_interlayer"])
+        marginInterlayer = LayerShear.statedMargin(b, key: "margin_interlayer")   // ★ #362: a present null is core's ∞; missing: unstated
         fields = b["fields"] as? String
         scenarioFields = b["scenario_fields"] as? String
         strutMarginsFile = b["strut_margins"] as? String
@@ -1077,7 +1077,8 @@ public enum LatticeFileButton {
             let d = s.diagnosis
             return GateDiagnosis(binding: binding, bindingValue: d?.bindingValue ?? 0, requiredValue: s.safetyMargin,
                                  ratio: d?.ratio ?? 0, marginWorstCaseRaw: s.marginWorstCase, marginInPlaneRaw: s.marginInPlane,
-                                 marginInterlayerRaw: s.marginInterlayer, marginEffective: s.marginWorstCase,
+                                 marginInterlayerRaw: s.marginInterlayer.isFinite ? s.marginInterlayer : 0,   // as it read before
+                                 marginEffective: s.marginWorstCase,
                                  knockdownFactor: d?.knockdownFactor ?? 1, infillPercent: d?.infillPercent ?? 100,
                                  minFeatureViolations: 0, inheritsUnsourcedZKnockdown: false, provenance: d?.provenance ?? "",
                                  noSettingFixesThis: true, noFixReason: why, headroomMinInfillPercent: nil, recommendations: [])

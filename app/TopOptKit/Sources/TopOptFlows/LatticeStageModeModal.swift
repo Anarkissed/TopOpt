@@ -163,6 +163,7 @@ public struct LatticeStageModeModal: View {
             .buttonStyle(.borderedProminent)
             .tint(LatticeStageModeStyle.accent(mode))
             .accessibilityIdentifier("lattice-mode-choose-\(mode.rawValue)")
+            .background(CornerPairStyle.publish("latticeModeUse-\(mode.rawValue)"))   // ★ STEP 22: its frame, for the hosted test
         }
         .padding(DS.Space.l)
         // ★ FILL THE ROW'S HEIGHT, WHATEVER THE TALLER CARD SET IT TO. Bare

@@ -440,8 +440,9 @@ final class LoadPlacementTests: XCTestCase {
         for l in legs { XCTAssertEqual(l.0, legs[0].0, accuracy: 1e-4); XCTAssertEqual(l.1, legs[0].1, accuracy: 1e-4) }
     }
 
-    /// ★ His 9f (and B1 of the review of 5817fcfb): the angle sits beside the arrow's round end, about 75 pt from it, on every
-    /// screen — straight in, turned 15° and his 30° load — never on a touch target.
+    /// ★ His 9f (and B1 of the review of 5817fcfb): the angle sits beside the arrow's round end, about 75 pt from it on the 13″
+    /// and that scaled with the page on a smaller iPad (his ruling H1), stepped out only where its box would reach the round
+    /// end's touch target — straight in, turned 15° and his 30° load — never on a touch target.
     func testTheAngleSitsBesideTheRoundEnd() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
         let straight = SIMD3<Float>(0, 0, -1)
@@ -457,8 +458,10 @@ final class LoadPlacementTests: XCTestCase {
                                                   straightIn: straight, near: centre + o - side.up * simd_dot(o, side.up), angle: deg,
                                                   arrowLength: L, size: size, metrics: m)
                     let a = pl.marks.angle, what = "\(name), \(Int(deg))° \(push ? "push" : "pull")"
-                    let d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y)
-                    XCTAssertEqual(d, LoadGizmoMetrics.angleFromEnd, accuracy: 6, "★ \(what): beside the round end, about 75 pt from it")
+                    let d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y), t = atan2(a.y - pl.freeAt.y, a.x - pl.freeAt.x)
+                    XCTAssertEqual(d, AimPopupLayer.angleFromEnd(along: t, box: pl.angleBox, metrics: m), accuracy: 6,
+                                   "★ \(what): beside the round end, about 75 pt from it on the 13″, scaled with the page (H1)")
+                    XCTAssertGreaterThanOrEqual(d, m.angleFromEnd - 6, "★ \(what): never nearer the round end than the page's share of 75 pt")
                     XCTAssertGreaterThanOrEqual(AimPopupLayer.targets(point: pl.at, base: pl.freeAt, metrics: m).clearance(a, pl.angleBox),
                                                 LoadGizmoMath.targetGap, "★ \(what): never on a touch target")
                 }
@@ -468,7 +471,8 @@ final class LoadPlacementTests: XCTestCase {
 
     /// ★ (The independent review of 06487648, B3) His 9f with the load moved far off its faces — 1 to 4 of the part's radii (its
     /// move's limit), every way: where the round end lacks its room the view moves to give it (the gizmo kept in), so the angle
-    /// still sits beside the round end, about 75 pt from it, never round the gizmo; never on a touch target, wholly in the view. Every 15°
+    /// still sits beside the round end, about 75 pt from it on the 13″ and that scaled with the page on a smaller iPad (his
+    /// ruling H1; stepped out only off the round end's target), never round the gizmo; never on a touch target, wholly in the view. Every 15°
     /// (and the review's −48° and 130°), Push and Pull, on the 13″, the 11″ and the mini, both ways up.
     func testTheAngleStaysBesideTheRoundEndMovedFarOff() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
@@ -497,8 +501,9 @@ final class LoadPlacementTests: XCTestCase {
                                                       arrowLength: L, size: size, metrics: m)
                         let a = pl.marks.angle, ab = pl.angleBox
                         let what = "\(name), \(Int(deg))° \(push ? "push" : "pull"), moved \(o)"
-                        let d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y)
-                        if abs(d - LoadGizmoMetrics.angleFromEnd) > 6 { far.append("\(what): \(Int(d)) pt") }
+                        let d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y), t = atan2(a.y - pl.freeAt.y, a.x - pl.freeAt.x)
+                        let want = AimPopupLayer.angleFromEnd(along: t, box: ab, metrics: m)
+                        if abs(d - want) > 6 || d < m.angleFromEnd - 6 { far.append("\(what): \(Int(d)) pt, not \(Int(want))") }
                         XCTAssertGreaterThanOrEqual(AimPopupLayer.targets(point: pl.at, base: pl.freeAt, metrics: m).clearance(a, ab),
                                                     LoadGizmoMath.targetGap, "★ \(what): never on a touch target")
                         XCTAssertTrue(view.contains(CGRect(x: a.x - ab.width / 2, y: a.y - ab.height / 2, width: ab.width, height: ab.height)),
@@ -509,7 +514,54 @@ final class LoadPlacementTests: XCTestCase {
             }
         }
         XCTAssertEqual(checked, 6 * 27 * 2 * 34)
-        XCTAssertTrue(far.isEmpty, "★ beside the round end, about 75 pt from it — \(far.count) not: \(far.prefix(8))")
+        XCTAssertTrue(far.isEmpty, "★ beside the round end, about 75 pt from it on the 13″, scaled with the page — \(far.count) not: \(far.prefix(8))")
+    }
+
+    /// ★ His ruling H1 (12-12): the angle's way from the arrow's round end scales with the page, as the gizmo does — its share
+    /// of the gizmo on the 11″ and the mini the 13″'s (within the angle's 6 pt), stepped out only where its box (a 44 pt
+    /// target as it opens) would otherwise reach the round end's 44 pt target, and then only as far as that needs. Each way up:
+    /// straight in, 15°, his 30° load moved off its faces, −30° and 45°, Push and Pull. Red control: the old fixed 75 pt puts
+    /// the angle 8 to 9 pt further out than that on the 11″ and the mini.
+    func testTheAngleKeepsItsShareOfTheGizmoOnEverySize() {
+        let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
+        let straight = SIMD3<Float>(0, 0, -1)
+        let centre = SIMD3<Float>(0, 0, 20)
+        let L = LoadArrow3D.length(forRadius: 71)
+        var checked = 0, off: [String] = [], stepped: [String] = []
+        for landscape in [true, false] {
+            let sizes = Self.screens.filter { ($0.1.width > $0.1.height) == landscape }
+            XCTAssertEqual(sizes.count, 3)
+            for (deg, o) in [(Float(0), SIMD3<Float>.zero), (15, .zero), (30, 12 * side.up + 10 * side.right), (-30, .zero), (45, .zero)] {
+                for push in [true, false] {
+                    let rest = AimPopupLayer.rest(straightIn: straight, tipAtPoint: push)
+                    let dir = LoadWizardMath.direction(angle: deg, current: rest, straightIn: rest, side: side)
+                    var share13: CGFloat?   // the 13″'s angle's way over its gizmo's size (its arrowheads' middles)
+                    for (name, screen) in sizes {
+                        let m = LoadGizmoMetrics(screen: screen), size = Self.wizardCanvas(screen)
+                        let pl = AimPopupLayer.placed(side: side, point: centre + o, centre: centre, dir: dir, tipAtPoint: push,
+                                                      straightIn: straight, near: centre + o - side.up * simd_dot(o, side.up), angle: deg,
+                                                      arrowLength: L, size: size, metrics: m)
+                        let a = pl.marks.angle, d = hypot(a.x - pl.freeAt.x, a.y - pl.freeAt.y)
+                        let t = atan2(a.y - pl.freeAt.y, a.x - pl.freeAt.x)
+                        let what = "\(name), \(Int(deg))° \(push ? "push" : "pull")"
+                        guard let s13 = share13 else {
+                            XCTAssertEqual(d, LoadGizmoMetrics.angleFromEnd, accuracy: 6, "\(what): 75 pt on the 13″")
+                            share13 = d / m.headCentre
+                            continue
+                        }
+                        // its share of this gizmo, or — only where that box would reach the round end's target — the least way clear
+                        let share = s13 * m.headCentre
+                        let want = AimPopupLayer.angleFromEnd(along: t, box: pl.angleBox, metrics: m, at: share)
+                        if abs(d - want) > 6 { off.append("\(what): \(Int(d)) pt, not \(Int(want)) (its share \(Int(share)))") }
+                        if want > share + 6 { stepped.append("\(what): \(Int(want.rounded())) pt (its share \(Int(share.rounded())))") }
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 2 * 5 * 2 * 2)
+        XCTAssertTrue(off.isEmpty, "★ the angle's share of the gizmo as on the 13″ (H1), stepped out only off the round end's target — \(off.count) not: \(off)")
+        print("H1 stepped out for the round end's 44 pt target: \(stepped.count) of \(checked): \(stepped.prefix(4))")
     }
 
     /// ★ (The independent review of 17980dbe, B4) His screen rule ("nothing that fits on the larger screen is pushed out on a
@@ -576,8 +628,8 @@ final class LoadPlacementTests: XCTestCase {
     /// reflow"): every label's distances are the 13-inch iPad's scaled with the page, so each sits on the same side of its line
     /// on the 13″, the 11″ and the mini — the angle beside the arrow, each leg's length beside its leg — and as far off its leg
     /// in the page's own measure. Straight in, 15°, his 30° load moved off its faces, −30° and 45°, Push and Pull, each way up.
-    /// (Those states only: the angle's 75 pt on every iPad (H1, held for him) and the 44 pt guards can still move a label to
-    /// its other side on a smaller iPad for some other angles and moves.)
+    /// (Those states only: the 44 pt guards can still move a label to its other side on a smaller iPad for some other angles
+    /// and moves. The angle's way from the round end is testTheAngleKeepsItsShareOfTheGizmoOnEverySize's: his ruling H1.)
     func testTheLabelsKeepTheirSidesOnEverySize() {
         let side = LoadWizardView.left.side(up: SIMD3(0, 0, 1))
         let straight = SIMD3<Float>(0, 0, -1)
@@ -614,7 +666,7 @@ final class LoadPlacementTests: XCTestCase {
                         for (label, now) in labels {
                             guard let was = first[label] else { first[label] = now; continue }
                             XCTAssertEqual(now.side, was.side, "★ \(what): \(label) on the other side of its line from the 13″'s")
-                            if label != "the angle" {   // (the angle keeps his 75 pt on every iPad: H1)
+                            if label != "the angle" {   // (the angle's way: its share of the gizmo, stepped out off the round end's target: H1)
                                 XCTAssertEqual(now.by, was.by, accuracy: 2, "★ \(what): \(label) as far off its leg as on the 13″, scaled")
                             }
                             checked += 1

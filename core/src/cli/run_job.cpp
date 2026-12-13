@@ -20,6 +20,7 @@
 #include "topopt/stepped_plan.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <deque>
