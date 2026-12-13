@@ -433,6 +433,45 @@ final class CarvePickFlowTests: XCTestCase {
                        + "heavier shape on the timeline was finished instead.", "★ his words, word for word")
     }
 
+    /// ★ #362's round 12 (B10): the startPick loop. A picked shape the check cannot read, while he has scrubbed the bar to the
+    /// path's start (after "Run in the Background"): the step before the PICKED one is finished, never one from where the bar
+    /// is now; his scrubbing is never moved; his sentence is a note on the info card.
+    func testAnUnreadableCheckFinishesTheStepBeforeThePickedOneWhereverTheBarHasMoved() throws {
+        let vid = try Step18Fixtures.version(projects)
+        let store = CarveFrameStore(projectID: vid, store: projects)
+        CarveRunCenter.shared.reset()
+        defer { CarveRunCenter.shared.reset() }
+        var path = gdPath()
+        path["carve"] = (path["carve"] as? [String: Any] ?? [:])
+            .merging(["run": "run-standin", "starts": 1, "start_seeds": [0]] as [String: Any]) { $1 }
+        let job = CarveRunJob(projectID: vid, run: "run-standin", jobJSON: try CarveJob.data(path),
+                              modelPath: Step18Fixtures.cubeSTL.path, projectName: "Cube", process: .generativeDesign,
+                              exact: .wholePathAlongside, seeds: [0], resolution: 64)
+        let runner = PathThenStubRunner()
+        runner.stub.checkCodes = ["check_shape_unusable", nil]
+        let run = CarveRunCenter.shared.start(job, versionLabel: "v1", exact: .wholePathAlongside, runner: runner, store: store)
+        Step18Fixtures.waitUntil(10) { run.phase != .running }
+        XCTAssertEqual(run.phase, .done, "premise: the run is done")
+        let bar = try XCTUnwrap(run.bar, "premise: the bar")
+        let picked = try XCTUnwrap(bar.path.frames.last { $0.isStepEnd && $0.step >= 2 }, "premise: a step end past step 1")
+        let scrubbed = try XCTUnwrap(bar.path.frames.first, "premise: the path's start")
+        run.selected = picked.index
+        AppPopups.shared.current = nil
+        run.startPick(bar.path, picked)
+        run.selected = scrubbed.index   // he scrubs to the start while it finishes (before the check comes back)
+        Step18Fixtures.waitUntil(10) { run.pick?.phase == .done }
+        XCTAssertEqual(run.pick?.phase, .done, "★ the heavier shape is finished")
+        let inputs = runner.stub.jobs.filter { $0["mode"] as? String == "carve_finish" }.compactMap { $0["input"] as? [String: Any] }
+        XCTAssertEqual(inputs.map { ($0["step"] as? NSNumber)?.intValue ?? -1 }, [picked.step, picked.step - 1],
+                       "★ the step before the PICKED one, never one before where the bar is now")
+        XCTAssertEqual(inputs.last?["run"] as? String, "run-standin", "on the picked path")
+        XCTAssertEqual(inputs.last?["round"] as? String, "end", "the end of the step before")
+        XCTAssertEqual(run.selected, scrubbed.index, "★ his scrubbing is never moved")
+        XCTAssertEqual(AppPopups.shared.current?.title, CarvePickWords.heavierInstead, "★ his words, word for word")
+        XCTAssertEqual(AppPopups.shared.current?.info, true, "★ his 12-12 rule: a note, on the info card")
+        AppPopups.shared.current = nil
+    }
+
     func testTheNextHeavierStepIsTheEndOfTheStepBefore() {
         let preview = track("run-path", [frame(0, step: 0, round: 10), frame(1, step: 0, round: 20, end: true),
                                          frame(2, step: 1, round: 30), frame(3, step: 1, round: 40, end: true),

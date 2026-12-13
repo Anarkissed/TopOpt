@@ -614,25 +614,32 @@ extension CarveRun {
             guard !flow.cancelFlag.isCancelled else { return }
             await flow.run(plan)
             // ★ his 12-12: a shape the strength check could not read: the next heavier step on the same path is finished in
-            // its place (selected on the bar), and said so; with no heavier step, release 29's "unknown" pop-up
+            // its place, and said so; with no heavier step, release 29's "unknown" pop-up.
+            // ★ #362's round 12 (B10): walked on the PICKED path, from the frame just tried: never from the bar as it is now
+            // (after "Run in the Background" he may scrub, play or change the start). The bar follows only while it still
+            // shows the shape just tried; his own scrubbing is never moved.
             var heavier = false
+            var from = sel
             while case .unchecked = flow.phase, !flow.cancelFlag.isCancelled {
-                guard let bar = self.bar, let from = self.selected,
-                      let next = Self.heavierStep(bar, from: from, finalEnded: Self.finalEnded(bar, finalRun: self.finalRun,
-                                                                                               store: self.store,
-                                                                                               runEnded: self.runEnded)) else {
-                    flow.noHeavierStep(from: self.selected)
+                guard let next = Self.heavierStep(bar, from: from,
+                                                  finalEnded: Self.finalEnded(bar, finalRun: self.finalRun, store: self.store,
+                                                                              runEnded: self.runEnded)) else {
+                    flow.noHeavierStep(from: from)
                     break
                 }
-                self.selected = next.frame.index
-                self.showFinal = false
+                if self.bar?.path.start == bar.path.start, self.selected == from {
+                    self.selected = next.frame.index
+                    self.showFinal = false
+                }
+                from = next.frame.index
                 flow.picked = CarvePickedFrame(start: bar.path.start, index: next.frame.index,
                                                numbers: CarveTimelineWords.numbers(next.frame))
                 heavier = true
                 await flow.run(next.plan)
             }
             if heavier, case .done = flow.phase {
-                AppPopups.shared.show(CarvePickWords.heavierInstead, "")
+                // ★ #362's round 12, his 12-12 rule "a note, not a warning": the info card (like "Now on vN"), his words
+                AppPopups.shared.help(CarvePickWords.heavierInstead, "")
             } else {
                 flow.say()
             }

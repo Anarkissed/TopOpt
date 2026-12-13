@@ -187,11 +187,13 @@ struct AppPopupLayer: View {
             Text(p.title).dsStyle(DS.TypeScale.title).foregroundStyle(DS.Color.textPrimary.color)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("app-popup-title")
-            Text(p.text).dsStyle(DS.TypeScale.body).foregroundStyle(DS.Color.textSecondary.color)
-                .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(CornerPairStyle.publish("appPopupText"))
-                .accessibilityIdentifier("app-popup-text")
+            if !p.text.isEmpty {   // ★ a one-sentence note (its title alone) leaves no empty line, as the warning card does
+                Text(p.text).dsStyle(DS.TypeScale.body).foregroundStyle(DS.Color.textSecondary.color)
+                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(CornerPairStyle.publish("appPopupText"))
+                    .accessibilityIdentifier("app-popup-text")
+            }
             if let extra = popups.extra {
                 extra.frame(maxWidth: .infinity, alignment: .leading)
             }
