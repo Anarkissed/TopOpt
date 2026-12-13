@@ -1236,6 +1236,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  plsm.settle_cubes, plsm.settle_cubes * h, plsm.settle_rounds, plsm.max_iterations);
   std::vector<double> settle_prev_occ, settle_rho, settle_occ, settle_alpha;
   int settle_quiet = 0, settle_last_iter = -1;
+  // THE SOFT FLOOR'S QUIET COUNT (stage 7 step 10c fix): the iteration of the last re-fit (0: none yet). With the
+  // soft floor on, the two moves measured across a re-fit (the re-fit re-normalises phi, and the shape's zero set
+  // moves by a few hundredths of a cube, back and forth) neither count as quiet nor break the quiet run; every
+  // other iteration counts as before. Off: never read.
+  int settle_refit_it = 0;
   bool settle_stop_now = false;
   if (estimate_on && !settle_on) {
     std::fprintf(stderr, "[probe] the estimate is off: it is only for a run with the settle stop on\n");
@@ -1296,6 +1301,66 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   std::vector<double> map_occ;
   int map_it = 0, map_moved = 0, map_every_n = 0, map_fresh = 0, map_rounds = 0, map_built_rounds = 0;
   int map_after_aside = 0, map_aside_seen = 0;
+  // THE SOFT FLOOR (stage 7 step 10c; PlsmOptions::soft_floor_band_mm): each design cell's push factor near the
+  // design box's faces (empty: off, nothing below reads it). The distance to kept cells is a 3x3x3 chamfer (two
+  // passes), in mm.
+  std::vector<double> soft_f;
+  if (plsm.soft_floor_band_mm > 0.0) {
+    if (!(plsm.soft_floor_cost >= 0.0) || !(plsm.soft_floor_box_max.x > plsm.soft_floor_box_min.x) ||
+        !(plsm.soft_floor_box_max.y > plsm.soft_floor_box_min.y) ||
+        !(plsm.soft_floor_box_max.z > plsm.soft_floor_box_min.z))
+      throw std::invalid_argument("plsm_optimize: the soft floor needs a cost >= 0 and a design box");
+    std::vector<double> dk(n, 1e30);
+    for (std::size_t v = 0; v < n; ++v)
+      if (grid.tags[v] != VoxelTag::Empty && eff[v] == MaskValue::FrozenSolid) dk[v] = 0.0;
+    for (int pass = 0; pass < 2; ++pass) {
+      const int sgn = pass == 0 ? 1 : -1;
+      for (int kk = 0; kk < nz; ++kk)
+        for (int jj = 0; jj < ny; ++jj)
+          for (int ii = 0; ii < nx; ++ii) {
+            const int k = pass == 0 ? kk : nz - 1 - kk, j = pass == 0 ? jj : ny - 1 - jj,
+                      i = pass == 0 ? ii : nx - 1 - ii;
+            const std::size_t v = plsm_at(nx, ny, i, j, k);
+            double best = dk[v];
+            for (int dz = -1; dz <= 1; ++dz)
+              for (int dy = -1; dy <= 1; ++dy)
+                for (int dx = -1; dx <= 1; ++dx) {
+                  const int o = dz * 9 + dy * 3 + dx;  // the half of the neighbours this pass has visited
+                  if (sgn * o >= 0) continue;
+                  const int a = i + dx, b = j + dy, c = k + dz;
+                  if (a < 0 || b < 0 || c < 0 || a >= nx || b >= ny || c >= nz) continue;
+                  const double step = h * std::sqrt(static_cast<double>(dx * dx + dy * dy + dz * dz));
+                  best = std::min(best, dk[plsm_at(nx, ny, a, b, c)] + step);
+                }
+            dk[v] = best;
+          }
+    }
+    const double band = plsm.soft_floor_band_mm;
+    const Vec3& lo = plsm.soft_floor_box_min;
+    const Vec3& hi = plsm.soft_floor_box_max;
+    soft_f.assign(n, 1.0);
+    long long nband = 0;
+    double fmin = 1.0;
+    for (int k = 0; k < nz; ++k)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          const std::size_t v = plsm_at(nx, ny, i, j, k);
+          if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+          const Vec3 c = grid.voxel_center(i, j, k);
+          const double d = std::min({c.x - lo.x, hi.x - c.x, c.y - lo.y, hi.y - c.y, c.z - lo.z, hi.z - c.z});
+          if (d >= band) continue;
+          double ramp = 1.0 - std::max(d, 0.0) / band;
+          ramp *= ramp;
+          const double wk = std::clamp((dk[v] - 2.0) / 4.0, 0.0, 1.0);  // 0 within 2 mm of a kept cell, 1 from 6
+          soft_f[v] = 1.0 / (1.0 + plsm.soft_floor_cost * ramp * wk);
+          fmin = std::min(fmin, soft_f[v]);
+          if (soft_f[v] < 1.0) ++nband;
+        }
+    std::fprintf(stderr,
+                 "[soft floor] within %.2f mm of the design box's faces: %lld design cells' push discounted (the "
+                 "strongest x %.3f, plastic there up to %.2f times dearer)\n",
+                 band, nband, fmin, fmin > 0.0 ? 1.0 / fmin : 0.0);
+  }
   int refit_cg_iters_max = 0;  // stage 3: the re-fit's own convergence, reported
   double refit_rel_resid_max = 0.0;
   double refit_wall_s = 0.0;
@@ -1709,7 +1774,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         // volume between the two shapes / skin area, in cubes: (cells * h^3) / (tv * h^2) / h
         const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
         const bool counts = ramp_ship_ok && calm_ship_ok;
-        settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
+        const bool across_refit =
+            !soft_f.empty() && plsm.soft_floor_cost > 0.0 && settle_refit_it > 0 && it - settle_refit_it <= 2;
+        if (!across_refit) settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
         out.settle_iterations.push_back(it);
         out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
         out.settle_skin_mm2.push_back(tv * h * h);
@@ -1721,7 +1788,9 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                      "= %.4f mm)%s\n",
                      it, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h, settle_quiet,
                      plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h,
-                     counts ? "" : " (the weight ramp still holds: not counted)");
+                     across_refit ? " (across a re-fit with the soft floor on: not counted, the run kept)"
+                     : counts     ? ""
+                                  : " (the weight ramp still holds: not counted)");
         if (settle_quiet >= plsm.settle_rounds) {
           settle_stop_now = true;
           out.settle_iteration = it;
@@ -1896,6 +1965,10 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         std::fprintf(stderr, "[push smooth] it %d: %d CG iterations, residual %.1e, %.0f ms\n", it,
                      ps.iterations, ps.rel_residual, 1e3 * (steady_s() - t_ps));
     }
+    // THE SOFT FLOOR (stage 7 step 10c): plastic near a design box face buys less (after the smoothing, as the
+    // 12-08 trial did).
+    if (!soft_f.empty())
+      for (std::size_t v = 0; v < n; ++v) raw_vel[v] *= soft_f[v];
 
     // ★ THERE IS NO EXPLICIT VOLUME MULTIPLIER HERE, AND PR 324's DESCENT ARM IS
     // WHY THERE WOULD BE. A steepest-descent step needs the delta-weighted mean
@@ -2258,6 +2331,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         plsm.refit_every > 0 && !calm_no_refit &&
         (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
     if (refit_now) {
+      settle_refit_it = it;  // the soft floor's quiet count (step 10c fix); read only with the soft floor on
       std::vector<double> ext = phi;  // phi carried across the drawn faces
       if (extend_layers > 0) extend_into_empty(grid, ext, extend_layers);
       std::vector<double> pr = ext;
