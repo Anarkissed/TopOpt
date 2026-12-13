@@ -20,7 +20,8 @@ final class BannedWordsTests: XCTestCase {
     static let banned: [Banned] = [
         Banned(pattern: #"\b[Dd]esign primitives\b"#, use: "Design box", batch: "B2"),
         // ★ his 12-13 ruling: "please change 'Allow growth here' to 'Design box' in the app"
-        Banned(pattern: #"\bAllow growth\b"#, use: "Design box (a name) · a design box / the design box (in a sentence)", batch: "R30"),
+        // (★ the re-review of b429705d, item 7: in any case — "allow growth around the part" sat in his 12-12 sentence)
+        Banned(pattern: #"(?i)\ballow growth\b"#, use: "Design box (a name) · a design box / the design box (in a sentence)", batch: "R30"),
         Banned(pattern: #"\bVersion (\d|\\\()"#, use: "a · Just safe, b · +10 %, c · +20 %", batch: "B2"),
         Banned(pattern: #"^Wireframe$"#, use: "Outlines", batch: "B2"),   // the view's one name (§4.2)
     ]
@@ -74,6 +75,7 @@ final class BannedWordsTests: XCTestCase {
         XCTAssertEqual(Self.scan(["        Link(\"https://a.b\", label: \"Wireframe\")"], file: "x").count, 1, "a // inside a string is not a comment")
         // ★ his 12-13 ruling: "Allow growth here" is caught, "Design box" / "a design box" pass
         XCTAssertEqual(Self.scan(["        viewModeButton(\"cube\", label: \"Allow growth here\", on: x)"], file: "x").count, 1)
+        XCTAssertEqual(Self.scan(["        + \"material: allow growth around the part, or \""], file: "x").count, 1, "★ in any case")
         XCTAssertEqual(Self.scan(["        Text(\"Design box\")", "        x = \"Add a design box first\""], file: "x"), [])
         XCTAssertEqual(Self.scanSection3(["        model.toast = \"Draw a design box first\""], file: "X.swift"), [], "★ \"design box\" is the word now")
     }

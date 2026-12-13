@@ -113,7 +113,7 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(m.failure, .trueLoads(.asDrawn(margin: 0.4498, required: 1.5)))
         XCTAssertEqual(m.failure?.title, "Your part needs strengthening")
         XCTAssertEqual(m.failure?.message, "Your part holds 0.45× its load. Your 1.50× safety margin is too high for it as it "
-                       + "is. Lower the margin, or give the design more material: allow growth around the part, or thicken it "
+                       + "is. Lower the margin, or give the design more material: add a design box around the part, or thicken it "
                        + "in your CAD.", "★ his 12-12 approved words, word for word")
         // ★ stage 7 step 18 (plan section C, re-pinned on purpose): Strengthen is gone; the button opens Setup with the
         // Safety margin the report found
@@ -123,7 +123,7 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(TrueLoadsWords.allowGrowthButton, "Design box")   // ★ his 12-13 ruling
         XCTAssertEqual(TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
                        "Your part holds 1.20× its load. Your 1.50× safety margin is too high for it as it is. Lower the "
-                       + "margin, or give the design more material: allow growth around the part, or thicken it in your CAD.",
+                       + "margin, or give the design more material: add a design box around the part, or thicken it in your CAD.",
                        "★ his 12-12: one wording for both")
     }
 

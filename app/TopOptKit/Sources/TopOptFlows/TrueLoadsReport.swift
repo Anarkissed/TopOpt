@@ -162,7 +162,7 @@ public enum TrueLoadsWords {
     /// pop-up. The margin is too high for the part as it is: lower it, or give the design more material.
     public static func asDrawnText(margin: Double, required: Double) -> String {
         "Your part holds " + StrengthWords.x(margin) + " its load. Your " + StrengthWords.x(required) + " safety margin is too "
-            + "high for it as it is. Lower the margin, or give the design more material: allow growth around the part, or "
+            + "high for it as it is. Lower the margin, or give the design more material: add a design box around the part, or "
             + "thicken it in your CAD."
     }
     /// ★ His 12-12: the carve's pop-up (its FIRST step already fails) says the same words, with its start's own strength.
