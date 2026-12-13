@@ -31,7 +31,26 @@ extension ViewerMesh {
         if a.bounds.isEmpty { bounds = b.bounds } else if b.bounds.isEmpty { bounds = a.bounds } else {
             bounds = MeshBounds(min: simd_min(a.bounds.min, b.bounds.min), max: simd_max(a.bounds.max, b.bounds.max), isEmpty: false)
         }
-        signature = ViewerMeshSignature(vertices: positions, indices: indices.map { Int32(bitPattern: $0) })
+        signature = ViewerMeshSignature(joining: a.signature, b.signature)
+    }
+}
+
+extension ViewerMeshSignature {
+    /// Two meshes' signatures as one, without reading their arrays again. ★ The glide's cost (TOSampleScreenTests,
+    /// testWhatAGlideShapeCosts): hashing his drawn parts' 37k triangles again for every shape took 385 ms in a debug build
+    /// (the join) of the ~480 ms a shape cost; folding the two parts' own hashes is constant time. The same two parts always
+    /// give the same signature, another part (another frame's surface) another one.
+    init(joining a: ViewerMeshSignature, _ b: ViewerMeshSignature) {
+        func fold(_ words: [UInt64]) -> UInt64 {
+            var h: UInt64 = 1469598103934665603
+            for w in words { var x = w; for _ in 0 ..< 8 { h ^= x & 0xFF; h = h &* 1099511628211; x >>= 8 } }
+            return h
+        }
+        let counts = [UInt64(a.vertexCount), UInt64(a.triangleCount), UInt64(b.vertexCount), UInt64(b.triangleCount)]
+        vertexCount = a.vertexCount + b.vertexCount
+        triangleCount = a.triangleCount + b.triangleCount
+        contentHash = fold(counts + [a.contentHash, b.contentHash])
+        topologyHash = fold(counts + [a.topologyHash, b.topologyHash])
     }
 }
 
