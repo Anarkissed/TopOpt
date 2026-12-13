@@ -230,12 +230,17 @@ final class Stage7RunWordsTests: XCTestCase {
     /// Exact shape's (i), in his words.
     func testTheCarveIsNeverAPathOnScreen() throws {
         XCTAssertEqual(CarveRunWords.done, "Carve finished")
-        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
-        XCTAssertEqual(CarveRunWords.pickedStepOnlyTitle, "Picked step only", "the title stays")
-        XCTAssertEqual(CarveRunWords.pickedStepOnlyText, "Not enough memory to run the final carve alongside the preview, so "
-                       + "the shape you pick gets its final carve afterwards.")
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["On demand", "Live"], "★ his 12-12 rename")
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyTitle, "On demand", "★ his 12-12 rename")
+        XCTAssertEqual(CarveRunWords.pickedStepOnlyText, "Not enough memory to run Live, so the shape you pick gets its final "
+                       + "carve afterwards.")
         let info = try XCTUnwrap(TOSettingsHelp.entry(.exactShape)?.info)
-        XCTAssertTrue(info.contains("Final carve alongside:"), info)
+        XCTAssertEqual(info, "For Topology Optimization. On demand: you watch a quick preview, and only the shape you pick is "
+                       + "made Final, usually in about 6 minutes, up to about an hour. Live: every step is made Final while it "
+                       + "runs, so any shape is ready the moment you pick it. Uses about twice the memory (about 4 GB), and "
+                       + "only on a Mac.", "★ his 12-12 words, word for word")
+        XCTAssertEqual(TOSettingsHelp.entry(.exactShape)?.grey, "When steps get finished")
+        XCTAssertEqual(TopologySetupRow.exactShape.title, "Final shape")
         let said = [CarveRunWords.done, CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText, info,
                     CarveRunWords.newVersionTitle("v2"), CarveRunWords.newVersionText(old: "v1", new: "v2")]
             + ExactShape.allCases.map(\.title)
@@ -256,8 +261,11 @@ final class Stage7RunWordsTests: XCTestCase {
             }
         }
         let screen = try String(contentsOf: dir.appendingPathComponent("CarveRunScreen.swift"), encoding: .utf8)
-        XCTAssertTrue(screen.contains("onTryAnotherStart: nil, onPick: nil"),
-                      "★ the running screen offers neither until step 21 wires them")
+        // ★ step 21 wires both (never a placeholder): Try another start runs the real start, and Pick opens the Results page,
+        // with no Pick button at all where there is no Results page to open
+        XCTAssertTrue(screen.contains("onTryAnotherStart: { run.tryAnotherStart() }"), "★ step 21: the real Try another start")
+        XCTAssertTrue(screen.contains("onPick: onOpenResults.map { open in { _, _ in open() } }"),
+                      "★ step 21: Pick opens Results, and is absent without one")
     }
 }
 
@@ -315,7 +323,7 @@ final class Stage7RunJobTests: XCTestCase {
                               fullCheck: .everyFrame, exactShape: .wholePathAlongside, softFloor: true, roundedEdges: .off)
         let j = try job(s, .balanced, margin: 2.0)
         let c = try XCTUnwrap(j["carve"] as? [String: Any])
-        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Final carve alongside")
+        XCTAssertEqual(c["exact"] as? String, "alongside", "★ Live (the saved key stays)")
         XCTAssertEqual(c["check_frames"] as? String, "every_frame", "★ Every frame")
         XCTAssertEqual((j["plsm"] as? [String: Any])?["push_smooth_mm"] as? Double, 4, "★ Member size Fine: 4 mm")
         XCTAssertEqual(j["resolution"] as? Int, 96, "★ Balanced's grid")
@@ -489,6 +497,7 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         let run = CarveRunCenter.shared.start(Step18Fixtures.job(id), versionLabel: "v3", exact: .wholePathAlongside,
                                               runner: BridgeCarveRunner(bridge: bridge), store: fs)
         Step18Fixtures.waitUntil(10) { run.frameCount >= 3 }
+        XCTAssertEqual(run.bar?.exact, .wholePathAlongside, "★ before any final, while it runs: the project's saved Exact shape")
         run.cancel()
         Step18Fixtures.waitUntil(10) { run.phase != .running }
         XCTAssertEqual(run.phase, .cancelled, "★ cancelled")
@@ -498,7 +507,8 @@ final class Stage7RunCancelResumeTests: XCTestCase {
         XCTAssertEqual(run.frameCount, kept, "the bar holds them all")
         XCTAssertEqual(run.statusLine, CarveRunWords.cancelled)
         XCTAssertTrue(CarveResumeRecords.all().isEmpty, "a cancelled run is never picked up")
-        XCTAssertEqual(run.bar?.exact, .wholePathAlongside, "★ before any final: the project's saved Exact shape")
+        XCTAssertEqual(run.bar?.exact, .pickedStepOnly,
+                       "★ #362's round 5: it ended with no final, so a pick redoes the step (never a bar waiting for none)")
     }
 
     /// iOS stopped the app mid-run: the next open picks it up from its last step end, says so in a centred pop-up, and the
@@ -733,7 +743,9 @@ final class Stage7SetupFollowUpTests: XCTestCase {
         XCTAssertEqual(TopologySetupRow.roundedEdges.title, "Rounded edges")
         XCTAssertEqual(TOSettingsHelp.entry(.softFloor)?.grey, "Keeps plastic off box walls")
         XCTAssertEqual(TOSettingsHelp.entry(.roundedEdges)?.grey, "Curves where it meets box")
-        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("about twice as long") == true, "★ its (i) says it")
+        XCTAssertFalse(TOSettingsHelp.entry(.softFloor)?.info.contains("twice as long") ?? true,
+                       "★ his 12-12 \"agreed\": its (i) no longer gives a time")
+        XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.contains("Your kept parts still reach the walls they sit on.") == true)
         XCTAssertTrue(TOSettingsHelp.entry(.softFloor)?.info.hasSuffix(TOSettingsHelp.softFloorComing) == true,
                       "★ while the engine refuses it, its (i) says when it comes")
         XCTAssertEqual(RoundedEdges.allCases.map(\.title), ["Floor only", "Every wall", "Off"])
@@ -756,18 +768,21 @@ final class Stage7SetupFollowUpTests: XCTestCase {
         }
     }
 
-    /// The time estimate doubles with Soft floor on (once its engine runs it); Off, today's words.
-    func testTheTimeEstimateDoublesWithSoftFloorOn() {
-        var s = CarveSettings(softFloor: true)
-        XCTAssertNil(s.timeEstimate(.fast), "the engine refuses it in this build: Fast as measured")
-        CarveSettings.softFloorInThisBuild = true
-        XCTAssertEqual(s.timeEstimate(.fast), "About 2\u{00D7} longer (estimate)", "★ doubles")
-        XCTAssertEqual(s.timeEstimate(.balanced), "About 8\u{2013}20\u{00D7} longer (estimate)", "★ 4-10× doubled")
-        for q in RunQuality.allCases { XCTAssertLessThanOrEqual(LatticeCaptions.words(s.timeEstimate(q) ?? ""), 5) }
-        s.process = .generativeDesign
-        XCTAssertNil(s.timeEstimate(.fast), "Generative Design has no soft floor")
-        s = CarveSettings()
-        XCTAssertEqual(s.timeEstimate(.balanced), RunQuality.balanced.timeEstimate, "Off: today's words")
+    /// ★ His 12-12 "agreed": the time estimate is the same with Soft floor on or off, in either process.
+    func testTheTimeEstimateIsTheSameWithSoftFloorOn() {
+        for inBuild in [false, true] {
+            CarveSettings.softFloorInThisBuild = inBuild
+            for process in [DesignProcess.topologyOptimization, .generativeDesign] {
+                for on in [false, true] {
+                    var s = CarveSettings(softFloor: on)
+                    s.process = process
+                    for q in RunQuality.allCases {
+                        XCTAssertEqual(s.timeEstimate(q), q.timeEstimate, "\(q) \(process) soft floor \(on) build \(inBuild)")
+                    }
+                }
+            }
+        }
+        XCTAssertNil(CarveSettings(softFloor: true).timeEstimate(.fast), "Fast, as measured")
     }
 
     /// ★ A project never vanishes: old carve blocks (no softFloor / roundedEdges), an unknown value, and an old file with no
@@ -881,7 +896,14 @@ final class Stage7RunHostedTests: XCTestCase {
         _ = try h.onScreen("carveRunScreen", "★ the running screen")
         _ = try h.onScreen("carveRunFrame", "★ its frame")
         _ = try h.onScreen("carveRunBar", "★ its timeline bar")
-        _ = try h.onScreen("carveRunCancel", "★ Cancel")
+        let cancelButton = try h.onScreen("carveRunCancel", "★ Cancel")
+        // ★ his 12-13 ("yes, agreed"): every run's progress card: Cancel on the left, "Run in background" on the right
+        let bgButton = try h.onScreen("carveRunBackground", "★ Run in background")
+        XCTAssertLessThan(cancelButton.midX, bgButton.midX, "★ Cancel on the left")
+        XCTAssertEqual(cancelButton.midY, bgButton.midY, accuracy: 1, "★ one row")
+        XCTAssertEqual(CarveRunWords.runInBackground, "Run in background", "★ his words, lower-case b")
+        XCTAssertEqual(LatticeMacMakeCopy.background, "Run in background", "★ the same words on every run's card")
+        try CarvePickHostedTests.shot3D(h, "carve_run_card_cancel_run_in_background.png")
         // ★ #362 12-12: no placeholder. Picking is on the Results page (his 12-11), so the running screen has no Pick
         XCTAssertNil(h.frames.all["carveTimelinePick"], "★ no Pick on the running screen")
         // RED CONTROL: the same bar given a pick draws its Pick
@@ -924,7 +946,7 @@ final class Stage7RunHostedTests: XCTestCase {
         let notes = AppBuildHost(Step18Fixtures.Stage(content: Color.clear), size: AppBuildHost.landscape13, test: self)
         AppPopups.shared.help(CarveRunWords.newVersionTitle("v4"), CarveRunWords.newVersionText(old: "v3", new: "v4"))
         try Step18Fixtures.picture(notes, "new_version_note.png")   // ★ #362 12-12: the app's info card
-        AppPopups.shared.show(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)
+        AppPopups.shared.help(CarveRunWords.pickedStepOnlyTitle, CarveRunWords.pickedStepOnlyText)   // ★ his 12-12: the info card
         try Step18Fixtures.picture(notes, "picked_step_only.png")
         AppPopups.shared.show(CarveRunWords.pickUpTitle, CarveRunWords.pickUpText)
         try Step18Fixtures.picture(notes, "picking_up_where_it_stopped.png")

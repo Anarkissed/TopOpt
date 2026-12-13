@@ -215,7 +215,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .memberSize: return "Member size"   // ★ stage 7 (his fork 4 b)
         case .roundTubes: return "Round tube members"   // ★ stage 7 (his fork 10 a: Off)
         case .fullCheck: return "Full strength check"   // ★ stage 7 (was fork 8)
-        case .exactShape: return "Exact shape"   // ★ stage 7 (was fork 11): Topology Optimization only
+        case .exactShape: return "Final shape"   // ★ his 12-12 rename (was "Exact shape"); Topology Optimization only
         case .softFloor: return "Soft floor"   // ★ stage 7 (his 12-09 yes): Topology Optimization only
         case .roundedEdges: return "Rounded edges"   // ★ stage 7 (his 12-08): the Finish section
         case .safetyMargin: return "Safety margin"   // ★ TO Settings page (his 11-30): it left the Selections footer
@@ -285,11 +285,14 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
 
     /// The Setup page's rows shown. ★ Stage 7 step 16 (the plan's "Shown for"): Starts to try only for Generative Design,
     /// Exact shape only for Topology Optimization; every other row always.
-    public static func page(process: DesignProcess) -> [TopologySetupRow] {
+    /// ★ His 12-12 (14b, "agreed"): `onThisIPad` (Runs on says this iPad) hides the whole Final shape row (this iPad makes
+    /// only the shape you pick, so it has no choice to offer).
+    public static func page(process: DesignProcess, onThisIPad: Bool = false) -> [TopologySetupRow] {
         setupPage.filter {
             switch $0 {
             case .starts: return process == .generativeDesign
-            case .exactShape, .softFloor: return process == .topologyOptimization
+            case .exactShape: return process == .topologyOptimization && !onThisIPad
+            case .softFloor: return process == .topologyOptimization
             default: return true
             }
         }

@@ -91,9 +91,7 @@ final class LatticePageEvidenceGen: XCTestCase {
         return LatticePage(model: model, project: project, run: RunModel(),
                            sim: LatticeSimModel(), page: page,
                            previewOn: .constant(false),
-                           baseCanOptimize: !gated,
-                           baseSummary: gated ? "needs an anchor and a load" : "1 anchor · 1 load",
-                           onOptimize: {}, onClose: {}, onBackToSetup: {},
+                           onClose: {}, onBackToSetup: {},   // (release 30 step 22: no page Optimize, so `gated` draws the same)
                            staticRender: true)
     }
 

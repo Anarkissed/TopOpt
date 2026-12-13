@@ -23,7 +23,7 @@ final class TOSettingsPageTests: XCTestCase {
         // his fork 2 pick b). Was: Quality, Plastic, Generative, Safety margin, Plate, Calm surface (his 11-30 list).
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                        "Full strength check", "Final shape", "Soft floor", "Round tube members", "Rounded edges"],
                        "★ the plan's table, its order (12-07); ★ RE-PINNED (stage 7 step 16 follow-ups, his 12-08/12-09): Soft "
                            + "floor joins the list, and the Finish section (Round tube members, moved, and Rounded edges) ends it")
         for control in [true, false] {
@@ -57,6 +57,13 @@ final class TOSettingsPageHostedTests: XCTestCase {
 
     /// His A1 pad on Topology (Optimize, the Selections, up): a part, gravity set, no result.
     private func topology(_ size: CGSize = AppBuildHost.landscape13) throws -> (AppBuildHost, ProjectModel) {
+        // ★ his 12-12 (14b): Runs on = this iPad hides the Final shape row; these tests cover EVERY row, so Runs on is a Mac
+        // (put back after the test)
+        let key = "topopt.computeLocation.v1", saved = UserDefaults.standard.data(forKey: key)
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(ComputeChoice.worker(name: "Test Mac")), forKey: key)
         let r = try FlexiblePressFixtures.a1Project(3, self, facePrism: false)
         let p = r.project
         p.lattice.flexible = nil

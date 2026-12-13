@@ -130,7 +130,7 @@ public enum VersionChanges {
             out.append(.init(.changed, .other, cb.roundTubes ? "Round tube members on" : "Round tube members off"))
         }
         if ca.fullCheck != cb.fullCheck { out.append(.init(.changed, .other, "Full strength check: \(cb.fullCheck.title)")) }
-        if ca.exactShape != cb.exactShape { out.append(.init(.changed, .other, "Exact shape: \(cb.exactShape.title)")) }
+        if ca.exactShape != cb.exactShape { out.append(.init(.changed, .other, "Final shape: \(cb.exactShape.title)")) }
         // ★ stage 7 step 16 follow-ups: Soft floor and the Finish section's Rounded edges, by name
         if ca.softFloor != cb.softFloor { out.append(.init(.changed, .other, cb.softFloor ? "Soft floor on" : "Soft floor off")) }
         if ca.roundedEdges != cb.roundedEdges {

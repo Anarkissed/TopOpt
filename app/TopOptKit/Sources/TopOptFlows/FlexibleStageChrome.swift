@@ -93,6 +93,7 @@ public struct FlexibleStageCard: View {
             .buttonStyle(.borderedProminent)
             .tint(FlexibleStageStyle.accent)
             .accessibilityIdentifier("lattice-mode-choose-flexible")
+            .background(CornerPairStyle.publish("latticeModeUse-flexible"))   // ★ STEP 22 (R2-B1): its frame, for the hosted test
         }
         .padding(DS.Space.l)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

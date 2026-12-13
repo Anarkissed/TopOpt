@@ -76,6 +76,7 @@ enum LibrarySettings {
         x.latticePageManual = nil   // ★ 11-10 (img08): the Lattice page's Auto │ Manual is a view pick, never a setting
         x.notesSeen = nil   // ★ release 29 (12-09 B): the notes seen on its results, a view state, never a setting
         x.carveSetup = nil   // ★ stage 7 step 18: the setup its runs were made with, a record, never a setting
+        x.sentShape = nil   // ★ #362: the sent shape makes its version by Send to Lattice's own rule, never as an edit
         return x
     }
 }

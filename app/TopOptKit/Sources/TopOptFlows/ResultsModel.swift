@@ -42,6 +42,16 @@ public enum LayerShear: Equatable, Sendable {
     /// Whether interlayer failure is a low concern (the green, checkmarked state).
     public var isLow: Bool { self == .low }
 
+    /// ★ #362 (12-11): an interlayer margin as a core report states it. Core writes the key always and null only for a margin
+    /// that is not finite — infinite, when no tension crosses the layers (core/src/settings/report.cpp:31 and :635; the print
+    /// file's top-level `margin_interlayer`, core/src/cli/run_job.cpp:12959 and :13835) — so a PRESENT null reads infinite
+    /// (stated: layers won't split) and a MISSING key reads 0 (unstated).
+    public static func statedMargin(_ d: [String: Any]?, key: String) -> Double {
+        guard let v = d?[key] else { return 0 }
+        if v is NSNull { return .infinity }
+        return (v as? NSNumber)?.doubleValue ?? 0
+    }
+
     /// Classify from the interlayer margin. A non-finite margin means the layer
     /// planes carry ~no tension (unbounded safety) → Low.
     public static func classify(interlayerMargin m: Double) -> LayerShear {
@@ -3040,7 +3050,10 @@ public final class ResultsModel: ObservableObject {
                 orientationSummary: orientationSummary(tiltDegrees: tilt, supportCm3: cm3,
                                                        supportLabel: supportLabel,
                                                        remote: !hasScalars),
-                layerShear: LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
+                // ★ #362 (12-11): an interlayer margin of exactly 0 is UNSTATED — core's is (knockdown × yield) / tension, both
+                // checked > 0, so it is never 0 (no tension is infinite); 0 is only a reader's default. Unknown ("n/a", no
+                // check), never "Layers may split"; every stated number classifies as before.
+                layerShear: v.interlayerMargin == 0 ? .unknown : LayerShear.classify(interlayerMargin: v.interlayerMargin * knockdown),
                 maxStressMPa: v.maxStressMPa,
                 // ★ release 26 (his 11-29, "one number"): core's margin_effective when the run carried it; else today's
                 // raw x knockdown (a lattice print file passes knockdown 1 and shows core's governing margin instead)

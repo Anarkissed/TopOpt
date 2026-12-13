@@ -79,6 +79,94 @@ public struct CarveFrameStore {
     public func drawnPartsURL(run: String) -> URL {
         runDir(run).appendingPathComponent("drawn_parts.stl")
     }
+    /// ★ Step 21: the job the app sent for the run, kept beside the engine's record. A pick's redo and finish are built
+    /// from it, so their setup is the run's (run.json is the engine's record, not the job).
+    public func jobURL(run: String) -> URL {
+        runDir(run).appendingPathComponent("job.json")
+    }
+    /// ★ Step 21: a finished result (a carve_finish run): its file, beside its carve.json.
+    public func finishedURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("finished.stl")
+    }
+    /// ★ Step 21: the finished design and its fields (TOSurface's step 14), for Send to Lattice.
+    public func designURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("design.bin")
+    }
+    public func fieldsURL(_ s: CarveRunStart) -> URL {
+        startDir(s).appendingPathComponent("fields.bin")
+    }
+
+    /// ★ Step 21: keep the run's job (the iPad writes into the version directly; the Mac's follower brings it in with
+    /// the run's files). Refused when the version's project is gone.
+    public func saveJob(run: String, data: Data) throws {
+        guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
+        guard projectStore.holdsProject(id: projectID) else {
+            throw TopOptError(message: "this version is gone; the run's job is not kept")
+        }
+        try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
+        try data.write(to: jobURL(run: run), options: .atomic)
+    }
+
+    /// ★ Step 21: the app's own record of a run, beside the engine's (never a core key): what the app must remember
+    /// across iOS's stop and a return Home — whether the run is "Optimize, then Lattice", and whether its finished shape
+    /// still waits to be sent to Lattice (the automatic flow carries on when the version is open again).
+    public func appRecordURL(run: String) -> URL { runDir(run).appendingPathComponent("app.json") }
+
+    /// Keeps the run's app record (none at all when both are off, the default).
+    public func saveAppRecord(run: String, _ r: CarveRunAppRecord) throws {
+        guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
+        let url = appRecordURL(run: run)
+        guard r != CarveRunAppRecord() else { try? fm.removeItem(at: url); return }
+        guard projectStore.holdsProject(id: projectID) else {
+            throw TopOptError(message: "this version is gone; the run's record is not kept")
+        }
+        try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["then_lattice": r.thenLattice, "hand_off_pending": r.handOffPending,
+                                                    "picked_step_only": r.pickedStepOnly])
+            .write(to: url, options: .atomic)
+    }
+
+    /// The run's app record (both off when it has none).
+    public func appRecord(run: String) -> CarveRunAppRecord {
+        guard let data = try? Data(contentsOf: appRecordURL(run: run)),
+              let r = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return CarveRunAppRecord() }
+        return CarveRunAppRecord(thenLattice: (r["then_lattice"] as? Bool) ?? false,
+                                 handOffPending: (r["hand_off_pending"] as? Bool) ?? false,
+                                 pickedStepOnly: (r["picked_step_only"] as? Bool) ?? false)
+    }
+
+    /// The version's runs whose finished shape still waits to be sent to Lattice, the latest first (by its engine record's
+    /// time, run.json).
+    public func pendingHandOffRuns() -> [String] {
+        runs().filter { appRecord(run: $0).handOffPending }.sorted { recordDate($0) > recordDate($1) }
+    }
+
+    /// A new Run: no older run's shape waits any more (it would send an old shape later).
+    public func clearPendingHandOffs() {
+        for run in pendingHandOffRuns() {
+            var r = appRecord(run: run)
+            r.handOffPending = false
+            try? saveAppRecord(run: run, r)
+        }
+    }
+
+    /// The time of a run's engine record (run.json); the distant past without one.
+    public func recordDate(_ run: String) -> Date {
+        (try? runJSONURL(run: run).resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            ?? .distantPast
+    }
+
+    /// ★ Step 21: the run's job, as sent; nil when the run has none (a run from before step 21).
+    public func job(run: String) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: jobURL(run: run)) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    /// ★ Step 21: a start's carve.json, read; nil when it has not come yet.
+    public func record(_ s: CarveRunStart) -> [String: Any]? {
+        guard let data = try? Data(contentsOf: carveJSONURL(s)) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
 
     // MARK: listing
 
@@ -140,5 +228,20 @@ public struct CarveFrameStore {
     private func isDirectory(_ url: URL) -> Bool {
         var dir: ObjCBool = false
         return fm.fileExists(atPath: url.path, isDirectory: &dir) && dir.boolValue
+    }
+}
+
+/// ★ Step 21: what the app keeps about a run beside the engine's record (app.json).
+public struct CarveRunAppRecord: Equatable, Sendable {
+    /// "Optimize, then Lattice": the run's end finishes the lightest passing shape and sends it to Lattice.
+    public var thenLattice = false
+    /// The automatic flow has not sent its shape yet (set when the run ends; cleared on a send, when no shape passes, or
+    /// on his Close).
+    public var handOffPending = false
+    /// ★ #362's round 4 (B6): "Final carve alongside" did not fit (the worker's note): this run is "Picked step only", as
+    /// his pop-up says, and stays so after a relaunch.
+    public var pickedStepOnly = false
+    public init(thenLattice: Bool = false, handOffPending: Bool = false, pickedStepOnly: Bool = false) {
+        self.thenLattice = thenLattice; self.handOffPending = handOffPending; self.pickedStepOnly = pickedStepOnly
     }
 }

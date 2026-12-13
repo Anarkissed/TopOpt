@@ -74,10 +74,16 @@ public enum ExactShape: String, Codable, CaseIterable, Equatable, Hashable, Send
     /// `carve.exact: "alongside"`.
     case wholePathAlongside = "alongside"
 
+    /// ★ His 12-12 (12i): Runs on this iPad offers Picked step only (the iPad never runs a final carve alongside); a Mac
+    /// offers both.
+    public static func offered(onThisIPad: Bool) -> [ExactShape] { onThisIPad ? [.pickedStepOnly] : allCases }
+    /// What a run does with the saved choice: on this iPad a saved "alongside" runs as Picked step only (its job says "pick").
+    public func runs(onThisIPad: Bool) -> ExactShape { onThisIPad ? .pickedStepOnly : self }
+
     public var title: String {
         switch self {
-        case .pickedStepOnly: return "Picked step only"
-        case .wholePathAlongside: return "Final carve alongside"
+        case .pickedStepOnly: return "On demand"   // ★ his 12-12 rename (was "Picked step only"); the saved key stays
+        case .wholePathAlongside: return "Live"    // ★ his 12-12 rename (was "Final carve alongside")
         }
     }
 }
@@ -147,14 +153,9 @@ public struct CarveSettings: Codable, Equatable, Hashable, Sendable {
     /// The soft floor the run uses: Topology Optimization only, and only when this build's engine runs it.
     public var softFloorRuns: Bool { softFloor && process == .topologyOptimization && Self.softFloorInThisBuild }
 
-    /// The Quality row's time line (his 12-09: the time estimate doubles with Soft floor on). nil: Fast, as measured.
-    public func timeEstimate(_ q: RunQuality) -> String? {
-        guard softFloorRuns else { return q.timeEstimate }
-        switch q {
-        case .fast: return "About 2\u{00D7} longer (estimate)"
-        case .balanced, .fine: return "About 8\u{2013}20\u{00D7} longer (estimate)"
-        }
-    }
+    /// The Quality row's time line. ★ His 12-12 "agreed": the same with Soft floor on or off (no doubling). nil: Fast, as
+    /// measured.
+    public func timeEstimate(_ q: RunQuality) -> String? { q.timeEstimate }
 
     enum CodingKeys: String, CodingKey {
         case process, starts, memberSize, roundTubes, fullCheck, exactShape, softFloor, roundedEdges

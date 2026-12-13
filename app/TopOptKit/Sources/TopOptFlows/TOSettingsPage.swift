@@ -65,17 +65,16 @@ public enum TOSettingsHelp {
                 + "shape on the timeline gets it, which adds time (about 40 to 80 minutes on a large part). The shape you "
                 + "pick always gets it."),
         .exactShape: .init(
-            grey: "How the exact shape comes",
-            info: "For Topology Optimization. Picked step only: the timeline is a quick preview, and the step you pick is "
-                + "redone the careful way (usually about 6 minutes, up to about an hour). Final carve alongside: the careful "
-                + "run goes beside the preview the whole time and fills in the timeline as it arrives; it uses about twice "
-                + "the memory (about 4 GB)."),
+            grey: "When steps get finished",   // ★ his 12-12 rename (was "How the exact shape comes")
+            info: "For Topology Optimization. On demand: you watch a quick preview, and only the shape you pick is made "
+                + "Final, usually in about 6 minutes, up to about an hour. Live: every step is made Final while it runs, so "
+                + "any shape is ready the moment you pick it. Uses about twice the memory (about 4 GB), and only on a Mac."),
         // ★ stage 7 step 16 follow-ups: Soft floor (his 12-09 yes) and Rounded edges (his 12-08 ruling), the plan's captions
         .softFloor: .init(
             grey: "Keeps plastic off box walls",
             info: "For Topology Optimization. On: during the run, plastic close to the design box's faces costs more, so "
                 + "the shape grows away from the walls instead of spreading along them. Your kept parts still reach the "
-                + "walls they sit on. It can take about twice as long, and the time estimate doubles with it on."),
+                + "walls they sit on."),
         .roundedEdges: .init(
             grey: "Curves where it meets box",
             info: "Once you pick a shape, it is rounded with a curve wherever it lies flat against the design box. Floor "

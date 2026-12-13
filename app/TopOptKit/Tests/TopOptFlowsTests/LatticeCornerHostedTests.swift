@@ -77,7 +77,8 @@ final class LatticeCornerHostedTests: XCTestCase {
         // ★ note 21's five, then his 11-16 pair: how the lattice view keeps up (Live preview / Click to refresh preview)
         // ★ his 11-20 ask (acca75e3): "Run the stress check" leads the ⌃ when the lattice follows the stresses
         let stress = LatticeLayoutPreview.needsStress(p.lattice) ? [StressCheckCopy.menuTitle] : []
-        let five = stress + ["Lattice the original part", "Optimize, then lattice", "Lattice an optimized result", "Preview only", "Export\u{2026}",
+        // ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): "Optimize, then lattice" is gone from here
+        let five = stress + ["Lattice the original part", "Lattice an optimized result", "Preview only", "Export\u{2026}",
                     LatticePreviewMode.live, LatticePreviewMode.refresh,
                     LatticePreviewMode.printAccurate]   // ★ his ask 11-21: the quick Draft or the print file's own lattice
         XCTAssertEqual(offered.count, five.count, "★ note 21's five + his 11-16 pair + his 11-21 switch: \(offered)")

@@ -9,10 +9,13 @@ import TopOptKit
 public struct CarveRunScreen: View {
     @ObservedObject var run: CarveRun
     let onClose: () -> Void
+    /// ★ Step 21 (his 12-11): picking is on the Results page; Pick here opens it at this frame.
+    let onOpenResults: (() -> Void)?
 
-    public init(run: CarveRun, onClose: @escaping () -> Void) {
+    public init(run: CarveRun, onClose: @escaping () -> Void, onOpenResults: (() -> Void)? = nil) {
         self.run = run
         self.onClose = onClose
+        self.onOpenResults = onOpenResults
     }
 
     public var body: some View {
@@ -54,31 +57,35 @@ public struct CarveRunScreen: View {
                 .accessibilityIdentifier("carve-run-status")
             if let bar = run.bar {
                 CarveTimelineBar(model: bar, selected: $run.selected, showFinal: $run.showFinal,
-                                 startPosition: (run.job.seeds.firstIndex(of: run.shownSeed) ?? 0) + 1,
-                                 startCount: run.job.seeds.count,
+                                 startPosition: (run.starts.firstIndex(of: bar.path.start) ?? 0) + 1,
+                                 startCount: run.starts.count,   // ★ step 21: 0 for Topology Optimization (no chooser)
                                  onSelectStart: { i in
-                                     guard run.job.seeds.indices.contains(i - 1) else { return }
-                                     run.shownSeed = run.job.seeds[i - 1]
+                                     guard run.starts.indices.contains(i - 1) else { return }
+                                     let s = run.starts[i - 1]
+                                     run.shownStart = s.run == run.job.run ? nil : s
+                                     if s.run == run.job.run { run.shownSeed = s.seed }
                                      run.selected = nil
                                      run.reload()
                                  },
-                                 // ★ #362 (his 12-12): no placeholder pop-up. Picking is on the Results page (his 12-11) and
-                                 // trying another start comes with it (step 21): until then the running screen offers neither.
-                                 onTryAnotherStart: nil, onPick: nil)
+                                 // ★ #362 (his 12-12): never a placeholder. Step 21 wires both: Pick opens the Results
+                                 // page (his 12-11) once the run ends; with no Results page there is no Pick button.
+                                 pickEnabled: !run.isRunning,
+                                 onTryAnotherStart: { run.tryAnotherStart() },
+                                 onPick: onOpenResults.map { open in { _, _ in open() } })
                     .background(DSParts.publish("carveRunBar"))
                     .accessibilityIdentifier("carve-run-bar")
             }
             HStack(spacing: DS.Space.m) {
                 Spacer(minLength: 0)
-                if run.isRunning {
-                    PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
-                        .background(DSParts.publish("carveRunBackground"))
+                if run.isRunning {   // ★ his 12-13: Cancel on the left, "Run in background" on the right
                     // step 15: a finish is never cancelled part way, so its Cancel stays greyed (no new words)
                     PillButton(CarveRunWords.cancel, style: .danger) { run.cancel() }
                         .disabled(run.job.isFinish)
                         .opacity(run.job.isFinish ? 0.4 : 1)
                         .background(DSParts.publish("carveRunCancel"))
                         .accessibilityIdentifier("carve-run-cancel")
+                    PillButton(CarveRunWords.runInBackground, style: .secondary) { run.minimized = true }
+                        .background(DSParts.publish("carveRunBackground"))
                 } else {
                     PillButton(CarveRunWords.close) { onClose() }
                         .background(DSParts.publish("carveRunClose"))

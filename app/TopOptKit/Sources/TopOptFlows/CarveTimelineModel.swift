@@ -76,18 +76,23 @@ public struct CarveTimelineTrack: Equatable, Sendable {
     public let passMark: Double
     /// The path has ended (it failed, broke or reached the ladder's last step).
     public let ended: Bool
+    /// ★ His 12-12 (a): the path ended at its first step, failing (the part is too weak for the margin): the page opens on
+    /// its start (frame 0), whose Holds and grams are the engine's own check of the start.
+    public let opensAtStart: Bool
 
     /// Each frame's place along the bar, in file order (never falling), worked out once.
     public let positions: [Double]
     private let slot: [Int: Int]          // frame index -> its place in `frames`
     private let brokenSteps: Set<Int>     // steps whose end broke (a kept part loose): never offered
 
-    public init(start: CarveRunStart, frames: [CarveTimelineFrame], steps: Int, passMark: Double, ended: Bool) {
+    public init(start: CarveRunStart, frames: [CarveTimelineFrame], steps: Int, passMark: Double, ended: Bool,
+                opensAtStart: Bool = false) {
         self.start = start
         self.frames = frames
         self.steps = max(steps, (frames.map(\.step).max() ?? -1) + 1, 1)
         self.passMark = passMark
         self.ended = ended
+        self.opensAtStart = opensAtStart && !frames.isEmpty
         // One pass for each step's frame count and whether it has ended, one for the places. A step's frames share its
         // slot evenly, its end at the slot's right edge; a step still going leaves room after its latest frame.
         var count: [Int: Int] = [:], closed: Set<Int> = [], broken: Set<Int> = []
@@ -281,7 +286,7 @@ public enum CarveTimelineWords {
     public static let preview = "Preview"
     public static let final = "Final"
     public static let splitMark = "Splits here"
-    public static let endMark = "Path ends"
+    public static let endMark = "Carve ends"   // ★ his 12-12 ruling: never "path" on screen
 }
 
 // MARK: reading a track from the version's runs (CarveFrameStore), and which exact mode a final shows
@@ -357,7 +362,19 @@ extension CarveTimelineTrack {
         guard let rec = CarveRunRecord.read(store.carveJSONURL(start))
                 ?? CarveRunRecord.readRunning(job: store.runJSONURL(run: start.run)),
               let list = try? store.frames(start) else { return nil }
-        return CarveTimelineTrack(start: start, frames: list.frames.map(CarveTimelineFrame.init), steps: rec.plannedSteps,
-                                  passMark: rec.passMark, ended: rec.ended)
+        var frames = list.frames.map(CarveTimelineFrame.init)
+        // ★ His 12-12 (a): a path that failed at its first step shows its start with the engine's own check of it (the
+        // pop-up's numbers), never frame 0's estimate.
+        var opensAtStart = false
+        if rec.ended, let s = CarveTooWeak.startOf(start, store: store), let f = frames.first, f.step == 0, !f.isStepEnd {
+            var flags = f.flags.subtracting(.marginAbout).union(.marginChecked)
+            if s.grams != nil { flags.insert(.gramsChecked) }
+            frames[0] = CarveTimelineFrame(index: f.index, step: f.step, round: f.round, isStepEnd: false, share: f.share,
+                                           grams: s.grams ?? f.grams, gramsChecked: s.grams != nil || f.gramsChecked,
+                                           margin: s.holds, marginChecked: true, flags: flags)
+            opensAtStart = true
+        }
+        return CarveTimelineTrack(start: start, frames: frames, steps: rec.plannedSteps, passMark: rec.passMark,
+                                  ended: rec.ended, opensAtStart: opensAtStart)
     }
 }

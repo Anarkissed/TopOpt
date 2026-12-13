@@ -114,6 +114,10 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// were made with — the version's runs share one setup. nil (never written) until a run starts, so older files decode
     /// and save as before; a new version, a draft and a copy never carry it (their timeline starts clear).
     public var carveSetup: String?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (a result of its own Topology run); the
+    /// stage works on it. nil — never written — on every version that was never sent one, so older files decode and save as
+    /// before. Not a setting (`VersionSettings.same` leaves it out): sending makes its own version by its own rule.
+    public var sentShape: SendToLatticeShape?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -125,7 +129,8 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
                 latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
                 generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil,
-                carve: CarveSettings? = nil, carveSetup: String? = nil) {
+                carve: CarveSettings? = nil, carveSetup: String? = nil,
+                sentShape: SendToLatticeShape? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -152,6 +157,7 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.notesSeen = notesSeen
         self.carve = carve
         self.carveSetup = carveSetup
+        self.sentShape = sentShape
     }
 }
 
@@ -346,6 +352,40 @@ public struct ProjectStore {
     public func clearRelatticeArtifacts(id: UUID) {
         try? fm.removeItem(at: runJobURL(id: id))
         try? fm.removeItem(at: runDesignURL(id: id))
+    }
+
+    // MARK: ★ his 12-11 — the shape Send to Lattice sent (the version's Lattice stage works on it)
+
+    /// The sent shape's own result (one variant: its mesh and stress field), and the job and design.bin of the run that made it
+    /// — copied beside the version the send made, which holds no Topology result of its own, so its Lattice stage can draw
+    /// and lattice the shape after a reopen. The design bytes are the run's, unchanged.
+    public func sentShapeURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape.bin") }
+    public func sentShapeJobURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_job.json") }
+    public func sentShapeDesignURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_design.bin") }
+
+    public func saveSentShape(_ shape: OptimizeOutcome, jobJSON: Data, designBin: Data, id: UUID) throws {
+        guard holdsProject(id: id) else { return }
+        try OutcomeCodec.encode(OutcomeCodec.dto(from: shape)).write(to: sentShapeURL(id: id), options: .atomic)
+        try jobJSON.write(to: sentShapeJobURL(id: id), options: .atomic)
+        try designBin.write(to: sentShapeDesignURL(id: id), options: .atomic)
+    }
+
+    /// The next version keeps the sent shape its settings carry (`ProjectSnapshot.sentShape`).
+    public func copySentShape(from: UUID, to: UUID) {
+        guard holdsProject(id: to) else { return }
+        for (a, b) in [(sentShapeURL(id: from), sentShapeURL(id: to)), (sentShapeJobURL(id: from), sentShapeJobURL(id: to)),
+                       (sentShapeDesignURL(id: from), sentShapeDesignURL(id: to))] where fm.fileExists(atPath: a.path) {
+            try? fm.removeItem(at: b)
+            try? fm.copyItem(at: a, to: b)
+        }
+    }
+
+    /// Read them back; nil unless all three are there.
+    public func loadSentShape(id: UUID) -> (shape: OptimizeOutcome, jobJSON: Data, designBin: Data)? {
+        guard let s = try? Data(contentsOf: sentShapeURL(id: id)), let o = try? OutcomeCodec.decode(s),
+              let job = try? Data(contentsOf: sentShapeJobURL(id: id)), !job.isEmpty,
+              let design = try? Data(contentsOf: sentShapeDesignURL(id: id)), !design.isEmpty else { return nil }
+        return (o, job, design)
     }
 
     /// The sidecar files that travel WITH a model file (as `<path><suffix>`), and

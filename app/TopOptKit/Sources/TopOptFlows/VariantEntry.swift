@@ -238,7 +238,8 @@ public enum VariantEntry {
             out.append(.designBoxRun)
         }
         if f.modelPath?.isEmpty ?? true { out.append(.modelFileMissing) }
-        if !f.workerSelected { out.append(.noWorkerSelected) }
+        // ★ his 12-11 ("lattices ... run on the iPad alone as well"): no Mac chosen is no longer a block — this iPad runs the
+        // same job (`RelatticeOnDevice`). `workerSelected` stays a fact; `.noWorkerSelected` is never returned now.
         // `f.runInFlight` no longer inserts a block: the lattice page is SETUP, and
         // setup is free. The dispatching action reads `latticeActionWaits` instead.
         return out.map { $0.reason }

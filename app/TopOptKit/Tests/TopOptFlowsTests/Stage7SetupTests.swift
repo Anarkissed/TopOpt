@@ -32,7 +32,7 @@ final class Stage7SetupTests: XCTestCase {
         .memberSize: "Thicker or finer members",
         .roundTubes: "Redraw bars as tubes",
         .fullCheck: "When the full check runs",
-        .exactShape: "How the exact shape comes",
+        .exactShape: "When steps get finished",
         // ★ step 16 follow-ups (his 12-08 and 12-09 rulings): Soft floor, and the Finish section's Rounded edges
         .softFloor: "Keeps plastic off box walls",
         .roundedEdges: "Curves where it meets box",
@@ -42,7 +42,7 @@ final class Stage7SetupTests: XCTestCase {
     func testTheRowsAreThePlansTableWordForWord() {
         XCTAssertEqual(TopologySetupRow.setupPage.map(\.title),
                        ["Process", "Starts to try", "Quality", "Safety margin", "Plate", "Calm surface", "Member size",
-                        "Full strength check", "Exact shape", "Soft floor", "Round tube members", "Rounded edges"],
+                        "Full strength check", "Final shape", "Soft floor", "Round tube members", "Rounded edges"],
                        "★ the plan's table, in its order; ★ step 16 follow-ups: Soft floor ends the main list, and the Finish "
                            + "section holds Round tube members (moved into it) and Rounded edges")
         XCTAssertEqual(TopologySetupRow.finishRows, [.roundTubes, .roundedEdges], "★ the Finish section's rows")
@@ -65,7 +65,7 @@ final class Stage7SetupTests: XCTestCase {
         XCTAssertEqual(MemberSize.allCases.map(\.title), ["Bold", "Fine"])
         XCTAssertEqual(MemberSize.allCases.map(\.mm), [8, 4], "Bold 8 mm, Fine 4 mm")
         XCTAssertEqual(StrengthCheckFrames.allCases.map(\.title), ["Step ends", "Every frame"])
-        XCTAssertEqual(ExactShape.allCases.map(\.title), ["Picked step only", "Final carve alongside"])
+        XCTAssertEqual(ExactShape.allCases.map(\.title), ["On demand", "Live"])
         XCTAssertEqual(ExactShape.allCases.map(\.rawValue), ["pick", "alongside"], "the plan's carve.exact values")
         let d = CarveSettings()
         XCTAssertEqual(d.process, .topologyOptimization)
@@ -159,7 +159,7 @@ final class Stage7SetupTests: XCTestCase {
                                                        exactShape: .wholePathAlongside))
         XCTAssertEqual(VersionChanges.between(snap(min: nil), fine).map(\.text),
                        ["Starts to try 3 → 5", "Member size: Fine", "Round tube members on", "Full strength check: Every frame",
-                        "Exact shape: Final carve alongside"], "★ each stage 7 row by its name")
+                        "Final shape: Live"], "★ each stage 7 row by its name")
     }
 
     /// Step 17's grep (plan: "A grep finds no 'Minimize plastic' or 'Redesign to strengthen' left in a new flow"): the words
@@ -342,7 +342,9 @@ final class Stage7SetupHostedTests: XCTestCase {
 
     /// The page says each row's name, its caption and its choices; the rows follow the Process; every new row's choice is
     /// a real click that lands on the project. RED CONTROL: before the click, Generative Design's own row is absent.
+    /// ★ His 12-12 (12i): Runs on is a Mac here, so Exact shape offers both.
     func testTheSetupPageSaysItsRowsAndFollowsTheProcess() throws {
+        try runsOn(.worker(name: "Test Mac"))
         let (h, p, said) = try topology()
         try openSetup(h)
         h.pump(0.5)
@@ -358,7 +360,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertFalse(said.words.contains("Plastic"), "★ no Plastic row")
         XCTAssertFalse(said.words.contains("Generative"), "★ no Generative row")
         for words in ["Topology Optimization \u{2502} Generative Design", "Bold \u{2502} Fine", "Off \u{2502} On",
-                      "Step ends \u{2502} Every frame", "Picked step only \u{2502} Final carve alongside"] {
+                      "Step ends \u{2502} Every frame", "On demand \u{2502} Live"] {
             XCTAssertTrue(said.words.contains(words), "★ the choices, word for word: \(words)")
         }
         XCTAssertTrue(said.words.contains("Process: Topology Optimization"), "★ Topology Optimization is chosen")
@@ -367,7 +369,7 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertEqual(p.carve.memberSize, .fine, "★ Member size: Fine")
         XCTAssertTrue(p.carve.roundTubes, "★ Round tube members: On")
         XCTAssertEqual(p.carve.fullCheck, .everyFrame, "★ Full strength check: Every frame")
-        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Exact shape: Final carve alongside")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ Final shape: Live")
         // Generative Design: Starts to try comes, Exact shape goes
         try tapLast(h, .process)
         h.pump(0.5)
@@ -385,6 +387,37 @@ final class Stage7SetupHostedTests: XCTestCase {
         XCTAssertNil(h.frames.all["toSettingsRow-starts"], "★ Starts to try goes with Generative Design")
         _ = try h.onScreen("toSettingsRow-exactShape", "★ Exact shape is back")
         XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "★ his pick kept")
+    }
+
+    /// ★ His 12-12 (12i, then 14b "agreed"): Runs on this iPad hides the whole Final shape row; a saved "alongside" stays
+    /// saved and runs On demand here. No new words.
+    func testOnThisIPadTheFinalShapeRowIsHidden() throws {
+        // ★ his 12-12 (14b, "agreed"): Runs on this iPad hides the whole Final shape row; a Mac shows it
+        XCTAssertFalse(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: true).contains(.exactShape))
+        XCTAssertTrue(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: false).contains(.exactShape))
+        XCTAssertEqual(TopologySetupRow.page(process: .topologyOptimization, onThisIPad: true),
+                       TopologySetupRow.page(process: .topologyOptimization).filter { $0 != .exactShape }, "only that row goes")
+        try runsOn(.local)
+        let (h, p, said) = try topology()
+        p.carve.exactShape = .wholePathAlongside   // an old project's pick
+        try openSetup(h)
+        h.pump(0.5)
+        h.scrollIntoSetup("toSettingsRow-softFloor")   // the row after it
+        _ = try h.onScreen("toSettingsRow-softFloor", "the row after Final shape")
+        XCTAssertNil(h.frames.all["toSettingsRow-exactShape"], "★ no Final shape row on this iPad")
+        XCTAssertFalse(said.words.contains { $0.hasPrefix("Final shape") }, "★ nothing of it said: \(said.words)")
+        XCTAssertEqual(p.carve.exactShape, .wholePathAlongside, "hiding it changes nothing saved: a Mac still offers his pick")
+        XCTAssertEqual(p.carve.exactShape.runs(onThisIPad: true), .pickedStepOnly, "★ and it runs On demand here")
+    }
+
+    /// Runs on, saved where the workspace's Compute reads it (put back after the test).
+    private func runsOn(_ choice: ComputeChoice) throws {
+        let key = "topopt.computeLocation.v1"
+        let saved = UserDefaults.standard.data(forKey: key)
+        addTeardownBlock { @MainActor in
+            if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(choice), forKey: key)
     }
 
     /// Quality's Balanced and Fine say their time as an estimate, under the row; Fast says nothing more.
@@ -405,6 +438,7 @@ final class Stage7SetupHostedTests: XCTestCase {
     /// Reset all (asked in place) puts every row back to his defaults: Fast, Topology Optimization, 3 starts, Bold, round tubes
     /// Off, Step ends, Picked step only, Calm surface Off. Real clicks: Reset all, then its red Reset.
     func testResetAllPutsHisDefaultsBack() throws {
+        try runsOn(.worker(name: "Test Mac"))   // ★ his 14b: a Mac shows the Final shape row (this iPad hides it)
         let (h, p, said) = try topology()
         p.quality = .fine
         p.carve = CarveSettings(process: .generativeDesign, starts: 5, memberSize: .fine, roundTubes: true, fullCheck: .everyFrame,
