@@ -294,6 +294,14 @@ struct PlsmOptions {
   // (plsm_mma_update_m is untouched; that is a later item for his call). Job key
   // "plsm.mma_asymptote_boxes".
   double mma_asymptote_boxes = 0.0;
+  // How near MMA's own rule may pull the near asymptotes (mma_asymptote_boxes > 0), in move boxes: MMA moves a
+  // knot's asymptotes in (x 0.7 a round) while its move keeps changing direction, which is what damps a knot
+  // that flips back and forth; they stop at this distance. 0.5 = as merged (the same bytes). A careful step with
+  // the calm surface off takes 0.02 (to_carve.inc carve_step_end): Svanberg's own ratio, the nearest 0.01 of the
+  // range against a move of 0.5 of it (at 0.5 a flipping knot still moves about a quarter box every round, and
+  // a careful step that must stop when the skin is still never does). In move boxes, so it does not depend on
+  // the part. More than 0.
+  double mma_asymptote_floor = 0.5;
 
   // ── THE SLOW WEIGHT RAMP (stage 7, stage 1; trial 489b3350 + its ship fix 2b2474e8) ──
   // Over a run's first `weight_ramp_steps` iterations the volume may not fall below a
@@ -424,6 +432,18 @@ struct PlsmOptions {
   // move over the N iterations (the preview: N = 10, 10 x the per-iteration limit, settle_rounds 1).
   // The shapes kept are the design cells' occupancy as float (N copies of the design cells).
   int settle_span = 1;
+  // ★ A CAREFUL STEP WITH THE CALM SURFACE OFF (stage 7, the careful-settle study, 12-12/13; to_carve.inc
+  // carve_step_end sets these for settled10 on plastic moves with the calm surface off; plsm.cpp careful_step):
+  // `careful_rescale`: the skin's slope |grad phi| is held at one by rescaling every coefficient each round (phi
+  // is linear in them, so the skin does not move) instead of the re-fit every `refit_every` rounds, whose fit
+  // error moves the skin; a re-fit only as the backstop, once the skin's spread (its 10th and 90th percentile
+  // slopes over the median) leaves `careful_spread` times the spread the last fit left, no sooner than
+  // `refit_every` rounds after that fit. false: the re-fit as written (the same bytes).
+  bool careful_rescale = false;
+  double careful_spread = 1.5;
+  // 10c's quiet count (stage 7 step 10c fix, the soft floor's) for this step too: the two moves measured across
+  // a re-fit neither count as quiet nor break the quiet run. false: as written (the soft floor keeps its own).
+  bool settle_skip_refit = false;
 
   // The seed topology. "holes" is PR 324's Arm 2 — a regular array of holes, no
   // SIMP anywhere. "inherit" seeds from SimpOptions::initial_design when the
@@ -571,6 +591,19 @@ double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double
                       double eps, std::vector<double>* dS_dphi,
                       const std::vector<double>* weight = nullptr);
 
+// ── THE CAREFUL STEP'S FILE: THE KEPT CELLS FROM THE DESIGN'S SKIN (stage 7, 12-13) ──
+// The re-fit every refit_every rounds also set phi in the kept cells: the clamped distance
+// from the skin (plsm_reinitialise, clamp_voxels). A careful step (careful_rescale) has no
+// regular re-fit, so there phi drifts with the knots that carry the skin nearby, and only
+// the file reads it (his stand at 64, step 2: a kept cell beside a screw column went
+// +4.1 -> -0.22 mm and printed a lump on the column). This gives, per voxel, what that
+// re-distance gives from the skin in the DESIGN voxels alone (design[v] != 0): `phi` (at the
+// voxel centres) carried from the design voxels into every other voxel, each taking its
+// nearest design voxel's value (breadth-first, six neighbours, index order), re-distanced
+// (`sweeps` passes) and clamped at +-`clamp`. With no design voxel: phi re-distanced as is.
+std::vector<double> plsm_design_skin_distance(const VoxelGrid& grid, const std::vector<char>& design,
+                                              const std::vector<double>& phi, double clamp, int sweeps);
+
 // ── the run ────────────────────────────────────────────────────────────────
 
 struct PlsmRunResult {
@@ -695,9 +728,19 @@ struct PlsmRunResult {
   // How many re-fits ran and how far the worst one moved the surface (max and RMS
   // over the ACTIVE cells the surface passes near, |dphi| / |grad phi|).
   int refits = 0;
+  // A CAREFUL STEP with PlsmOptions::careful_rescale: how many rounds rescaled every coefficient to bring the
+  // skin's median slope back to one (the skin does not move). 0 in every other run.
+  int rescales = 0;
   double refit_move_max_mm = 0.0;
   double refit_move_rms_mm = 0.0;
   double refit_move_p90_mm = 0.0;
+  // A CAREFUL STEP's end (settled10 on plastic moves; logged only): |grad phi| over the design cubes the skin of
+  // the shipped shape passes through (10th percentile, median, 90th percentile) and how many cubes that is (0: not
+  // measured). One is a true distance.
+  int skin_slope_cubes = 0;
+  double skin_slope_p10 = 0.0;
+  double skin_slope_median = 0.0;
+  double skin_slope_p90 = 0.0;
 
   // The calm-surface term as used (both 0 when it is off) and its skin measure S on
   // the first and the last iteration it was computed.

@@ -811,6 +811,72 @@ void test_preview_probe_estimate() {
   (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, q);
   CHECK(est_calls == 0 && full_calls > 0, "with the settle stop off the estimate is never used");
 }
+// ── ★ A CAREFUL STEP WITH THE CALM SURFACE OFF HOLDS THE SKIN'S SLOPE BY RESCALING (the careful-settle study) ──
+// The same slab, 40 iterations, the settle limit so small that no run settles:
+//  - a careful step (the per-round settle stop, settled10, careful_rescale as carve_step_end sets it): no re-fit
+//    every 5 rounds; every coefficient rescaled each round, the median slope of the skin it ships near one;
+//  - the preview (the net move over 10 rounds, net10), with careful_rescale set all the same: the re-fit runs
+//    every 5 rounds, as written, and nothing is rescaled;
+//  - the careful step without careful_rescale (the calm surface off, before this change): the re-fit every 5.
+void test_careful_step_rescales_instead_of_the_refit() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  PlsmOptions plain;
+  plain.knots = PlsmKnots{2.0, 2.0, 2.0};
+  plain.seed = "holes";
+  plain.max_iterations = 40;
+  plain.settle_cubes = 1e-9;  // never settles: every run goes to 40 iterations
+  plain.settle_rounds = 10;
+  PlsmOptions careful = plain;
+  careful.careful_rescale = true;
+  careful.settle_skip_refit = true;
+  PlsmOptions preview = careful;
+  preview.settle_span = 10;
+  preview.settle_rounds = 1;
+  CHECK(careful.calm_weight == 0.0 && !careful.calm_auto, "the calm surface is off in all three");
+  const topopt::PlsmRunResult rc = topopt::plsm_optimize(g, params, bcs, loads, so, mask, careful);
+  const topopt::PlsmRunResult rp = topopt::plsm_optimize(g, params, bcs, loads, so, mask, preview);
+  const topopt::PlsmRunResult rr = topopt::plsm_optimize(g, params, bcs, loads, so, mask, plain);
+  std::fprintf(stderr, "  careful step: %d rescales, %d re-fits, slope %.3f / %.3f / %.3f; preview %d re-fits; "
+               "without the rescale %d re-fits\n", rc.rescales, rc.refits, rc.skin_slope_p10, rc.skin_slope_median,
+               rc.skin_slope_p90, rp.refits, rr.refits);
+  CHECK(rc.optimization.iterations == 40 && rp.optimization.iterations == 40 && rr.optimization.iterations == 40,
+        "no settle rule settled (the limit is 1e-9 of a cube)");
+  CHECK(rc.rescales >= 30 && rc.refits < 40 / 5,
+        "a careful step with the calm surface off rescales every round and skips the re-fit every 5 (backstops only)");
+  CHECK(rc.skin_slope_cubes > 0 && rc.skin_slope_median >= 1.0 / 1.5 && rc.skin_slope_median <= 1.5 &&
+            rc.skin_slope_p10 <= rc.skin_slope_median && rc.skin_slope_median <= rc.skin_slope_p90,
+        "a careful step ships with the skin's median slope near one (10th pct <= median <= 90th pct)");
+  CHECK(rp.refits >= 7 && rp.rescales == 0, "the preview (net10) re-fits every 5 rounds, as written, and never rescales");
+  CHECK(rr.refits >= 7 && rr.rescales == 0, "the careful step without the rescale re-fits every 5 rounds");
+  CHECK(rp.skin_slope_cubes == 0, "the preview measures no slope");
+}
 // ── ★ THE STEP-END STATE (stage 7 step 15): the remove-only limit round-trips exactly ──
 void test_remove_only_state_round_trip() {
   topopt::PlsmRemoveOnly a;
@@ -976,6 +1042,47 @@ static void test_soft_floor() {
   CHECK(on_skips && skipped >= 6, "on: the two moves after each re-fit are not counted and do not break the run");
 }
 
+// ── ★ THE CAREFUL STEP'S FILE (12-13): the kept cells from the design cells' skin ──
+// A row of design cells (i < 8) with its skin between i = 5 and 6, and kept cells beyond (i >= 8) whose
+// phi drifted to the other sign: the distance from the design skin gives them the design's own side and
+// the distance to its skin; the design cells keep their sign and their zero set.
+void test_design_skin_distance_for_kept_cells() {
+  const double h = 1.7;
+  VoxelGrid g = make_slab(12, 4, 4, h);
+  const std::size_t n = g.voxel_count();
+  std::vector<char> des(n, 0);
+  std::vector<double> void_side(n), solid_side(n);
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    des[v] = i < 8;
+    void_side[v] = i < 8 ? (i - 5.5) * h : -0.5 * h;   // the design void past the skin; kept drifted solid
+    solid_side[v] = i < 8 ? (5.5 - i) * h : 0.5 * h;   // the design solid past the skin; kept drifted void
+  }
+  const std::vector<double> a = topopt::plsm_design_skin_distance(g, des, void_side, 6.0 * h, 2);
+  const std::vector<double> b = topopt::plsm_design_skin_distance(g, des, solid_side, 3.0 * h, 2);
+  bool kept_a = true, kept_b = true, design_same = true;
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    if (i >= 8) {
+      kept_a = kept_a && std::fabs(a[v] - (i - 5.5) * h) < 1e-9;
+      kept_b = kept_b && std::fabs(b[v] + std::min(3.0, i - 5.5) * h) < 1e-9;
+    } else {
+      design_same = design_same && (a[v] < 0.0) == (void_side[v] < 0.0) && (b[v] < 0.0) == (solid_side[v] < 0.0);
+    }
+  }
+  CHECK(kept_a, "kept cells beside design void: the design's side, at their distance from its skin");
+  CHECK(kept_b, "kept cells beside design solid: the design's side, the distance clamped");
+  CHECK(design_same && std::fabs(a[5] + 0.5 * h) < 1e-9 && std::fabs(a[6] - 0.5 * h) < 1e-9,
+        "the design cells keep their sign and their skin");
+  bool threw = false;
+  try {
+    (void)topopt::plsm_design_skin_distance(g, std::vector<char>(n - 1, 0), void_side, h, 2);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw, "a design mask off the grid is refused");
+}
+
 int main() {
   test_frozen_boolean_holds_the_load_path();
   test_empty_is_not_a_keepout();
@@ -992,6 +1099,8 @@ int main() {
   test_preview_probe_estimate();
   test_remove_only_state_round_trip();
   test_soft_floor();
+  test_careful_step_rescales_instead_of_the_refit();
+  test_design_skin_distance_for_kept_cells();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

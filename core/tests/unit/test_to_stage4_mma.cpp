@@ -15,6 +15,8 @@
 //  (b3) the same with constraint 2 made slack: lambda_2 = 0, one-constraint answer.
 //  (c)  m = 3, one constraint infeasible at the start: the violation falls
 //       monotonically over the first 10 iterations, no NaN.
+//  (f)  near asymptotes: a knot that flips settles when MMA may pull its asymptotes to 0.02 move boxes,
+//       not at the merged 0.5; the default argument is 0.5 to the last bit.
 
 #include <algorithm>
 #include <cmath>
@@ -405,6 +407,42 @@ int main() {
            solved ? 1.0 : 0.0, std::max(0.0, P.g[1](hist[0])), std::max(0.0, P.g[1](hist.back())),
            monotone ? 1.0 : 0.0);
     std::printf("      B gave material back while broken: %s\n", gives_back ? "YES" : "no");
+  }
+
+  // ── (f) near asymptotes: how near MMA may pull them (asy_floor, the careful step's 12-13 fix) ──
+  // One knot whose best place is a quarter box from its start, the constraint slack: MMA overshoots, the move
+  // changes direction every step and MMA pulls the asymptotes in (x 0.7 a step). At the floor as merged (0.5
+  // move boxes) the knot keeps flipping about 0.45 box a step for ever; at 0.02 (Svanberg's own ratio) it
+  // settles. The default argument is the merged floor to the last bit.
+  {
+    const double xmin = -10.0, xmax = 10.0, mv = 0.01, box = mv * (xmax - xmin), xstar = 0.25 * box;
+    auto knot = [&](int floor_kind, std::vector<double>* xs) {  // 0: default argument, 1: 0.5 given, 2: 0.02
+      PlsmMmaState st;
+      Vec x{0.0};
+      for (int it = 1; it <= 60; ++it) {
+        const Vec dc{x[0] - xstar}, dv{0.0};
+        x = floor_kind == 0 ? topopt::plsm_mma_update(st, it, x, dc, dv, -1.0, xmin, xmax, mv, 4.0)
+                            : topopt::plsm_mma_update(st, it, x, dc, dv, -1.0, xmin, xmax, mv, 4.0,
+                                                      floor_kind == 1 ? 0.5 : 0.02);
+        xs->push_back(x[0]);
+      }
+    };
+    std::vector<double> h0, h1, h2;
+    knot(0, &h0);
+    knot(1, &h1);
+    knot(2, &h2);
+    bool same = h0.size() == h1.size();
+    for (std::size_t k = 0; same && k < h0.size(); ++k) same = std::memcmp(&h0[k], &h1[k], sizeof(double)) == 0;
+    auto last_move = [&](const std::vector<double>& h) {
+      double m = 0.0;
+      for (std::size_t k = h.size() - 10; k < h.size(); ++k) m = std::max(m, std::fabs(h[k] - h[k - 1]) / box);
+      return m;
+    };
+    const double m05 = last_move(h1), m002 = last_move(h2);
+    report("(f)", same && m05 > 0.3 && m002 < 0.02 && std::fabs(h2.back() - xstar) < 0.02 * box,
+           "near asymptotes, a knot that flips: the default is 0.5 to the last bit %g; the last 10 moves at most "
+           "%.3f box at the floor 0.5, %.4f box at 0.02 (ends %.4f box from its best place)",
+           same ? 1.0 : 0.0, m05, m002, std::fabs(h2.back() - xstar) / box);
   }
 
   std::printf("done: %d failure(s)\n", g_fail);

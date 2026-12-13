@@ -11,8 +11,10 @@
 
 #include "topopt/carve.hpp"
 #include "topopt/job.hpp"
+#include "topopt/pipeline.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -688,6 +690,62 @@ static void test_setup_fingerprint() {
   fs::remove_all(dir, ec);
 }
 
+// ── ★ THE CAREFUL STEP'S RULE (to_carve.inc carve_step_end; the careful-settle study of 12-12/13) ──
+// settled10 on plastic moves with the calm surface off: the per-round rule as written, the skin's slope held by
+// rescaling (a re-fit only as the backstop, 10c's rule on its two moves), the gentle asymptotes (4) when the job
+// sends 0, a job's own asymptotes kept. The calm surface on, remove only, the preview (net10): as before.
+static void test_careful_step_rule() {
+  if (std::getenv("TOPOPT_CALM") != nullptr) {
+    std::printf("SKIP test_careful_step_rule: TOPOPT_CALM is set in this environment\n");
+    return;
+  }
+  topopt::CarveOptions c;
+  c.step_end = topopt::CarveStepEnd::Settled10;
+  c.settle_cubes = 0.023717;
+  c.settle_rounds = 10;
+  c.settle_cap = 300;
+  auto rule = [&](const topopt::CarveOptions& opt, topopt::MinimizePlasticOptions o) {
+    std::string json;
+    topopt::carve_step_end(opt, 2.2, o, json);
+    return o;
+  };
+  topopt::MinimizePlasticOptions base;
+  base.plsm.refit_every = 5;
+  base.plsm.mma_asymptote_boxes = 0.0;
+  const topopt::MinimizePlasticOptions off = rule(c, base);
+  CHECK(off.plsm.settle_span == 1 && off.plsm.settle_rounds == 10 && off.plsm.settle_cubes == 0.023717 &&
+            off.plsm.max_iterations == 300,
+        "calm off: the per-round rule as written (10 rounds under the line, at most 300)");
+  CHECK(off.plsm.careful_rescale && off.plsm.careful_spread == 1.5 && off.plsm.settle_skip_refit &&
+            off.plsm.refit_every == 5,
+        "calm off: the slope held by rescaling, a re-fit only as the backstop (1.5 x the fit's spread), 10c's rule");
+  CHECK(off.plsm.mma_asymptote_boxes == 4.0, "calm off: the job's far asymptotes (0) become 4 move boxes");
+  CHECK(off.plsm.mma_asymptote_floor == 0.02 && base.plsm.mma_asymptote_floor == 0.5,
+        "calm off: MMA may pull a flipping knot's asymptotes as near as 0.02 move boxes (0.5 as merged)");
+  topopt::MinimizePlasticOptions b2 = base;
+  b2.plsm.mma_asymptote_boxes = 2.0;
+  CHECK(rule(c, b2).plsm.mma_asymptote_boxes == 2.0, "calm off: a job's own asymptotes are kept");
+  topopt::MinimizePlasticOptions on = base;
+  on.plsm.calm_weight = 1.0;
+  const topopt::MinimizePlasticOptions oon = rule(c, on);
+  CHECK(oon.plsm.settle_span == 1 && oon.plsm.settle_rounds == 10 && oon.plsm.mma_asymptote_boxes == 0.0 &&
+            !oon.plsm.careful_rescale && !oon.plsm.settle_skip_refit && oon.plsm.mma_asymptote_floor == 0.5,
+        "calm on: the per-round rule, the job's asymptotes, no rescale (as merged)");
+  topopt::CarveOptions ro = c;
+  ro.remove_only = true;
+  const topopt::MinimizePlasticOptions oro = rule(ro, base);
+  CHECK(oro.plsm.settle_span == 1 && oro.plsm.settle_rounds == 10 && oro.plsm.mma_asymptote_boxes == 0.0 &&
+            !oro.plsm.careful_rescale && !oro.plsm.settle_skip_refit && oro.plsm.mma_asymptote_floor == 0.5,
+        "remove only (Generative Design) with settled10: the per-round rule, as before");
+  topopt::CarveOptions pv = c;
+  pv.step_end = topopt::CarveStepEnd::Net10;
+  const topopt::MinimizePlasticOptions opv = rule(pv, base);
+  CHECK(opv.plsm.settle_span == 10 && opv.plsm.settle_rounds == 1 && opv.plsm.settle_cubes == 0.023717 * 10.0 &&
+            opv.plsm.mma_asymptote_boxes == 0.0 && !opv.plsm.careful_rescale && !opv.plsm.settle_skip_refit &&
+            opv.plsm.mma_asymptote_floor == 0.5,
+        "the preview (net10): 10 x the line over 10 rounds, once, the job's asymptotes, the re-fit, as before");
+}
+
 int main() {
   test_path_defaults();
   test_path_values();
@@ -697,6 +755,7 @@ int main() {
   test_not_in_this_build();
   test_old_jobs();
   test_setup_fingerprint();
+  test_careful_step_rule();
   if (g_failures == 0) {
     std::printf("job schema, the carve's keys (stage 7 step 9): all %d checks passed\n", g_checks);
     return 0;

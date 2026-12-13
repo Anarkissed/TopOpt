@@ -351,6 +351,48 @@ double plsm_map_move_cubes(const VoxelGrid& grid, const DesignMask& eff, int nx,
 
 }  // namespace
 
+std::vector<double> plsm_design_skin_distance(const VoxelGrid& grid, const std::vector<char>& design,
+                                              const std::vector<double>& phi, double clamp, int sweeps) {
+  const int nx = grid.nx, ny = grid.ny, nz = grid.nz;
+  const std::size_t n = grid.voxel_count();
+  if (design.size() != n || phi.size() != n)
+    throw std::invalid_argument("plsm_design_skin_distance: design and phi must match the grid");
+  // Each voxel that is not a design voxel takes its nearest design voxel's value (breadth-first, six
+  // neighbours, in index order: the same every run), as extend_into_empty carries phi across the drawn
+  // faces before the re-fit; so the only crossings are the design cells' skin (and its carry).
+  std::vector<double> ext = phi;
+  std::vector<char> done(n, 0);
+  std::vector<std::size_t> front, next;
+  for (std::size_t v = 0; v < n; ++v)
+    if (design[v] != 0) {
+      done[v] = 1;
+      front.push_back(v);
+    }
+  while (!front.empty()) {
+    next.clear();
+    for (std::size_t v : front) {
+      const int i = static_cast<int>(v % static_cast<std::size_t>(nx));
+      const int j = static_cast<int>((v / static_cast<std::size_t>(nx)) % static_cast<std::size_t>(ny));
+      const int k = static_cast<int>(v / (static_cast<std::size_t>(nx) * static_cast<std::size_t>(ny)));
+      const int nb[6][3] = {{i - 1, j, k}, {i + 1, j, k}, {i, j - 1, k},
+                            {i, j + 1, k}, {i, j, k - 1}, {i, j, k + 1}};
+      for (const auto& q : nb) {
+        if (q[0] < 0 || q[1] < 0 || q[2] < 0 || q[0] >= nx || q[1] >= ny || q[2] >= nz) continue;
+        const std::size_t u = plsm_at(nx, ny, q[0], q[1], q[2]);
+        if (done[u]) continue;
+        done[u] = 1;
+        ext[u] = ext[v];
+        next.push_back(u);
+      }
+    }
+    std::sort(next.begin(), next.end());
+    front.swap(next);
+  }
+  plsm_reinitialise(nx, ny, nz, ext, grid.spacing, sweeps, false);
+  for (double& x : ext) x = std::max(-clamp, std::min(clamp, x));
+  return ext;
+}
+
 double plsm_calm_skin(int nx, int ny, int nz, double h, const std::vector<double>& phi,
                       const std::vector<unsigned char>& in, double l, double vstar,
                       double eps, std::vector<double>* dS_dphi,
@@ -1159,6 +1201,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // with a constraint hook (stage 6, Generative) keeps today's step on both of its paths.
   const double mma_asy_box = plsm.constraint_hook ? 0.0 : plsm.mma_asymptote_boxes;
   if (mma_asy_box > 0.0) std::fprintf(stderr, "[mma] near asymptotes: %.3g move boxes\n", mma_asy_box);
+  if (mma_asy_box > 0.0 && !(plsm.mma_asymptote_floor > 0.0))
+    throw std::invalid_argument("plsm.mma_asymptote_floor must be more than 0 (move boxes)");
+  if (mma_asy_box > 0.0 && plsm.mma_asymptote_floor != 0.5)
+    std::fprintf(stderr, "[mma] MMA may pull an asymptote as near as %.3g move boxes (a knot that flips settles)\n",
+                 plsm.mma_asymptote_floor);
   // TEST-ONLY (local/s7-test, never on the product branch): TOPOPT_MMA_DIAG, log only.
   const bool mma_diag = std::getenv("TOPOPT_MMA_DIAG") != nullptr;
   std::vector<double> diag_prev;
@@ -1267,11 +1314,67 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
   // alike; the re-fit reported moving the skin 3.7 mm rms, 0.45 mm without the calm term). With no re-fit
   // the same step settled in 71 rounds. The calm term off, the net move (the preview's net10) or remove
   // only: the re-fit runs as written (the same bytes).
-  const bool calm_no_refit = calm_on && settle_on && !settle_net && !ro_on;
+  // A CAREFUL STEP: the per-round settle stop (settled10) on plastic moves: not the net move (the preview's
+  // net10) and not remove only (Generative Design).
+  const bool careful_step = settle_on && !settle_net && !ro_on;
+  const bool calm_no_refit = calm_on && careful_step;
   if (calm_no_refit)
     std::fprintf(stderr,
                  "[calm] the careful step end: no re-fit while the calm surface is on (each re-fit changes the "
                  "calm term's push, and the skin would move again every few rounds)\n");
+  // THE SKIN'S SLOPE: |grad phi| over the design cubes the zero set passes through (phi changes sign to a face
+  // neighbour), gathered in the grid's order and sorted, so the same values at any thread count. Returns how many
+  // cubes; the 10th percentile, the median and the 90th percentile out.
+  auto skin_slope = [&](const std::vector<double>& ph, double* p10, double* med, double* p90) -> int {
+    std::vector<double> sl;
+    for (int kz = 0; kz < nz; ++kz)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          const std::size_t v = plsm_at(nx, ny, i, j, kz);
+          if (grid.tags[v] == VoxelTag::Empty || eff[v] != MaskValue::Active) continue;
+          const bool solid = ph[v] < 0.0;
+          const bool skin = (i > 0 && (ph[plsm_at(nx, ny, i - 1, j, kz)] < 0.0) != solid) ||
+                            (i + 1 < nx && (ph[plsm_at(nx, ny, i + 1, j, kz)] < 0.0) != solid) ||
+                            (j > 0 && (ph[plsm_at(nx, ny, i, j - 1, kz)] < 0.0) != solid) ||
+                            (j + 1 < ny && (ph[plsm_at(nx, ny, i, j + 1, kz)] < 0.0) != solid) ||
+                            (kz > 0 && (ph[plsm_at(nx, ny, i, j, kz - 1)] < 0.0) != solid) ||
+                            (kz + 1 < nz && (ph[plsm_at(nx, ny, i, j, kz + 1)] < 0.0) != solid);
+          if (skin) sl.push_back(plsm_grad_mag(nx, ny, nz, ph, i, j, kz, h));
+        }
+    if (sl.empty()) return 0;
+    std::sort(sl.begin(), sl.end());
+    const std::size_t m = sl.size() - 1;
+    *p10 = sl[static_cast<std::size_t>(0.1 * m)];
+    *med = sl[static_cast<std::size_t>(0.5 * m)];
+    *p90 = sl[static_cast<std::size_t>(0.9 * m)];
+    return static_cast<int>(sl.size());
+  };
+  // ★ A CAREFUL STEP WITH THE CALM SURFACE OFF HOLDS THE SKIN'S SLOPE BY RESCALING, NOT BY THE RE-FIT
+  // (PlsmOptions::careful_rescale; the careful-settle study, 12-12/13). The re-fit every refit_every rounds puts
+  // phi's slope back to one, but it is a least-squares fit on the basis (a knot every 2 cubes), and where the
+  // basis cannot follow the skin it moves the skin by its fit error, differently each time (the motor mount at
+  // 32, 4.2 mm cubes, 168 design cubes: up to 1.8 mm rms a re-fit); the step then spends the next rounds moving
+  // back, lands somewhere a little different, and never counts as stopped changing (300-round cap). So at the
+  // end of each round EVERY coefficient is multiplied by 1 / (the skin's median slope): phi is linear in them,
+  // so its zero set (the skin) does not move, the median is one and the move limit is a length again. The
+  // optimiser's state is in the same units and is scaled with them. A rescale cannot hold the SPREAD of the slope
+  // along the skin; a real re-fit is the backstop once the spread (10th and 90th percentile over the median)
+  // leaves careful_spread times the spread the last fit left (measured the round after that fit), or a rescale
+  // would carry a coefficient past the coefficient box, no sooner than refit_every rounds after the last fit;
+  // settle_skip_refit leaves that re-fit's two moves out of the quiet count (10c's rule). The calm surface on
+  // (calm_no_refit), the net move (the preview) and remove only: as written (the same bytes).
+  const bool careful_rescale = plsm.careful_rescale && careful_step && !calm_on;
+  if (plsm.careful_rescale && !(plsm.careful_spread > 1.0))
+    throw std::invalid_argument("plsm_optimize: careful_spread must be > 1");
+  int careful_last_fit = 0;                           // the round of the last fit (0: the seed's)
+  double careful_ref10 = -1.0, careful_ref90 = -1.0;  // the spread the last fit left (-1: measure it next round)
+  if (careful_rescale)
+    std::fprintf(stderr,
+                 "[settle] the careful step, the calm surface off: the skin's median slope held at one by rescaling "
+                 "every coefficient each round (the skin does not move); a re-fit only once the slope's spread "
+                 "leaves %.3g x the spread the last fit left (no sooner than %d rounds after it), its two moves "
+                 "not counted\n",
+                 plsm.careful_spread, plsm.refit_every);
   std::deque<std::vector<float>> settle_net_ring;
   if (settle_net)
     std::fprintf(stderr,
@@ -1774,8 +1877,11 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         // volume between the two shapes / skin area, in cubes: (cells * h^3) / (tv * h^2) / h
         const double move_cubes = tv > 0.0 ? moved_cells / tv : 0.0;
         const bool counts = ramp_ship_ok && calm_ship_ok;
+        // 10c's rule (the soft floor's; with PlsmOptions::settle_skip_refit, any step's): the two moves measured
+        // across a re-fit neither count nor break the quiet run.
+        const bool soft_floor_skip = !soft_f.empty() && plsm.soft_floor_cost > 0.0;
         const bool across_refit =
-            !soft_f.empty() && plsm.soft_floor_cost > 0.0 && settle_refit_it > 0 && it - settle_refit_it <= 2;
+            (soft_floor_skip || plsm.settle_skip_refit) && settle_refit_it > 0 && it - settle_refit_it <= 2;
         if (!across_refit) settle_quiet = counts && move_cubes < plsm.settle_cubes ? settle_quiet + 1 : 0;
         out.settle_iterations.push_back(it);
         out.settle_symdiff_mm3.push_back(moved_cells * h * h * h);
@@ -1788,7 +1894,8 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                      "= %.4f mm)%s\n",
                      it, move_cubes * h, move_cubes, moved_cells * h * h * h, tv * h * h, settle_quiet,
                      plsm.settle_rounds, plsm.settle_cubes, plsm.settle_cubes * h,
-                     across_refit ? " (across a re-fit with the soft floor on: not counted, the run kept)"
+                     across_refit ? (soft_floor_skip ? " (across a re-fit with the soft floor on: not counted, the run kept)"
+                                                     : " (across a re-fit: not counted, the run kept)")
                      : counts     ? ""
                                   : " (the weight ramp still holds: not counted)");
         if (settle_quiet >= plsm.settle_rounds) {
@@ -2274,7 +2381,7 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
         std::vector<double> diag_x;
         if (mma_diag) diag_x = beta;
         beta = plsm_mma_update(mma_state, ++mma_iter, beta, dc, dv, g0,
-                               -alpha_bound, alpha_bound, mv, mma_asy_box);
+                               -alpha_bound, alpha_bound, mv, mma_asy_box, plsm.mma_asymptote_floor);
         if (mma_diag) {
           const double box = mv * xrange;
           double dvm = 0.0;
@@ -2327,11 +2434,57 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
     // EARLIER, at the end of iteration 4, 9, 14 ..., so the design every margin
     // probe certifies (iteration 10, 20 ...) -- the one that ships -- is a freshly
     // re-normalised function (Wei 2018; research 3a candidate 3).
+    bool careful_backstop = false;
+    if (careful_rescale) {  // ★ A CAREFUL STEP, THE CALM SURFACE OFF: the slope held by rescaling (see above)
+      double s10 = 0.0, s50 = 0.0, s90 = 0.0;
+      if (skin_slope(phi, &s10, &s50, &s90) > 0 && s50 > 0.0) {
+        const double n10 = s10 / s50, n90 = s90 / s50;  // the spread, the median taken as one
+        const double k = plsm.careful_spread;
+        if (!(careful_ref90 > 0.0)) {
+          careful_ref10 = n10;
+          careful_ref90 = n90;
+          std::fprintf(stderr,
+                       "[settle] it %d: the spread the fit left on this skin: %.3f / 1 / %.3f (10th pct / median / "
+                       "90th pct over the median); a re-fit once it leaves [%.3f, %.3f]\n",
+                       it, n10, n90, n10 / k, n90 * k);
+        }
+        const double c = 1.0 / s50;
+        double amax = 0.0;
+        for (double a : alpha) amax = std::max(amax, std::fabs(a));
+        const bool past_box = c > 1.0 && amax * c > alpha_bound;  // only a growing rescale can carry one past it
+        if (!past_box) {
+          for (double& a : alpha) a *= c;
+          for (double& x : mma_state.xold1) x *= c;
+          for (double& x : mma_state.xold2) x *= c;
+          for (double& x : mma_state.low) x *= c;
+          for (double& x : mma_state.upp) x *= c;
+          sync();
+          ++out.rescales;
+        }
+        const bool spread_out = n10 < careful_ref10 / k || n90 > careful_ref90 * k;
+        const bool want_fit = past_box || spread_out;
+        careful_backstop = want_fit && plsm.refit_every > 0 && it - careful_last_fit >= plsm.refit_every;
+        if (careful_backstop) careful_ref90 = -1.0;  // the round after the fit measures its spread
+        if (want_fit || it % 10 == 0)
+          std::fprintf(stderr,
+                       "[settle] it %d: the skin's slope %.3f / %.3f / %.3f (10th pct / median / 90th pct)%s; "
+                       "its spread %.3f / 1 / %.3f%s\n",
+                       it, s10, s50, s90,
+                       past_box ? ", a rescale would carry a coefficient past the box"
+                                : ", every coefficient rescaled to median one (the skin does not move)",
+                       n10, n90,
+                       !want_fit          ? ""
+                       : careful_backstop ? "; a re-fit (the backstop)"
+                                          : "; held (the last fit is too recent for a re-fit)");
+      }
+    }
     const bool refit_now =
-        plsm.refit_every > 0 && !calm_no_refit &&
-        (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0);
+        careful_backstop ||
+        (plsm.refit_every > 0 && !calm_no_refit && !careful_rescale &&
+         (surf.on ? (it + 1) % plsm.refit_every == 0 : it % plsm.refit_every == 0));
     if (refit_now) {
-      settle_refit_it = it;  // the soft floor's quiet count (step 10c fix); read only with the soft floor on
+      settle_refit_it = it;  // 10c's quiet count (the soft floor's; settle_skip_refit): the two moves after it
+      careful_last_fit = it;
       std::vector<double> ext = phi;  // phi carried across the drawn faces
       if (extend_layers > 0) extend_into_empty(grid, ext, extend_layers);
       std::vector<double> pr = ext;
@@ -2647,6 +2800,25 @@ PlsmRunResult plsm_optimize(const VoxelGrid& grid, const SimpParams& params,
                  out.refit_move_rms_mm, out.refit_move_p90_mm, out.refit_move_max_mm,
                  refit_cg_iters_max, refit_rel_resid_max, refit_wall_s,
                  steady_s() - t_run0);
+  // ★ THE SKIN'S SLOPE AT A CAREFUL STEP'S END (TOSurface's mark, 12-12), logged and recorded only: |grad phi|
+  // on the shape the step ships (the settled one, its coefficients settle_alpha), over the design cubes the skin
+  // passes through (skin_slope). One is a true distance, which each re-fit restores and each rescale (a careful
+  // step with the calm surface off) restores on the median; between them the moves bend it. Nothing here changes
+  // the design.
+  if (careful_step && settle_last_iter > 0 && settle_alpha.size() == alpha.size()) {
+    std::vector<double> phs(n, 0.0);
+    plsm_spmv(Psi, settle_alpha, phs, threads);
+    const int cubes = skin_slope(phs, &out.skin_slope_p10, &out.skin_slope_median, &out.skin_slope_p90);
+    if (cubes > 0) {
+      out.skin_slope_cubes = cubes;
+      std::fprintf(stderr,
+                   "[settle] the slope |grad phi| at the skin of the shape this careful step ships (iteration "
+                   "%d; %d design cubes the skin passes through): 10th pct %.3f, median %.3f, 90th pct %.3f "
+                   "(1 = a true distance); %d rescales, %d re-fits in the step\n",
+                   settle_last_iter, out.skin_slope_cubes, out.skin_slope_p10, out.skin_slope_median,
+                   out.skin_slope_p90, out.rescales, out.refits);
+    }
+  }
   if (ramp_steps > 0 && fb.n_active > 0)
     std::fprintf(stderr,
                  "[ramp] the seed filled %.1f %% of the space; over the first %d steps the "
