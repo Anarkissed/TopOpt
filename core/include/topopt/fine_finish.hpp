@@ -115,6 +115,26 @@ Field gaussian(const Field& f, const Grid& G, double sigma, int ox = 0, int oy =
 // then the smallest over the box mirrored, dilated back; edges repeated). Never adds to the solid: the result is >= phi.
 // `cells` 1 or less: phi as it is.
 Field open_solid(const Field& phi, const Grid& G, int cells);
+// How many cells past a cell `gaussian` reads along each axis (scipy's truncate 4: int(4 sigma + 0.5)).
+int gaussian_reach(double sigma);
+// STAGE 7 STEP 12B, ITS MEMORY (TOSurface 12-13, 362's ruling): the hold's weight is kept only where it is under 1,
+// next to his anchors. The fine grid is cut into tiles of kHoldTile cells a side; a tile with any weight under 1 keeps
+// all of its weights, every other tile reads 1. The numbers are the whole-grid map's to the bit (each tile's distances
+// come from a box reaching past it farther than any weight under 1 looks), at the memory of the anchors' tiles only
+// (the whole-grid map and its distance transform were a full fine map each: the motor mount's finish at 96 peaked at
+// 3.99 GiB against release 30's 3.52).
+inline constexpr int kHoldTile = 32;
+struct HoldWeight {
+  int tn[3] = {0, 0, 0};    // tiles along x, y, z
+  std::vector<int> slot;    // per tile (x fastest): -1, every weight 1; else where its weights start in `w`
+  std::vector<float> w;     // each kept tile's weights, its cells clipped to the grid, x fastest
+  bool any() const { return !w.empty(); }
+};
+// The weight from his anchor (Fixture) cubes (sg-indexed, as up() reads them): 0 within kHoldFullCubes solve cubes of
+// one, rising to 1 over kHoldRampCubes more.
+HoldWeight hold_weight(const Grid& G, const std::vector<char>& fixture_c);
+// The same from a whole-grid map (tests): the tiles with any weight under 1 keep theirs.
+HoldWeight hold_weight_from(const Grid& G, const std::vector<float>& w);
 // Trilinear sample at fine-cell coordinates (i, j, k as reals), edges repeated (map_coordinates order 1 "nearest").
 double sample(const Field& f, const Grid& G, double fi, double fj, double fk);
 // The volume (mm^3) of {phi < 0}, a cell cut by the surface counted by its share (sm_lib.vol).
@@ -149,7 +169,7 @@ struct SpaceIn {
   std::vector<char> allowed_c;       // sg-indexed: solid and not FrozenVoid
   std::vector<char> kept_c;          // sg-indexed: allowed and (FrozenSolid, Load or Fixture)
   std::vector<char> anchor_c;        // sg-indexed: every Fixture or Load cube (held as kept by Rounded edges)
-  std::vector<char> fixture_c;       // sg-indexed: every Fixture cube (his anchors: no thinning next to them, wLook)
+  std::vector<char> fixture_c;       // sg-indexed: every Fixture cube (his anchors: no thinning next to them, Space::hold)
   bool has_box = false;
   DesignBox box{};
   int plate_axis = 2, plate_side = -1;  // the box face on the plate side: axis 0..2, side -1 (min) or +1 (max)
@@ -176,7 +196,8 @@ struct Space {
   // kHoldRampCubes more (hold_near_anchors: the motor mount's coarse 0.5 step read 6 % under the Python where the
   // softening thinned the back plate beside its screw anchors by 0.05 to 0.4 mm; the zone crease's rounding,
   // switched off, changed it by 0.1 %; held next to the loads as well, the motor face read rougher for no strength).
-  std::vector<float> wLook;
+  // Kept in the anchors' tiles only (HoldWeight, above).
+  HoldWeight hold;
   ZoneInfo zone;
 };
 // The space around `file` (the fine grid, the masks, the exact zone).

@@ -378,7 +378,7 @@ namespace {
 
 // scipy.ndimage._gaussian_kernel1d (truncate 4): k[x + r] for x in [-r, r].
 std::vector<double> gauss_kernel(double sigma, int order, int* radius) {
-  const int r = static_cast<int>(4.0 * sigma + 0.5);
+  const int r = gaussian_reach(sigma);
   *radius = r;
   std::vector<double> k(static_cast<std::size_t>(2 * r + 1));
   const double s2 = sigma * sigma;
@@ -424,6 +424,8 @@ void conv_axis(const Field& in, Field& out, const Grid& G, int axis, const std::
 }
 
 }  // namespace
+
+int gaussian_reach(double sigma) { return static_cast<int>(4.0 * sigma + 0.5); }
 
 Field gaussian(const Field& f, const Grid& G, double sigma, int ox, int oy, int oz) {
   // scipy applies the axes in array order: z (axis 0), y, x.
@@ -473,6 +475,128 @@ Field open_solid(const Field& phi, const Grid& G, int cells) {
   for (int axis = 0; axis < 3; ++axis) pass(a, b, axis, 0, w, true), a.swap(b);    // the solid eroded by the box
   for (int axis = 0; axis < 3; ++axis) pass(a, b, axis, -w, 0, false), a.swap(b);  // and dilated by it mirrored
   return a;
+}
+
+// ── The hold's weight, in the anchors' tiles (STAGE 7 STEP 12B, its memory) ───────────────────────────────────────
+namespace {
+
+// The cells [lo, hi) of tile t along an axis of n cells.
+void tile_range(int t, int n, int* lo, int* hi) {
+  *lo = t * kHoldTile;
+  *hi = std::min(n, *lo + kHoldTile);
+}
+
+// One weight, exactly as the whole-grid map had it (d: the distance in cells to the nearest anchor cell).
+float hold_w(double d, const Grid& G) {
+  const double t = (d * G.s - kHoldFullCubes * G.h) / (kHoldRampCubes * G.h);
+  return static_cast<float>(t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t);
+}
+
+HoldWeight hold_tiles(const Grid& G) {
+  HoldWeight W;
+  W.tn[0] = (G.nx + kHoldTile - 1) / kHoldTile;
+  W.tn[1] = (G.ny + kHoldTile - 1) / kHoldTile;
+  W.tn[2] = (G.nz + kHoldTile - 1) / kHoldTile;
+  W.slot.assign(static_cast<std::size_t>(W.tn[0]) * W.tn[1] * W.tn[2], -1);
+  return W;
+}
+
+}  // namespace
+
+HoldWeight hold_weight(const Grid& G, const std::vector<char>& fixture_c) {
+  HoldWeight W = hold_tiles(G);
+  const std::size_t n = static_cast<std::size_t>(G.cn[0]) * G.cn[1] * G.cn[2];
+  if (fixture_c.size() != n || G.size() == 0) return W;
+  // a weight under 1 lies within (kHoldFullCubes + kHoldRampCubes) solve cubes of an anchor cell: `reach` cells, one
+  // to spare. A tile's distances come from its box `reach` cells wider (the grid's edge where that is nearer): an
+  // anchor cell within reach of one of its cells is in that box, so every weight under 1 reads the whole grid's
+  // distance, and a cell with no anchor in reach reads 1 either way.
+  const int reach = static_cast<int>(std::ceil((kHoldFullCubes + kHoldRampCubes) * G.h / G.s)) + 1;
+  auto anchor = [&](int i, int j, int k) {  // up(G, fixture_c, false) at one cell
+    const int ci = G.c0[0] + i / kUp, cj = G.c0[1] + j / kUp, ck = G.c0[2] + k / kUp;
+    if (ci < 0 || cj < 0 || ck < 0 || ci >= G.cn[0] || cj >= G.cn[1] || ck >= G.cn[2]) return false;
+    return fixture_c[(static_cast<std::size_t>(ck) * G.cn[1] + cj) * G.cn[0] + ci] != 0;
+  };
+  // the tiles an anchor cell is within reach of: every anchor cube's cells on the grid, `reach` wider
+  std::vector<char> near(W.slot.size(), 0);
+  const int N[3] = {G.nx, G.ny, G.nz};
+  for (int ck = 0; ck < G.cn[2]; ++ck)
+    for (int cj = 0; cj < G.cn[1]; ++cj)
+      for (int ci = 0; ci < G.cn[0]; ++ci) {
+        if (!fixture_c[(static_cast<std::size_t>(ck) * G.cn[1] + cj) * G.cn[0] + ci]) continue;
+        const int c[3] = {ci, cj, ck};
+        int t0[3], t1[3];
+        bool on = true;
+        for (int a = 0; a < 3; ++a) {
+          const int lo = std::max(0, (c[a] - G.c0[a]) * kUp), hi = std::min(N[a], (c[a] - G.c0[a] + 1) * kUp);
+          if (lo >= hi) on = false;
+          t0[a] = std::max(0, lo - reach) / kHoldTile;
+          t1[a] = std::min(N[a] - 1, hi - 1 + reach) / kHoldTile;
+        }
+        if (!on) continue;
+        for (int tk = t0[2]; tk <= t1[2]; ++tk)
+          for (int tj = t0[1]; tj <= t1[1]; ++tj)
+            for (int ti = t0[0]; ti <= t1[0]; ++ti)
+              near[(static_cast<std::size_t>(tk) * W.tn[1] + tj) * W.tn[0] + ti] = 1;
+      }
+  for (int tk = 0; tk < W.tn[2]; ++tk)
+    for (int tj = 0; tj < W.tn[1]; ++tj)
+      for (int ti = 0; ti < W.tn[0]; ++ti) {
+        const std::size_t t = (static_cast<std::size_t>(tk) * W.tn[1] + tj) * W.tn[0] + ti;
+        if (!near[t]) continue;
+        int lo[3], hi[3], blo[3], bhi[3];
+        tile_range(ti, G.nx, &lo[0], &hi[0]), tile_range(tj, G.ny, &lo[1], &hi[1]), tile_range(tk, G.nz, &lo[2], &hi[2]);
+        for (int a = 0; a < 3; ++a) blo[a] = std::max(0, lo[a] - reach), bhi[a] = std::min(N[a], hi[a] + reach);
+        Grid B = G;
+        B.nx = bhi[0] - blo[0], B.ny = bhi[1] - blo[1], B.nz = bhi[2] - blo[2];
+        B.o = Vec3{G.x(blo[0]), G.y(blo[1]), G.z(blo[2])};
+        Mask notAL(B.size());
+        bool any = false;
+        for (int k = 0; k < B.nz; ++k)
+          for (int j = 0; j < B.ny; ++j)
+            for (int i = 0; i < B.nx; ++i) {
+              const bool al = anchor(blo[0] + i, blo[1] + j, blo[2] + k);
+              notAL[B.at(i, j, k)] = al ? 0 : 1;
+              any = any || al;
+            }
+        if (!any) continue;
+        const std::vector<float> d = edt(notAL, B);
+        std::vector<float> tw;
+        tw.reserve(static_cast<std::size_t>(hi[0] - lo[0]) * (hi[1] - lo[1]) * (hi[2] - lo[2]));
+        bool under = false;
+        for (int k = lo[2]; k < hi[2]; ++k)
+          for (int j = lo[1]; j < hi[1]; ++j)
+            for (int i = lo[0]; i < hi[0]; ++i) {
+              const float w = hold_w(d[B.at(i - blo[0], j - blo[1], k - blo[2])], G);
+              tw.push_back(w);
+              under = under || w < 1.0f;
+            }
+        if (!under) continue;
+        W.slot[t] = static_cast<int>(W.w.size());
+        W.w.insert(W.w.end(), tw.begin(), tw.end());
+      }
+  return W;
+}
+
+HoldWeight hold_weight_from(const Grid& G, const std::vector<float>& w) {
+  HoldWeight W = hold_tiles(G);
+  if (w.size() != G.size()) return W;
+  for (int tk = 0; tk < W.tn[2]; ++tk)
+    for (int tj = 0; tj < W.tn[1]; ++tj)
+      for (int ti = 0; ti < W.tn[0]; ++ti) {
+        int lo[3], hi[3];
+        tile_range(ti, G.nx, &lo[0], &hi[0]), tile_range(tj, G.ny, &lo[1], &hi[1]), tile_range(tk, G.nz, &lo[2], &hi[2]);
+        bool under = false;
+        for (int k = lo[2]; k < hi[2] && !under; ++k)
+          for (int j = lo[1]; j < hi[1] && !under; ++j)
+            for (int i = lo[0]; i < hi[0] && !under; ++i) under = w[G.at(i, j, k)] < 1.0f;
+        if (!under) continue;
+        W.slot[(static_cast<std::size_t>(tk) * W.tn[1] + tj) * W.tn[0] + ti] = static_cast<int>(W.w.size());
+        for (int k = lo[2]; k < hi[2]; ++k)
+          for (int j = lo[1]; j < hi[1]; ++j)
+            for (int i = lo[0]; i < hi[0]; ++i) W.w.push_back(w[G.at(i, j, k)]);
+      }
+  return W;
 }
 
 double sample(const Field& f, const Grid& G, double fi, double fj, double fk) {
@@ -1085,22 +1209,9 @@ Space make_space(const TriangleMesh& file, SpaceIn in) {
     S.dk = edt(notK, G);
     for (float& v : S.dk) v *= static_cast<float>(G.s);
   }
-  // STAGE 7 STEP 12B: the softening's weight (Space::wLook): 0 within kHoldFullCubes solve cubes of an anchor
-  // (Fixture) cube, 1 past kHoldRampCubes more
-  S.wLook.assign(N, 1.0f);
-  if (I.fixture_c.size() == n) {
-    const Mask AL = up(G, I.fixture_c, false);
-    Mask notAL(N);
-    bool any = false;
-    for (std::size_t c = 0; c < N; ++c) notAL[c] = AL[c] ? 0 : 1, any = any || AL[c];
-    if (any) {
-      const std::vector<float> d = edt(notAL, G);
-      for (std::size_t c = 0; c < N; ++c) {
-        const double t = (d[c] * G.s - kHoldFullCubes * G.h) / (kHoldRampCubes * G.h);
-        S.wLook[c] = static_cast<float>(t <= 0.0 ? 0.0 : t >= 1.0 ? 1.0 : t);
-      }
-    }
-  }
+  // STAGE 7 STEP 12B: the softening's weight (Space::hold): 0 within kHoldFullCubes solve cubes of an anchor
+  // (Fixture) cube, 1 past kHoldRampCubes more; kept in the anchors' tiles only
+  if (I.fixture_c.size() == n) S.hold = hold_weight(G, I.fixture_c);
   std::vector<char> forb(n);
   for (std::size_t v = 0; v < n; ++v) forb[v] = !I.allowed_c[v] && !I.kept_c[v];
   S.Nf = up(G, forb, true);

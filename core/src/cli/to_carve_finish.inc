@@ -939,7 +939,7 @@ CarveJobResult carve_finish_job(const JobDescription& job_asked, const std::stri
   fine::Field().swap(p0), fine::Field().swap(p1), fine::Field().swap(p2);
   fine::Field().swap(S.dk), fine::Field().swap(S.phiZ), fine::Field().swap(S.phiX), fine::Field().swap(S.phiDB);
   std::vector<char>().swap(S.K);
-  std::vector<float>().swap(S.wLook);  // step 12b's hold weight: read by the passes' softening only
+  S.hold = fine::HoldWeight{};  // step 12b's hold weight (the anchors' tiles): read by the passes' softening only
   // 7 the file check on every kept part
   const FinishFileCheck fc = finish_file_check(file, G, CS);
   const bool clean = fc.audit.non_manifold_edges == 0 && fc.audit.non_manifold_vertices == 0 && fc.audit.boundary_edges == 0;
