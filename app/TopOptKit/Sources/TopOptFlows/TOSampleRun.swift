@@ -155,7 +155,8 @@ public final class TOSampleRun: ObservableObject {
         let seeds = CarveJob.seeds(s)
         let rj = CarveRunJob(projectID: Self.sampleID, run: runID, jobJSON: data, modelPath: model.path,
                              projectName: Self.workerLabel, process: s.process, exact: .pickedStepOnly, seeds: seeds,
-                             resolution: TOSampleRecipe.grid, materialsPath: materialsPath, rulesPath: rulesPath)
+                             resolution: TOSampleRecipe.grid, materialsPath: materialsPath, rulesPath: rulesPath,
+                             sample: true)
         do {
             try store.saveJob(run: runID, data: data)   // kept with the run: what it was made with, after a relaunch too
         } catch {
@@ -452,7 +453,8 @@ public final class TOSampleRun: ObservableObject {
         guard let model = TOSampleRecipe.modelURL, let r = run else { return nil }
         return CarveRunJob(projectID: Self.sampleID, run: r, jobJSON: Data(), modelPath: model.path,
                            projectName: Self.workerLabel, process: process, exact: .pickedStepOnly, seeds: [],
-                           resolution: TOSampleRecipe.grid, materialsPath: materialsPath, rulesPath: rulesPath)
+                           resolution: TOSampleRecipe.grid, materialsPath: materialsPath, rulesPath: rulesPath,
+                           sample: true)
     }
 
     /// One job of a finish chain through the path's runner, its job kept with its run first.
@@ -463,7 +465,8 @@ public final class TOSampleRun: ObservableObject {
         let rj = CarveRunJob(projectID: template.projectID, run: r, jobJSON: data, modelPath: template.modelPath,
                              projectName: template.projectName, process: template.process, exact: template.exact,
                              seeds: [seed], resolution: CarveFinishJobs.chosenResolution(job) ?? template.resolution,
-                             materialsPath: template.materialsPath, rulesPath: template.rulesPath)
+                             materialsPath: template.materialsPath, rulesPath: template.rulesPath,
+                             sample: template.sample)
         let end = try await runner.run(rj, store: store, resume: false, callbacks: CarveRunCallbacks(), cancel: cancel)
         guard end.state == .done, !cancel.isCancelled else {
             throw TopOptError(message: end.message ?? "the finish's run ended \(end.state.rawValue)")

@@ -81,7 +81,10 @@ final class StubSampleRunner: CarveRunning, @unchecked Sendable {
     private let lock = NSLock()
     private var _jobs: [[String: Any]] = []
     private var _cancels: [CarveCancel] = []
+    private var _sample: [Bool] = []
     var jobs: [[String: Any]] { lock.lock(); defer { lock.unlock() }; return _jobs }
+    /// Each job's `sample` mark, in order (the Mac worker's multipart field `sample`).
+    var sampleMarks: [Bool] { lock.lock(); defer { lock.unlock() }; return _sample }
     var cancels: [CarveCancel] { lock.lock(); defer { lock.unlock() }; return _cancels }
     var finishPasses = true
 
@@ -90,7 +93,7 @@ final class StubSampleRunner: CarveRunning, @unchecked Sendable {
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
         let j = try XCTUnwrap(try JSONSerialization.jsonObject(with: job.jobJSON) as? [String: Any])
-        lock.lock(); _jobs.append(j); _cancels.append(cancel); lock.unlock()
+        lock.lock(); _jobs.append(j); _cancels.append(cancel); _sample.append(job.sample); lock.unlock()
         func write(_ obj: [String: Any], _ url: URL) throws {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try JSONSerialization.data(withJSONObject: obj).write(to: url)
@@ -267,6 +270,23 @@ final class TOSampleRecipeTests: XCTestCase {
 // MARK: - the sample's own store
 
 final class TOSampleStoreTests: XCTestCase {
+    /// ★ On the Mac worker a sample job carries the field `sample` = "1" (the worker sends no notice for it and keeps
+    /// only the sample's latest carve); a project's carve job carries none, and job.json is the same either way.
+    func testTheMacUploadMarksOnlyTheSamplesJobs() {
+        let job = CarveRunJob(projectID: TOSampleRun.sampleID, run: "r1", jobJSON: Data("{\"mode\":\"carve_path\"}".utf8),
+                              modelPath: "/nowhere/bracket.stl", projectName: "Sample bracket", process: .topologyOptimization,
+                              exact: .pickedStepOnly, seeds: [0], resolution: 32)
+        var marked = job
+        marked.sample = true
+        let plain = WorkerCarveRunner.uploadParts(job, model: Data("solid".utf8))
+        let sample = WorkerCarveRunner.uploadParts(marked, model: Data("solid".utf8))
+        XCTAssertFalse(job.sample, "a carve job is a project's unless it says so")
+        XCTAssertFalse(plain.contains { $0.name == "sample" })
+        XCTAssertEqual(sample.filter { $0.name == "sample" }.map { String(decoding: $0.data, as: UTF8.self) }, ["1"])
+        XCTAssertEqual(sample.filter { $0.name != "sample" }, plain, "every other part as before")
+        XCTAssertEqual(sample.first { $0.name == "runs" }?.data, Data(TOSampleRun.sampleID.uuidString.utf8))
+    }
+
     /// ★ The sample's store writes without a project.json (it is no project); a project's store still refuses.
     func testTheSampleStoreWritesWithoutAProjectAndAProjectStoreStillRefuses() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("TOSampleStoreTests-\(UUID().uuidString)")
@@ -587,6 +607,7 @@ final class TOSampleRunTests: XCTestCase {
         XCTAssertEqual(modes.first, "carve_path")
         XCTAssertEqual(Array(modes.dropFirst()), ["carve_redo", "carve_finish", "carve_redo", "carve_finish",
                                                  "carve_redo", "carve_finish"])
+        XCTAssertEqual(runner.sampleMarks, Array(repeating: true, count: 7), "every job is marked the sample's own")
         let redoSteps = runner.jobs.filter { $0["mode"] as? String == "carve_redo" }
             .map { ($0["input"] as? [String: Any])?["step"] as? Int }
         XCTAssertEqual(redoSteps.first, 3, "★ his own stop (200 %: step 3) is finished first")
