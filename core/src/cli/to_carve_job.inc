@@ -231,10 +231,11 @@ CarveModeResult carve_mode_job(const JobDescription& job_in, const std::string& 
                            "the setup changed since this preview: run " +
                                (c.preview_run.empty() ? c.input_run : c.preview_run) + " was made with setup " +
                                in.setup_hash + ", this job's is " + setup_hash);
-  if (ask.resume && (stopped.setup_hash != setup_hash || stopped.seeds != seeds))
-    throw JobError("carry on: run " + c.run + " was made with setup " + stopped.setup_hash + " (seeds " +
-                   carve_int_list(stopped.seeds) + "), this job's is " + setup_hash + " (seeds " + carve_int_list(seeds) +
-                   "): the job changed since it stopped");
+  if (ask.resume && (stopped.setup_hash != setup_hash || stopped.seeds != seeds))  // on screen: as above
+    throw CarveScreenError(kCarveSetupChanged, "carry on: run " + c.run + " was made with setup " + stopped.setup_hash +
+                                                   " (seeds " + carve_int_list(stopped.seeds) + "), this job's is " +
+                                                   setup_hash + " (seeds " + carve_int_list(seeds) +
+                                                   "): the job changed since it stopped");
 
   // ── THE RECORD ──
   const bool to = process == "topology_optimization";
