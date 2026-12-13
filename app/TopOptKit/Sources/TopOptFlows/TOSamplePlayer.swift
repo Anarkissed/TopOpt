@@ -199,15 +199,20 @@ final class TOSamplePlayer: ObservableObject {
 
     /// Reads, off the main actor, the frames of every version A says has more than were read (or whose path has ended since),
     /// one read at a time; frames that come meanwhile get one more read after it.
+    /// Whether version `i`'s frames are still to be read in full: A says it has more than were read, or its path has ended
+    /// since. (`list` reads these; `still` waits for them.)
+    private func unread(_ i: Int, _ r: TOSampleReel) -> Bool {
+        guard tracks.indices.contains(i) else { return false }
+        if let l = listedFor[i], l.count >= r.frameCount, l.ended == r.ended { return false }
+        // ★ the re-review of 205e03a8 (item 2): a version A has no frame of yet is not read (no file yet: it could only fail)
+        if r.frameCount == 0, !r.ended { return false }
+        return true
+    }
+
     private func list() {
         if listing { listAgain = true; return }
-        let todo: [(Int, TOSampleReel)] = screen.reels.enumerated().compactMap { i, r in
-            guard tracks.indices.contains(i) else { return nil }
-            if let l = listedFor[i], l.count >= r.frameCount, l.ended == r.ended { return nil }
-            // ★ the re-review of 205e03a8 (item 2): a version A has no frame of yet is not read (no file yet: it could only fail)
-            if r.frameCount == 0, !r.ended { return nil }
-            return (i, r)
-        }
+        let todo: [(Int, TOSampleReel)] = screen.reels.enumerated().filter { unread($0.offset, $0.element) }
+            .map { ($0.offset, $0.element) }
         guard !todo.isEmpty else { return }
         listing = true
         let gen = generation, src = source
@@ -303,9 +308,15 @@ final class TOSamplePlayer: ObservableObject {
     /// Test hook: every version stands still at its place, with the shape for that place made (what the page shows is final).
     /// A version whose stop's shape is still on its way rests on the live carve's newest frame (its press stays pending, so
     /// it goes to the stop the moment the shape comes).
+    /// ★ The re-review of b429705d (item 2): a version whose frames are not read in full yet — a read that missed and is to be
+    /// asked again (`listRetry`), or not asked yet — is not still: it stood at the bare start (the drawn part alone), and
+    /// counting that as settled let a picture be taken between a missed read and its retry (gd_11_upright: panels b and c
+    /// drew the drawn part, 37156 triangles, where their carves have 45928 and 45048). The same test as `list`'s (`unread`):
+    /// a version A has no frame of yet is never read, so it is still as it is.
     var still: Bool {
         guard meshing.isEmpty, !listing, !bareLoading else { return false }
         if screen.bare { return shapes.meshes[0] != nil }
+        guard listRetry == nil, !screen.reels.enumerated().contains(where: { unread($0.offset, $0.element) }) else { return false }
         return motions.indices.allSatisfy { i in
             guard tracks.indices.contains(i), meshedAt[i].map({ abs($0 - motions[i].position) < 1e-4 }) == true else { return false }
             guard selected.flatMap({ screen.goal($0, version: i).frame }) == nil else { return !motions[i].moving }
