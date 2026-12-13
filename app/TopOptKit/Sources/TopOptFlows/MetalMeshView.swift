@@ -7198,8 +7198,16 @@ extension MetalMeshView {
                         // write-back to the next runloop so the model updates cleanly
                         // AFTER this render pass; the renderer already holds the framed
                         // camera for the current draw.
-                        let framed = renderer.camera
-                        DispatchQueue.main.async { [weak model] in model?.adoptFramed(framed) }   // ★ notes28: a version's camera as he left it, once
+                        if model.keepsViewOnSwap {
+                            // ★ release 30 (the TO sample): the page frames it itself, so a new shape is drawn in the
+                            // model's camera at once — never the viewer's own framing, and never that copy adopted a turn
+                            // later: it carried the frame region of the moment (Generative Design's panels drew in Topology
+                            // Optimization's corner, 12-13 picture gd_13)
+                            renderer.camera = model.camera
+                        } else {
+                            let framed = renderer.camera
+                            DispatchQueue.main.async { [weak model] in model?.adoptFramed(framed) }   // ★ notes28: a version's camera as he left it, once
+                        }
                     }
                     // ONLY A REFRAME INVALIDATES THESE. `setMesh` zeroes the tint
                     // buffer and resets the settle to identity, so both have to be

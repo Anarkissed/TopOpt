@@ -162,6 +162,17 @@ final class TOSamplePlayer: ObservableObject {
         while !meshing.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
 
+    /// Test hook: every version stands still at its place, with the shape for that place made (what the page shows is final).
+    /// A version whose stop's shape is still on its way waits on the live carve's newest frame (its press stays pending, so
+    /// it goes to the stop the moment the shape comes).
+    var still: Bool {
+        meshing.isEmpty && motions.indices.allSatisfy { i in
+            guard tracks.indices.contains(i), meshedAt[i].map({ abs($0 - motions[i].position) < 1e-4 }) == true else { return false }
+            guard selected.flatMap({ screen.goal($0, version: i).frame }) == nil else { return !motions[i].moving }
+            return abs(motions[i].position - Double(tracks[i].frames.count - 1)) < 1e-4 || tracks[i].frames.isEmpty
+        }
+    }
+
     // MARK: the numbers
 
     /// Version i's numbers at its place now: grams printed and the strength of the latest checked shape reached. Settled on

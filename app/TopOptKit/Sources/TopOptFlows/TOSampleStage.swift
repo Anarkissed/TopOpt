@@ -145,7 +145,7 @@ struct TOSampleStage: View {
     private var versions: some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(state.reels.indices), id: \.self) { i in
-                let r = TOSampleScene.versionRect(i, of: state.reels.count, left: left, top: top, page: page)
+                let r = TOSampleScene.versionRect(i, of: state.reels.count, left: left, top: top, page: page, k: k)
                 TOSampleVersionChrome(title: TOSampleWords.version(i + 1)) { numbers(i, big: false) }
                     .frame(width: r.width, height: r.height)
                     .background(DSParts.publish("toSampleVersion-\(i)"))
@@ -155,10 +155,15 @@ struct TOSampleStage: View {
     }
 
     /// The versions' panels sit between the words at the top and the stop rows (plan 2 section 2, picture 3): under the
-    /// title row and "Carving your sample" with its bar.
-    static func versionsTop(_ top: CGFloat) -> CGFloat { top + 92 }
-    static func versionsHeight(_ page: CGSize, top: CGFloat) -> CGFloat {
-        max(200, page.height - versionsTop(top) - stopRowsHeight - PageChrome.edge - DS.Space.l)
+    /// title row and "Carving your sample" with its bar, and under the view buttons (the last panel runs under their column:
+    /// at top + 92 the view buttons sat on Version 3's chip, 12-13 picture gd_13).
+    static func versionsTop(_ top: CGFloat, k: CGFloat) -> CGFloat { max(top + 92, viewButtonsBottom(k) + PageChrome.gap) }
+    static func versionsHeight(_ page: CGSize, top: CGFloat, k: CGFloat) -> CGFloat {
+        max(200, page.height - versionsTop(top, k: k) - stopRowsHeight - PageChrome.edge - DS.Space.l)
+    }
+    /// The view buttons' foot, in the page's 13-inch points (they hang under the cube, which the workspace draws unscaled).
+    static func viewButtonsBottom(_ k: CGFloat) -> CGFloat {
+        (PageChrome.gizmoInset + PageChrome.gizmoSize) / k + PageChrome.gap + TOSampleLayout.viewButton
     }
     /// The two stop rows' height, their gap included.
     static let stopRowsHeight: CGFloat = 2 * (TOSampleLayout.segmentHeight + 6) + 14
@@ -236,10 +241,9 @@ struct TOSampleWhyLink: View {
 }
 
 /// The card's words (plan 1 section 5: his yes to the draft with its three changes; the load line follows the sample's load)
-/// and its two before/after picture pairs. ★ His answer 12-13 ("c"): the four pictures are retaken at 54 N on the sample's
-/// 150 % stop shape, grams-matched (builder A, agent-scratch/tosurface/sample/pics_i54/), each with its own strength and
-/// grams: when they come, their files replace why/*.png and their numbers replace `pictures` below. Until then the 40 N
-/// pictures show, their strength × 40/54 (the shapes do not depend on the load's size; the strength scales with one over it).
+/// and its two before/after picture pairs. ★ His answer 12-13 ("c"): the four pictures retaken at 54 N on the sample's 150 %
+/// stop shape, grams-matched (builder A's pics_i54, 12-13 07:08): Keep clear off and on looking down the screw holes, and the
+/// 30 mm and 50 mm boxes from the arm's side; the 50 mm box with Keep clears IS the sample's 150 % stop (step 6).
 enum TOSampleWhy {
     /// The sample's load (BUILD_BRIEF: 54 N, agreed 12-12).
     static let loadN = 54.0
@@ -274,12 +278,14 @@ enum TOSampleWhy {
         /// "Holds 1.54× · 22.9 g".
         var line: String { TOSampleWords.holds(holds) + String(format: " \u{00B7} %.1f g", grams) }
     }
-    /// PROVISIONAL until builder A's 54 N pictures come (see above): the approved 40 N numbers × 40/54.
+    /// Each shape's own check and printed grams, from its run's record (carve.json: the step's check_margin and printed_grams).
+    /// The two run at 10 N are read at 54 N (× 10/54: the shape does not depend on the load's size, the strength goes with
+    /// one over it).
     static let pictures: [Picture] = [
-        Picture(file: "keep_clear_without", caption: "Without Keep clear", holds: 2.54 * 40 / 54, grams: 20.8),
-        Picture(file: "keep_clear_with", caption: "With Keep clear", holds: 1.57 * 40 / 54, grams: 20.8),
-        Picture(file: "box_30mm", caption: "30 mm design box", holds: 1.44 * 40 / 54, grams: 20.9),
-        Picture(file: "box_50mm", caption: "50 mm design box", holds: 1.57 * 40 / 54, grams: 20.8),
+        Picture(file: "keep_clear_without", caption: "Without Keep clear", holds: 13.630737 * 10 / 54, grams: 22.807993),
+        Picture(file: "keep_clear_with", caption: "With Keep clear", holds: 1.541877, grams: 22.846932),
+        Picture(file: "box_30mm", caption: "30 mm design box", holds: 6.510892 * 10 / 54, grams: 22.878083),
+        Picture(file: "box_50mm", caption: "50 mm design box", holds: 1.541877, grams: 22.846932),
     ]
 
     @MainActor static func open() {
@@ -561,7 +567,7 @@ struct TOSampleScene: View {
                 if generative {
                     ForEach(Array(player.screen.reels.indices), id: \.self) { i in
                         let r = Self.versionRect(i, of: player.screen.reels.count, left: place.left / k, top: place.top / k,
-                                                 page: page)
+                                                 page: page, k: k)
                         view(i)
                             .frame(width: r.width * k, height: r.height * k)
                             .clipShape(RoundedRectangle(cornerRadius: 22 * k))
@@ -600,22 +606,41 @@ struct TOSampleScene: View {
     private func frame(_ size: CGSize, _ place: TOSamplePlace) {
         guard size.width > 0, size.height > 0 else { return }
         let k = TOSampleLayout.scale(size)
+        let aspect: CGFloat   // the drawn shape's width over its height
         if generative {
             camera.setFrameRegion(nil)
+            let r = Self.versionRect(0, of: player.screen.reels.count, left: place.left / k, top: place.top / k,
+                                     page: CGSize(width: size.width / k, height: size.height / k), k: k)
+            aspect = r.height > 0 ? r.width / r.height : 1
         } else {
-            let x0 = (place.left + DS.Space.l * k) / size.width
-            let y0 = (place.top + TOSampleLayout.wordsHeight * k) / size.height
+            let x0 = min(0.6, (place.left + DS.Space.l * k) / size.width)
+            let y0 = min(0.5, (place.top + TOSampleLayout.wordsHeight * k) / size.height)
             let x1 = 1 - (PageChrome.edge * k) / size.width
-            let y1 = 1 - ((TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k) / size.height
-            camera.setFrameRegion(SIMD4<Float>(Float(min(0.6, x0)), Float(min(0.5, y0)), Float(x1), Float(max(0.5, y1))))
+            let y1 = max(0.5, 1 - ((TOSampleStage.stopRowsHeight + PageChrome.edge + DS.Space.l) * k) / size.height)
+            camera.setFrameRegion(SIMD4<Float>(Float(x0), Float(y0), Float(x1), Float(y1)))
+            aspect = (x1 - x0) * size.width / max(1, (y1 - y0) * size.height)
         }
-        camera.reframe(TOSampleMarks.frameBounds)
+        Self.fitWhole(camera, TOSampleMarks.frameBounds, aspect: aspect)
+    }
+
+    /// Frames `bounds` whole in a view `aspect` wide per unit tall. The viewer's framing fits the height alone (its views are
+    /// wide); a tall view — each Generative Design version's panel — needs the width's fit too, or the sides are cut (12-13
+    /// pictures gd_13 / gd_11: the bracket cut at the panels' sides).
+    static func fitWhole(_ camera: OrbitCameraModel, _ bounds: MeshBounds, aspect: CGFloat) {
+        camera.reframe(bounds)
+        guard aspect > 0, aspect < 1 else { return }
+        var c = camera.camera
+        let half = atan(tan(c.fovY * 0.5) * Float(aspect))
+        let fit = max(bounds.radius, 1e-4) / sin(half) * 1.15   // OrbitCamera.frame's margin
+        guard fit > c.distance else { return }
+        c.distance = min(fit, c.maxDistance)
+        camera.adopt(c)
     }
 
     /// Version i's panel (13-inch points): the versions side by side between the words and the stop rows.
-    static func versionRect(_ i: Int, of n: Int, left: CGFloat, top: CGFloat, page: CGSize) -> CGRect {
+    static func versionRect(_ i: Int, of n: Int, left: CGFloat, top: CGFloat, page: CGSize, k: CGFloat) -> CGRect {
         let x0 = left + DS.Space.l, x1 = page.width - PageChrome.edge
-        let y0 = TOSampleStage.versionsTop(top), h = TOSampleStage.versionsHeight(page, top: top)
+        let y0 = TOSampleStage.versionsTop(top, k: k), h = TOSampleStage.versionsHeight(page, top: top, k: k)
         let gap = DS.Space.m, w = max(0, (x1 - x0 - gap * CGFloat(n - 1)) / CGFloat(max(1, n)))
         return CGRect(x: x0 + CGFloat(i) * (w + gap), y: y0, width: w, height: h)
     }
