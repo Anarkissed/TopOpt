@@ -231,7 +231,8 @@ int main() {
       fs::create_directories(runs / id / "start0");
       std::ofstream(runs / id / "start0" / "carve.json")
           << "{\"role\": \"" << role << "\", \"resolution_used\": " << res
-          << ", \"rungs\": [{\"rung\": 5, \"printed_grams\": 139.3, \"check_margin\": 17.5, \"stl\": \"rung5.stl\"}]}\n";
+          << ", \"rungs\": [{\"rung\": 5, \"target\": 0.6, \"iterations\": 30, \"printed_grams\": 139.3, "
+             "\"check_margin\": 17.5, \"stl\": \"rung5.stl\"}]}\n";  // every key a carve writes that the finish reads
     };
     run("F", "final", 64);
     run("Q", "preview", 64);
