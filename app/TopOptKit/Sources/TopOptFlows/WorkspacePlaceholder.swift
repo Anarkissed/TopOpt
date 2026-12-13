@@ -16123,7 +16123,13 @@ extension WorkspacePlaceholder {
                               control: { AnyView(topologySettingsValue($0)) },
                               drawer: { topologySetupDrawer($0) },
                               ask: ask.ask, askTitle: ask.title, askWords: ask.words,
-                              reset: { resetTopologySetup() })
+                              reset: { resetTopologySetup() },
+                              refresh: { refreshTopologySample() })
+            // ★ release 30: the live sample hears his settings (its stops follow his margin; Refresh turns blue when the
+            // carve shown was made with other settings); leaving the page stops its carve (builder A's TOSampleRun)
+            .onAppear { TOSampleLink.shared.settingsNow(topologySampleSettings, showing: true) }
+            .onChange(of: topologySampleSettings) { TOSampleLink.shared.settingsNow($0) }
+            .onDisappear { TOSampleLink.shared.leave() }
             // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
             .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
             .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
@@ -16138,6 +16144,18 @@ extension WorkspacePlaceholder {
             .onChange(of: project.carve.exactShape) { _ in topologySetupLastRow = .exactShape }
             .onChange(of: project.carve.softFloor) { _ in topologySetupLastRow = .softFloor }
             .onChange(of: project.carve.roundedEdges) { _ in topologySetupLastRow = .roundedEdges }
+    }
+
+    /// ★ Release 30: Refresh — the sample carves again with his settings now, where Optimize would run (Runs on).
+    private func refreshTopologySample() {
+        guard let request = model.makeRunRequest(lattice: false) else { return }
+        TOSampleLink.shared.refresh(topologySampleSettings, runner: CarveRunFlow.runner(remote: compute.activeRemote),
+                                    materialsPath: request.materialsPath, rulesPath: request.rulesPath)
+    }
+
+    /// His settings the sample carves with.
+    private var topologySampleSettings: TOSampleSettings {
+        TOSampleSettings(carve: project.carve, calm: project.calmSurface, margin: force.safetyMarginValue)
     }
 
     /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.

@@ -67,17 +67,9 @@ public enum TOSampleWords {
 
 // MARK: - the state the page draws (from Builder A's run model, through one adapter)
 //
-// Builder A owns the run and WHERE EACH STOP LANDS (TOSampleRun, TOSampleStops: SEAM.md). The page keeps its own names for
-// what it draws so the two halves never declare the same type; the adapter (TOSampleRun → TOSampleScreen) maps A's
-// TOSampleStop / TOSampleLanding one to one.
-
-/// A stop button: A's `TOSampleStop`, one to one.
-public enum TOSampleButton: Hashable, Sendable {
-    /// Stop at margin: times the load (1.5 = 150 %).
-    case margin(Double)
-    /// Stop at weight: printed grams.
-    case weight(Double)
-}
+// Builder A owns the run and WHERE EACH STOP LANDS (TOSampleRun, TOSampleStops: SEAM.md). The page draws plain values,
+// TOSampleScreen, which the link (TOSampleLink) fills from A's run model: the buttons are A's TOSampleStop, and A's
+// TOSampleLanding becomes the frame the sample plays to (TOSampleGoal).
 
 /// Where a button lands on one version: A's `TOSampleLanding`, as the page plays it.
 public enum TOSampleGoal: Equatable, Sendable {
@@ -145,17 +137,17 @@ public struct TOSampleScreen: Equatable, Sendable {
     /// The steps the carve plans (A's `plannedSteps`): the thin bar's length until his stop is known.
     public var plannedSteps = 17
     /// Where every button lands, one per version (A's `landing(_:version:)`).
-    public var goals: [TOSampleButton: [TOSampleGoal]] = [:]
+    public var goals: [TOSampleStop: [TOSampleGoal]] = [:]
     public init() {}
 
-    public var buttons: [TOSampleButton] { marginStops.map { .margin($0) } + weightStops.map { .weight($0.grams) } }
+    public var buttons: [TOSampleStop] { marginStops.map { .margin($0) } + weightStops.map { .weight($0.grams) } }
 
-    public func goal(_ b: TOSampleButton, version i: Int) -> TOSampleGoal {
+    public func goal(_ b: TOSampleStop, version i: Int) -> TOSampleGoal {
         goals[b].flatMap { $0.indices.contains(i) ? $0[i] : nil } ?? .onItsWay
     }
 
     /// A button is ready when every version knows where it lands.
-    public func ready(_ b: TOSampleButton) -> Bool {
+    public func ready(_ b: TOSampleStop) -> Bool {
         !reels.isEmpty && reels.indices.allSatisfy { goal(b, version: $0) != .onItsWay }
     }
 }
@@ -184,9 +176,13 @@ public struct TOSampleTrack: Equatable, Sendable {
         self.frames = frames; self.startGrams = startGrams; self.startHolds = startHolds
     }
 
-    /// The step ends whose check is in (grams and margin both checked), in carve order.
+    /// The step ends whose check is in (grams and margin both from the full check, as A's stops read them), in carve order.
     public var checkedEnds: [CarveFrameSummary] {
-        frames.filter { $0.flags.contains(.stepEnd) && $0.margin != nil && $0.grams != nil }
+        frames.filter { Self.checked($0) }
+    }
+    static func checked(_ f: CarveFrameSummary) -> Bool {
+        f.flags.contains(.stepEnd) && f.flags.contains(.gramsChecked) && f.flags.contains(.marginChecked)
+            && f.margin != nil && f.grams != nil
     }
 
     // MARK: the numbers along the carve
@@ -206,7 +202,7 @@ public struct TOSampleTrack: Equatable, Sendable {
     /// The checked anchors: the start at the first frame (when its grams are in), then every checked step end.
     private var anchors: [(index: Int, share: Double, grams: Double)] {
         var a: [(index: Int, share: Double, grams: Double)] = []
-        if let g = startGrams, let f = frames.first, !(f.flags.contains(.stepEnd) && f.grams != nil && f.margin != nil) {
+        if let g = startGrams, let f = frames.first, !Self.checked(f) {
             a.append((f.index, f.share, g))
         }
         a += checkedEnds.map { ($0.index, $0.share, $0.grams!) }
@@ -238,7 +234,7 @@ public struct TOSampleTrack: Equatable, Sendable {
     public func holds(at position: Double) -> Double? {
         guard !frames.isEmpty, position >= 0 else { return nil }
         let i = min(Int((position + 1e-6).rounded(.down)), frames.count - 1)
-        return frames[...i].last { $0.flags.contains(.stepEnd) && $0.margin != nil }?.margin ?? startHolds
+        return frames[...i].last { Self.checked($0) }?.margin ?? startHolds
     }
 
     /// Where a frame (its index in frames.bin) sits in `frames`.
@@ -322,10 +318,11 @@ public struct TOSampleMotion: Equatable, Sendable {
         }
         if let goal {
             let goal = min(goal, newest)
+            if instant { position = goal; glide = nil; pending = false; settledGoal = goal; return }
             if pending || position > goal + 1e-9 {
                 // a press, or the live carve went past his stop: glide there in about 2.5 s (back: the plastic grows back)
                 pending = false
-                if abs(goal - position) < 1e-9 || instant { position = goal; glide = nil; settledGoal = goal; return }
+                if abs(goal - position) < 1e-9 { position = goal; glide = nil; settledGoal = goal; return }
                 glide = Glide(from: position, to: goal, start: now, length: Self.glideSeconds)
                 return
             }

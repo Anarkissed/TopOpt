@@ -187,7 +187,7 @@ struct TOSampleStage: View {
         }
     }
 
-    private func stopItem(_ s: TOSampleButton, label: String, own: Bool) -> TOSampleStopTrack.Item {
+    private func stopItem(_ s: TOSampleStop, label: String, own: Bool) -> TOSampleStopTrack.Item {
         let ready = state.ready(s)
         return .init(stop: s, label: label, selected: player.selected == s, own: own, ready: ready || state.reels.isEmpty,
                      onItsWay: !ready && !state.reels.isEmpty, ring: player.carvingTo(s))
@@ -324,7 +324,7 @@ struct TOSampleWhyPictures: View {
 /// under a number whose shape hasn't come, his own margin's white dot, the thin blue ring on the stop the carve is making.
 struct TOSampleStopTrack: View {
     struct Item: Equatable {
-        let stop: TOSampleButton
+        let stop: TOSampleStop
         let label: String
         let selected: Bool
         let own: Bool
@@ -333,7 +333,7 @@ struct TOSampleStopTrack: View {
         let ring: Bool
     }
     let stops: [Item]
-    let select: (TOSampleButton) -> Void
+    let select: (TOSampleStop) -> Void
 
     var body: some View {
         HStack(spacing: 2) {

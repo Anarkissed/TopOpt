@@ -26,7 +26,7 @@ final class TOSamplePlayer: ObservableObject {
     /// Each version's place along its carve (TOSampleMotion.position).
     @Published private(set) var positions: [Double] = []
     /// The stop button selected (one across both rows); nil before the first Refresh.
-    @Published private(set) var selected: TOSampleButton?
+    @Published private(set) var selected: TOSampleStop?
     /// The run's state, as the adapter hands it over.
     @Published private(set) var screen = TOSampleScreen()
 
@@ -57,7 +57,8 @@ final class TOSamplePlayer: ObservableObject {
                 let url = r.framesURL
                 Task { await m.forget(url) }
             }
-            motions = s.reels.map { _ in TOSampleMotion() }
+            // a new carve: the pour, then to his own stop (live while it carves; in about 2.5 s once its shape has come)
+            motions = s.reels.map { _ in var m = TOSampleMotion(); m.press(); return m }
             tracks = s.reels.map { TOSampleTrack(frames: [], startGrams: $0.startGrams, startHolds: $0.startHolds) }
             positions = s.reels.map { _ in -1 }
             meshes = [:]; meshedAt = [:]; meshedFinished = [:]
@@ -72,14 +73,14 @@ final class TOSamplePlayer: ObservableObject {
 
     /// A stop button pressed: every version plays to its own shape for that stop (about 2.5 s), or goes there as soon as it
     /// arrives.
-    func press(_ b: TOSampleButton) {
+    func press(_ b: TOSampleStop) {
         selected = b
         for i in motions.indices { motions[i].press() }
         run()
     }
 
     /// The selected stop whose carve the run is still making: the thin blue ring.
-    func carvingTo(_ b: TOSampleButton) -> Bool { screen.carving && selected == b && !screen.ready(b) }
+    func carvingTo(_ b: TOSampleStop) -> Bool { screen.carving && selected == b && !screen.ready(b) }
 
     // MARK: the clock
 
@@ -189,7 +190,7 @@ final class TOSamplePlayer: ObservableObject {
 
     /// His own margin, when no version holds it: the start's check and his margin, for the pop-up (GD: the strongest start).
     var tooHigh: TOSampleTooHigh? {
-        let own = TOSampleButton.margin(screen.userMargin)
+        let own = TOSampleStop.margin(screen.userMargin)
         guard !screen.reels.isEmpty else { return nil }
         var best: Double?
         for i in screen.reels.indices {
