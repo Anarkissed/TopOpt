@@ -7,7 +7,8 @@
 //   • a kept carve shows at its stop at once; a new carve pours first (RED CONTROL);
 //   • the shape shown stays until the next one is made (the stage never blanks);
 //   • the numbers, the too-high pop-up's numbers, the bar over every version, "Rounding the edges" for the selected stop;
-//   • a margin change while settled follows his new stop; a version is read again only when it has grown;
+//   • a margin change while settled follows his new stop; a version is read again only when it has grown, and a failed
+//     read is asked again (even after the run ended);
 //   • builder A's finished shape, as the page plays it; "needs" names the pressed margin;
 //   • the mesher: the bundled bracket stands in for drawn parts not yet written, and it keeps at most 12 parts.
 import XCTest
@@ -19,10 +20,17 @@ import simd
 actor FakeSampleSource: TOSampleSource {
     private var tracks: [URL: [CarveFrameSummary]] = [:]
     private(set) var reads = 0
+    /// The next `n` reads fail (nil), as a read of a file mid-write can.
+    private var failing = 0
     func set(_ url: URL, _ frames: [CarveFrameSummary]) { tracks[url] = frames }
+    func failReads(_ n: Int) { failing = n }
 
     nonisolated func frames(_ reel: TOSampleReel) async -> [CarveFrameSummary]? { await read(reel.framesURL) }
-    private func read(_ url: URL) -> [CarveFrameSummary]? { reads += 1; return tracks[url] }
+    private func read(_ url: URL) -> [CarveFrameSummary]? {
+        reads += 1
+        if failing > 0 { failing -= 1; return nil }
+        return tracks[url]
+    }
     func mesh(_ reel: TOSampleReel, position: Double, frameCount: Int, finished: URL?) throws -> ViewerMesh? {
         Self.tag(finished != nil ? 1000 : position)
     }
@@ -241,6 +249,33 @@ final class TOSamplePlayerTests: XCTestCase {
         await p.settled()
         let ended = await src.reads
         XCTAssertEqual(ended, 3, "★ its path ended: read once more")
+    }
+
+    /// ★ The re-review's item 2: a read that fails is asked again, even once the run has ended and A has nothing new to say.
+    /// Before, a version counted as read when its read was ASKED, so one failed read left a short track and dead stops until
+    /// Refresh. A read that never works is asked a few times, then left.
+    func testAFailedReadIsAskedAgainAfterTheRunEnded() async {
+        TOSamplePlayer.listRetryDelay = 0.05
+        defer { TOSamplePlayer.listRetryDelay = 0.5 }
+        let (p, src) = await player()
+        p.manualClock = true
+        await src.failReads(1)
+        p.update(screen("a", stop: 8, carving: false, ended: true))   // the run has ended: A's last word
+        await waitUntil("★ the failed read is asked again and the track is whole") { p.tracks.first?.frames.count == 9 }
+        let reads = await src.reads
+        XCTAssertEqual(reads, 2, "one read failed, the next one worked")
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let after = await src.reads
+        XCTAssertEqual(after, 2, "★ read in full: not asked again")
+        // a read that never works: asked its few times, then left (never an endless asking)
+        let (q, bad) = await player()
+        q.manualClock = true
+        await bad.failReads(1000)
+        q.update(screen("b", stop: 8, carving: false, ended: true))
+        try? await Task.sleep(nanoseconds: UInt64(Double(TOSamplePlayer.listRetries + 4) * 0.05 * 1e9) + 300_000_000)
+        let tries = await bad.reads
+        XCTAssertEqual(tries, 1 + TOSamplePlayer.listRetries, "★ asked again \(TOSamplePlayer.listRetries) times, then left")
+        XCTAssertEqual(q.tracks.first?.frames.count, 0, "premise: nothing was ever read")
     }
 
     // MARK: 5. builder A's finished shape, "needs", the words

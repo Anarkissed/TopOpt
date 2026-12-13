@@ -76,9 +76,16 @@ final class TOSamplePlayer: ObservableObject {
     private var meshing: Set<Int> = []
     private var meshedAt: [Int: Double] = [:]
     private var meshedFinished: [Int: URL] = [:]
-    /// What each version's last read was asked at: A's frame count then, and whether its path had ended.
+    /// What each version's last FULL read had: A's frame count then, and whether its path had ended. ★ Recorded only once a
+    /// read comes back with every frame A listed (the re-review's item 2): recorded when the read was asked, a failed read
+    /// was never asked again, so after the run ended the track stayed short and its stops dead until Refresh.
     private var listedFor: [Int: (count: Int, ended: Bool)] = [:]
     private var listing = false, listAgain = false
+    /// A read that failed or came back short is asked again a moment later, a few times (A's file may be mid-write).
+    private var listRetry: Task<Void, Never>?
+    private var listMisses = 0
+    static let listRetries = 8
+    nonisolated(unsafe) static var listRetryDelay: Double = 0.5
     private var bareLoading = false
 
     init(source: TOSampleSource = TOSampleMesher()) {
@@ -114,6 +121,7 @@ final class TOSamplePlayer: ObservableObject {
             tracks = s.reels.map { TOSampleTrack(frames: [], startGrams: $0.startGrams, startHolds: $0.startHolds) }
             positions = s.reels.map { _ in -1 }
             meshedAt = [:]; meshedFinished = [:]; listedFor = [:]; bareLoading = false
+            listRetry?.cancel(); listRetry = nil; listMisses = 0
             // the shapes shown stay until each view's next one is made (the new carve's bare bracket, then its pour)
             let views = max(1, s.reels.count)
             if shapes.count != views { shapes.count = views }
@@ -196,23 +204,40 @@ final class TOSamplePlayer: ObservableObject {
             return (i, r)
         }
         guard !todo.isEmpty else { return }
-        for (i, r) in todo { listedFor[i] = (r.frameCount, r.ended) }
         listing = true
         let gen = generation, src = source
         Task { @MainActor [weak self] in
-            var read: [(Int, [CarveFrameSummary])] = []
-            for (i, r) in todo { if let f = await src.frames(r) { read.append((i, f)) } }
+            var read: [(Int, TOSampleReel, [CarveFrameSummary])] = []
+            for (i, r) in todo { if let f = await src.frames(r) { read.append((i, r, f)) } }
             guard let self else { return }
             self.listing = false
             if gen == self.generation {
-                for (i, f) in read where self.tracks.indices.contains(i) && f.count >= self.tracks[i].frames.count {
+                var full = 0
+                for (i, asked, f) in read where self.tracks.indices.contains(i) && f.count >= self.tracks[i].frames.count {
+                    // read in full: every frame A listed when it was asked (a shorter read is shown, and asked again)
+                    if f.count >= asked.frameCount { self.listedFor[i] = (asked.frameCount, asked.ended); full += 1 }
                     let r = self.screen.reels[i]
                     let t = TOSampleTrack(frames: f, startGrams: r.startGrams, startHolds: r.startHolds)
                     if self.tracks[i] != t { self.tracks[i] = t }
                 }
+                if full < todo.count { self.listLater() } else { self.listMisses = 0 }
             }
             if self.listAgain { self.listAgain = false; self.list() }
             self.run()
+        }
+    }
+
+    /// A version's read failed or came back short: ask again a moment later (at most `listRetries` times in a row), even if
+    /// A has nothing new to say — after the run ended nothing else would ever ask.
+    private func listLater() {
+        guard listRetry == nil, listMisses < Self.listRetries else { return }
+        listMisses += 1
+        let gen = generation, wait = UInt64(Self.listRetryDelay * 1e9)
+        listRetry = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: wait)
+            guard let self, !Task.isCancelled else { return }
+            self.listRetry = nil
+            if gen == self.generation { self.list() }
         }
     }
 
