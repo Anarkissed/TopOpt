@@ -186,6 +186,9 @@ final class CarvePickHostedTests: XCTestCase {
         h.pump(3)
         try shot(h, "2_path_the_final_catching_up.png")
         // ★ his 12-11 note: once picked, the shape is finished, then goes to the regular Results page, with all its details
+        // (the finish is held open until the card and its chip are looked at, however long the pictures take)
+        let finisher = try XCTUnwrap(cr.runner as? HostedFinishRunner, "premise: the stand-in runner")
+        finisher.hold()
         try h.tap("carveResultsPick", "★ Pick this shape")
         h.pump(1.5)
         // ★ his 12-11 words: "Finishing carve" with its carving icon, the picked shape behind it; no panel
@@ -203,6 +206,7 @@ final class CarvePickHostedTests: XCTestCase {
         try h.tap("carveFinishingChip", "★ the chip brings the card back", settle: 1)
         XCTAssertNil(h.frames.all["carveResultsBar"], "★ the card is back, the path's dock gone")
         _ = try h.onScreen("carveFinishingLine", "★ Finishing carve again")
+        finisher.release()
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
         XCTAssertNil(h.frames.all["carveResultsScreen"], "★ the finished shape leaves the path for the regular Results page")
         _ = try h.onScreen("resultsDetailsButton", "★ the regular Results page, its Details")
@@ -232,7 +236,10 @@ final class CarvePickHostedTests: XCTestCase {
 
         // ★ #362's review B1: a SECOND pick shows its own shape and numbers on Results (the first's result is replaced)
         let firstTriangles = shownVariant.meshTriangleCount
-        cr.selected = frames.last { cr.bar?.path.canPick($0) == true }?.index
+        // the last passing shape whose final shape is in (Live: a real run's final path may not have reached the path's
+        // end yet, and picking past it rightly says "still on its way" instead of finishing)
+        cr.selected = frames.last { cr.bar?.path.canPick($0) == true && cr.bar?.hasFinal(selected: $0.index) == true }?.index
+        XCTAssertNotNil(cr.selected, "premise: a second shape to pick")
         h.pump(1)
         try h.tap("carveResultsPick", "★ Pick another shape", settle: 1)
         Step18Fixtures.waitUntil(40) { h.pump(1); return h.frames.all["carveResultsScreen"] == nil }
@@ -561,6 +568,13 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
     var finishes = 0
     var failNext = false
     var seconds: UInt64 = 9
+    /// ★ A finish the test holds open until it has looked at the "Finishing carve" card and its chip: the test's pictures
+    /// take longer than any fixed wait, so a fixed 9 s ended the finish before the chip was tapped (pictures on only).
+    private let gate = NSLock()
+    private var held = false
+    func hold() { gate.lock(); held = true; gate.unlock() }
+    func release() { gate.lock(); held = false; gate.unlock() }
+    private var isHeld: Bool { gate.lock(); defer { gate.unlock() }; return held }
     let path = BridgeCarveRunner(bridge: StandInCarveBridge(total: 6))
     func run(_ job: CarveRunJob, store: CarveFrameStore, resume: Bool, callbacks: CarveRunCallbacks,
              cancel: CarveCancel) async throws -> CarveRunEnd {
@@ -570,6 +584,7 @@ final class HostedFinishRunner: CarveRunning, @unchecked Sendable {
         }
         let s = CarveRunStart(run: job.run, seed: job.seeds.first ?? 0)
         try await Task.sleep(nanoseconds: seconds * 1_000_000_000)   // finishing takes a while: the page says so meanwhile
+        while isHeld { try await Task.sleep(nanoseconds: 100_000_000) }   // held by the test (a Cancel throws out of the sleep)
         finishes += 1
         let first = finishes == 1, passes = !failNext
         try FileManager.default.createDirectory(at: store.startDir(s), withIntermediateDirectories: true)
