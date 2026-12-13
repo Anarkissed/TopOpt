@@ -372,15 +372,16 @@ final class Notes25FlowHostedTests: XCTestCase {
         h.click(CGPoint(x: mini.midX, y: mini.midY), settle: 2)
     }
 
-    /// ★ The Lattice stage's Results is up: Results on screen, the Lattice stage's capsule over it with its Results tab right of
-    /// Setup and Lattice, on one line.
+    /// ★ The Lattice stage's Results is up: Results on screen, the Lattice stage's capsule over it, Lattice | Setup | Results
+    /// (his 11-30 ruling: Lattice first), on one line.
     private func assertLatticeResultsTab(_ h: AppBuildHost, _ what: String) throws {
         XCTAssertNotNil(waitFor(h, "resultsExport"), "★ \(what): Results is up")
         let lattice = try XCTUnwrap(waitFor(h, "capsuleLattice", seconds: 3), "★ \(what): the Lattice stage's capsule")
         let setup = try h.onScreen("capsuleSetup", "\(what): Setup")
         let results = try h.probe("capsuleResults", "★ \(what): the Lattice stage's Results tab")
-        XCTAssertGreaterThan(results.minX, lattice.maxX - 1, "★ \(what): next to Setup and Lattice, at their right")
-        XCTAssertGreaterThan(lattice.minX, setup.maxX - 1)
+        // ★ his 11-30 ruling: Lattice first (Lattice | Setup | Results); this pin was older and said Setup first
+        XCTAssertGreaterThan(results.minX, setup.maxX - 1, "★ \(what): next to Lattice and Setup, at their right")
+        XCTAssertLessThan(lattice.maxX, setup.minX + 1, "★ \(what): his 11-30 ruling: Lattice first, then Setup")
         XCTAssertEqual(results.midY, lattice.midY, accuracy: 1, "★ \(what): one line")
     }
 
