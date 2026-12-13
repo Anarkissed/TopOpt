@@ -76,13 +76,14 @@ struct TOSampleStage: View {
             TOSampleRefreshTile(outOfDate: state.outOfDate, action: refresh)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .padding(.trailing, PageChrome.edge).padding(.bottom, PageChrome.edge)
-            // under the view cube, right-aligned as plan 2's m2 draws them, at the cube's own size (the workspace draws the
-            // cube unscaled: their size and place divided by the page's scale)
+            // under the view cube, flush with its glass's right edge as plan 2's m2 draws them, at the cube's own size (the
+            // workspace draws the cube unscaled: their size and place divided by the page's scale). ★ The re-review's item 3:
+            // they lined up with the cube's FRAME, whose right edge is ~10 pt past the glass the eye sees (gizmoVisualInset);
+            // the glass sits on `edge`, as every right-hand control does (PageChrome.gizmoInset)
             TOSampleViewButtons(view: .shared, k: k)
-                .frame(width: PageChrome.gizmoSize / k, alignment: .trailing)
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.trailing, PageChrome.gizmoInset / k)
-                .padding(.top, (PageChrome.gizmoInset + PageChrome.gizmoSize + PageChrome.gap) / k)
+                .padding(.trailing, PageChrome.edge / k)
+                .padding(.top, PageChrome.belowGizmo / k)
         }
         .frame(width: page.width, height: page.height, alignment: .topLeading)
         .onChange(of: player.tooHigh) { if let t = $0 { Self.sayTooHigh(t) } }
@@ -429,10 +430,11 @@ struct TOSampleViewButton: View {
                 Image(systemName: icon).font(.system(size: 15 * size / TOSampleLayout.viewButton, weight: .semibold))
                     .foregroundStyle((on ? DS.Color.textPrimary : DS.Color.textTertiary).color)
                     .frame(width: size, height: size)
-                    .background(RoundedRectangle(cornerRadius: DS.Radius.pill, style: .continuous)
+                    // ★ the re-review's item 3: a true circle (a .continuous rounded square of radius 999 on a 40 pt button
+                    // drew short straight strokes on each side)
+                    .background(Circle()
                         .fill(on ? DS.Color.accentDeep.opacity(0.55).color : DS.Surface.bar.color)
-                        .overlay(RoundedRectangle(cornerRadius: DS.Radius.pill, style: .continuous)
-                            .strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
+                        .overlay(Circle().strokeBorder(DS.Color.strokePanel.color, lineWidth: 1)))
                     .contentShape(Rectangle())
                     .dsTouchPadding(pad)
             }
