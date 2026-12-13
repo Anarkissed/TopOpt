@@ -168,7 +168,7 @@ public enum TrueLoadsWords {
     /// ★ His 12-12: the carve's pop-up (its FIRST step already fails) says the same words, with its start's own strength.
     public static func carveStartText(margin: Double, required: Double) -> String { asDrawnText(margin: margin, required: required) }
     /// ★ His 12-12: the pop-up's button: the growth box around the part, then Setup ("Raise the margin and run" is gone).
-    public static let allowGrowthButton = "Allow growth here"
+    public static let allowGrowthButton = "Design box"   // ★ his 12-13 ruling
 
     // ── too small for the nozzle ──
     /// The nozzles the app ever recommends (his 2026-11-26: 0.6, 0.4 and 0.2 mm).

@@ -568,7 +568,7 @@ public enum RunFailure: Equatable, Sendable {
     public static func stalledWithDesignBox(graceSeconds: Double) -> String {
         "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. The growth space "
-      + "(Allow growth here) makes this much more likely — try turning it off or making it "
+      + "(the design box) makes this much more likely — try turning it off or making it "
       + "smaller, or use the Fast resolution, then run again. If you think it just "
       + "needs longer, tap Keep waiting."
     }

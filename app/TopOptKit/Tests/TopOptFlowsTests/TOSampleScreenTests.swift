@@ -164,7 +164,7 @@ final class TOSampleScreenTests: XCTestCase {
                         TOSampleWords.exitFullScreen, TOSampleWords.version(2)],
                        ["Sample bracket", "Why it's set this way", "How this sample is set up", "Carving your sample",
                         "Rounding the edges", "Stop at margin", "Stop at weight", "On its way", "Refresh", "Refresh sample",
-                        "Show marks", "Hide marks", "Full screen", "Exit full screen", "Version 2"])
+                        "Show marks", "Hide marks", "Full screen", "Exit full screen", "b"])   // ★ his 12-13 ruling: a, b, c as Results
         XCTAssertTrue(TOSampleWhy.paragraphs[0].hasPrefix("The load: 54 N (about 5.5 kg) pressing straight down"),
                       "★ the card's load line follows the sample's load")
         XCTAssertEqual(TOSampleWhy.pictures.map(\.caption),

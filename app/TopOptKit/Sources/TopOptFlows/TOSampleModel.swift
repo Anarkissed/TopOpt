@@ -34,8 +34,8 @@ public enum TOSampleWords {
     public static let hideMarks = "Hide marks"
     public static let fullScreen = "Full screen"
     public static let exitFullScreen = "Exit full screen"
-    /// "Version 1", "Version 2" … (Generative Design's panels; today's word).
-    public static func version(_ n: Int) -> String { "Version \(n)" }
+    /// Generative Design's panels. ★ His 12-13 ruling (27): a version's panel says its letter, as Results does (a, b, c).
+    public static func version(_ n: Int) -> String { ResultMark.letter(n - 1) }
 
     /// "Holds 2.92×" (the carve Results page's format, two decimals as plan 2 draws it). ★ Rounded DOWN (review 19): a shape
     /// that fails never reads as passing ("Holds 1.50× · needs 1.5×" for 1.497 was rounded up past the line).
