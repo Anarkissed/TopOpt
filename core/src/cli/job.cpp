@@ -724,7 +724,8 @@ void parse_carve_keys(const JsonValue& root, JobDescription& job) {
                       {"run", "role", "preview_run", "process", "starts", "start_seeds", "check_frames",
                        "soft_floor", "exact", "step_end", "rungs", "settle", "snap_every", "resolution_fallback"},
                       "carve");
-  // B2: carve_redo may set carve.settle and carve.snap_every (and carve.soft_floor, which it takes from its run);
+  // B2: carve_redo may set carve.settle and carve.snap_every (and carve.soft_floor, which it takes from its run: a
+  // stated value is read, and the redo records, hashes and runs its run's, to_carve_job.inc);
   // carve_finish only carve.run. Every other carve key is refused there, and says why.
   if (mode != "carve_path") {
     const std::vector<std::string> ok = mode == "carve_redo"

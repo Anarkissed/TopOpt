@@ -316,8 +316,9 @@ target_compile_definitions(test_carve_random_start PRIVATE
 add_test(NAME carve_random_start COMMAND test_carve_random_start)
 
 # THE SOFT FLOOR FROM THE JOB (stage 7 step 10c; the app's switch): a Topology Optimization carve_path job with
-# "carve.soft_floor": true runs with it on (the record, carve.json's band, the recipe), its redo keeps the run's, and
-# off stays off. The L bracket made in code, grid 16, one step, through carve_mode_job. Seconds.
+# "carve.soft_floor": true runs with it on (the record, carve.json's band, the recipe), its redo keeps the run's, off
+# stays off, and a redo stating another value records, hashes and runs the run's. The L bracket made in code, grid 16,
+# one step, through carve_mode_job. Seconds.
 add_executable(test_carve_soft_floor_job tests/validation/test_carve_soft_floor_job.cpp)
 target_link_libraries(test_carve_soft_floor_job PRIVATE topopt)
 target_compile_definitions(test_carve_soft_floor_job PRIVATE
