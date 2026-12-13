@@ -186,9 +186,15 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
   const fine::Grid& Gf = S.G;
   const std::size_t N = Gf.size();
   std::vector<RejoinNote> notes;
-  // the island of each fine cell (-1: not kept), and its kept cube
+  // the island of each fine cell (-1: not kept), and its kept cube (cube_f: worked out from the cell when it is read,
+  // never stored: a whole-grid list of 8 bytes a cell was 0.27 GiB on the motor mount at 96; TOSurface 12-13, 362's
+  // ruling on step 12b's memory)
   std::vector<int> isl_f(N, -1);
-  std::vector<std::size_t> cube_f(N, 0);
+  auto cube_f = [&Gf, &CS](std::size_t c) {  // read only where isl_f >= 0: a cube on the solve grid
+    const std::size_t nx = static_cast<std::size_t>(Gf.nx), ny = static_cast<std::size_t>(Gf.ny);
+    const int i = static_cast<int>(c % nx), j = static_cast<int>((c / nx) % ny), k = static_cast<int>(c / (nx * ny));
+    return CS.at(Gf.c0[0] + i / fine::kUp, Gf.c0[1] + j / fine::kUp, Gf.c0[2] + k / fine::kUp);
+  };
   {
     std::vector<int> isl_c(CS.n, -1);
     for (std::size_t q = 0; q < CS.islands.size(); ++q)
@@ -199,7 +205,6 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
           const int ci = Gf.c0[0] + i / fine::kUp, cj = Gf.c0[1] + j / fine::kUp, ck = Gf.c0[2] + k / fine::kUp;
           if (ci < 0 || cj < 0 || ck < 0 || ci >= CS.nx || cj >= CS.ny || ck >= CS.nz) continue;
           isl_f[Gf.at(i, j, k)] = isl_c[CS.at(ci, cj, ck)];
-          cube_f[Gf.at(i, j, k)] = CS.at(ci, cj, ck);
         }
   }
   const int NI = static_cast<int>(CS.islands.size());
@@ -227,8 +232,8 @@ std::vector<RejoinNote> finish_rejoin(fine::Field& p0, const fine::Space& S, con
     std::vector<char> cube_mat(CS.n, 0), cube_main(CS.n, 0);
     for (std::size_t c = 0; c < N; ++c) {
       if (isl_f[c] < 0 || lab[c] == 0) continue;
-      cube_mat[cube_f[c]] = 1;
-      if (lab[c] == mainl) cube_main[cube_f[c]] = 1;
+      cube_mat[cube_f(c)] = 1;
+      if (lab[c] == mainl) cube_main[cube_f(c)] = 1;
     }
     ok.assign(static_cast<std::size_t>(NI), 0);
     present.assign(static_cast<std::size_t>(NI), 0);
