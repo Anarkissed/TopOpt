@@ -12,6 +12,18 @@ import TopOptKit
 @MainActor
 final class Notes30TrueLoadsTests: XCTestCase {
 
+    /// ★ His 12-13 + #362's round 14 (B11): only "Your part needs strengthening" (the drawn part too weak) has the orange
+    /// warning icon, as the carve's does; the nozzle cards and "The load lost its path" keep the red one.
+    @MainActor func testOnlyTheDrawnPartTooWeakCardIsOrange() {
+        XCTAssertTrue(RunScreen.orangeIcon(.trueLoads(.asDrawn(margin: 0.45, required: 1.5))), "★ asDrawn: orange")
+        let nozzle = TrueLoadsReport.TooSmall(thickestMM: 0.9, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0.2)
+        let resin = TrueLoadsReport.TooSmall(thickestMM: 0.1, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0)
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.tooSmall(nozzle))), "★ Try a 0.4 mm nozzle: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.tooSmall(resin))), "★ Try resin printing: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.noPath)), "★ The load lost its path: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.solver("x")), "other failures: red")
+    }
+
     // MARK: fixtures (the keys as report.cpp writes them, in the layout of TOReview's real samples)
 
     /// A reduction run that kept no version, every stage 1-2 key on.

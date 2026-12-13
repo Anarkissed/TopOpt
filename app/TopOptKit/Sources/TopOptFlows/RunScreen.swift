@@ -147,6 +147,14 @@ public struct RunScreen: View {
 
     // MARK: - Failure sheet (design-consistent, not an alert)
 
+    /// ★ His 12-13: "Your part needs strengthening" (the drawn part too weak) has the same orange warning icon as the carve's.
+    /// ★ #362's round 14 (B11): only that one; the nozzle cards ("Try a 0.4 mm nozzle", "Try resin printing") and "The load
+    /// lost its path" keep the red one (he never ruled on them).
+    static func orangeIcon(_ failure: RunFailure) -> Bool {
+        if case .trueLoads(.asDrawn) = failure { return true }
+        return false
+    }
+
     @ViewBuilder private var failureSheet: some View {
         if case .notice(let n) = model.failure {
             // ★ TO stage 5, section 7 (his yes 2026-11-29: "Yes, opens by itself"): the ONE centred pop-up for a failure
@@ -173,8 +181,7 @@ public struct RunScreen: View {
                         Image(systemName: "exclamationmark.triangle.fill")
                             .font(.system(size: 30, weight: .semibold))
                             // ★ his 12-13: "Your part needs strengthening" has the same orange warning icon as the carve's
-                            .foregroundStyle({ if case .trueLoads = failure { return DS.Color.warning.color }
-                                               return DS.Color.danger.color }())
+                            .foregroundStyle(Self.orangeIcon(failure) ? DS.Color.warning.color : DS.Color.danger.color)
                             .padding(.bottom, DS.Space.xs)
 
                         Text(failure.title)
