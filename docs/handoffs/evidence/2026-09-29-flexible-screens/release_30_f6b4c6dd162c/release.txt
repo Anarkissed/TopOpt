@@ -1,0 +1,295 @@
+# Release 30 - 2026-12-14: claude/release-30 5acd402e; the app AND the Mac worker move 80c6a2e7eb0b -> f6b4c6dd162c
+# Gate (b9, agent-scratch/organic1/r30/integ): build line 9acda736 Release REQUIRE_DEPS=ON manifold + lib3mf, four hashes SAME,
+#   ctest 267: all pass but smooth (known); the three big lattice tests alone. iPad build GREEN (second windows off).
+#   App tests on the merged tree, 51 classes: 254 run, 2 failed: the soft floor click (fixed 5acd402e, 5/5), kg/lb edge (flake, 5/5 alone).
+# Commits:
+#   5ea02429 Stage 7 step 1 (port): the gentle step and the slow weight ramp as level-set settings, off by default
+#   d08e8495 Stage 7 step 1 (port): the slow weight ramp says so when its floor never reached the target (log only)
+#   22f06405 Stage 7 step 1 (port): TOPOPT_MMA_DIAG, one "[mma diag]" log line per level-set step (log only)
+#   cfc77a12 Stage 7 step 1 (port): smooth the push before the step, a level-set setting, off by default
+#   fd5da2ec Stage 7 step 1 (port): the settled-shape stop in the level set (PlsmOptions::settle_cubes), off by default
+#   f8bbb8ca Stage 7 step 1 (port): remove only in the level set (PlsmOptions::remove_only), off by default
+#   dd1322f8 Stage 7 step 1 (port): remove only, the file's limit map continuous (cells the run never sampled take the nearest sampled value)
+#   22236460 Stage 7 step 1 (port): remove only, the start limit is the seed fit (the first shape as the optimiser holds it)
+#   20617d8d Stage 7 step 1 (port): with the settled stop and remove only both on, the settled (last) iterate ships with its own limited map
+#   bd88cc6e Stage 7 step 1 (port): the carve route in its own file (to_carve.inc, carve.hpp) and a dev door, `topopt_cli carve`
+#   8b7a2d21 Stage 7 steps 16-17: the Setup page's new rows and the full names (Topology Optimization / Generative Design)
+#   84ea36ff Stage 7 step 2 (starts in the engine): the main blob and random liquid starts, `carve --start-seed K`
+#   905d3fe1 Stage 7 step 3 (path end, frames as they are made, drawn parts): frames.bin + FRAME lines, the path ends where it fails or breaks
+#   82c98c0e Stage 7 step 3: the frames' 8-bit code is finer near 0.5 (the decode mark, 0.05 mm)
+#   af5a530c Stage 7 step 4: the quiet3 step rule (Generative Design's), off by default
+#   fef398cf Stage 7 step 5: Topology Optimization's preview rule (net10), off by default
+#   76695d59 Stage 7 step 6: the preview's probe (an estimate from the round's own solve), off by default
+#   1ded7304 Stage 7 step 15 (my part): the step-end state saved, and a resume that carries on exactly
+#   1ed11365 Stage 7 step 8 ("Full strength check: Every frame"): `carve --check-frames every_frame`, each frame checked on its own surface as it is written
+#   a7e94f8a Stage 7 step 10 (throw out the old Generative): the stage 6 search, its switch and its tests are gone; `loads.generative` is read and ignored with one log line
+#   3479e2fa Stage 7 step 1 fix (the tests build): test_job.cpp includes plsm.hpp for PlsmOptions
+#   f987bf9b Stage 7 step 7 (Exact shape: Picked step only): carve_redo, one step of a path made again the careful way from the step before
+#   65d98daf Stage 7 step 8 fix: each frame's full check solves on its own SolverRunState, so the step goes on as it would without it
+#   82e620cb Stage 7 step 7 fix: a pick between step ends is matched like with like (checked grams with checked grams, else the weight share)
+#   0fa0fdc4 Stage 7 step 10b: the coarse map kept between rounds (on for the carve route, both processes; the same bytes)
+#   14c2a1ae Stage 7 step 8b: the run's own "about" strength read as the full check reads it (his ruling 12-09)
+#   2cc071a7 Stage 7 step 12: Finish on the pick (carve_finish), his save fix, rounded underside edges
+#   db6e2025 Stage 7 step 8b (2): each frame's own estimate, its design read as the full check reads it
+#   f322be5b Stage 7 step 8 fix (2): the full check reads a file with cubes hanging on an edge or a corner (its solve tried again with them out of the solve; their grams still count)
+#   2378c44d Stage 7 step 8 fix (2), its test: the check's solve again without its hinges, reached through the real solve
+#   3c220f72 Stage 7 step 12 fix: the finish is never rougher than the step's file (the distance exact out to the shift's reach, the zone crease rounded, window edits drawn smooth, the last pass softened)
+#   5edb52e0 Stage 7 step 8 fix (3): his keep regions welded into each step's file before its check (a load on a kept plate is read); a refused file is no reading, never a checked 0.000x
+#   2bbd46c4 TO Settings sample: a Keep clear on each screw path of the bracket
+#   24b0cd54 TO Settings sample: the bracket's design box is 50 mm wide
+#   7f152fa4 TO stage 7 step 20 (frames on disk and on screen): the app reads a run's frames.bin and shows any frame, meshed by the engine.
+#   86a8ece1 Stage 7 step 9: the carve's job keys (B2) and the worker's carve modes
+#   9a4589d0 TO stage 7 step 19, part 1: the timeline bar's model (pure, no UI).
+#   f65fc5c4 Release 30, stage 7 step 22 (Send to Lattice): one entry that opens the Lattice stage on a finished pick's shape
+#   226c0b67 TO stage 7 step 19, part 2: the timeline box bar (CarveTimelineBar), and reading a start that is still going.
+#   d6147545 Release 30, stage 7 step 22 (removal, its own commit): the Lattice page's Optimize-then-lattice is gone
+#   cb5adcf9 TO stage 7 step 19, fixes from #362's independent review (226c0b67).
+#   2d6f605c Release 30, stage 7 step 22 (Send to Lattice): its (i) reads "Opens the Lattice stage on this shape. Place the lattice with zone boxes." (the lead's word fix)
+#   c58816c6 Release 30, stage 7 step 22 (Send to Lattice): grey until a shape is picked (his 12-10 words)
+#   b1bea616 Stage 7 step 9 fix (the reviewer's ruling): the setup hash's carve part
+#   20b36f4a Stage 7 step 12b (1): the preview on a coarser grid: carve.role, carve.resolution_fallback, and the redo from a coarser preview moved across grids
+#   8bd35d9b Stage 7 step 8 fix (4): one body: where the design meets his kept part on a keep region's own face, the step's file and the finish join them (a joint through the face), and a loose skin thinner than a fine cell is dropped
+#   d052cda9 Stage 7 step 12 fix (2): the finish's even shift is searched within 6 fine cells, not a fixed 3 mm
+#   e47ad12c Merge commit '8b7a2d21' into claude/r30-step18-run
+#   08e8ce5f Merge remote-tracking branch 'origin/claude/to-stage7-app' into claude/r30-step18-run
+#   fe65d7b4 Merge remote-tracking branch 'origin/claude/r30-step9-keys' into claude/r30-step18-run
+#   8422e6bb Merge remote-tracking branch 'origin/claude/r30-step20-frames' into claude/r30-step18-run
+#   965dd759 Merge remote-tracking branch 'origin/claude/r30-step19-bar' into claude/r30-step18-run
+#   4e802116 Stage 7 step 12b (2): a preview on a coarser grid weighs each step as the final does (TOSolver's 12-10 ruling)
+#   caafb11d Release 30: load placement rework (his 12-09 notes, plan approved 12-10)
+#   0b66e419 Send to Lattice (test only): neutral Library name for picture 1; the old Lattice ⌃ entry's capture of the same variant page (2b)
+#   d1b27b30 Send to Lattice: the Lattice splash asks which lattice on every send; the pick opens the page on the sent shape (his 12-11)
+#   95122fe9 Stage 7 step 18: the carve runs, on the Mac and the iPad; step 16 follow-ups
+#   9df505c5 Send to Lattice: the splash only while no lattice type is chosen; with one, that lattice opens on the sent shape as a new version (his 12-11 correction)
+#   dd6ade79 Lattice this variant runs on this iPad with no Mac chosen (his 12-11: lattices on the iPad alone)
+#   f8170cee Stage 7 step 14 (the pick as a design.bin variant, the Lattice hand-over part 1), with his pick "a" (Auto density on a pick)
+#   7512df12 Merge claude/to-stage7-app 8bd35d9b (TOSolver's one-body fix) into tosurface/s7-step14
+#   ab92d17f Merge claude/to-stage7-app 8bd35d9b (step 8 fix (4), one body) into step 12b, for the finish half
+#   1b4d9425 Send to Lattice tests: the retained job is the setup's own worker document; the new version's own description pop-up is allowed
+#   ed57fd53 Stage 7 step 14: design.bin holds the finished file by the cube-centre rule (the trial of each cube's share is not kept)
+#   18334f92 On-device variant lattice: core's own margin, verdict and fraction on the result; no made-up mass (n/a)
+#   6e12e717 TO stage 7 step 21, part 1: Pick → (redo) → finish → the finished result, Try another start, and Optimize then Lattice's pick.
+#   e714907d Stage 7 step 12b (3): the finish on a preview frame ("Finish it", "Keep it as it is"), and a coarse preview checks at the final grid
+#   4536870a Re-lattice results (Mac and iPad): core's own margin and verdict for the latticed object; none stated is unknown
+#   8c0c3eb4 Release 30 load placement, round 2 (his notes of 12-11 on the pictures)
+#   fa247604 Results: an unstated interlayer margin (0) is unknown, never "Layers may split · Layer shear high"
+#   c4d4af05 TO stage 7 step 21, part 1 review fixes (#362's independent review of 6e12e717).
+#   5197880a Library: a tile whose result states no margin reads n/a, never "Strong enough"
+#   8c4311e3 TO stage 7 step 21: #362's five notes on the approved c4d4af05 (non-blocking, folded in ahead of part 2).
+#   5f53c179 Stage 7 step 12b (4): a kept cube apart from the body is a part apart (the finish holds every anchor cube); a coarse preview's frames calibrated on the step end's own estimate
+#   f0a5c9c4 Stage 7 step 10c: Soft floor (carve.soft_floor): near every face of the design box the push costs more (up to 4 times), the band a tenth of the box's shortest side, never under 2 cubes
+#   9d91eefa Stage 7 step 10c fix: with the Soft floor on, the two moves measured across a re-fit neither count nor break the quiet run
+#   d345aaf6 Merge claude/to-stage7-app d052cda9 (step 12 fix (2): the shift searched within 6 fine cells) into step 12b, before the finish numbers
+#   940815fb Send to Lattice: a repeat send for the shape still opening is ignored
+#   06936490 Merge step 22 (origin/claude/r30-step22-lattice 940815fb) into step 21: Send to Lattice, for part 2's wiring
+#   ef292eef Results and Library: an unstated strength never reads as checked and good
+#   6c0ab083 TO stage 7 step 21, part 2: Optimize, then Lattice runs the carve; a finished pick goes to Lattice (step 22's Send to Lattice); Results brings the run back.
+#   919609db Stage 7 step 15, the engine half: the carve on the iPad (run, cancel, carry on after a stop, its state, its memory, the performance cores)
+#   dda04a60 Merge remote-tracking branch 'origin/tosurface/s7-step15' into claude/r30-step18-run
+#   e46f224d Results: "All good" only when the strength and the layer check are stated; a Mac report's null interlayer is infinite
+#   8e90b573 TO stage 7 step 21, part 2 review fixes (#362's independent review of 6c0ab083).
+#   64a47b60 Stage 7 step 18: the iPad runs the carve through step 15's bridge
+#   5d6cbef6 Stage 7 step 12b (5): the finish no longer thins the part next to his anchors (the step 12 softening's shift taken back there)
+#   e6ab4071 Stage 7 step 12b (6): the hold next to his anchors is one-sided: only the softening's thinning is taken back
+#   ca414e4c Release 30 load placement, round 3 (his drawings of 12-11)
+#   6afbb6ab TO stage 7 step 21: picking on Topology's Results page (his 12-11 ruling and his OK'd mockup).
+#   a00a1e26 Merge tosurface/s7-step14 (stage 7 step 14, the pick as a design.bin variant; APPROVED by the reviewer 12-11 06:52Z) into claude/to-stage7-app
+#   64f16292 TO stage 7 step 21: a picked shape's Results page: Back to the path in the ^ menu; Send to Lattice live.
+#   e7657b18 TO stage 7 step 21: the ^ menu item reads "Re-select Carved Shape" (his 12-11 words).
+#   c6d70be8 TO stage 7 step 21: a pick goes straight to Results with "Finishing carve" (his 12-11 words).
+#   ab77e92a TO stage 7 step 21: "Finishing carve" is a large pop-up with its own carving scene (his 12-11 words).
+#   d2c8be52 TO stage 7 step 21: a test writes the Finishing carve scene as a GIF (his 12-11 ask); skipped without a picture folder.
+#   823ca197 The finish's memory diet (12-11, change 1): one MeshDistance for every thread of mesh_sdf
+#   78f6898c The finish's memory diet (12-11, change 2): each fine map given back after its last reader
+#   37ee8373 TO stage 7 step 21: "Finishing carve" gets Run in the Background and Cancel (his 12-11 words).
+#   9b054b07 TO stage 7 step 21: Pick brings "Finishing carve" back after Run in the Background (his 12-11 words).
+#   fdbf34c5 The finish's memory diet (12-11, change 2, cont.): the pass's map and every fine map given back once read
+#   b9fcc2d9 The finish's memory diet (12-11, change 3): Rounded edges' maps made again rather than held through the weld
+#   9d948bcf TO stage 7 step 21: Run in the Background minimises to a top chip, like the optimize run (his 12-11 words).
+#   596a874b TO stage 7 step 21: hosted test for Organic's background chip (362's ask): at the top, centred, 44 pt; a tap brings its card back.
+#   92696062 Organic: only the top chip brings the card back; the Lattice button no longer does (his 12-11 "yes").
+#   7138e3de The finish's weld (12-11, step 1): the thin mesh, bounded quadric edge collapse in fixed tiles
+#   64d7263f The finish's weld (12-11, step 2): the finish thins its file before the weld
+#   12196df6 The finish's weld (12-11, step 3): the local weld, only near the keep regions and Keep clears
+#   d354378a The finish's weld (12-11, step 3 fix): the box planes cut only near their box; the cap's failures said in full
+#   a0d32702 finish thin (12-11 marks): the weld's zone kept as meshed, and bent edges held to the bound
+#   a2417b94 local weld (12-11 marks, stand at 96): a bolt Keep clear's clip planes in the weld's zone; a cap ear on one line
+#   afc83b9a finish weld (12-11, the reviewer's binding addition): the whole-file weld checks memory first
+#   d660f7fe finish weld (12-11): the memory-stop sentence in his words
+#   c9a39cf3 finish weld (12-12, TOSolver's review): on the iPad the memory check reads the app's own room
+#   df437009 Merge tosurface/s7-finish-diet (the finish's memory diet + the thin mesh and local weld) into claude/to-stage7-app
+#   389c068b Release 30: merge the engine, with the finish's memory diet and weld (origin/claude/to-stage7-app = df437009) into release-30
+#   05dfd754 Release 30: merge step 9, the job keys and the worker (origin/claude/r30-step9-keys = b1bea616) into release-30
+#   a1c9cc53 Release 30: merge step 20, the frames (origin/claude/r30-step20-frames = 7f152fa4) into release-30
+#   249dfc57 Release 30: merge step 19, the timeline bar (origin/claude/r30-step19-bar = cb5adcf9) into release-30
+#   e10eb8e1 Release 30: merge step 15, the bridge (origin/tosurface/s7-step15 = 919609db) into release-30
+#   81ea5f17 Release 30: merge the sample's setup, keep clear (origin/claude/r30-sample-keep-clear = 24b0cd54) into release-30
+#   4695a9fe Stage 7 step 18 follow-ups (#362, his 12-12): the carve, never a "path"; no placeholders; failures in release 29's pop-up
+#   28133aa7 Release 30: every shared control takes a 44 pt touch area, invisibly (his 12-11 ruling)
+#   483cc53d Carve memory: the measured rule on the job's own grid (#362 12-12, the computed form)
+#   a722ae22 Merge remote-tracking branch 'origin/claude/r30-step18-run' into tosurface/r30-carve-memory
+#   292200f0 Merge step 18's tip (4695a9fe) into step 21; "Path ends" → "Carve ends" (his 12-12 ruling).
+#   fe7f9e1c Merge TOSurface's carve memory (a722ae22, the computed form) into step 21 (#362's 12-12 ask; a merge, not a rebase).
+#   2eff3d8f Carve memory, the app: the Quality list on the part's own grid (#362 12-12)
+#   8a0ef14d TO stage 7 step 21: "path" → "carve" on screen (his 12-12 ruling); Results shows EXACTLY the finish check's margin.
+#   def0a406 Carve memory: the independent review of 2eff3d8f (B1, n1-n5, n8)
+#   374995b1 TO stage 7 step 21: #362's independent review of 8a0ef14d (B1-B4, N4, N7, N9, N10).
+#   9439697a Stage 7 step 12b (7): the hold next to his anchors puts back no nub (the hard map opened by 2 fine cells first)
+#   480bd43d Release 30: the 44 pt touch areas count only what shows, and every sheet splits its own gaps (review fixes)
+#   a46e72b0 Release 30: merge the 44 pt touch areas (origin/claude/r30-touch-44 = 480bd43d) into release-30
+#   5817fcfb Release 30 load placement, round 3: the independent review's fixes
+#   3f26638f Merge TOSurface's carve memory, approved round 2 (def0a406), into step 21 (#362's 12-12 ask; a merge, not a rebase).
+#   7064d529 TO stage 7 step 21: #362's round-2 follow-ups (no new words).
+#   b887d888 TO stage 7 step 21: "Optimize, then Lattice" ends once the final carve has ended short of its shapes (#362, 12-12).
+#   7f5f8f77 TO stage 7 step 21: #362's round 4 (B5, B6): an ended or missing final carve never leaves a pick or a hand-off stuck.
+#   f4cf8426 TO stage 7 step 21: #362's round 5 (B7, B8): the automatic flow picks as a manual pick does; an ended run's final has ended.
+#   ecb6424e STEP import: one at a time (the reviewer's N7 ruling, 12-12)
+#   ba6bd3bd TO stage 7 step 21: "This shape does not pass" shows his four approved reasons (his 12-12 decision A, TOSolver's entry 5).
+#   a105e0c2 Release 30, the engine words (his answer 12-12 03:49 EST, "Those look good."): the pick's reasons and a failed carve's one sentence
+#   e51e04b9 Release 30, a failed carve on screen (his words 12-12): the Mac worker and the iPad bridge send ONE plain sentence, never the raw log
+#   24b18507 Release 30, touch areas (his 12-12, 10a): Settings › Units' segments (kg │ lb │ N) drawn 42 pt wide each.
+#   49a35077 Release 30: merge the wider Units buttons (origin/claude/r30-units-44 = 24b18507) into release-30
+#   79bae567 TO stage 7 step 21: his 12-12 rulings (#362's items 1-4, 6 and 12i).
+#   29636369 TO stage 7 step 21: #362's round 7 (B9): "Allow growth here" is decided before it shows.
+#   3e8e5c56 TO stage 7 step 21: a title-only error pop-up leaves no empty line (#362's yes, 12-12).
+#   b72020d4 Release 30, a failed carve on the Mac: the sentence goes in the field the app reads, the error event's failure block (#362's ask 12-12)
+#   861cd4a4 Release 30, a carve killed by macOS for memory keeps release 29's out_of_memory pop-up (TOSolver 12-12)
+#   6704308d Carve memory fix 1: the level set's table worked out when needed, not stored twice (same bytes)
+#   23036fc6 TO stage 7 step 21: a pick that fails for two or more reasons shows each approved one (#362, 12-12).
+#   265a9679 Release 30 load placement: the gizmo redesign, three directions for his pick
+#   7c6d8fc1 TO stage 7 step 21: a finish that lost a part adds "Loses a part" to the engine's reason, never replaces it (#362, 12-12).
+#   6891f4e0 Carve memory fix 2: the kept coarse map set aside while a check's own solver runs (same bytes)
+#   6ec00c94 Results: the print file's null interlayer margin is infinite (layers won't split); a missing one is unstated
+#   8e0f371e Stage 7 step 22: a sent shape opens on the Lattice stage; the lattice shows on it (stopgap); Lattice the original part
+#   9b22b890 Release 30: the viewer's smooth shading keeps its creases (the streaks round screw holes)
+#   aa49800e Merge step 22 (origin/claude/r30-step22-lattice 8e0f371e) into step 21.
+#   f9ebb0a1 TEST (local): the calm surface with the careful step end leaves the re-fit out, so a settled10 step can settle
+#   e29d4a91 TEST (local): the calm cap fix's comment and log line say what was measured (the skin itself moves each round)
+#   4328556c Release 30: merge the engine words (origin/claude/r30-engine-words = 861cd4a4) into release-30
+#   193eb64e Release 30: merge the calm cap fix (origin/claude/r30-calm-cap = e29d4a91) into release-30
+#   809b366d Release 30: merge carve memory fixes 1-2 (origin/claude/r30-carve-memory-12 = 6891f4e0) into release-30
+#   41e8018b TO stage 7 step 21: Soft floor no longer doubles the time estimate, and its (i) drops the time sentence (his 12-12 "agreed").
+#   1a472628 Stage 7 step 22 (test only): only the loads and anchors come over to a sent shape; Protect stays in Topology
+#   87547334 Release 30, two failed-carve words follow-ups: a carry-on with a changed setup says "The setup changed: run again"; a frames file that cannot be written says "Free space, then run again" and leaves no half-written file (TOSolve
+#   0b9cb1b3 TO stage 7 step 21: a carve whose first step failed opens on its start, with the engine's own check of it (his 12-12 decided (a)).
+#   06487648 Release 30 load placement: his pick, the Dial; the whole card scales with the page
+#   041ab04b Stage 7 step 22: the review's fixes (B1-B5): Flexible asks on the splash; the shape's run is the Lattice stage's; type check; no Print orientation on the shape
+#   17980dbe Release 30 load placement: the independent review of 06487648's fixes (B1-B3, dead code)
+#   37394c15 TO stage 7 step 21: his 12-12 rename: "Final shape", "When steps get finished", "On demand" and "Live", and his (i) word for word.
+#   0488cd85 Stage 7 step 22: the review's round 2 (R2-B1): Flexible on a send's splash keeps the owner's setup and version
+#   7711448e Merge step 22 (origin/claude/r30-step22-lattice 0488cd85, approved round 3) into step 21 (37394c15, approved round 11).
+#   6ab0b166 Step 22 (test only): one picture with the 3D drawn, a sent shape on the Lattice stage with its lattice laid in (the reviewer's condition 2).
+#   b12cd961 Release 30 load placement: the review of 17980dbe's B4 (the framing back to the old fit)
+#   abf3565c Release 30 load placement: the review of b12cd961's B5 (the view moves only where the angle needs it)
+#   1a7c20b2 Merge origin/claude/release-30 (809b366d) into claude/r30-load-placement
+#   7c5e2dbd Release 30 load placement: review note N12, the 13" pad-bottom check for straight in again
+#   2c5e7b76 Release 30: merge load placement, the Dial (origin/claude/r30-load-placement = 7c5e2dbd) into release-30
+#   33d7b47e Release 30: the load card's angle keeps its share of the page (his ruling H1)
+#   252a99c6 TO stage 7 step 21: Runs on = this iPad hides the whole Final shape row (his 12-12 14b "agreed"). No new words.
+#   27d714fb TO stage 7 step 21: "Your part needs strengthening" says his one approved wording, for the drawn part and the carve (12-12).
+#   60f8d730 Step 21 (test only): every centred pop-up with two or more buttons, pictured as the app draws it (11", dark), for his look.
+#   03904f1b Step 21 (test only): the older picture test's two root causes fixed; it passes with pictures on, on the stand-in shapes and the mount's frames.
+#   a0321409 TO stage 7 step 21: a finish whose strength check stopped says why by its check_code (his 12-12); "Its strength check stopped early" gone.
+#   68ba4b02 TO stage 7 step 21: #362's round 12 B10: the next heavier shape is the step before the PICKED one, and his sentence is a note.
+#   fffd92b9 Every centred pop-up: two buttons side by side, three or more stacked (his 12-13 "agreed"); both strengthening pop-ups orange.
+#   4d33ff90 Release 30: a gentler crease, 60° (no white spikes round the holes)
+#   3512417b Step 21: the heavier-shape note is the info card's text, at the text's size (his 12-13: "such massive text").
+#   179efab6 #362's round 14 B11: only the drawn part's "Your part needs strengthening" card is orange; the nozzle cards and "The load lost its path" stay red.
+#   ee3bb2ea Every run's progress card: "Cancel · Run in background", Cancel on the left (his 12-13 "yes, agreed").
+#   218d9bac Test only: Notes25FlowHosted's Lattice-stage tab pin follows his 11-30 ruling, "Lattice first" (Lattice | Setup | Results).
+#   761fedcf Release 30: merge load card H1 (origin/claude/r30-load-h1 = 33d7b47e) into release-30
+#   4c84f718 Release 30: merge the viewer's gentler creases (origin/claude/r30-viewer-creases3 = 4d33ff90) into release-30
+#   8b7658fb Release 30: merge carve memory + step 18 + steps 16-17 (origin/tosurface/r30-carve-memory = ecb6424e) into release-30
+#   9160f1bf Release 30: merge step 21, pick a shape and its final carve, with step 22 Send to Lattice (origin/claude/r30-step21-pick = 218d9bac) into release-30
+#   e3d7f25e Release 30: merge the failed-carve words follow-ups (origin/claude/r30-engine-words = 87547334) into release-30
+#   35725e3e Test only: a real carve's pick sent to the Lattice stage, pictured (the reviewer's R30 final-gate condition).
+#   3d403ad3 Merge branch 'claude/r30-step21-pick' into claude/r30-strut-preview-fast
+#   40a781fd GD random starts (seeds 1+): routes from the load to the anchors through the open space, a taut skin over them bitten by a seeded depth, joined to his parts as one liquid (his choice 12-13 "Go with C", then "less of an expansio
+#   7d572bb4 Merge origin/claude/release-30 (e3d7f25e: carve memory, step 18, step 21/22, the engine words) into claude/r30-random-start
+#   1f9ba0eb Release 30: merge his start fix, Generative Design random starts (origin/claude/r30-random-start = 7d572bb4) into release-30
+#   5d42cd5b Merge origin/claude/release-30 (e3d7f25e) into claude/r30-soft-floor (stage 7 step 10c, Soft floor, 9d91eefa)
+#   b38b1e9a Merge origin/claude/r30-random-start (7d572bb4, the random starts on release-30 e3d7f25e) into claude/r30-soft-floor
+#   6b275100 Stage 7 step 12b: merge release-30 (e3d7f25e) into claude/r30-step12b (9439697a), merge only
+#   1aee3b42 Stage 7 step 12b after the release-30 merge: to_carve_grid's hand-made carve.json gets "target" and "iterations"
+#   579ab290 Release 30: merge stage 7 step 10c, the soft floor (origin/claude/r30-soft-floor = b38b1e9a) into release-30
+#   f70d181d Release 30, the live TO Setup sample, builder A (the engine-facing half): the recipe, running it, the GD versions, the finish when on
+#   345a7e97 Stage 7 step 10c from the job: carve.soft_floor true runs the Soft floor (the app's switch)
+#   207f9673 Release 30, the live TO sample (builder B): a frame's values and values meshed by the engine (bridge, read only)
+#   3d3e7c13 Release 30, the live TO sample (builder B): the shared pieces it reuses — the segmented track, 44 pt under a scaled page, a view kept through shape swaps
+#   1b81cbe2 Release 30, the live TO sample (builder B): the screen side — the page, the 3D view, the motion, the stops, the (i), Marks, Full screen, even scaling
+#   87b07770 Merge claude/r30-sample-run (f70d181d, builder A: the sample's recipe, run model, stops and finish) into claude/r30-sample-ui, so the page reads TOSampleRun directly (SEAM.md draft 2)
+#   eb2ff228 Release 30, the live TO sample (builder B): the link from builder A's run to the page, Refresh wired, and the screen's tests
+#   0ad6b6d7 Release 30, the live TO Setup sample: the Mac worker side. The app marks the sample's own carve jobs with the multipart field `sample` = "1" (a worker field like project/runs/then, never a job.json key: core refuses unknown key
+#   9525de24 Release 30, the live TO Setup sample: a frame every round (his 12-10 pick, via 362). The sample's carve sends carve.snap_every 1 (TOSampleRecipe.snapEvery; the engine's default is 5), pinned in the recipe tests (mkjob restateme
+#   5166d61b Merge claude/r30-sample-run (9525de24, builder A: the Mac worker side, a frame every round) into claude/r30-sample-ui
+#   1f3c3f1d Release 30, the live TO sample (builder B): the first build — compile fixes, and the (i) card ready for builder A's 54 N pictures
+#   eccbbaee Release 30, the live TO Setup sample: the tests as built. TOSampleTests imports TopOptKit (CarveFrameFlags is TopOptKit's; the file imported only TopOptFlows, so the build stopped). The recipe test compares the job the runner g
+#   30333c70 Release 30, the live TO sample (builder B): a glide shape no longer hashes his drawn parts again
+#   887c907a Merge claude/r30-sample-run (eccbbaee, builder A: its tests as built) into claude/r30-sample-ui
+#   b3ffc59f Stage 7 step 18 app: the Soft floor row comes alive (this build's engine runs carve.soft_floor from the job)
+#   2ca40391 Release 30: the finish's check gives a machine code, check_code, in place of "Its strength check stopped early"
+#   b89b3217 Stage 7 step 10c from the job: a redo records, hashes and runs its run's soft floor, whatever it states
+#   f52e74b6 Stage 7 step 18 app: carve.soft_floor is sent only beside a design_box
+#   06d47662 Release 30, the live TO sample (builder B): his view kept on every shape, Generative Design's panels whole, the (i) card at 54 N
+#   78fcb519 Release 30, the live TO sample (builder B): the page's hosted tests and the glide's cost
+#   1b438c42 Release 30, BannedWords: carve.json's "rung" and "rungs" are data keys, never drawn
+#   d48ef063 Stage 7 step 12b, its memory (362's ruling 12-13): the hold next to his anchors works in the anchors' tiles only
+#   3077d79b Merge claude/r30-soft-floor-job (f52e74b6, the review's two findings) into claude/r30-check-code
+#   201f7162 Release 30, careful steps: log the skin's slope |grad phi| on the shape each careful step ships (TOSurface's mark)
+#   7239caee Release 30, Results: its pass-through inputs held by one reference, so the view is back under its ceiling (1576 <= 1632)
+#   27773600 Stage 7 step 12b, its memory (362's ruling 12-13): the rejoin works out each fine cell's kept cube when it reads it
+#   6d0261a7 Release 30: merge the soft floor from the job and its app switch (origin/claude/r30-soft-floor-job = f52e74b6) into release-30
+#   72516a88 Release 30, the live TO Setup sample, A: the weight buttons follow the 54 N carve (22 / 30 / 49 g)
+#   fda6a9a7 Merge claude/r30-sample-run (72516a88, builder A: the weight buttons follow the 54 N carve, 22 / 30 / 49 g) into claude/r30-sample-ui
+#   66967746 Release 30, careful steps with the calm surface off: the skin's slope held by rescaling, a re-fit only as the backstop
+#   c6f976db Release 30, DSTouchTarget: record the touch area the control was given, not the one it asked for
+#   e2e5da28 Release 30, the live TO sample: the independent review's findings 1-16, 18, 19 (B)
+#   54ac99f3 Release 30, careful steps with the calm surface off: MMA may pull a flipping knot's asymptotes as near as 0.02 move boxes
+#   be96b911 Release 30: the strut preview on a large shape (a real carve, ~1.7 M triangles) in seconds, not tens of seconds.
+#   e3b57e24 Release 30, the live TO sample: Marks and Full screen flush with the cube's glass, drawn as true circles (re-review item 3)
+#   27683f66 Release 30, the live TO sample: a failed frame read is asked again (re-review item 2)
+#   205e03a8 Release 30, the TO Settings panel on the scaled page: 44 pt on the screen for every control, Plate's sides fit the panel, the pool's dead picture code gone (re-review must fix 1, items 4 and 5)
+#   d5f32f34 Release 30, careful steps with the calm surface off: the step's file reads, in the kept cells a drawn body makes, what the old re-fit made phi there from the design skin (the optimiser untouched)
+#   f344a5b6 Release 30, the live TO sample: each version asks again on its own count (re-review of 205e03a8, item 2)
+#   aad85131 Release 30, DSTouch.resolve: the smarter split (his 12-13 ruling 32 b)
+#   6e84e53e Release 30: "Design box" for "Allow growth here", and Generative Design's panels say a, b, c (his 12-13 rulings 27)
+#   d705065d Release 30: the chrome at the page's scale, room for 44 pt, Soft floor waits for a design box, upright framing (rounds 3, 4)
+#   ecb80f6d Release 30, the live TO sample: a step that fails his margin is greyed and says so (his 12-13 ruling 30, option a)
+#   500e4723 Release 30, the live TO sample: "Fails your margin" in the app's warning orange (his 12-13 ruling 30, with 21)
+#   b1d3381e Release 30: merge step 12b and its memory fix (tosurface/r30-12b-hold-box = 27773600, on claude/r30-step12b = 1aee3b42) into release-30
+#   3488991a Release 30: merge the carve's check codes (origin/claude/r30-check-code = 3077d79b) into release-30
+#   536a3bd4 Release 30: merge the careful steps (origin/claude/r30-careful-settle2 = d5f32f34) into release-30
+#   453665b1 Release 30, the live TO Setup sample, A: the sample clean-up holds SCHED.lock through its check, its listing and every delete (reviewer 12-13 21:38Z). Before, only the check was under the lock: a sample job sent between the che
+#   c43e4f92 Merge claude/r30-sample-run (453665b1: the sample clean-up holds SCHED.lock) into claude/r30-sample-ui
+#   d7de13d2 Release 30, the TO sample's page tests: one page at a time (the framing test's 3 failures)
+#   99766273 Release 30: the redo's pick gives check_code too, in place of "Its strength check stopped early" (the reviewer's follow-up)
+#   8fa6538a Release 30: Starts to try gets room between its segments, not wider segments (his 12-13 ruling 32 b; fixes d705065d)
+#   6c9c2093 Release 30: the strut-preview review's fixes (round 1): free the tree after its last use, test band 6, count bakes from before the host.
+#   b429705d Release 30, test fixture: aim at Topology's capsule where the page draws it now (his 12-13 ruling 31 b)
+#   c6c06bc7 Test only: the bands' fields bit for bit on a shape whose triangles are smaller than a voxel (the re-review's optional gap).
+#   eb6ade8d Release 30: merge the check codes' follow-up (origin/claude/r30-check-code = 99766273) into release-30
+#   9acda736 Release 30: merge the fast strut preview on a large shape (origin/claude/r30-strut-preview-fast = c6c06bc7) into release-30
+#   5e82083a Release 30: one TopOpt window only (his ruling 36, "yes, turn off second windows")
+#   cb42a03c Release 30: "add a design box around the part" in his too-weak sentence; the Allow growth ban in any case
+#   7ca3d45a Release 30: a project saved with Soft floor on and no design box loads with it off
+#   4a27e8a7 Release 30: the view cube's two arrows and its Home take a 44 pt tap on every screen
+#   d0e52bd3 Release 30: the sample stands still only once every version's frames are read in full
+#   8df0c434 Release 30, tests: re-pinned to the chrome's scale and the soft floor's box (the re-review of b429705d, item 1)
+#   5f5d7b1e Release 30, TO sample tests: his 12.9-inch page, each panel's own shape, the cube's buttons
+#   a37da70a Release 30: merge the sample screen (origin/claude/r30-sample-ui = 5f5d7b1e) into release-30
+#   0a47480b Release 30: second windows really off (his ruling 36): stop generating the scene manifest
+#   5acd402e Release 30, test only: the Setup page's Soft floor click with and without a design box (merge of the two sides)
+#   97fbdd8c Release 30: merge claude/release-30 (5acd402e) into his install tree
+# Ship (this tree):
+#   ---- resume after tries 1+2: the iPad build hung because the frozen Xcode (PID 432) holds his project; Xcode was quit ----
+#   15:02 resume state OK: W 97fbdd8c (local), his files as before, engine + CLI from try 1 (topopt-cli: core f6b4c6dd162c (dirty=false), built Dec 14 2026 13:02:16)
+#   15:06 built Info.plist: second windows false; local network sentence: TopOpt finds your Mac worker o
+#   15:06 iPad build GREEN against the new engine
+#   15:06 preflight on his job (read only): preflight: load path CONNECTED
+#   15:06 lock line removed
+#   15:07 pushed W 97fbdd8c
+#   15:07 worker script changed: installed; the old one kept as /Users/nadim/dev/TopOpt/agent-scratch/organic1/r30/ship/topopt_worker.py.installed-before-release30
+#   15:07 restarting the worker server (PID 5372) while idle, so it runs the new script and advertises f6b4c6dd162c
+#   15:07 worker swapped: /health "fingerprint": "f6b4c6dd162c"; old CLI kept as build-fix/topopt-cli.80c6a2e7eb0b-replaced-20261214
+#   15:07 e2e: route, demand, strength_job, organic cut 2, chain (installed script), sample_runs, job_stage, orientation_recheck, failure_block: ALL PASS
+#   15:07 the app_release scripts now expect f6b4c6dd162c
