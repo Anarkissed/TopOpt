@@ -888,8 +888,16 @@ final class Stage7RunHostedTests: XCTestCase {
         XCTAssertEqual(p.carve.roundedEdges, .off, "★ Rounded edges: Off, by a real click")
         h.scrollIntoSetup("toSettingsRow-softFloor")
         let sf = try h.onScreen("toSettingsControl-softFloor", "Soft floor's segments")
+        // ★ his 12-13 ruling (28 b): no design box, the row is greyed out: the click lands nowhere (the red control)
+        XCTAssertFalse(p.designBox.isActive, "premise: a fresh project has no design box")
         h.click(CGPoint(x: sf.maxX - 14, y: sf.midY), settle: 0.8)
-        XCTAssertTrue(p.carve.softFloor, "★ Soft floor: On, by a real click (this build's engine runs it)")
+        XCTAssertFalse(p.carve.softFloor, "★ Soft floor stays Off with no design box (ruling 28 b)")
+        p.designBox.enable(around: try XCTUnwrap(p.viewerMesh).bounds)
+        h.pump(0.8)
+        h.scrollIntoSetup("toSettingsRow-softFloor")
+        let sf2 = try h.onScreen("toSettingsControl-softFloor", "Soft floor's segments, with a design box")
+        h.click(CGPoint(x: sf2.maxX - 14, y: sf2.midY), settle: 0.8)
+        XCTAssertTrue(p.carve.softFloor, "★ Soft floor: On, by a real click, with a design box (this build's engine runs it)")
         p.carve.softFloor = false
         p.carve.roundedEdges = .floorOnly
         try Step18Fixtures.picture(h, "setup_rows_soft_floor_and_finish.png")
