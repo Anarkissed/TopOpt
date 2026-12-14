@@ -378,7 +378,9 @@ final class Notes25FlowHostedTests: XCTestCase {
         XCTAssertNotNil(waitFor(h, "resultsExport"), "★ \(what): Results is up")
         let lattice = try XCTUnwrap(waitFor(h, "capsuleLattice", seconds: 3), "★ \(what): the Lattice stage's capsule")
         let setup = try h.onScreen("capsuleSetup", "\(what): Setup")
-        let results = try h.probe("capsuleResults", "★ \(what): the Lattice stage's Results tab")
+        // (★ his 12-13 ruling 31 b: the tab row drawn at the chrome's scale; on the screen it still takes 44 pt, invisibly —
+        // its touch target's growth, measured in TOSampleScreenHostedTests — this host reads what is drawn)
+        let results = try h.probe("capsuleResults", "★ \(what): the Lattice stage's Results tab", minHit: 44 * ChromeScale.of(h.size))
         // ★ his 11-30 ruling: Lattice first (Lattice | Setup | Results); this pin was older and said Setup first
         XCTAssertGreaterThan(results.minX, setup.maxX - 1, "★ \(what): next to Lattice and Setup, at their right")
         XCTAssertLessThan(lattice.maxX, setup.minX + 1, "★ \(what): his 11-30 ruling: Lattice first, then Setup")

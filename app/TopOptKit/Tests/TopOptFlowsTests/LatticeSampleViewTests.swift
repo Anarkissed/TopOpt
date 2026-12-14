@@ -201,7 +201,8 @@ final class LatticeSampleCoverTests: XCTestCase {
         let ws = try FlexibleSource.code("WorkspacePlaceholder.swift")
         XCTAssertTrue(ws.contains(".onPreferenceChange(LatticeSampleShowingKey.self) { latticeSampleUp = $0 }"))
         let cover = try XCTUnwrap(ws.range(of: "if showLatticeWizard, latticeSampleUp {"), "★ the cover")
-        let chrome = try XCTUnwrap(ws.range(of: "if !fullScreenPageUp || cellsPageKeepsChrome { chrome }"))
+        // (re-pinned: release 30's TO sample hides the block in its Full screen, so the line opens a block now)
+        let chrome = try XCTUnwrap(ws.range(of: "if !fullScreenPageUp || cellsPageKeepsChrome {"))
         XCTAssertLessThan(cover.lowerBound, chrome.lowerBound, "★ under the top-left block, which stays")
         XCTAssertTrue(String(ws[cover.upperBound...].prefix(120)).contains("DS.Color.background.color.ignoresSafeArea()"),
                       "★ the whole viewport, edge to edge")
