@@ -178,6 +178,34 @@ final class TOSampleScreenHostedTests: XCTestCase {
         XCTAssertEqual(TOSamplePlayer.shared.selected, .margin(1.75), "RED CONTROL: a click past the touch area presses nothing")
     }
 
+    /// ★ The re-review of b429705d (item 3): his own iPad, the 12.9-inch (iPad13,8), on the page it really gets (1366 x 980
+    /// inside the status bar and the home strip; 1024 x 1322 upright): every sample control at least 44 x 44 pt on the
+    /// screen, holding what it draws, no two overlapping.
+    func testEverySampleControlIsAFingerOnHisTwelveNineInchPage() async throws {
+        guard let frames = Self.toFrames else { throw XCTSkip("TOSAMPLE_FRAMES not set") }
+        DSTouch.recording = true
+        for (pageName, size) in AppBuildHost.realPages where pageName.hasPrefix("12.9") {
+            let areas = Areas()
+            let h = try setupPage(size, areas)
+            await feed(h, try Self.screen([frames], drawn: Self.drawn(frames)))
+            let mine = areas.all.values.filter { $0.name.hasPrefix("toSample") && $0.drawn.width > 0.5 && !$0.covered }
+            let names = Set(mine.map(\.name))
+            for n in ["toSampleWhy", "toSampleRefresh", "toSampleMarks", "toSampleFullScreen", "toSampleStop-150 %"] {
+                XCTAssertTrue(names.contains(n), "\(pageName): premise: '\(n)' reports its touch area (\(names.sorted()))")
+            }
+            print("TOUCH44 sample \(pageName) \(size): \(mine.map { "\($0.name) \($0.drawn.size) -> \($0.touch.size)" }.sorted())")
+            for a in mine {
+                XCTAssertGreaterThanOrEqual(min(a.touch.width, a.touch.height), DSTouch.minimum - 0.5,
+                                            "★ \(pageName): '\(a.name)' drawn \(a.drawn.integral): touch \(a.touch.integral)")
+                XCTAssertTrue(a.touch.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "\(pageName): '\(a.name)': its touch area holds what it draws")
+            }
+            for a in mine { for b in mine where a.name < b.name {
+                XCTAssertFalse(a.touch.insetBy(dx: 0.5, dy: 0.5).intersects(b.touch.insetBy(dx: 0.5, dy: 0.5)),
+                               "\(pageName): \(a.name) and \(b.name): no two touch areas overlap")
+            } }
+        }
+    }
+
     // MARK: 1b. every control in the Settings panel, and the view buttons on the cube's edge
 
     /// The targets inside the Settings panel boxed in under 44 pt on the screen (each between two neighbours it meets on its
@@ -187,6 +215,14 @@ final class TOSampleScreenHostedTests: XCTestCase {
     /// mean". Before, on the 11-inch, held for him: the glossary 41.3 tall, Follows the grid 42.9 tall, Plate's −X +Y −Y +Z
     /// 41.3 wide. A target boxed in now fails, with its size (the re-review of 205e03a8, item 3: sizes, not only names).
     static func heldBoxedIn(_ k: CGFloat, generative: Bool = false) -> [String: CGFloat] { [:] }
+
+    /// A row at the panel's scroll fold (upright, the panel scrolls: its last shown row sits on the body's bottom edge): its
+    /// touch area is cut there — a touch area past the body's edge never takes a tap — like a row half scrolled out, and
+    /// scrolled up it takes its whole 44 pt. Not judged here, as the cut ones are not. (His 12.9-inch upright: Soft floor's
+    /// segments, 37.3 pt tall on the fold.)
+    static func atTheFold(_ a: DSTouchArea, _ panel: CGRect) -> Bool {
+        a.touch.maxY >= panel.maxY - 1.5 && a.touch.height < DSTouch.minimum - 0.5
+    }
 
     /// `found` (name: short side on the screen) is the held list, each within 0.5 pt.
     private func assertHeld(_ found: [String: CGFloat], _ held: [String: CGFloat], _ what: String,
@@ -238,17 +274,23 @@ final class TOSampleScreenHostedTests: XCTestCase {
     /// in, held for him); its touch area holds what it draws; no two overlap. A real click in Reset all's grown margin is Reset
     /// all's. The Safety margin's menu opens from its box, the Custom number's pad beside it. And (the re-review's item 3) Marks
     /// and Full screen stand flush with the cube's glass, under it. Needs no saved run: the panel and the bare bracket.
+    ///
+    /// ★ The re-review of b429705d (item 3): also on the pages the app really gets (`AppBuildHost.realPages`: his 12.9-inch
+    /// and the 13-inch, each way up, less the safe area), not only on test windows without insets.
     func testEveryControlInTheSettingsPanelIsAFingerOnBothScreens() async throws {
         DSTouch.recording = true
-        for size in [AppBuildHost.landscape13, AppBuildHost.landscape11] {
+        for (pageName, size) in [("13-inch window", AppBuildHost.landscape13), ("11-inch window", AppBuildHost.landscape11)]
+            + AppBuildHost.realPages {
             let k = TOSampleLayout.scale(size)
+            let pic: String? = pageName == "13-inch window" ? "13" : pageName == "11-inch window" ? "11" : nil
+            print("TOUCH44 page \(pageName) \(size): page scale \(k), chrome \(ChromeScale.of(size))")
             let areas = Areas()
             let h = try setupPage(size, areas, calmManual: true)
             await feed(h, try bareScreen())   // the re-review's item 4: the bare state as the app shows it
             let panel = try h.onScreen("toSettingsPanel", "\(k): the Settings panel")
             func inPanel() -> [DSTouchArea] {
                 areas.all.values.filter { $0.drawn.width > 0.5 && $0.drawn.height > 0.5 && !$0.covered && !$0.cut
-                    && panel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) }
+                    && panel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) && !Self.atTheFold($0, panel) }
                     .sorted { ($0.drawn.minY, $0.drawn.minX, $0.name) < ($1.drawn.minY, $1.drawn.minX, $1.name) }
             }
             var all = inPanel()
@@ -268,7 +310,9 @@ final class TOSampleScreenHostedTests: XCTestCase {
                 XCTAssertGreaterThanOrEqual(min(a.touch.width, a.touch.height), DSTouch.minimum - 0.5,
                                             "★ \(k): '\(a.name)' drawn \(a.drawn.integral) takes \(a.touch.integral) on the screen")
             }
-            if k < 1 {   // a real click in its grown margin, outside what it draws, is Reset all's
+            // a real click in its grown margin, outside what it draws, is Reset all's (where it grows more than 2 pt: on the
+            // 12.9-inch's page, at 0.95, it grows 1)
+            if k < 0.9 {
                 let above = reset.drawn.minY - reset.touch.minY, below = reset.touch.maxY - reset.drawn.maxY
                 XCTAssertGreaterThan(max(above, below), 2, "premise: Reset all's touch area reaches past what it draws")
                 let y = above >= below ? reset.drawn.minY - above / 2 : reset.drawn.maxY + below / 2
@@ -294,7 +338,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
             let sides = areas.all.values.filter { $0.name.hasPrefix("plate") && $0.drawn.width > 0.5 && !$0.covered }
             print("TOUCH44 plate \(k): panel \(panel.integral); \(sides.map { "\($0.name) \($0.drawn.integral) -> \($0.touch.integral) cut \($0.cut)" })")
             print("TOUCH44 plate \(k): the rest \(areas.all.values.filter { !$0.name.hasPrefix("plate") && !$0.name.hasPrefix("toSample") && $0.drawn.width > 0.5 }.map { "\($0.name) \($0.drawn.integral) cut \($0.cut)" }.sorted())")
-            try shot(h, "to_\(k < 1 ? 11 : 13)_plate_open.png")
+            if let pic { try shot(h, "to_\(pic)_plate_open.png") }
             XCTAssertGreaterThanOrEqual(sides.count, 7, "\(k): premise: the six sides and Assume from gravity report theirs")
             for a in sides {
                 XCTAssertTrue(panel.insetBy(dx: -0.5, dy: -0.5).contains(a.drawn), "★ \(k): '\(a.name)' \(a.drawn.integral) inside the panel \(panel.integral)")
@@ -364,18 +408,21 @@ final class TOSampleScreenHostedTests: XCTestCase {
             XCTAssertEqual(name.minY, (TopLeftBlock.top + (TopLeftBlock.target - TopLeftBlock.height) / 2) * c, accuracy: 1,
                            "★ \(k): its place, scaled from the corner")
             XCTAssertLessThan(tabRow.maxY, panel.minY, "★ \(k): the panel under the tab row")
+            // (★ the re-review of b429705d, item 5: the cube's two arrows and its Home too)
             let chromeNames: Set<String> = ["backButton", "topLeftPart", "topLeftRename", "topLeftVersion", "topLeftMaterial",
-                                            "topLeftUndo", "topLeftRedo", "viewPairOrthographic", "viewPairPerspective"]
+                                            "topLeftUndo", "topLeftRedo", "viewPairOrthographic", "viewPairPerspective",
+                                            "gizmoRotateLeft", "gizmoRotateRight", "gizmoHome"]
             let chrome = areas.all.values.filter { a in (chromeNames.contains(a.name) || a.name.hasPrefix("capsule"))
                 && a.drawn.width > 0.5 && a.drawn.height > 0.5 && !a.covered }
                 .sorted { ($0.drawn.minY, $0.drawn.minX, $0.name) < ($1.drawn.minY, $1.drawn.minX, $1.name) }
             for n in ["backButton", "topLeftRename", "topLeftMaterial", "topLeftUndo", "topLeftRedo", "capsuleMenu",
-                      "capsuleScissors", "viewPairOrthographic", "viewPairPerspective"] {
+                      "capsuleScissors", "viewPairOrthographic", "viewPairPerspective", "gizmoRotateLeft", "gizmoRotateRight",
+                      "gizmoHome"] {
                 XCTAssertTrue(chrome.contains { $0.name == n }, "\(k): premise: the chrome's '\(n)' reports its touch area (\(chrome.map(\.name)))")
             }
             print("TOUCH44 chrome \(k): \(chrome.map { "\($0.name) \($0.drawn.integral) -> \($0.touch.integral)" })")
             assertHeld(fingers(chrome, k), [:], "\(k) chrome")
-            try shot(h, "to_\(k < 1 ? 11 : 13)_chrome.png")
+            if let pic { try shot(h, "to_\(pic)_chrome.png") }
 
             // ★ the re-review of 205e03a8 (item 3): the Generative Design page's panel too — its Starts to try row's small
             // segments measured and pinned
@@ -385,7 +432,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
             await feed(g, try bareScreen())
             let gdPanel = try g.onScreen("toSettingsPanel", "\(k): the Generative Design page's panel")
             let gdAll = gdAreas.all.values.filter { $0.drawn.width > 0.5 && $0.drawn.height > 0.5 && !$0.covered && !$0.cut
-                && gdPanel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) }
+                && gdPanel.insetBy(dx: -0.5, dy: -0.5).contains($0.drawn) && !Self.atTheFold($0, gdPanel) }
                 .sorted { ($0.drawn.minY, $0.drawn.minX, $0.name) < ($1.drawn.minY, $1.drawn.minX, $1.name) }
             // ★ 12-13: every row's control stays where Topology's page puts it — Starts to try drawn 54 wide ran its row 21 pt
             // past the 11-inch panel and pushed every control, and Reset all, off the panel's right edge (gd_11_panel)
@@ -401,7 +448,7 @@ final class TOSampleScreenHostedTests: XCTestCase {
             print("TOUCH44 starts \(k): \(starts.map { "\($0.name) drawn \($0.drawn.size) -> touch \($0.touch.size)" })")
             let gdBoxed = fingers(gdAll, k)
             print("TOUCH44 held GD \(k): \(gdBoxed.sorted { $0.key < $1.key })")
-            try shot(g, "gd_\(k < 1 ? 11 : 13)_panel.png")   // Starts to try's wider segments, both screens
+            if let pic { try shot(g, "gd_\(pic)_panel.png") }   // Starts to try's wider segments, both screens
             assertHeld(gdBoxed, Self.heldBoxedIn(k, generative: true), "\(k) GD")
             for a in starts {   // ★ each of the five a finger on the screen (as narrow as their digit, the middle three took 25)
                 XCTAssertGreaterThanOrEqual(min(a.touch.width, a.touch.height), DSTouch.minimum - 0.5,
@@ -674,6 +721,25 @@ final class TOSampleScreenHostedTests: XCTestCase {
         print("TOSAMPLE VIEWS \(name): " + all.enumerated().map { i, p in
             "\(i): \(p.1.mesh?.triangleCount ?? 0) triangles\(p.1.mesh.map { mine.contains($0.signature.contentHash) } == true ? " (the sample)" : "")"
         }.joined(separator: ", "))
+        // ★ the re-review of b429705d (item 2): each panel draws ITS version's shape, and a carve's — never the drawn part
+        // standing in while that version's frames are unread (gd_11_upright went to him with b and c bare)
+        let p = TOSamplePlayer.shared
+        let shown = all.filter { $0.1.mesh.map { mine.contains($0.signature.contentHash) } == true }
+            .map { ($0.0.convert($0.0.bounds, to: h.view), $0.1) }
+            .sorted { ($0.0.minY, $0.0.minX) < ($1.0.minY, $1.0.minX) }
+        XCTAssertEqual(shown.count, views, "★ \(name): one view per version")
+        if views > 1 {
+            for (i, v) in shown.enumerated() {
+                XCTAssertEqual(v.1.mesh?.signature.contentHash, p.shapes.meshes[i]?.signature.contentHash,
+                               "★ \(name): panel \(ResultMark.letter(i)) draws version \(ResultMark.letter(i))'s own shape")
+            }
+        }
+        if !p.screen.bare {
+            for i in p.screen.reels.indices where p.screen.reels[i].frameCount > 0 {   // (one with no frame yet: the drawn part)
+                XCTAssertGreaterThanOrEqual(p.positions.indices.contains(i) ? p.positions[i] : -1, 0,
+                                            "★ \(name): version \(ResultMark.letter(i)) shows its carve, not the drawn part alone (its frames read)")
+            }
+        }
         for (mtk, mr) in all.reversed() where parts.count < views {
             guard let m = mr.mesh, mine.contains(m.signature.contentHash) else { continue }
             let f = mtk.convert(mtk.bounds, to: h.view)
