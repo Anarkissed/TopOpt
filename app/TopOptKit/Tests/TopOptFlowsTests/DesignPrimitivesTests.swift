@@ -139,7 +139,7 @@ final class DesignPrimitivesTests: XCTestCase {
         XCTAssertEqual(DesignPrimitivesCopy.addNote(count: 6), "Up to 6 boxes and cylinders")   // ★ B2 (U4)
         XCTAssertEqual(DesignPrimitivesCopy.addNote(count: 2), "Positive: allow mass to grow here \u{00B7} Negative: no mass here")
         XCTAssertEqual(DesignPrimitivesCopy.count(2), "2 of 6")
-        XCTAssertEqual(TopologySetupRow.designBox.title, "Allow growth here")
+        XCTAssertEqual(TopologySetupRow.designBox.title, "Design box")   // ★ his 12-13 ruling
     }
 
     func testBoxAndCylinderFields() {

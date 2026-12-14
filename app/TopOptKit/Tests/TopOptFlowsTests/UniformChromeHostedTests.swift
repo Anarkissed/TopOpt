@@ -31,22 +31,35 @@ final class UniformChromeHostedTests: XCTestCase {
     func checkShape(_ b: Block, _ page: String, _ size: CGSize) {
         // ★ 11-12 (#362's B10 census: "the top-left block's ‹ and name pill are 42 pt tall on every page"; design-system §1:
         // every tap target ≥ 44 × 44): Back, the name and the material are 44 pt tall targets. Their pills are still drawn 42.
-        XCTAssertGreaterThanOrEqual(b.back.height, 44, "\(page) \(size): Back is a 44 pt target")
-        XCTAssertGreaterThanOrEqual(b.back.width, 44, "\(page) \(size): Back is a 44 pt target")
-        XCTAssertGreaterThanOrEqual(b.rename.height, 44, "\(page) \(size): the name is a 44 pt target")
-        XCTAssertGreaterThanOrEqual(b.rename.width, 44, "\(page) \(size): the name is a 44 pt target")
-        XCTAssertGreaterThanOrEqual(b.material.height, 44, "\(page) \(size): the material is a 44 pt target")
-        XCTAssertGreaterThanOrEqual(b.material.width, 44, "\(page) \(size): the material is a 44 pt target")
-        XCTAssertEqual(b.name.height, TopLeftBlock.height, accuracy: 0.5, "\(page) \(size): the name pill is still drawn 42 (the look kept)")
+        // ★ His 12-13 ruling (31 b): the chrome — this block with it — is drawn at the page's scale c (ChromeScale.of: 1 on the
+        // 13-inch and larger, 0.79 on the 11-inch window), so each is drawn 44 × c and the pill 42 × c; on the screen each
+        // still takes 44 pt, invisibly (its shared touch target's growth, under the app's touch space: TOSampleScreenHosted-
+        // Tests' chrome check measures that on every real page; this host has no touch space, so it reads what is drawn).
+        let c = ChromeScale.of(size)
+        XCTAssertGreaterThanOrEqual(b.back.height, 44 * c - 0.5, "\(page) \(size): Back is a 44 pt target (× \(c))")
+        XCTAssertGreaterThanOrEqual(b.back.width, 44 * c - 0.5, "\(page) \(size): Back is a 44 pt target (× \(c))")
+        XCTAssertGreaterThanOrEqual(b.rename.height, 44 * c - 0.5, "\(page) \(size): the name is a 44 pt target (× \(c))")
+        XCTAssertGreaterThanOrEqual(b.rename.width, 44 * c - 0.5, "\(page) \(size): the name is a 44 pt target (× \(c))")
+        XCTAssertGreaterThanOrEqual(b.material.height, 44 * c - 0.5, "\(page) \(size): the material is a 44 pt target (× \(c))")
+        XCTAssertGreaterThanOrEqual(b.material.width, 44 * c - 0.5, "\(page) \(size): the material is a 44 pt target (× \(c))")
+        XCTAssertEqual(b.name.height, TopLeftBlock.height * c, accuracy: 0.5, "\(page) \(size): the name pill is still drawn 42 (the look kept, × \(c))")
         // the targets reach the row's 44: 1 pt over and under the drawn pill (as every pill button's, B10), never past its ends
-        let pill = b.name.insetBy(dx: -0.5, dy: -1.5)
+        let pill = b.name.insetBy(dx: -0.5, dy: -(1 * c + 0.5))
         XCTAssertTrue(pill.contains(b.rename) && pill.contains(b.material), "\(page) \(size): the name and the material sit in the name pill")
         XCTAssertLessThanOrEqual(b.rename.maxX, b.material.minX + 0.5, "\(page) \(size): the name's target, then the material's")
         for (f, n) in [(b.undo, "Undo"), (b.redo, "Redo")] {
-            XCTAssertGreaterThanOrEqual(f.width, 44, "\(page) \(size): \(n) ≥ 44 pt"); XCTAssertGreaterThanOrEqual(f.height, 44, "\(page) \(size): \(n) ≥ 44 pt")
+            XCTAssertGreaterThanOrEqual(f.width, 44 * c - 0.5, "\(page) \(size): \(n) ≥ 44 pt (× \(c))")
+            XCTAssertGreaterThanOrEqual(f.height, 44 * c - 0.5, "\(page) \(size): \(n) ≥ 44 pt (× \(c))")
         }
         XCTAssertLessThan(b.back.maxX, b.name.minX, "\(page): Back, then the name"); XCTAssertLessThan(b.name.maxX, b.undo.minX + 1, "\(page): then Undo")
-        XCTAssertEqual(b.stageRowTop - max(b.back.maxY, b.name.maxY, b.undo.maxY), 8, accuracy: 3, "\(page) \(size): the stage row 8 pt under it")
+        if page == "Edit faces" && c < 1 {
+            // (Edit faces' own row is not drawn at the chrome's scale yet: at its 13-inch place, as measured. Every page
+            // scales in R31; his 12-14 order: nothing more for the smaller screen in R30)
+            XCTAssertEqual(b.stageRowTop, StageCapsuleLayout.capsuleTop, accuracy: 1, "\(page) \(size): its row where it was")
+        } else {
+            XCTAssertEqual(b.stageRowTop - max(b.back.maxY, b.name.maxY, b.undo.maxY), 8 * c, accuracy: 3,
+                           "\(page) \(size): the stage row 8 pt under it (× \(c))")
+        }
     }
 
     /// ★ Note 20 ("Has the words 'on the part' next to the scissors icon"), the reviewer's Q3 (c) of 2026-11-03: the words
@@ -126,7 +139,9 @@ final class UniformChromeHostedTests: XCTestCase {
                 XCTAssertEqual(b.back, first.back, "\(size): ★ Back on \(page) sits where it sits on Topology Setup")
                 XCTAssertEqual(b.name.origin, first.name.origin, "\(size): ★ the name pill on \(page)")
                 XCTAssertEqual(b.name.height, first.name.height, "\(size): the name pill's height on \(page)")
-                XCTAssertEqual(b.stageRowTop, first.stageRowTop, accuracy: 0.5, "\(size): ★ the stage row on \(page)")
+                if page != "Edit faces" || ChromeScale.of(size) == 1 {   // (Edit faces' row: above)
+                    XCTAssertEqual(b.stageRowTop, first.stageRowTop, accuracy: 0.5, "\(size): ★ the stage row on \(page)")
+                }
             }
         }
     }

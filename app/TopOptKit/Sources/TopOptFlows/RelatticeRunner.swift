@@ -679,19 +679,24 @@ public enum RelatticeRun {
         }
         let provSource = provRoot?["source"] as? [String: Any]
         let achieved = (provSource?["achieved_volume_fraction"] as? Double) ?? 0
-        let variant = OptimizeVariant(
+        // ★ core's margin and verdict for the LATTICED object, as it stated them (`RelatticeStated`, shared with this iPad's
+        // run); none stated → unknown (no tick, no made-up number, never a fail)
+        let stated = RelatticeStated.facts(receipt: receipt, provenance: provenance)
+        let verdict = RelatticeStated.verdict(stated)
+        var variant = OptimizeVariant(
             requestedVolumeFraction: inputs.requestedVolumeFraction,
             achievedVolumeFraction: achieved,
-            massGrams: block?.massGrams ?? 0,
+            massGrams: stated.massGrams > 0 ? stated.massGrams : block?.massGrams ?? 0,
             supportVolumeVoxels: block?.supportVolumeVoxels ?? 0,
             meshTriangleCount: mesh.indices.count / 3,
-            worstCaseMargin: 0, accepted: true, v3Passes: true,
+            worstCaseMargin: verdict.margin, accepted: verdict.accepted, v3Passes: verdict.accepted,
             meshVertices: mesh.vertices, meshIndices: mesh.indices,
             vonMisesField: block?.vonMises ?? [],
             displacementField: block?.displacement ?? [])
+        variant.marginEffective = RelatticeStated.shownMargin(stated)
         let outcome = OptimizeOutcome(
             variants: [variant], stoppedOnMargin: false, cancelled: false,
-            acceptedCount: 1,
+            acceptedCount: variant.accepted ? 1 : 0,
             voxelVolumeMM3: fields.map { $0.voxelVolumeMM3 } ?? 0,
             gridNx: fields?.gridNx ?? 0, gridNy: fields?.gridNy ?? 0,
             gridNz: fields?.gridNz ?? 0,
@@ -704,5 +709,153 @@ public enum RelatticeRun {
                 (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] })
         }
         return result
+    }
+}
+
+// MARK: - ★ his 12-11: a variant lattice on this iPad alone
+
+/// ★ HIS 12-11 ("I definitely want lattices to be able to run on the iPad alone as well"): with no Mac chosen, "Lattice this
+/// variant" runs HERE through the bridge's `run_lattice_job` (bridge.cpp) → core's own `lattice_variant_job`, the function
+/// the Mac's CLI runs. The job is the SAME document the worker is sent; the only keys touched are the two the worker itself
+/// rewrites as it saves the upload (topopt_worker.py: `model` → the saved model's name, `variant.design` → "design.bin"), so
+/// core resolves both beside the job exactly as on the Mac. The design is the run's own design.bin bytes, unchanged.
+///
+/// What differs from the worker, said here: no `/health` core check (this IS the app's core); no `fields.bin` (the worker's
+/// own analysis pass) — so the result carries no mass, stress field or grid until step 14's reader fills them (the seam);
+/// no cancel mid-run (the bridge takes no cancel flag, as for every on-device lattice run); the model's `.faces` sidecar is
+/// not beside the job (the worker path does not send it either).
+public enum RelatticeOnDevice {
+    /// The staged job: a folder of its own (never the project's), with the job, the design and a link to the model.
+    public struct Staged: Equatable {
+        public let jobDir: URL
+        public let jobPath: URL
+        public let outDir: URL
+    }
+
+    public static let designName = "design.bin"
+
+    /// The job as the worker saves it: `model` → the model's own file name, `variant.design` → "design.bin"; nothing else.
+    public static func jobAsTheWorkerSavesIt(_ jobJSON: Data, modelName: String) throws -> Data {
+        guard var doc = (try? JSONSerialization.jsonObject(with: jobJSON)) as? [String: Any] else {
+            throw RelatticeError("the re-lattice job is not readable JSON")
+        }
+        doc["model"] = modelName
+        if var v = doc["variant"] as? [String: Any] { v["design"] = designName; doc["variant"] = v }
+        return try JSONSerialization.data(withJSONObject: doc, options: [.sortedKeys])
+    }
+
+    /// Writes the job, the design and a link to the model into a new folder under `root`.
+    public static func stage(jobJSON: Data, designBin: Data, modelPath: String,
+                             root: URL = FileManager.default.temporaryDirectory) throws -> Staged {
+        let fm = FileManager.default
+        let dir = root.appendingPathComponent("relattice-\(UUID().uuidString)", isDirectory: true)
+        let out = dir.appendingPathComponent("out", isDirectory: true)
+        try fm.createDirectory(at: out, withIntermediateDirectories: true)
+        let modelName = (modelPath as NSString).lastPathComponent
+        try fm.createSymbolicLink(at: dir.appendingPathComponent(modelName),
+                                  withDestinationURL: URL(fileURLWithPath: modelPath))
+        try designBin.write(to: dir.appendingPathComponent(designName))
+        let job = dir.appendingPathComponent("job.json")
+        try jobAsTheWorkerSavesIt(jobJSON, modelName: modelName).write(to: job)
+        return Staged(jobDir: dir, jobPath: job, outDir: out)
+    }
+
+    /// ★ The result as CORE stated it, never a number made up here: the margin and verdict of the LATTICED object
+    /// (`RelatticeStated`, the same reading as the Mac's re-lattice — not the bridge's `marginWorstCase`, which is the SOLID
+    /// design's reproduction margin), core's achieved fraction, the receipt's mass (0 → "n/a" on Results).
+    static func outcome(stated: RelatticeStated.Facts, achievedVolumeFraction: Double, requestedVolumeFraction: Double,
+                        mesh: (vertices: [Float], indices: [Int32])) -> OptimizeOutcome {
+        let verdict = RelatticeStated.verdict(stated)
+        var v = OptimizeVariant(
+            requestedVolumeFraction: requestedVolumeFraction,
+            achievedVolumeFraction: achievedVolumeFraction,
+            massGrams: stated.massGrams, supportVolumeVoxels: 0,   // ★ seam: step 14's reader for the rest
+            meshTriangleCount: mesh.indices.count / 3,
+            worstCaseMargin: verdict.margin, accepted: verdict.accepted, v3Passes: verdict.accepted,
+            meshVertices: mesh.vertices, meshIndices: mesh.indices)
+        v.marginEffective = RelatticeStated.shownMargin(stated)
+        return OptimizeOutcome(variants: [v], stoppedOnMargin: false, cancelled: false, acceptedCount: v.accepted ? 1 : 0)
+    }
+
+    /// Runs the staged job here and reads its files by the names the worker serves them under.
+    public static func run(jobJSON: Data, designBin: Data, modelPath: String, requestedVolumeFraction: Double,
+                           materialsPath: String, rulesPath: String) throws -> RelatticeResult {
+        let staged = try stage(jobJSON: jobJSON, designBin: designBin, modelPath: modelPath)
+        defer { try? FileManager.default.removeItem(at: staged.jobDir) }
+        let r = try TopOptKit.runLatticeJob(jobPath: staged.jobPath.path, jobDir: staged.jobDir.path,
+                                            outDir: staged.outDir.path, materialsPath: materialsPath, rulesPath: rulesPath)
+        func file(_ name: String) -> Data? {
+            guard let d = try? Data(contentsOf: staged.outDir.appendingPathComponent(name)), !d.isEmpty else { return nil }
+            return d
+        }
+        let vfTag = String(format: "%03d", Int((requestedVolumeFraction * 100).rounded()))
+        guard let meshData = file("variant_\(vfTag)_lattice.stl")
+                ?? r.meshPaths.first.flatMap({ try? Data(contentsOf: URL(fileURLWithPath: $0)) }) else {
+            throw RelatticeError("the re-lattice finished but wrote no latticed mesh — not showing an empty part.")
+        }
+        let mesh = MeshExport.parseBinarySTL(meshData)
+        guard !mesh.vertices.isEmpty, !mesh.indices.isEmpty else {
+            throw RelatticeError("the latticed mesh is unreadable (\(meshData.count) bytes) — not showing an empty part.")
+        }
+        let provenance = file("lattice_variant.json")
+        let receipt = file("variant_\(vfTag)_lattice.report.json")
+        let made = outcome(stated: RelatticeStated.facts(receipt: receipt, provenance: provenance),
+                           achievedVolumeFraction: r.achievedVolumeFraction,
+                           requestedVolumeFraction: requestedVolumeFraction, mesh: mesh)
+        var result = RelatticeResult(outcome: made, receiptJSON: receipt,
+                                     provenanceJSON: provenance,
+                                     spanText: file("variant_\(vfTag)_lattice_SPANS.txt").flatMap { String(data: $0, encoding: .utf8) })
+        if LatticeReport.PlanLaid.jobCarriesPlan(jobJSON) {
+            result.planLaid = LatticeReport.PlanLaid(runInfo: file("run_info.json").flatMap {
+                (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] })
+        }
+        return result
+    }
+}
+
+// MARK: - ★ what core stated about a re-latticed object (the Mac's run and this iPad's)
+
+/// ★ ONE READING for both re-lattice paths (#362, 12-11: "no hand-typed 0 / accepted"). Core states the LATTICED object's
+/// composite certification in `lattice_variant.json` (run_job.cpp: `lattice.lattice_margin_worst_case`, `lattice_accepted` —
+/// written for every kind a `lattice_variant` job lays) and in the per-variant receipt (`lattice_margin_worst_case`,
+/// `lattice_accepted`, `lattice_mass_grams`, read by `LatticeVariantAlternative.receiptFacts`). The provenance's verdict comes
+/// first (it carries core's own finish rule: a full skin is never "accepted"), the receipt fills what it leaves out.
+public enum RelatticeStated {
+    public struct Facts: Equatable, Sendable {
+        /// nil: not stated.
+        public let margin: Double?
+        public let accepted: Bool?
+        /// 0: not stated (Results shows "n/a").
+        public let massGrams: Double
+        /// core's `lattice_margin_effective` (its one shown number for the latticed object); nil: not stated.
+        public let marginEffective: Double?
+        public init(margin: Double?, accepted: Bool?, massGrams: Double, marginEffective: Double? = nil) {
+            self.margin = margin; self.accepted = accepted; self.massGrams = massGrams; self.marginEffective = marginEffective
+        }
+    }
+
+    public static func facts(receipt: Data?, provenance: Data?) -> Facts {
+        let lat = provenance.flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }?["lattice"]
+            as? [String: Any]
+        let r = receipt.map(LatticeVariantAlternative.receiptFacts)
+        return Facts(margin: (lat?["lattice_margin_worst_case"] as? Double) ?? r?.margin,
+                     accepted: (lat?["lattice_accepted"] as? Bool) ?? r?.accepted,
+                     massGrams: r?.massGrams ?? 0,
+                     marginEffective: lat?["lattice_margin_effective"] as? Double)
+    }
+
+    /// The number Results shows (`OptimizeVariant.marginEffective`): core's own for the latticed object — never the solid's
+    /// infill knockdown laid on top of a composite margin (the struts are not infill). nil when no verdict is stated (unknown).
+    public static func shownMargin(_ f: Facts) -> Double? {
+        guard f.accepted != nil else { return nil }
+        let m = f.marginEffective ?? f.margin
+        return m.map { max($0, 0) }
+    }
+
+    /// Stated → core's margin and verdict (a stated fail stays a fail). Not stated → UNKNOWN: margin 0 — which Results shows
+    /// as "n/a" with no tick and no strength line — and shown as a result (never turned into a fail).
+    public static func verdict(_ f: Facts) -> (margin: Double, accepted: Bool) {
+        guard let a = f.accepted else { return (0, true) }   // no verdict stated: unknown
+        return (max(f.margin ?? 0, 0), a)   // the verdict stands; an unstated number stays 0 ("n/a")
     }
 }

@@ -148,7 +148,7 @@ final class CornerDrawersHostedTests: XCTestCase {
                                      "\(size): ★ above the buttons")
             for k in ["optimizeSplit", "setupChip"] { try h.probe(k, "\(size): \(k) uncovered", covers: ["topologySplitMoreDrawer"]) }
             let offered = try XCTUnwrap(CornerMoreDrawer.probe["topologySplitMore"]).map(\.title)
-            XCTAssertEqual(offered, [TopologyRunCopy.optimizeThenLattice, "Lattice the part (no optimization)"], "the menu's two")
+            XCTAssertEqual(offered, [TopologyRunCopy.optimizeThenLattice, "Lattice the part (as drawn)"], "the menu’s two")   // ★ RE-PINNED (stage 7 step 17, appendix B). Was: "Lattice the part (no optimization)"
             try h.tap("setupChip", "\(size): Settings", settle: 1.2)
             XCTAssertNil(h.frames.all["topologySplitMoreDrawer"], "\(size): ★ Settings hides it")
         }

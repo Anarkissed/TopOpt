@@ -67,8 +67,9 @@ final class LatticeStructuralSteppedGateTests: XCTestCase {
                       "★ the variant page's pass")
         XCTAssertTrue(ws.contains("guard LatticeStructuralSteppedGate.refusal(project.lattice) == nil else { return nil }"),
                       "★ the variant job's backstop")
-        XCTAssertTrue(try src("LatticePage.swift").contains("?? LatticeStructuralSteppedGate.refusal(project.lattice))"),
-                      "★ the page's Optimize")
+        // ★ RE-PINNED (release 30, stage 7 step 22, his 12-10 "Definitely A"): the Lattice page's own Optimize is gone
+        XCTAssertFalse(try src("LatticePage.swift").contains("?? LatticeStructuralSteppedGate.refusal(project.lattice))"),
+                       "★ no page Optimize")
         XCTAssertTrue(try src("ProjectModel.swift").contains("?? LatticeStructuralSteppedGate.refusal(lattice)"),
                       "★ a variant's job")
         let wiz = try src("LatticeSetupWizard.swift")

@@ -99,13 +99,13 @@ final class LatticeOldRetainedRunTests: XCTestCase {
         XCTAssertTrue(sentence(p, err).hasSuffix("Optimize again with this wall, or set the wall to 1 mm."), sentence(p, err))
         p.writeLatticeDepthMM(.face(group: gid, face: 1), mm: 1)
         XCTAssertTrue(try coreErrors(p, retained: old).allSatisfy { $0.1 == nil }, "★ 1 mm + its 4 mm expand = the 5 mm skin")
-        // the bare form, and the banner still carries the one tap
+        // the bare form, on the banner (★ release 30 step 22: no tap — the page's Optimize is gone)
         let bare = LatticeVariantProtectionTie.sentence(.init(faceID: 1, protectionMM: 5, wallMM: 25), wallName: "Face 1", setToMM: nil)
         XCTAssertEqual(bare, "This result was optimized with a 5 mm protected skin under Face 1, but the wall is 25 mm deep. "
                        + "Optimize again with this wall.")
         let b = try XCTUnwrap(LatticePageBanner.derive(simPhase: .idle, simStale: false, optimizing: false, runFailure: nil,
-                                                       variantJobRefusal: bare, optimizeEnabled: true))
-        XCTAssertEqual(b.body, bare); XCTAssertEqual(b.actionLabel, "Optimize again", "★ Optimize again only")
+                                                       variantJobRefusal: bare))
+        XCTAssertEqual(b.body, bare); XCTAssertNil(b.actionLabel, "★ step 22: no page Optimize to tap")
         var root = URL(fileURLWithPath: #filePath); for _ in 0..<3 { root.deleteLastPathComponent() }
         let pm = try String(contentsOf: root.appendingPathComponent("Sources/TopOptFlows/ProjectModel.swift"), encoding: .utf8)
         XCTAssertTrue(pm.contains("let settable = setTo >= LatticeSlabDepth.minMM - 1e-9"), "the wall's own minimum, one constant")
@@ -198,21 +198,18 @@ final class LatticeOldRetainedRunTests: XCTestCase {
         XCTAssertEqual(LatticeVariantProtectionTie.mm(24.15), "24.15")
     }
 
-    /// Where it shows: the banner (before any tap, one tap to Optimize again), the disabled
-    /// "Lattice this variant", the drawer — and the forecast is never sent.
-    func testItIsSaidBeforeAnyTapWithOneTapToOptimizeAgain() throws {
+    /// Where it shows: the banner (before any tap; ★ release 30 step 22: its one tap to Optimize again went with the page's
+    /// Optimize), the disabled "Lattice this variant", the drawer — and the forecast is never sent.
+    func testItIsSaidBeforeAnyTap() throws {
         let s = "This result was optimized with a 5 mm protected skin under Face 1, but the wall is 20 mm deep. "
             + "Optimize again with this wall, or set the wall to 5 mm."
         let b = try XCTUnwrap(LatticePageBanner.derive(simPhase: .idle, simStale: false, optimizing: false, runFailure: nil,
-                                                       variantJobRefusal: s, optimizeEnabled: true))
+                                                       variantJobRefusal: s))
         XCTAssertEqual(b.kind, .variantJobRefused)
         XCTAssertEqual(b.body, s)
-        XCTAssertEqual(b.actionLabel, "Optimize again", "★ the one tap")
-        XCTAssertNil(LatticePageBanner.derive(simPhase: .idle, simStale: false, optimizing: false, runFailure: nil,
-                                              variantJobRefusal: s, optimizeEnabled: false)?.actionLabel,
-                     "no tap when Optimize itself is closed")
+        XCTAssertNil(b.actionLabel, "★ step 22: no tap (the page's Optimize is gone)")
         XCTAssertEqual(LatticePageBanner.derive(simPhase: .running, simStale: false, optimizing: false, runFailure: nil,
-                                                variantJobRefusal: s, optimizeEnabled: true)?.kind, .simRunning,
+                                                variantJobRefusal: s)?.kind, .simRunning,
                        "a running sim keeps its Cancel")
         XCTAssertNil(LatticePageBanner.derive(simPhase: .idle, simStale: false, optimizing: false, runFailure: nil),
                      "control: nothing to say")
@@ -229,8 +226,7 @@ final class LatticeOldRetainedRunTests: XCTestCase {
         XCTAssertTrue(ws.contains("if let why = job.coreRefusal { model.toast = why; return }"), "the run")
         XCTAssertTrue(ws.contains("if let why = job.coreRefusal { throw RelatticeError(why) }"), "Check sizes")
         XCTAssertTrue(ws.contains("variantJobCoreRefusal: pass.coreRefusal,"), "the page gets it")
-        XCTAssertTrue(page.contains("case .variantJobRefused: if actions.optimize.enabled { onOptimize() }"),
-                      "★ the one tap is the Optimize path itself")
-        XCTAssertTrue(page.contains("variantJobRefusal: variantJobCoreRefusal,"), "the banner reads it")
+        XCTAssertTrue(page.contains("case .variantJobRefused: break"), "★ step 22: the banner's tap went with the page's Optimize")
+        XCTAssertTrue(page.contains("variantJobRefusal: variantJobCoreRefusal)"), "the banner reads it")
     }
 }

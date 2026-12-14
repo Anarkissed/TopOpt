@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <utility>
+#include <mutex>
 
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepGProp.hxx>
@@ -170,6 +171,12 @@ StepModel import_step_file(const std::string& path,
     if (!probe) throw StepError("cannot open STEP file: " + path);
   }
 
+  // ONE STEP IMPORT AT A TIME (the reviewer's N7 ruling, 12-12): OCCT's STEP reader is not safe to run twice at once,
+  // and on the iPad the Quality list's memory figure (bridge carve_memory_estimate_gb) can overlap a run's own import.
+  // Every STEP import in the app and the CLI comes through here; the lock covers the reader, the meshing and the face
+  // reading (every OCCT call on the shape). It changes no result.
+  static std::mutex step_import_mutex;
+  const std::lock_guard<std::mutex> one_at_a_time(step_import_mutex);
   STEPControl_Reader reader;
   if (reader.ReadFile(path.c_str()) != IFSelect_RetDone)
     throw StepError("not a readable STEP file: " + path);

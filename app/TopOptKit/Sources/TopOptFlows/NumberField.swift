@@ -41,6 +41,8 @@ struct NumberField: View {
     var alsoLit = false
     /// ★ B9 Setup: the word it shows in place of the number until a drag or a typed value ("mixed": the faces differ).
     var word: String? = nil
+    /// ★ His screen rule (12-11): the box as drawn, scaled with its page (1: as designed); its target stays 44 pt.
+    var scale: CGFloat = 1
     /// Commit, in the unit it shows: once per pad close, once per drag release, once per − / +.
     let onCommit: (Double) -> Void
 
@@ -70,13 +72,19 @@ struct NumberField: View {
     var body: some View {
         HStack(spacing: DS.Space.xs) {
             if steps { stepButton(-1) }
-            Button { pending = nil; setOpen(true) } label: {
-                face
-                    .frame(height: Self.target)
-                    .contentShape(Rectangle())
+            // ★ release 30 (the re-review's must fix 1): a shared touch target — its 44 pt frame is 44 of the PAGE's points, so
+            // on a page scaled down (the TO Settings page on the 11-inch) it took 35 on the screen; the target grows the tap
+            // back to 44 there, invisibly. The pad still opens beside the box as drawn (it hangs on the wrapper).
+            DSTouchTarget("numberField-\(key)") { pad in
+                Button { pending = nil; setOpen(true) } label: {
+                    face
+                        .frame(height: Self.target)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
+                .highPriorityGesture(drag)
             }
-            .buttonStyle(.plain)
-            .highPriorityGesture(drag)
             .numberPad(padBinding,
                        config: .init(title: title, unit: spec.unit, allowsDecimal: spec.decimals > 0,
                                      allowsNegative: allowsNegative, range: range, clampsOnClose: false),
@@ -107,43 +115,47 @@ struct NumberField: View {
     /// The box: the number, its unit, the ↕ hint; the accent edge while its pad is open or a drag is live.
     private var face: some View {
         let lit = isOpen || scrub != nil || alsoLit
-        return HStack(spacing: 4) {
+        let s = scale
+        return HStack(spacing: 4 * s) {
             Text(shown)
-                .font(.system(size: 14, weight: .semibold)).monospacedDigit()
+                .font(.system(size: 14 * s, weight: .semibold)).monospacedDigit()
                 .foregroundStyle(DS.Color.textPrimary.color)
                 .lineLimit(1).fixedSize()
                 .accessibilityIdentifier("numberField-\(key)-value")
             if unitShown, !spec.unit.isEmpty {
-                Text(spec.unit).font(.system(size: 12, weight: .semibold))
+                Text(spec.unit).font(.system(size: 12 * s, weight: .semibold))
                     .foregroundStyle(DS.Color.textTertiary.color)
                     .lineLimit(1).fixedSize()
             }
             Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 8, weight: .bold))
+                .font(.system(size: 8 * s, weight: .bold))
                 .foregroundStyle((size == .withHandle ? DS.Color.accent : DS.Color.textTertiary).color)
         }
-        .padding(.horizontal, 9)
-        .frame(minWidth: size.minWidth, alignment: .trailing)
-        .frame(height: Self.height)
-        .background(RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous).fill(DS.Color.fillSubtle.color)
-            .overlay(RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
-                .strokeBorder((lit ? DS.Color.accent : DS.Color.strokeStrong).color, lineWidth: lit ? 1.5 : 1)))
+        .padding(.horizontal, 9 * s)
+        .frame(minWidth: size.minWidth * s, alignment: .trailing)
+        .frame(height: Self.height * s)
+        .background(RoundedRectangle(cornerRadius: DS.Radius.field * s, style: .continuous).fill(DS.Color.fillSubtle.color)
+            .overlay(RoundedRectangle(cornerRadius: DS.Radius.field * s, style: .continuous)
+                .strokeBorder((lit ? DS.Color.accent : DS.Color.strokeStrong).color, lineWidth: (lit ? 1.5 : 1) * s)))
         .background(NumberPad.published("numberFieldBox-\(key)"))
     }
 
     private func stepButton(_ dir: Double) -> some View {
-        Button {
-            let v = spec.snapped(spec.value + dir * spec.step)
-            if abs(v - spec.value) > 1e-12 { onCommit(v) }
-        } label: {
-            Image(systemName: dir < 0 ? "minus" : "plus")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(DS.Color.textPrimary.color)
-                .frame(width: Self.target, height: Self.target)
-                .background(Circle().fill(DS.Color.fillSubtle.color).frame(width: 32, height: 32))
-                .contentShape(Rectangle())
+        DSTouchTarget("numberField-\(key)-\(dir < 0 ? "minus" : "plus")") { pad in   // ★ release 30: as the box (above)
+            Button {
+                let v = spec.snapped(spec.value + dir * spec.step)
+                if abs(v - spec.value) > 1e-12 { onCommit(v) }
+            } label: {
+                Image(systemName: dir < 0 ? "minus" : "plus")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DS.Color.textPrimary.color)
+                    .frame(width: Self.target, height: Self.target)
+                    .background(Circle().fill(DS.Color.fillSubtle.color).frame(width: 32, height: 32))
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(NumberPad.published("numberField-\(key)-\(dir < 0 ? "minus" : "plus")"))
         .accessibilityLabel(dir < 0 ? "Less \(title)" : "More \(title)")
         .accessibilityIdentifier("numberField-\(key)-\(dir < 0 ? "minus" : "plus")")

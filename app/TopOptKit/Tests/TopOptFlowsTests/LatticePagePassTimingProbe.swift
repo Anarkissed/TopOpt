@@ -122,8 +122,7 @@ final class LatticePagePassTimingProbe: XCTestCase {
         func pageBody(forecastJob: Data?) {
             let page = LatticePage(model: model, project: pm, run: RunModel(), sim: LatticeSimModel(),
                                    page: LatticePageModel(), variantContext: ctx, previewOn: .constant(true),
-                                   baseCanOptimize: true, baseSummary: "minimize plastic · self-weight",
-                                   onOptimize: {}, onClose: {}, onBackToSetup: {},
+                                   onClose: {}, onBackToSetup: {},
                                    forecastJob: forecastJob, onMarkWalls: {}, staticRender: true)
                 .frame(width: 1366, height: 1024)
             let r = ImageRenderer(content: page)

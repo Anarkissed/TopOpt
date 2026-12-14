@@ -540,8 +540,125 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   const PlsmKnotLattice& L = v.plsm_lattice;
   const PlsmBasisKind B = v.plsm_basis_kind;
   const std::vector<double>& alpha = v.plsm_alpha;
+  // REMOVE ONLY (trial; MinimizePlasticVariant::plsm_limit): the run held phi at or above its
+  // limit map on the volume fraction's sub-cell samples (x = i + (p + 0.5)/k - 0.5 in cell i), so
+  // the surface is max(phi, the map), the map read between samples by trilinear interpolation on
+  // that sample lattice (exact at the samples). Cells the run never sampled (kept parts, keep-outs,
+  // outside the space) take the value of the nearest sampled point (breadth-first, face steps), so
+  // the map is continuous everywhere: a map that stopped at the sampled cells left a jump there, and
+  // a jump in the field makes a wall in the mesh (the first smoke test: 11 edges shared by three
+  // triangles on the box bottom). Kept parts, keep-outs and the box are applied after, as always.
+  // Empty: phi as always.
+  const int lk = v.plsm_limit_k;
+  const bool lim_on = !v.plsm_limit.empty() && lk > 0 && v.plsm_limit_slot.size() == n;
+  const long LX = static_cast<long>(nx) * lk, LY = static_cast<long>(ny) * lk, LZ = static_cast<long>(nz) * lk;
+  std::vector<double> lim_dense;
+  if (lim_on) {
+    const std::size_t N = static_cast<std::size_t>(LX) * static_cast<std::size_t>(LY) * static_cast<std::size_t>(LZ);
+    const std::size_t kk = static_cast<std::size_t>(lk) * lk * lk;
+    lim_dense.assign(N, 0.0);
+    std::vector<char> have(N, 0);
+    std::vector<std::size_t> queue;
+    queue.reserve(N);
+    for (std::size_t c = 0; c < n; ++c) {
+      const int slot = v.plsm_limit_slot[c];
+      if (slot < 0) continue;
+      const long ci = static_cast<long>(c % nx), cj = static_cast<long>((c / nx) % ny),
+                 ck = static_cast<long>(c / (static_cast<std::size_t>(nx) * ny));
+      for (int r3 = 0; r3 < lk; ++r3)
+        for (int q3 = 0; q3 < lk; ++q3)
+          for (int p3 = 0; p3 < lk; ++p3) {
+            const std::size_t d = (static_cast<std::size_t>(ck * lk + r3) * LY + (cj * lk + q3)) * LX + (ci * lk + p3);
+            lim_dense[d] = v.plsm_limit[static_cast<std::size_t>(slot) * kk + (static_cast<std::size_t>(r3) * lk + q3) * lk + p3];
+            have[d] = 1;
+          }
+    }
+    for (std::size_t d = 0; d < N; ++d)
+      if (have[d]) queue.push_back(d);
+    for (std::size_t q = 0; q < queue.size(); ++q) {
+      const std::size_t d = queue[q];
+      const long x = static_cast<long>(d % LX), y = static_cast<long>((d / LX) % LY), z = static_cast<long>(d / (LX * LY));
+      const long nb[6][3] = {{x - 1, y, z}, {x + 1, y, z}, {x, y - 1, z}, {x, y + 1, z}, {x, y, z - 1}, {x, y, z + 1}};
+      for (const auto& e : nb) {
+        if (e[0] < 0 || e[1] < 0 || e[2] < 0 || e[0] >= LX || e[1] >= LY || e[2] >= LZ) continue;
+        const std::size_t m = (static_cast<std::size_t>(e[2]) * LY + e[1]) * LX + e[0];
+        if (have[m]) continue;
+        have[m] = 1;
+        lim_dense[m] = lim_dense[d];
+        queue.push_back(m);
+      }
+    }
+  }
+  auto lim_at = [&](double x, double y, double z) {
+    const double fx = (x + 0.5) * lk - 0.5, fy = (y + 0.5) * lk - 0.5, fz = (z + 0.5) * lk - 0.5;
+    auto axis = [](double f, long m, long& i0, double& t) {
+      i0 = std::min(m - 2, std::max(0L, static_cast<long>(std::floor(f))));
+      t = std::min(1.0, std::max(0.0, f - i0));
+    };
+    long ax, ay, az;
+    double tx, ty, tz;
+    axis(fx, LX, ax, tx);
+    axis(fy, LY, ay, ty);
+    axis(fz, LZ, az, tz);
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a)
+          acc += (a ? tx : 1.0 - tx) * (b ? ty : 1.0 - ty) * (c ? tz : 1.0 - tz) *
+                 lim_dense[(static_cast<std::size_t>(az + c) * LY + (ay + b)) * LX + (ax + a)];
+    return acc;
+  };
+  // ★ THE CAREFUL STEP'S FILE (stage 7, 12-13; MinimizePlasticVariant::plsm_kept_phi): in a kept
+  // voxel whose surface a drawn body makes (the voxels the stamps below leave to it: its centre in a
+  // declared frozen body, or in a keep region with its solid), the field is what the old re-fit made
+  // phi there, from the skin in the design voxels: within its band (fit_band_voxels, 1.5 cubes) of
+  // that skin phi's own surface (its target there was phi renormalised: the same zero set), beyond it
+  // the clamped distance D (read trilinearly between voxel centres). As one continuous field:
+  // min(max(phi, D - b), D + b), b the band, so the two never meet in a step (D alone, everywhere,
+  // moved the skin where the design meets a kept body by up to a voxel: notches on his stand's
+  // bosses, his bracket's plate face 0.6 mm out). There phi is read by nothing else (a careful step
+  // re-fits only as a backstop, so it drifts with the knots that carry the skin nearby) and the body's
+  // surface is min(field, body): phi under zero past the body printed a lump on it (his stand at 64,
+  // step 2: a kept cell beside a screw column, phi +4.1 at round 11, -0.22 mm at the end; about 1 mm
+  // proud of the column), phi over zero a pocket in a fillet (his motor mount at 32, step 2).
+  // Every other sample: phi as always.
+  const bool kept_on = v.plsm_kept_phi.size() == n && v.plsm_kept_cells.size() == n;
+  const double kept_band = kept_on ? std::max(0.0, to_surface_switch().fit_band_voxels) * h : 0.0;
+  std::vector<char> kept_owned;  // filled below, once the frozen bodies are made
+  auto kept_at = [&](double x, double y, double z) {
+    auto axis = [](double f, int m, int& i0, double& t) {
+      i0 = std::min(std::max(0, m - 2), std::max(0, static_cast<int>(std::floor(f))));
+      t = m < 2 ? 0.0 : std::min(1.0, std::max(0.0, f - i0));
+    };
+    int ax, ay, az;
+    double tx, ty, tz;
+    axis(x, nx, ax, tx);
+    axis(y, ny, ay, ty);
+    axis(z, nz, az, tz);
+    double acc = 0.0;
+    for (int c = 0; c < 2; ++c)
+      for (int b = 0; b < 2; ++b)
+        for (int a = 0; a < 2; ++a) {
+          const int ii = std::min(ax + a, nx - 1), jj = std::min(ay + b, ny - 1), kk = std::min(az + c, nz - 1);
+          acc += (a ? tx : 1.0 - tx) * (b ? ty : 1.0 - ty) * (c ? tz : 1.0 - tz) *
+                 v.plsm_kept_phi[(static_cast<std::size_t>(kk) * ny + jj) * nx + ii];
+        }
+    return acc;
+  };
   auto phi_vox = [&](double x, double y, double z) {  // voxel coordinates
-    return plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    if (!kept_owned.empty()) {  // the voxel holding the sample (centres at integers)
+      const double fi = std::floor(x + 0.5), fj = std::floor(y + 0.5), fk = std::floor(z + 0.5);
+      if (fi >= 0.0 && fj >= 0.0 && fk >= 0.0 && fi < nx && fj < ny && fk < nz) {
+        const std::size_t c = (static_cast<std::size_t>(fk) * ny + static_cast<std::size_t>(fj)) * nx +
+                              static_cast<std::size_t>(fi);
+        if (kept_owned[c]) {
+          const double d = kept_at(x, y, z);
+          return std::min(std::max(plsm_value_grad(L, B, alpha, x, y, z, nullptr), d - kept_band), d + kept_band);
+        }
+      }
+    }
+    const double f = plsm_value_grad(L, B, alpha, x, y, z, nullptr);
+    return lim_on ? std::max(f, lim_at(x, y, z)) : f;
   };
 
   // 0) The frozen bodies the run declared as drawn-face geometry, by true distance.
@@ -607,6 +724,34 @@ TriangleMesh function_surface_mesh(const MinimizePlasticVariant& v, const VoxelG
   auto frozen_void = [&](const Vec3& p) { return of_the_part(lattice_set(p, false), p); };
   bool any_solid_body = false, any_void_body = false;
   for (const FrozenBody& b : bodies) (b.solid ? any_solid_body : any_void_body) = true;
+  if (kept_on) {  // the kept voxels the stamps below leave to a body: the same two tests, in the same order
+    std::vector<char> owned(n, 0);
+    long long cells = 0, flipped = 0, flipped_solid = 0;
+    for (int kz = 0; kz < nz; ++kz)
+      for (int j = 0; j < ny; ++j)
+        for (int i = 0; i < nx; ++i) {
+          const std::size_t c = (static_cast<std::size_t>(kz) * ny + j) * nx + i;
+          if (!v.plsm_kept_cells[c] || sg.tags[c] == VoxelTag::Empty || rho[c] < 1.0 - 1e-9) continue;
+          const Vec3 p = sg.voxel_center(i, j, kz);
+          bool by_body = any_solid_body && frozen_solid(p) <= 0.0;
+          if (!by_body && keeps != nullptr && keep_solid != nullptr)
+            for (const KeepRegion& kr : *keeps) by_body = by_body || kr.contains(p);
+          if (!by_body) continue;
+          owned[c] = 1;
+          ++cells;
+          const double f = plsm_value_grad(L, B, alpha, i, j, kz, nullptr), d = v.plsm_kept_phi[c];
+          if ((f < 0.0) != (std::min(std::max(f, d - kept_band), d + kept_band) < 0.0)) {
+            ++flipped;
+            if (f < 0.0) ++flipped_solid;
+          }
+        }
+    if (cells > 0) kept_owned.swap(owned);
+    std::fprintf(stderr,
+                 "[surface] the careful step's file: %lld kept voxels a drawn body makes read phi within %.2f mm of "
+                 "the design skin, its distance beyond (%lld of them of the other sign at the centre, %lld were "
+                 "under zero)\n",
+                 cells, kept_band, flipped, flipped_solid);
+  }
 
   // 1) The stamped voxels the function does not explain, sample for sample on the
   //    optimiser's own sub-cell lattice (plsm_frac.hpp: x = i + (p + 0.5)/k - 0.5).

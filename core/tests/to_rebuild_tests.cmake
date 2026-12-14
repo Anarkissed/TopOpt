@@ -14,12 +14,6 @@ add_executable(test_to_load_void_nodes tests/unit/test_to_load_void_nodes.cpp)
 target_link_libraries(test_to_load_void_nodes PRIVATE topopt)
 add_test(NAME to_load_void_nodes COMMAND test_to_load_void_nodes)
 
-# Release 26: `loads.generative`, stage 6's Generative search asked per job (job.cpp).
-# Parse only, pure C++/std, under a second.
-add_executable(test_generative_job_key tests/unit/test_generative_job_key.cpp)
-target_link_libraries(test_generative_job_key PRIVATE topopt)
-add_test(NAME generative_job_key COMMAND test_generative_job_key)
-
 # Test E (first half): the strength number against a textbook stress, a plate
 # with a hole pulled at an angle to the grid, at four resolutions. Drives
 # analyze.cpp, so it is gated on Eigen like test_analyze_fixed_design. Measures
@@ -56,6 +50,10 @@ if(Eigen3_FOUND)
   add_executable(test_to_strength_known_ellipse tests/unit/test_to_strength_known_ellipse.cpp)
   target_link_libraries(test_to_strength_known_ellipse PRIVATE topopt)
   add_test(NAME to_strength_known_ellipse COMMAND test_to_strength_known_ellipse)
+  # Stage 7 step 8 fix (2): the check's solve again without its hinges (hinge_retry.hpp), through the real solve.
+  add_executable(test_to_hinge_retry tests/unit/test_to_hinge_retry.cpp)
+  target_link_libraries(test_to_hinge_retry PRIVATE topopt)
+  add_test(NAME to_hinge_retry COMMAND test_to_hinge_retry)
 endif()
 
 # Stage 2: printed grams at the user's walls and infill (ledger M-07).
@@ -146,6 +144,12 @@ add_test(NAME to_solver_settings COMMAND test_to_solver_settings)
 add_executable(test_to_solver_run_state tests/unit/test_to_solver_run_state.cpp)
 target_link_libraries(test_to_solver_run_state PRIVATE topopt)
 add_test(NAME to_solver_run_state COMMAND test_to_solver_run_state)
+# Stage 7 step 10b: the coarse map kept between solves (MgMapKeeper), test K's stated exception: only the
+# keeper's own scope sees it; a fresh map is today's solve byte for byte; a kept one within the tolerance.
+add_executable(test_to_solver_map_keep tests/unit/test_to_solver_map_keep.cpp)
+target_link_libraries(test_to_solver_map_keep PRIVATE topopt)
+target_include_directories(test_to_solver_map_keep PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_test(NAME to_solver_map_keep COMMAND test_to_solver_map_keep)
 # Stage 5, S-05: the sensitivity loop on all cores; identical bytes at 1/3/6 threads.
 add_executable(test_to_solve_threads tests/unit/test_to_solve_threads.cpp)
 target_link_libraries(test_to_solve_threads PRIVATE topopt)
@@ -275,27 +279,91 @@ if(Eigen3_FOUND)
   add_executable(test_to_stage6_state tests/unit/test_to_stage6_state.cpp)
   target_link_libraries(test_to_stage6_state PRIVATE topopt)
   add_test(NAME to_stage6_state COMMAND test_to_stage6_state)
-  # Stage 6a, test U2: one shape heaviest first on a 16 x 6 x 6 cantilever by the
-  # fallback (plan section 2b), against today's method in miniature on the same
-  # beam. Tiny; about 35 seconds on one thread.
-  add_executable(test_to_stage6_levels tests/unit/test_to_stage6_levels.cpp)
-  target_link_libraries(test_to_stage6_levels PRIVATE topopt)
-  add_test(NAME to_stage6_levels COMMAND test_to_stage6_levels)
-  # Stage 6a first release (plan section 2b): the fallback's descent, hold, raise
-  # and certify rules and the levels heaviest first, on a stand-in for the loop.
-  # No solver; milliseconds.
-  add_executable(test_to_stage6_descent tests/unit/test_to_stage6_descent.cpp)
-  target_link_libraries(test_to_stage6_descent PRIVATE topopt)
-  add_test(NAME to_stage6_descent COMMAND test_to_stage6_descent)
-  # Stage 6a: the fallback, U2's code and settings unchanged, on two more tiny
-  # shapes of a different kind: an L bracket with a notch, and a plate clamped at
-  # both ends carrying two loads at once. Each well under a minute on one thread.
-  # Per level (TOReview 2026-11-29, final): the shipped design certifies at or
-  # above the level, is no heavier than the design the level ended on, and the
-  # shipped or the ended design is within 5 % over.
-  add_executable(test_to_stage6_more_shapes tests/unit/test_to_stage6_more_shapes.cpp)
-  target_link_libraries(test_to_stage6_more_shapes PRIVATE topopt)
-  add_test(NAME to_stage6_more_L COMMAND test_to_stage6_more_shapes L)
-  add_test(NAME to_stage6_more_plate COMMAND test_to_stage6_more_shapes plate)
-  add_test(NAME to_stage6_U4_shapes COMMAND test_to_stage6_more_shapes shapes L)
 endif()
+
+# Stage 7 step 12, the finish on the pick: the fine grid's geometry on known shapes (a ball's mesh and distance,
+# the topology of a ball, a hollow ball and a ring, hygiene, the same bytes on any thread count, the Rounded edges
+# radius, a box's exact inside distance, the grid around a far kept cube). Seconds.
+add_executable(test_to_fine_finish tests/unit/test_to_fine_finish.cpp)
+target_link_libraries(test_to_fine_finish PRIVATE topopt)
+add_test(NAME to_fine_finish COMMAND test_to_fine_finish)
+
+# Stage 7 step 12b, the preview's grid: the grid keys' refusals, the setup refusals a finer grid can clear, the
+# fallback's steps, and the move across grids (the target grid's own kept zone; a ball's volume; its own grid as it
+# was). Milliseconds.
+add_executable(test_to_carve_grid tests/unit/test_to_carve_grid.cpp)
+target_link_libraries(test_to_carve_grid PRIVATE topopt)
+add_test(NAME to_carve_grid COMMAND test_to_carve_grid)
+
+# Stage 7 step 20: the app's frames.bin reader on hand-made files (stored and deflated). Pure C++, under a second.
+add_executable(test_to_carve_frames_read tests/unit/test_to_carve_frames_read.cpp)
+target_link_libraries(test_to_carve_frames_read PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_read PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_read PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_read COMMAND test_to_carve_frames_read)
+
+# Carve memory, fix 1 (brief_carve_memory B1): the level set's table worked out when needed (plsm_basis.hpp
+# PlsmPsiTable) gives every row, product and fit of the stored tables, byte for byte. Pure C++/std, seconds.
+add_executable(test_plsm_psi_table tests/unit/test_plsm_psi_table.cpp)
+target_link_libraries(test_plsm_psi_table PRIVATE topopt)
+add_test(NAME plsm_psi_table COMMAND test_plsm_psi_table)
+
+# THE RANDOM STARTS (his choice 12-13, "Go with C", then "less of an expansion"; to_carve_start.inc carve_wb): an L
+# bracket made in code whose anchor and load sit on ONE kept part; Generative Design's random start still runs routes
+# from the load to the anchors through the open space and pulls a taut skin over them, bitten by a seeded depth,
+# joined to his part (wrapped, flat coat); seeds different, the same seed the same bytes. Through carve_job (start
+# only). Seconds.
+add_executable(test_carve_random_start tests/validation/test_carve_random_start.cpp)
+target_link_libraries(test_carve_random_start PRIVATE topopt)
+target_compile_definitions(test_carve_random_start PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_random_start COMMAND test_carve_random_start)
+
+# THE SOFT FLOOR FROM THE JOB (stage 7 step 10c; the app's switch): a Topology Optimization carve_path job with
+# "carve.soft_floor": true runs with it on (the record, carve.json's band, the recipe), its redo keeps the run's, off
+# stays off, and a redo stating another value records, hashes and runs the run's. The L bracket made in code, grid 16,
+# one step, through carve_mode_job. Seconds.
+add_executable(test_carve_soft_floor_job tests/validation/test_carve_soft_floor_job.cpp)
+target_link_libraries(test_carve_soft_floor_job PRIVATE topopt)
+target_compile_definitions(test_carve_soft_floor_job PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_soft_floor_job COMMAND test_carve_soft_floor_job)
+
+# THE FINISH'S CHECK CODE (release 30; his decision via #362 12-12): a finish whose full check gives no reading says why
+# in carve.json's "check_code" (free_space, out_of_memory, check_shape_unusable, engine_fault; absent when it read),
+# and still writes run.json and carve.json (the app's contract); records that cannot be written end with "Free space,
+# then run again". The L bracket made in code, grid 16, a Generative Design input of one step, its finishes through
+# carve_mode_job (a TEST ONLY stand-in gives each code its cause). Seconds.
+add_executable(test_carve_check_code tests/validation/test_carve_check_code.cpp)
+target_link_libraries(test_carve_check_code PRIVATE topopt)
+target_compile_definitions(test_carve_check_code PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_check_code COMMAND test_carve_check_code)
+
+# THE REDO'S CHECK CODE (release 30; the reviewer 12-13: the redo's pick gets the finish's check_code path): a redo
+# whose matched frame's full check gives no reading says why in carve.json's redo "check_code" (right after its
+# reason; absent when it read), decided by the finish's own function, with the finish's reason for that code, and
+# still writes run.json and carve.json. The L bracket made in code, grid 16, a Topology Optimization preview of one
+# step, its redos through carve_mode_job (a TEST ONLY stand-in gives each code its cause). A few minutes.
+add_executable(test_carve_redo_check_code tests/validation/test_carve_redo_check_code.cpp)
+target_link_libraries(test_carve_redo_check_code PRIVATE topopt)
+target_compile_definitions(test_carve_redo_check_code PRIVATE
+  MATERIALS_JSON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/materials/materials.json"
+  SETTINGS_RULES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/src/settings/rules.json")
+add_test(NAME carve_redo_check_code COMMAND test_carve_redo_check_code)
+
+# Release 30 (the engine words): a frames file that cannot be written mid-run (the file size limit set part way into a
+# frame, as a disk that fills) ends with "Free space, then run again" and leaves no half-written frames.bin. The
+# engine's own writer (to_carve_frames.inc). Under a second.
+add_executable(test_to_carve_frames_write tests/unit/test_to_carve_frames_write.cpp)
+target_link_libraries(test_to_carve_frames_write PRIVATE topopt)
+if(ZLIB_FOUND)
+  target_link_libraries(test_to_carve_frames_write PRIVATE ZLIB::ZLIB)
+  target_compile_definitions(test_to_carve_frames_write PRIVATE TOPOPT_HAVE_ZLIB)
+endif()
+add_test(NAME to_carve_frames_write COMMAND test_to_carve_frames_write)

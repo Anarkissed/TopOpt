@@ -126,15 +126,15 @@ int write_fields_file(const std::string& path,
   const std::string tmp = path + ".part";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw FieldsError("cannot open fields file for writing: " + tmp);
+    if (!out) throw FieldsWriteError("cannot open fields file for writing: " + tmp);
     out.write(reinterpret_cast<const char*>(w.bytes.data()),
               static_cast<std::streamsize>(w.bytes.size()));
     out.flush();
-    if (!out) throw FieldsError("failed writing fields file: " + tmp);
+    if (!out) throw FieldsWriteError("failed writing fields file: " + tmp);
   }
   if (std::rename(tmp.c_str(), path.c_str()) != 0) {
     std::remove(tmp.c_str());
-    throw FieldsError("failed publishing fields file: " + path);
+    throw FieldsWriteError("failed publishing fields file: " + path);
   }
   return static_cast<int>(accepted.size());
 }
@@ -173,14 +173,14 @@ void append_fields_block(const std::string& path, const VoxelGrid& grid, double 
   const std::string tmp = path + ".part";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw FieldsError("cannot open fields file for writing: " + tmp);
+    if (!out) throw FieldsWriteError("cannot open fields file for writing: " + tmp);
     out.write(reinterpret_cast<const char*>(w.bytes.data()), static_cast<std::streamsize>(w.bytes.size()));
     out.flush();
-    if (!out) throw FieldsError("failed writing fields file: " + tmp);
+    if (!out) throw FieldsWriteError("failed writing fields file: " + tmp);
   }
   if (std::rename(tmp.c_str(), path.c_str()) != 0) {
     std::remove(tmp.c_str());
-    throw FieldsError("failed publishing fields file: " + path);
+    throw FieldsWriteError("failed publishing fields file: " + path);
   }
 }
 
@@ -260,15 +260,15 @@ int write_scenario_fields_file(const std::string& path,
   const std::string tmp = path + ".part";
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-    if (!out) throw FieldsError("cannot open scenario fields file for writing: " + tmp);
+    if (!out) throw FieldsWriteError("cannot open scenario fields file for writing: " + tmp);
     out.write(reinterpret_cast<const char*>(w.bytes.data()),
               static_cast<std::streamsize>(w.bytes.size()));
     out.flush();
-    if (!out) throw FieldsError("failed writing scenario fields file: " + tmp);
+    if (!out) throw FieldsWriteError("failed writing scenario fields file: " + tmp);
   }
   if (std::rename(tmp.c_str(), path.c_str()) != 0) {
     std::remove(tmp.c_str());
-    throw FieldsError("failed publishing scenario fields file: " + path);
+    throw FieldsWriteError("failed publishing scenario fields file: " + path);
   }
   return static_cast<int>(accepted.size());
 }

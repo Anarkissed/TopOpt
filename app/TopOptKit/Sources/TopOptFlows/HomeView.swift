@@ -68,7 +68,7 @@ public struct HomeView: View {
             }
             Button("Cancel", role: .cancel) { deleteTarget = nil }
         } message: {
-            Text("This permanently removes the project and any optimized results. This can’t be undone.")
+            Text("This permanently removes the project and all its results. This can’t be undone.")
         }
     }
 

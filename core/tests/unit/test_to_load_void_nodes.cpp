@@ -5,6 +5,11 @@
 //      with no void node is passed through as it was, a tie goes to the lowest node;
 //   2. a share over 5 % says to refuse and hands back the input;
 //   3. no void node: the loads come back exactly as given.
+//   4. (stage 7 step 8 fix 2) voxels_held_by_faces: on a 4 x 3 x 1 grid a body held by a
+//      support, a cube joined to it only along an edge (a hinge) and a cube touching
+//      nothing: the body is held, the other two are not; on the view with them out, the
+//      load on the hinged cube moves to the body like a void node's; every voxel held, or
+//      none (no support), gives an empty mask.
 // Pure C++/std.
 #include <cmath>
 #include <cstdio>
@@ -106,6 +111,50 @@ int main() {
     eq = rz.loads[x].node == b[x].node && rz.loads[x].component == b[x].component &&
          rz.loads[x].value == b[x].value;
   check(eq, "the loads come back exactly as given");
+
+  std::printf("4. voxels held by faces (step 8 fix 2)\n");
+  {
+    VoxelGrid h;
+    h.nx = 4;
+    h.ny = 3;
+    h.nz = 1;
+    h.spacing = 1.0;
+    h.tags.assign(12, VoxelTag::Empty);
+    auto at = [&](int i, int j) { return static_cast<std::size_t>(i + 4 * j); };
+    auto hn = [&](int i, int j, int k) { return i + 5 * (j + 4 * k); };  // nodes: 5 x 4 x 2
+    h.tags[at(0, 0)] = VoxelTag::Fixture;
+    h.tags[at(1, 0)] = VoxelTag::Interior;
+    h.tags[at(2, 1)] = VoxelTag::Load;      // joined to (1, 0) only along the edge at node x = 2, y = 1
+    h.tags[at(0, 2)] = VoxelTag::Interior;  // touches nothing
+    std::vector<DirichletBC> bcs;
+    for (int c = 0; c < 3; ++c) {
+      DirichletBC b;
+      b.node = hn(0, 0, 0);
+      b.component = c;
+      bcs.push_back(b);
+    }
+    const std::vector<char> held = voxels_held_by_faces(h, bcs);
+    check(held.size() == 12 && held[at(0, 0)] && held[at(1, 0)] && !held[at(2, 1)] && !held[at(0, 2)],
+          "the body is held; the hinged cube and the loose one are not");
+    VoxelGrid view = h;
+    for (std::size_t v = 0; v < held.size(); ++v)
+      if (!held[v]) view.tags[v] = VoxelTag::Empty;
+    // 99 N on the body's top nodes, 1 N on the hinged cube's own far corner (x = 3, y = 2)
+    std::vector<NodalLoad> l = {{hn(1, 1, 1), 2, 99.0}, {hn(3, 2, 1), 2, 1.0}};
+    const VoidLoadResult r = move_loads_off_void_nodes(l, {}, {}, view);
+    double s[3];
+    sums(r.loads, 0, r.loads.size(), s);
+    bool on_hinge = false;
+    for (const NodalLoad& x : r.loads) on_hinge = on_hinge || x.node == hn(3, 2, 1);
+    check(r.changed && !r.rejected && !on_hinge && std::fabs(s[2] - 100.0) < 1e-12,
+          "the hinged cube's load moves to the body, the force kept");
+    std::vector<DirichletBC> none;
+    check(voxels_held_by_faces(h, none).empty(), "no support: an empty mask (nothing to tell apart)");
+    VoxelGrid one = h;
+    one.tags[at(2, 1)] = VoxelTag::Empty;
+    one.tags[at(0, 2)] = VoxelTag::Empty;
+    check(voxels_held_by_faces(one, bcs).empty(), "every voxel held: an empty mask");
+  }
 
   std::printf(failures == 0 ? "to_load_void_nodes: PASS\n" : "to_load_void_nodes: FAIL (%d)\n",
               failures);

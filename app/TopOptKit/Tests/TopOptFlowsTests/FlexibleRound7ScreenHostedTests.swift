@@ -99,7 +99,7 @@ final class FlexibleRound7ScreenHostedTests: XCTestCase {
         let r = try FlexiblePressFixtures.a1Project(3, self)
         let h = host(WorkspacePlaceholder(model: r.app, project: r.project), size: size)
         pump(3)
-        try FlexiblePressFixtures.enterLatticeStage(r.project, click: { click(h, $0) })   // ★ SYNC #354 (89af86dd): no forward buttons since B5 — the ● Topology menu's lattice row
+        try FlexiblePressFixtures.enterLatticeStage(r.project, size: size, click: { click(h, $0) })   // ★ SYNC #354 (89af86dd): no forward buttons since B5 — the ● Topology menu's lattice row
         pump(3)
         if let s = FlexibleMainStage.lastMade { addTeardownBlock { @MainActor in await s.model?.waitForIdle() } }
         return (h, r)
@@ -117,11 +117,14 @@ final class FlexibleRound7ScreenHostedTests: XCTestCase {
                 XCTAssertNotNil(frame(h, key), "★ \(tag): \(key) is drawn")
             }
             // the frames
+            // ★ his 12-13 ruling (31 b): the chrome — the capsule with it — at the page's scale c (ChromeScale.of: 1 on the
+            // 13-inch, 0.81 on the 834 x 1194 window), about the page's corner: its place and size are the 13-inch's × c
             let cap = try XCTUnwrap(frame(h, "capsule"), "\(tag): the capsule's frame")
-            XCTAssertEqual(cap.minX, FlexibleChromeLayout.capsuleLeft, accuracy: 1, tag)
-            XCTAssertEqual(cap.minY, FlexibleChromeLayout.capsuleTop, accuracy: 1, tag)
-            XCTAssertEqual(cap.height, FlexibleChromeLayout.capsuleHeight, accuracy: 1, tag)
-            XCTAssertLessThanOrEqual(cap.width, FlexibleChromeLayout.capsuleMaxWidth + 1, tag)
+            let c = ChromeScale.of(size)
+            XCTAssertEqual(cap.minX, FlexibleChromeLayout.capsuleLeft * c, accuracy: 1, "\(tag) × \(c)")
+            XCTAssertEqual(cap.minY, FlexibleChromeLayout.capsuleTop * c, accuracy: 1, "\(tag) × \(c)")
+            XCTAssertEqual(cap.height, FlexibleChromeLayout.capsuleHeight * c, accuracy: 1, "\(tag) × \(c)")
+            XCTAssertLessThanOrEqual(cap.width, FlexibleChromeLayout.capsuleMaxWidth * c + 1, "\(tag) × \(c)")
             let setup = try XCTUnwrap(frame(h, "setupChip")), lat = try XCTUnwrap(frame(h, "latticeSplit"))
             let want = FlexibleChromeLayout.pair(viewport: size, setupWidth: setup.width)
             XCTAssertTrue(Self.close(setup, want.setup), "\(tag): the Setup chip \(setup) ≈ \(want.setup)")
@@ -151,8 +154,8 @@ final class FlexibleRound7ScreenHostedTests: XCTestCase {
             XCTAssertNil(frame(h, "latticeCard"), "\(tag): the card folded as the page opened")
             let sq = try XCTUnwrap(frame(h, "capsule"), "★ \(tag): the Squish page wears the capsule")
             let page = h.frames.all["page"] ?? .zero
-            XCTAssertEqual(sq.minX - page.minX, 24, accuracy: 1, tag)
-            XCTAssertEqual(sq.minY - page.minY, 76, accuracy: 1, tag)
+            XCTAssertEqual(sq.minX - page.minX, 24 * c, accuracy: 1, "\(tag) × \(c)")   // (★ his 12-13 ruling 31 b, as above)
+            XCTAssertEqual(sq.minY - page.minY, 76 * c, accuracy: 1, "\(tag) × \(c)")
             report.append("\(tag): tray \(tray) · Squish page capsule \(sq)")
             h.window.orderOut(nil)
         }

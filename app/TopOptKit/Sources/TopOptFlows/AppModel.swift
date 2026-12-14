@@ -34,6 +34,9 @@ public final class AppModel: ObservableObject {
     /// gravity + run), OWNED here so it survives navigation (M7.x-persist-a). Nil on
     /// Home before any project is opened.
     @Published public private(set) var project: ProjectModel?
+    /// ★ Release 30, load placement: the unit his last picked mesh was imported in (a STEP file: millimetres). A new part's
+    /// load wizard starts in it (`ForceModel.placeUnit`).
+    public private(set) var importUnit: PartUnit = .millimetres
     /// Live projects keyed by their `RecentProject.id`, so opening a recent within
     /// this launch restores the exact in-progress state rather than an empty one.
     var projectsById: [UUID: ProjectModel] = [:]   // ★ notes 11-23: internal (AppModel+Results)
@@ -42,9 +45,8 @@ public final class AppModel: ObservableObject {
 
     /// The chosen print process; selects the material family offered.
     @Published public var process: ProcessKind = .fdm
-    /// Import-draft "minimize plastic" toggle, carried into the new project. On →
-    /// pursue material reduction; off → just handle the forces. Default on.
-    @Published public var minimizePlastic = true
+    // ★ Stage 7 step 16 (his fork 2 pick b): the sheet's "Minimize plastic" toggle went with the Plastic row; a new project
+    // starts as Topology Optimization (the Setup page's Process).
     /// Import-draft optimize resolution/quality, carried into the new project.
     @Published public var quality: RunQuality = .fast
     /// Selected material name per family (kept independently so switching the
@@ -710,7 +712,6 @@ public final class AppModel: ObservableObject {
         pendingUnitPath = nil
         pendingDiagnostics = nil
         importRefusal = nil
-        minimizePlastic = true   // reset the draft toggle to the default
         quality = .fast
         importSheetPresented = true
     }
@@ -735,6 +736,7 @@ public final class AppModel: ObservableObject {
     /// raises the unit question, because neither format carries a unit the core
     /// can trust.
     public func pickedFile(atPath path: String, displayName: String? = nil) {
+        importUnit = .millimetres   // ★ release 30: until a mesh's unit question says otherwise
         let name = displayName ?? (path as NSString).lastPathComponent
         let lower = path.lowercased()
         let isSTEP = lower.hasSuffix(".step") || lower.hasSuffix(".stp")
@@ -774,6 +776,7 @@ public final class AppModel: ObservableObject {
     @discardableResult
     public func resolveUnits(_ unit: PartUnit) -> Bool {
         guard let path = pendingUnitPath, let prompt = pendingUnitPrompt else { return false }
+        importUnit = unit   // ★ release 30: the load wizard starts in it
         pendingUnitPrompt = nil
         pendingUnitPath = nil
         // The ORIGINAL file's verdict: a rescale rewrites a clean, already-welded
@@ -948,9 +951,9 @@ public final class AppModel: ObservableObject {
         let pm = ProjectModel(id: recent.id, name: name, material: material,
                               process: process, importedFile: file, importedMesh: importedMesh,
                               paramsLocked: false)
-        pm.minimizePlastic = minimizePlastic
         pm.quality = quality
         AppSettings.shared.apply(to: &pm.force)   // ★ B5 (Q12): the new part starts from the app's default margin
+        if importUnit != .millimetres { pm.force.setPlaceUnit(importUnit) }   // ★ release 30: the wizard starts in its unit
         projectsById[recent.id] = pm
         project = pm
         recentProjects.insert(recent, at: 0)
@@ -1075,6 +1078,7 @@ public final class AppModel: ObservableObject {
         var d = live
         d.id = fresh ? UUID() : (VersionDraftLinks.usable(libraryDrafts[project.id], store) ?? UUID())
         d.optimized = nil
+        d.forgetMadeWithBeforeStage7()   // ★ stage 7 step 16: a draft has not run; it is its Process
         d.savedAt = now()
         let model = project.modelSourceURL ?? URL(fileURLWithPath: store.modelPath(id: project.id, fileName: live.modelFileName))
         do { try store.save(d, modelSource: model) } catch {

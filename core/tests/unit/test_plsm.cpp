@@ -34,6 +34,7 @@
 //   6. THE REFUSALS. A bad basis, a bad seed and a non-positive knot spacing
 //      throw rather than being silently defaulted.
 
+#include "topopt/level_surface.hpp"
 #include "topopt/plsm.hpp"
 #include "topopt/plsm_basis.hpp"
 #include "topopt/plsm_frac.hpp"
@@ -46,6 +47,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -645,7 +649,439 @@ void test_calm_skin_measure_and_gradient() {
   CHECK(testedw > 30 && badw == 0, "calm skin: the weighted gradient disagrees with finite differences");
 }
 
+// ── ★ THE NET MOVE (stage 7 step 5, PlsmOptions::settle_span) ──────────────
+// The preview rule measures each counted shape against the one settle_span counted iterations
+// earlier. Two runs of one cantilever, identical but for the settle numbers (the measure only
+// reads, so their iterates are the same until one stops): A measures every iteration against the
+// one before (today's rule), B against the one 4 iterations earlier.
+//  - B's first measure is at iteration 5 (iterations 1-4 are only kept; no ramp here, so all count);
+//  - a net move is never more than the moves it spans (|f5 - f1| <= sum |f(k+1) - f(k)|), the
+//    triangle inequality, which A's per-iteration records give;
+//  - a run that stopped on it says "settled", at the iteration it names.
+void test_net_move_settle() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  PlsmOptions a;
+  a.knots = PlsmKnots{2.0, 2.0, 2.0};
+  a.seed = "holes";
+  a.max_iterations = 40;
+  a.settle_cubes = 1e-9;  // never quiet: A runs to the ceiling and records every iteration
+  a.settle_rounds = 3;
+  PlsmOptions b = a;
+  b.settle_span = 4;
+  b.settle_cubes = 0.05;
+  b.settle_rounds = 1;
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, a);
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, b);
+
+  CHECK(!ra.settle_iterations.empty() && ra.settle_iterations.front() == 2,
+        "today's rule measures from the second iteration, against the one before");
+  CHECK(!rb.settle_iterations.empty() && rb.settle_iterations.front() == 5,
+        "the net move's first measure is 4 counted iterations after the first kept shape");
+  bool spans_ok = !rb.settle_iterations.empty();
+  int compared = 0;
+  for (std::size_t q = 0; q < rb.settle_iterations.size(); ++q) {
+    const int t = rb.settle_iterations[q];
+    double sum = 0.0;
+    int found = 0;
+    for (std::size_t u = 0; u < ra.settle_iterations.size(); ++u)
+      if (ra.settle_iterations[u] > t - 4 && ra.settle_iterations[u] <= t) {
+        sum += ra.settle_symdiff_mm3[u];
+        ++found;
+      }
+    if (found != 4) continue;
+    ++compared;
+    if (rb.settle_symdiff_mm3[q] > sum * (1.0 + 1e-5) + 1e-9) spans_ok = false;
+  }
+  CHECK(spans_ok && compared > 0,
+        "a net move over 4 iterations is never more than the 4 moves it spans");
+  if (rb.settle_iteration > 0) {
+    CHECK(rb.stop_reason == "settled", "a run the net move stopped says \"settled\"");
+    CHECK(rb.settle_iterations.back() == rb.settle_iteration && rb.settle_move_mm.back() < 0.05,
+          "it stopped at its first measure under the limit, the last one it recorded");
+  } else {
+    CHECK(rb.stop_reason != "settled", "a run that never settled does not say it did");
+  }
+}
+
+// ── ★ THE PREVIEW'S PROBE (stage 7 step 6, PlsmOptions::margin_estimate_tol) ─
+// Stand-in probes count their calls. With the settle stop on and the estimate on:
+//  - within the band (5 % off): every probe is the estimate; the full probe runs once, at the first;
+//  - outside it (50 % off): the first probe's full reading is recorded, and the full probe runs from
+//    then on every 2 x the cadence (20); the estimate is never called again;
+//  - with the settle stop off the estimate is not used at all.
+void test_preview_probe_estimate() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  int full_calls = 0, est_calls = 0;
+  double est_value = 2.1;
+  PlsmOptions p;
+  p.knots = PlsmKnots{2.0, 2.0, 2.0};
+  p.seed = "holes";
+  p.max_iterations = 40;
+  p.settle_cubes = 1e-9;  // never settles: the run goes to 40 iterations
+  p.margin_probe_every = 10;
+  p.margin_estimate_tol = 1e-4;
+  p.margin_probe = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++full_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = 2.0;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  p.margin_estimate = [&](const std::vector<double>&, const topopt::FeaSolution*) {
+    ++est_calls;
+    topopt::PlsmMarginProbe mp;
+    mp.margin = est_value;
+    mp.load_path_ok = true;
+    return mp;
+  };
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 4 && full_calls == 1,
+        "within the band: four estimates (10, 20, 30, 40) and one full probe, beside the first");
+  bool all_est = ra.margin_probe_values.size() == 4;
+  for (const double m : ra.margin_probe_values) all_est = all_est && std::fabs(m - 2.1) < 1e-12;
+  CHECK(all_est, "within the band the run records the estimates");
+
+  full_calls = est_calls = 0;
+  est_value = 3.0;
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, p);
+  CHECK(est_calls == 1 && full_calls == 3,
+        "outside the band: one estimate, then the full probe at 10, 20 and 40 (every 20)");
+  CHECK(rb.margin_probe_iterations.size() == 3 && rb.margin_probe_iterations[0] == 10 &&
+            rb.margin_probe_iterations[1] == 20 && rb.margin_probe_iterations[2] == 40 &&
+            std::fabs(rb.margin_probe_values[0] - 2.0) < 1e-12,
+        "outside the band the first probe records the full reading, and the cadence doubles");
+
+  full_calls = est_calls = 0;
+  PlsmOptions q = p;
+  q.settle_cubes = 0.0;
+  (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, q);
+  CHECK(est_calls == 0 && full_calls > 0, "with the settle stop off the estimate is never used");
+}
+// ── ★ A CAREFUL STEP WITH THE CALM SURFACE OFF HOLDS THE SKIN'S SLOPE BY RESCALING (the careful-settle study) ──
+// The same slab, 40 iterations, the settle limit so small that no run settles:
+//  - a careful step (the per-round settle stop, settled10, careful_rescale as carve_step_end sets it): no re-fit
+//    every 5 rounds; every coefficient rescaled each round, the median slope of the skin it ships near one;
+//  - the preview (the net move over 10 rounds, net10), with careful_rescale set all the same: the re-fit runs
+//    every 5 rounds, as written, and nothing is rescaled;
+//  - the careful step without careful_rescale (the calm surface off, before this change): the re-fit every 5.
+void test_careful_step_rescales_instead_of_the_refit() {
+  VoxelGrid g = make_slab(10, 6, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.5;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+
+  PlsmOptions plain;
+  plain.knots = PlsmKnots{2.0, 2.0, 2.0};
+  plain.seed = "holes";
+  plain.max_iterations = 40;
+  plain.settle_cubes = 1e-9;  // never settles: every run goes to 40 iterations
+  plain.settle_rounds = 10;
+  PlsmOptions careful = plain;
+  careful.careful_rescale = true;
+  careful.settle_skip_refit = true;
+  PlsmOptions preview = careful;
+  preview.settle_span = 10;
+  preview.settle_rounds = 1;
+  CHECK(careful.calm_weight == 0.0 && !careful.calm_auto, "the calm surface is off in all three");
+  const topopt::PlsmRunResult rc = topopt::plsm_optimize(g, params, bcs, loads, so, mask, careful);
+  const topopt::PlsmRunResult rp = topopt::plsm_optimize(g, params, bcs, loads, so, mask, preview);
+  const topopt::PlsmRunResult rr = topopt::plsm_optimize(g, params, bcs, loads, so, mask, plain);
+  std::fprintf(stderr, "  careful step: %d rescales, %d re-fits, slope %.3f / %.3f / %.3f; preview %d re-fits; "
+               "without the rescale %d re-fits\n", rc.rescales, rc.refits, rc.skin_slope_p10, rc.skin_slope_median,
+               rc.skin_slope_p90, rp.refits, rr.refits);
+  CHECK(rc.optimization.iterations == 40 && rp.optimization.iterations == 40 && rr.optimization.iterations == 40,
+        "no settle rule settled (the limit is 1e-9 of a cube)");
+  CHECK(rc.rescales >= 30 && rc.refits < 40 / 5,
+        "a careful step with the calm surface off rescales every round and skips the re-fit every 5 (backstops only)");
+  CHECK(rc.skin_slope_cubes > 0 && rc.skin_slope_median >= 1.0 / 1.5 && rc.skin_slope_median <= 1.5 &&
+            rc.skin_slope_p10 <= rc.skin_slope_median && rc.skin_slope_median <= rc.skin_slope_p90,
+        "a careful step ships with the skin's median slope near one (10th pct <= median <= 90th pct)");
+  CHECK(rp.refits >= 7 && rp.rescales == 0, "the preview (net10) re-fits every 5 rounds, as written, and never rescales");
+  CHECK(rr.refits >= 7 && rr.rescales == 0, "the careful step without the rescale re-fits every 5 rounds");
+  CHECK(rp.skin_slope_cubes == 0, "the preview measures no slope");
+}
+// ── ★ THE STEP-END STATE (stage 7 step 15): the remove-only limit round-trips exactly ──
+void test_remove_only_state_round_trip() {
+  topopt::PlsmRemoveOnly a;
+  a.k = 3;
+  a.last_samples = {0.25, -1.5, 3.0e-300, 1.0 / 3.0};
+  a.last_cells = {7, 0, 123456789};
+  a.last_grid = {-0.0, 2.5, -7.125};
+  const std::string path = "test_plsm_ro_state.bin";
+  std::string err;
+  CHECK(topopt::plsm_remove_only_save(a, path, &err), "the state saves");
+  topopt::PlsmRemoveOnly b;
+  CHECK(topopt::plsm_remove_only_load(&b, path, &err), "the state loads");
+  CHECK(b.k == a.k && b.last_cells == a.last_cells && b.last_samples.size() == a.last_samples.size() &&
+            std::memcmp(b.last_samples.data(), a.last_samples.data(), a.last_samples.size() * sizeof(double)) == 0 &&
+            b.last_grid.size() == a.last_grid.size() &&
+            std::memcmp(b.last_grid.data(), a.last_grid.data(), a.last_grid.size() * sizeof(double)) == 0,
+        "every value comes back bit for bit (-0.0 and a denormal-range value included)");
+  {  // a cut file is refused, not read short
+    std::ifstream in(path, std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size() - 8));
+  }
+  topopt::PlsmRemoveOnly c;
+  c.k = 99;
+  CHECK(!topopt::plsm_remove_only_load(&c, path, &err) && c.k == 99 && !err.empty(),
+        "a cut file is refused and the state is left as it was");
+  std::remove(path.c_str());
+}
 }  // namespace
+
+// ── ★ THE SOFT FLOOR (stage 7 step 10c, PlsmOptions::soft_floor_band_mm) ────
+// The bridge of test_net_move_settle (kept slabs at both x ends, the load on the far one), 25 rounds:
+//  - off (band 0) the run is the default run, byte for byte (no field read);
+//  - on (a 3-cube band round the whole box, cost 3) the plastic in the band, away from the kept slabs (6 or more
+//    cubes from them, where the full discount applies), is less than off; the volume is the same;
+//  - a cost of 0 changes nothing (the discount is 1 everywhere), byte for byte;
+//  - a band with no box is refused.
+static void test_soft_floor() {
+  VoxelGrid g = make_slab(14, 8, 10, 1.0);
+  DesignMask mask(g.voxel_count(), MaskValue::Active);
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j) {
+      mask[topopt::plsm_at(g.nx, g.ny, 0, j, k)] = MaskValue::FrozenSolid;
+      mask[topopt::plsm_at(g.nx, g.ny, g.nx - 1, j, k)] = MaskValue::FrozenSolid;
+    }
+  topopt::SimpParams params;
+  params.youngs_modulus = 2000.0;
+  params.poisson = 0.35;
+  topopt::SimpOptions so;
+  so.volume_fraction = 0.4;
+  std::vector<topopt::DirichletBC> bcs;
+  std::vector<topopt::NodalLoad> loads;
+  for (int k = 0; k <= g.nz; ++k)
+    for (int j = 0; j <= g.ny; ++j)
+      for (int c = 0; c < 3; ++c) {
+        topopt::DirichletBC b;
+        b.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, 0, j, k));
+        b.component = c;
+        bcs.push_back(b);
+      }
+  topopt::NodalLoad L;
+  L.node = static_cast<int>(topopt::plsm_at(g.nx + 1, g.ny + 1, g.nx, g.ny / 2, g.nz / 2));
+  L.component = 2;
+  L.value = -1.0;
+  loads.push_back(L);
+  PlsmOptions a;
+  a.knots = PlsmKnots{2.0, 2.0, 2.0};
+  a.seed = "holes";
+  a.max_iterations = 25;
+  PlsmOptions b = a;
+  b.soft_floor_band_mm = 3.0;
+  b.soft_floor_cost = 3.0;
+  b.soft_floor_box_min = {0.0, 0.0, 0.0};
+  b.soft_floor_box_max = {static_cast<double>(g.nx), static_cast<double>(g.ny), static_cast<double>(g.nz)};
+  PlsmOptions c0 = b;
+  c0.soft_floor_cost = 0.0;
+  PlsmOptions off = a;
+  off.soft_floor_box_min = b.soft_floor_box_min;  // a box with the band 0: still off
+  off.soft_floor_box_max = b.soft_floor_box_max;
+  const topopt::PlsmRunResult ra = topopt::plsm_optimize(g, params, bcs, loads, so, mask, a);
+  const topopt::PlsmRunResult rb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, b);
+  const topopt::PlsmRunResult rc = topopt::plsm_optimize(g, params, bcs, loads, so, mask, c0);
+  const topopt::PlsmRunResult ro = topopt::plsm_optimize(g, params, bcs, loads, so, mask, off);
+  const std::vector<double>& da = ra.optimization.physical_density;
+  const std::vector<double>& db = rb.optimization.physical_density;
+  CHECK(ro.optimization.physical_density == da, "off (band 0, a box given): the default run, byte for byte");
+  CHECK(rc.optimization.physical_density == da, "cost 0: nothing changes, byte for byte");
+  double band_a = 0.0, band_b = 0.0, all_a = 0.0, all_b = 0.0;
+  for (int k = 0; k < g.nz; ++k)
+    for (int j = 0; j < g.ny; ++j)
+      for (int i = 0; i < g.nx; ++i) {
+        const std::size_t v = topopt::plsm_at(g.nx, g.ny, i, j, k);
+        all_a += da[v];
+        all_b += db[v];
+        const bool far = i >= 6 && i <= g.nx - 7;  // 6 or more cubes from both kept slabs
+        const bool near_face = j < 3 || j >= g.ny - 3 || k < 3 || k >= g.nz - 3;
+        if (far && near_face) {
+          band_a += da[v];
+          band_b += db[v];
+        }
+      }
+  std::fprintf(stderr, "  soft floor: plastic in the band away from the kept parts %.2f off, %.2f on (all %.2f / %.2f)\n",
+               band_a, band_b, all_a, all_b);
+  CHECK(band_b < band_a, "on: less plastic in the band (away from the kept parts) than off");
+  CHECK(std::fabs(all_b - all_a) < 0.02 * all_a, "... the same volume (within 2 %)");
+  PlsmOptions bad = b;
+  bad.soft_floor_box_max = bad.soft_floor_box_min;
+  bool threw = false;
+  try {
+    (void)topopt::plsm_optimize(g, params, bcs, loads, so, mask, bad);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw, "a band with no box is refused");
+  // THE BAND RULE (approved 12-09): a tenth of the design box's shortest side, never under 2 cubes, tied to the part.
+  using topopt::soft_floor_band_for_box;
+  CHECK(std::fabs(soft_floor_band_for_box({0, 0, 0}, {120, 98, 300}, 1.0) - 9.8) < 1e-12,
+        "the band: a tenth of the box's shortest side (98 mm -> 9.8 mm)");
+  CHECK(std::fabs(soft_floor_band_for_box({-5, -5, 0}, {5, 5, 40}, 1.5) - 3.0) < 1e-12,
+        "... never under 2 cubes (a 10 mm side at 1.5 mm cubes -> 3 mm)");
+  CHECK(std::fabs(soft_floor_band_for_box({0, 0, 0}, {240, 196, 600}, 1.0) -
+                  2.0 * soft_floor_band_for_box({0, 0, 0}, {120, 98, 300}, 1.0)) < 1e-12,
+        "... and it follows the part: twice the box, twice the band");
+  // THE QUIET COUNT WITH THE SOFT FLOOR (step 10c fix): the two moves measured across a re-fit neither count nor
+  // break the quiet run; every other iteration counts as before. Off: today's count, byte for byte.
+  PlsmOptions sa = a;
+  sa.max_iterations = 22;
+  sa.settle_cubes = 1e9;  // every counted move is quiet: the run counts up, and never stops (rounds 100)
+  sa.settle_rounds = 100;
+  PlsmOptions sb = sa;
+  sb.soft_floor_band_mm = b.soft_floor_band_mm;
+  sb.soft_floor_box_min = b.soft_floor_box_min;
+  sb.soft_floor_box_max = b.soft_floor_box_max;
+  PlsmOptions so0 = sa;  // a box with the band 0: off
+  so0.soft_floor_box_min = b.soft_floor_box_min;
+  so0.soft_floor_box_max = b.soft_floor_box_max;
+  const topopt::PlsmRunResult rsa = topopt::plsm_optimize(g, params, bcs, loads, so, mask, sa);
+  const topopt::PlsmRunResult rsb = topopt::plsm_optimize(g, params, bcs, loads, so, mask, sb);
+  const topopt::PlsmRunResult rs0 = topopt::plsm_optimize(g, params, bcs, loads, so, mask, so0);
+  CHECK(rs0.optimization.physical_density == rsa.optimization.physical_density && rs0.settle_quiet == rsa.settle_quiet,
+        "settle on, soft floor off: today's run and count, byte for byte");
+  // (a move the weight ramp holds back resets the count to 0, as today: allowed in both)
+  bool off_counts = rsa.settle_quiet.size() >= 15 && rsa.settle_quiet.back() >= 10;
+  for (std::size_t q = 1; q < rsa.settle_quiet.size(); ++q)
+    if (rsa.settle_quiet[q] != rsa.settle_quiet[q - 1] + 1 && rsa.settle_quiet[q] != 0) off_counts = false;
+  CHECK(off_counts, "off: every move counts (quiet 1, 2, 3 ...)");
+  // the re-fit ends iteration 4, 9, 14 ... with the level surface on (5, 10, 15 ... off): the moves of the two
+  // iterations after it are the ones across it
+  const int first = topopt::to_surface_on() ? 4 : 5;
+  bool on_skips = rsb.settle_quiet.size() == rsb.settle_iterations.size() && rsb.settle_quiet.size() >= 15;
+  int skipped = 0;
+  for (std::size_t q = 1; q < rsb.settle_quiet.size(); ++q) {
+    const int t = rsb.settle_iterations[q];
+    const int since = t <= first ? 99 : (t - first) % 5 == 0 ? 5 : (t - first) % 5;
+    const bool across = since <= 2;
+    if (across) ++skipped;
+    if (across ? rsb.settle_quiet[q] != rsb.settle_quiet[q - 1]
+               : (rsb.settle_quiet[q] != rsb.settle_quiet[q - 1] + 1 && rsb.settle_quiet[q] != 0))
+      on_skips = false;
+  }
+  std::fprintf(stderr, "  soft floor quiet count: %zu moves, %d across a re-fit (not counted), quiet at the end %d\n",
+               rsb.settle_quiet.size(), skipped, rsb.settle_quiet.empty() ? -1 : rsb.settle_quiet.back());
+  CHECK(on_skips && skipped >= 6, "on: the two moves after each re-fit are not counted and do not break the run");
+}
+
+// ── ★ THE CAREFUL STEP'S FILE (12-13): the kept cells from the design cells' skin ──
+// A row of design cells (i < 8) with its skin between i = 5 and 6, and kept cells beyond (i >= 8) whose
+// phi drifted to the other sign: the distance from the design skin gives them the design's own side and
+// the distance to its skin; the design cells keep their sign and their zero set.
+void test_design_skin_distance_for_kept_cells() {
+  const double h = 1.7;
+  VoxelGrid g = make_slab(12, 4, 4, h);
+  const std::size_t n = g.voxel_count();
+  std::vector<char> des(n, 0);
+  std::vector<double> void_side(n), solid_side(n);
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    des[v] = i < 8;
+    void_side[v] = i < 8 ? (i - 5.5) * h : -0.5 * h;   // the design void past the skin; kept drifted solid
+    solid_side[v] = i < 8 ? (5.5 - i) * h : 0.5 * h;   // the design solid past the skin; kept drifted void
+  }
+  const std::vector<double> a = topopt::plsm_design_skin_distance(g, des, void_side, 6.0 * h, 2);
+  const std::vector<double> b = topopt::plsm_design_skin_distance(g, des, solid_side, 3.0 * h, 2);
+  bool kept_a = true, kept_b = true, design_same = true;
+  for (std::size_t v = 0; v < n; ++v) {
+    const int i = static_cast<int>(v % 12);
+    if (i >= 8) {
+      kept_a = kept_a && std::fabs(a[v] - (i - 5.5) * h) < 1e-9;
+      kept_b = kept_b && std::fabs(b[v] + std::min(3.0, i - 5.5) * h) < 1e-9;
+    } else {
+      design_same = design_same && (a[v] < 0.0) == (void_side[v] < 0.0) && (b[v] < 0.0) == (solid_side[v] < 0.0);
+    }
+  }
+  CHECK(kept_a, "kept cells beside design void: the design's side, at their distance from its skin");
+  CHECK(kept_b, "kept cells beside design solid: the design's side, the distance clamped");
+  CHECK(design_same && std::fabs(a[5] + 0.5 * h) < 1e-9 && std::fabs(a[6] - 0.5 * h) < 1e-9,
+        "the design cells keep their sign and their skin");
+  bool threw = false;
+  try {
+    (void)topopt::plsm_design_skin_distance(g, std::vector<char>(n - 1, 0), void_side, h, 2);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw, "a design mask off the grid is refused");
+}
 
 int main() {
   test_frozen_boolean_holds_the_load_path();
@@ -659,6 +1095,12 @@ int main() {
   test_margin_plateau_stop_returns_the_peak();
   test_fraction_refusals();
   test_calm_skin_measure_and_gradient();
+  test_net_move_settle();
+  test_preview_probe_estimate();
+  test_remove_only_state_round_trip();
+  test_soft_floor();
+  test_careful_step_rescales_instead_of_the_refit();
+  test_design_skin_distance_for_kept_cells();
   std::printf("test_plsm: %d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

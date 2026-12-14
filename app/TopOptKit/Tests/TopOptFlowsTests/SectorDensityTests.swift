@@ -247,35 +247,7 @@ final class SectorDensityTests: XCTestCase {
         XCTAssertEqual(row.refusal, "this region cannot carry a lattice at any density")
     }
 
-    // ── THE RUN IS BLOCKED, NOT MERELY ANNOTATED. ────────────────────────────
-    // The page's own design-box precedent: core refuses this job, so the button
-    // that would submit it says so, rather than letting the user configure a
-    // whole page and meet the refusal at the other end.
-    func testARefusableDensityDisablesTheOptimizeButtonAndNamesTheRegion() {
-        let ok = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "s", latticeEnabled: true,
-            densityMode: .sim, topologyDisplayName: "Octet", cellMM: 2,
-            bounds: nil, running: false, lineWidthMM: 0.42)
-        XCTAssertTrue(ok.enabled, "no refusal ⇒ the button is exactly as before")
-
-        let blocked = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "s", latticeEnabled: true,
-            densityMode: .sim, topologyDisplayName: "Octet", cellMM: 2,
-            bounds: nil, running: false, lineWidthMM: 0.42,
-            densityRefusals: [("Sector A", "0.27 mm strut, under the profile's width")])
-        XCTAssertFalse(blocked.enabled)
-        XCTAssertTrue(blocked.sub.contains("Sector A"),
-                      "★ the reason names the REGION, not a count: \(blocked.sub)")
-        XCTAssertTrue(blocked.sub.contains("0.27 mm"), "and carries core's number")
-
-        let two = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "s", latticeEnabled: true,
-            densityMode: .sim, topologyDisplayName: "Octet", cellMM: 2,
-            bounds: nil, running: false, lineWidthMM: 0.42,
-            densityRefusals: [("A", "too light"), ("B", "too light")])
-        XCTAssertTrue(two.sub.contains("and 1 more"),
-                      "the rest are counted, never silently dropped: \(two.sub)")
-    }
+    // (★ release 30, stage 7 step 22: the Lattice page's own Optimize, whose button named a refusable region, is gone.)
 
     // ── ONE WIRE ENCODER. The two job builders must not drift again. ─────────
     func testBothJobBuildersUseTheOneRegionEncoder() throws {

@@ -100,11 +100,13 @@ final class LibraryVersioningTests: XCTestCase {
         try open(app, v1.id)
         app.project?.quality = .fine
         app.persistCurrentProject()
-        app.project?.minimizePlastic = false
+        // ★ RE-PINNED (stage 7 step 16, his fork 2 pick b): the second edit is a stage 7 row (the Plastic row is gone, and a
+        // draft never carries the old Plastic). Was: minimizePlastic = false, read back false from the draft.
+        app.project?.carve.memberSize = .fine
         app.backHome()
         let part = try XCTUnwrap(app.library.index.part(containing: v1.id))
         XCTAssertEqual(part.versions.count, 2, "one draft, never a pile")
-        XCTAssertEqual(store.snapshot(id: part.versions[1].folderID)?.minimizePlastic, false)
+        XCTAssertEqual(store.snapshot(id: part.versions[1].folderID)?.carve?.memberSize, .fine)
     }
 
     func testOpeningAndLeavingWithoutAChangeMakesNoDraft() throws {

@@ -73,7 +73,7 @@ final class FlexibleSetupRowsHostedTests: XCTestCase {
         let c = try FlexibleR7M1Fixtures.hisLiveLattice(p)
         let h = host(WorkspacePlaceholder(model: r.app, project: p), size: size)
         pump(4)
-        try FlexiblePressFixtures.enterLatticeStage(p, click: { click(h, $0) })
+        try FlexiblePressFixtures.enterLatticeStage(p, size: size, click: { click(h, $0) })
         pump(3)
         let s = try XCTUnwrap(FlexibleMainStage.lastMade, "the page's stage")
         if let m = s.model { addTeardownBlock { @MainActor in await m.waitForIdle() } }

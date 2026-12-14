@@ -12,6 +12,18 @@ import TopOptKit
 @MainActor
 final class Notes30TrueLoadsTests: XCTestCase {
 
+    /// ★ His 12-13 + #362's round 14 (B11): only "Your part needs strengthening" (the drawn part too weak) has the orange
+    /// warning icon, as the carve's does; the nozzle cards and "The load lost its path" keep the red one.
+    @MainActor func testOnlyTheDrawnPartTooWeakCardIsOrange() {
+        XCTAssertTrue(RunScreen.orangeIcon(.trueLoads(.asDrawn(margin: 0.45, required: 1.5))), "★ asDrawn: orange")
+        let nozzle = TrueLoadsReport.TooSmall(thickestMM: 0.9, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0.2)
+        let resin = TrueLoadsReport.TooSmall(thickestMM: 0.1, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0)
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.tooSmall(nozzle))), "★ Try a 0.4 mm nozzle: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.tooSmall(resin))), "★ Try resin printing: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.trueLoads(.noPath)), "★ The load lost its path: red")
+        XCTAssertFalse(RunScreen.orangeIcon(.solver("x")), "other failures: red")
+    }
+
     // MARK: fixtures (the keys as report.cpp writes them, in the layout of TOReview's real samples)
 
     /// A reduction run that kept no version, every stage 1-2 key on.
@@ -100,10 +112,19 @@ final class Notes30TrueLoadsTests: XCTestCase {
         XCTAssertEqual(m.phase, .failed)
         XCTAssertEqual(m.failure, .trueLoads(.asDrawn(margin: 0.4498, required: 1.5)))
         XCTAssertEqual(m.failure?.title, "Your part needs strengthening")
-        XCTAssertEqual(m.failure?.message, "As drawn, your part holds 0.45× its load, and your safety margin asks for 1.50×. "
-                       + "Strengthen redesigns it to reach that, adding as little plastic as it can.")
-        XCTAssertEqual(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).offersStrengthen, true)
-        XCTAssertEqual(TrueLoadsWords.strengthenButton, "Strengthen")
+        XCTAssertEqual(m.failure?.message, "Your part holds 0.45× its load. Your 1.50× safety margin is too high for it as it "
+                       + "is. Lower the margin, or give the design more material: add a design box around the part, or thicken it "
+                       + "in your CAD.", "★ his 12-12 approved words, word for word")
+        // ★ stage 7 step 18 (plan section C, re-pinned on purpose): Strengthen is gone; the button opens Setup with the
+        // Safety margin the report found
+        // ★ his 12-12 "Agreed" (option 3): "Allow growth here" (the growth box, then Setup); "Raise the margin and run" is gone
+        XCTAssertTrue(TrueLoadsFailure.asDrawn(margin: 0.45, required: 1.5).offersAllowGrowth)
+        XCTAssertFalse(TrueLoadsFailure.noPath.offersAllowGrowth)
+        XCTAssertEqual(TrueLoadsWords.allowGrowthButton, "Design box")   // ★ his 12-13 ruling
+        XCTAssertEqual(TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
+                       "Your part holds 1.20× its load. Your 1.50× safety margin is too high for it as it is. Lower the "
+                       + "margin, or give the design more material: add a design box around the part, or thicken it in your CAD.",
+                       "★ his 12-12: one wording for both")
     }
 
     func testWithoutAsDrawnTheSheetIsTodays() {
@@ -251,9 +272,10 @@ final class Notes30TrueLoadsTests: XCTestCase {
         let r = TrueLoadsReport.TooSmall(thickestMM: 0.1, neededMM: 1.35, lineWidthMM: 0.45, nozzleThatFitsMM: 0)
         let captions = [TrueLoadsWords.asDrawnTitle, TrueLoadsWords.tooSmallTitle(s), TrueLoadsWords.tooSmallTitle(r),
                         TrueLoadsWords.noPathTitle, TrueLoadsWords.padLabel, TrueLoadsWords.drawnPartLabel,
-                        TrueLoadsWords.strengthenButton]
+                        TrueLoadsWords.allowGrowthButton]
         for c in captions { XCTAssertLessThanOrEqual(c.split(separator: " ").count, 5, "≤ 5 words: \(c)") }
         let all = captions + [TrueLoadsWords.asDrawnText(margin: 0.45, required: 1.5), TrueLoadsWords.tooSmallText(s),
+                              TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5),
                               TrueLoadsWords.tooSmallText(r), TrueLoadsWords.noPathText, TrueLoadsWords.noPathLine,
                               TrueLoadsWords.padInfoLead, TrueLoadsWords.printed("85 g")]
         for w in all {

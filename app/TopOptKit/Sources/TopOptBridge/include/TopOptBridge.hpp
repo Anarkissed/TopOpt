@@ -931,6 +931,78 @@ LatticeJobResult run_lattice_job(const std::string& job_path,
                                  const std::string& rules_path,
                                  BridgeError& err);
 
+// ---------------------------------------------------------------------------
+// ★ STAGE 7 STEP 15 (the engine half): THE CARVE ON THE IPAD. The same job.json the worker runs
+// (`topopt-cli run <job.json> --runs DIR`; modes carve_path, carve_redo, carve_finish, B2), through core's own
+// parser and core's own carve_mode_job, so an on-device carve and a worker carve are the same run. Its files go
+// under `runs_dir`/<carve.run>/ (run.json, start<seed>/frames.bin and carve.json, ...), exactly as the worker's.
+//
+// `frame_fn` (may be null): once per frame as it goes to frames.bin, with its numbers and where its record sits
+// (read it from start<start_seed>/frames.bin at `offset`, `bytes` long). `round_fn` (may be null): once per
+// optimiser round (start_seed, step, round), for progress. Both run on the carving thread, must not throw, and
+// the pointer they get lives only for the call. `cancel_flag` (may be null): read once a round (in the round
+// callback's turn); when it is true the round under way ends, the run's record says "cancelled", `cancelled` is
+// set and NOTHING is thrown (err stays ok). A finish is not cancelled part way (it ends in 1-4 minutes at Fast).
+// The solver runs on the performance cores only (carve_performance_threads). On failure returns an empty
+// result and sets `err`: its `message` is ONE plain sentence for the screen (release 30, his words 12-12; core
+// carve_words.hpp): "The setup changed: run again", "Free space, then run again", else "The carve stopped early".
+// The technical reason goes to the bridge's log (and, for a core refusal, stays in bridge_last_refusal()).
+struct CarveFrameInfo {
+  int32_t start_seed = 0;
+  int32_t step = 0;
+  int32_t round = 0;
+  uint32_t flags = 0;    // frames.bin's: step end 1, grams checked 2, margin checked 4, margin about 8,
+                         // first split 16, path end 32, fails 64, breaks 128
+  int32_t pieces = 0;
+  double share = 0.0;    // its weight, a share of the start's
+  double grams = -1.0;   // printed grams (-1 = none)
+  double margin = -1.0;  // strength, x the load (-1 = none)
+  double seconds = 0.0;  // since the carve began
+  uint64_t offset = 0;   // its record in frames.bin
+  uint32_t bytes = 0;
+};
+using CarveFrameFn = void (*)(void* ctx, const CarveFrameInfo* frame);
+using CarveRoundFn = void (*)(void* ctx, int32_t start_seed, int32_t step, int32_t round);
+struct CarveRunResult {
+  std::string run_json;                // <runs_dir>/<carve.run>/run.json
+  std::vector<std::string> summaries;  // each start's carve.json that was made
+  std::string state;                   // "done", "cancelled" or "failed" (as run.json says)
+  bool passes = false;                 // carve_redo / carve_finish: the result passes (B2)
+  int32_t failed_starts = 0;
+  bool cancelled = false;
+  bool resumed = false;                // resume_carve_job carried a stopped run on
+  int32_t threads_used = 0;
+  double wall_seconds = 0.0;
+};
+CarveRunResult run_carve_job(const std::string& job_path, const std::string& job_dir,
+                             const std::string& runs_dir, const std::string& materials_path,
+                             const std::string& rules_path, CarveRoundFn round_fn,
+                             CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                             BridgeError& err);
+// Carry on the STOPPED run the job names (`carve.run`; carve_run_state "stopped", a carve_path only), with the
+// run's own job.json: its finished starts are kept, a start stopped after a step end carries on from it (the
+// same step designs as an unbroken run, byte for byte), a start with none runs from its beginning. Any other
+// state, or a job whose setup changed since, is refused (err).
+CarveRunResult resume_carve_job(const std::string& job_path, const std::string& job_dir,
+                                const std::string& runs_dir, const std::string& materials_path,
+                                const std::string& rules_path, CarveRoundFn round_fn,
+                                CarveFrameFn frame_fn, void* ctx, const bool* cancel_flag,
+                                BridgeError& err);
+// The performance cores (hw.perflevel0.physicalcpu; else the physical cores; at least 1): the carve's threads.
+int32_t carve_performance_threads();
+// About how much memory a carve run of this job takes, in GB (2^30 bytes): the measured rule (carve.hpp
+// carve_memory_estimate_gb, 12-12) on the job's own grid at its root resolution, the part read from the job's
+// folder (no solve). Its starts run one after another, so they do not add. 0 and `err` set when the job does not
+// read or its part does not import.
+double carve_memory_estimate_gb(const std::string& job_path, BridgeError& err);
+// The same rule when only the resolution is known: a cube-shaped grid (resolution^3 cubes). A slim part takes far
+// less, a part with a large design box can take more: prefer the job's own figure above.
+double carve_memory_estimate_gb_for_resolution(int32_t resolution);
+// A run's state from its files alone: "none", "done", "cancelled", "failed" or "stopped" (it was running and
+// nothing runs it now; it kept work to carry on from: resume_carve_job). Do not ask about a run this app is
+// running now. "" and `err` set only when the folder cannot be read.
+std::string carve_run_state(const std::string& runs_dir, const std::string& run, BridgeError& err);
+
 OptimizeResult run_minimize_plastic_loadcase(
     const std::string& step_path, const std::string& material_name,
     const std::string& materials_path, const std::string& rules_path,
@@ -1705,5 +1777,50 @@ bool lattice_algorithm_is_known(const std::string& name);
 // asks core rather than encoding "organic is special" in Swift, so a future
 // algorithm with the same property is handled without an app change.
 bool lattice_algorithm_allows_structural(const std::string& name);
+
+// ── ★ STAGE 7 STEP 20: A RUN'S FRAMES, LISTED AND MESHED (core carve_frames_read.hpp) ─────────────────────────
+// The carve writes every frame to the run's frames.bin as it is made. The app lists them and shows any one, meshed
+// at 0.5 by the engine's own marching cubes, so the app shows the surface the engine's read-back shows. A run that is
+// still going: list again for the frames written since. Display only: `watertight` is not measured (false).
+struct CarveFrameSummary {
+  int32_t step = 0;
+  int32_t round = 0;
+  uint32_t flags = 0;     // core CarveFrameReadFlag bits: 1 step end, 2 grams checked, 4 margin checked,
+                          // 8 margin about, 16 first split, 32 path end, 64 fails, 128 breaks
+  int32_t pieces = 0;
+  double share = 0.0;     // of the start's weight
+  double grams = -1.0;    // printed grams (-1 = none)
+  double margin = -1.0;   // strength, x the load (-1 = none)
+  double seconds = 0.0;   // since the carve began
+};
+struct CarveFramesListing {
+  std::vector<CarveFrameSummary> frames;   // in file order; a frame's index here is its index for carve_frame_mesh
+  int32_t nx = 0, ny = 0, nz = 0;
+  double spacing = 0.0;                    // mm
+};
+// Every frame written whole in `frames_path` (a run's frames.bin). On failure: empty, `err` says why.
+CarveFramesListing carve_frames_list(const std::string& frames_path, BridgeError& err);
+// Frame `index` meshed at 0.5: the frame as shown (`shown`: trimmed under his drawn faces; drawn_parts.stl goes
+// with it) or the design. The last few meshes are kept, so stepping back and forth costs nothing. On failure: an
+// empty mesh, `err` says why.
+ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, bool shown, BridgeError& err);
+
+// ── ★ RELEASE 30, THE LIVE TO SETUP SAMPLE (the screen side): a frame's values, and values meshed by the engine ──
+// The sample glides from one real frame to the next (his 12-10: "animate between the engine's real steps, smooth"):
+// the app blends two frames' values (and, for the opening pour, grows the first frame out from his plates) and the
+// ENGINE meshes the blend at 0.5 with the same marching cubes as carve_frame_mesh, so at a real frame the surface is
+// exactly the engine's. Read only: nothing here writes a file or touches a run.
+struct CarveFrameField {
+  int32_t nx = 0, ny = 0, nz = 0;
+  double spacing = 0.0;                 // mm
+  double ox = 0.0, oy = 0.0, oz = 0.0;  // the grid's origin, mm
+  std::vector<double> values;           // one per cube, cube order i + nx (j + ny k); the frame as shown when `shown`
+};
+// Frame `index`'s values (CarveFramesReader::values). On failure: empty, `err` says why.
+CarveFrameField carve_frame_field(const std::string& frames_path, int32_t index, bool shown, BridgeError& err);
+// `count` values on an nx × ny × nz grid meshed at 0.5 by the engine's marching cubes (count must be nx·ny·nz).
+// On failure: an empty mesh, `err` says why.
+ImportedMesh carve_field_mesh(int32_t nx, int32_t ny, int32_t nz, double spacing, double ox, double oy, double oz,
+                              const double* values, int64_t count, BridgeError& err);
 
 }  // namespace topoptbridge

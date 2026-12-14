@@ -140,9 +140,7 @@ final class LatticeIncludeGateEvidenceGen: XCTestCase {
         return LatticePage(model: AppModel(materialsPath: nil), project: p, run: RunModel(),
                            sim: LatticeSimModel(), page: pm, variantContext: ctx,
                            previewOn: .constant(false),
-                           baseCanOptimize: canOptimize,
-                           baseSummary: LadderMode.of(minimizePlastic: true).summaryToken + " · self-weight",
-                           onOptimize: {}, onClose: {}, onBackToSetup: {},
+                           onClose: {}, onBackToSetup: {},   // (release 30 step 22: no page Optimize; `canOptimize` draws nothing)
                            variantJobRefusal: refusal, onMarkWalls: {},
                            staticRender: true)
     }

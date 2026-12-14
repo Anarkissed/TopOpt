@@ -34,6 +34,14 @@ final class AppBuildHost {
     static let moreSpacePortrait = CGSize(width: 1192, height: 1590)
     /// ★ B10: the sweep's six windows — 13″, 11″ and More Space, each in landscape and portrait.
     static let sweep: [CGSize] = [landscape13, portrait13, landscape11, portrait11, moreSpace, moreSpacePortrait]
+    /// ★ The re-review of b429705d (item 3): the pages the app really gets — each screen less its safe area (the workspace
+    /// is laid out inside it: the status bar's 24 pt over it, the home indicator's 20 pt under it, Apple's published insets
+    /// for iPads without a Home button). His own iPad, the 12.9-inch (iPad13,8, 1366 x 1024), and the 13-inch M4 (1376 x
+    /// 1032), each in landscape and upright. (★ His 12-14 order: no work on the 11-inch for release 30.)
+    static let realPages: [(name: String, size: CGSize)] = [
+        ("12.9-inch", CGSize(width: 1366, height: 980)), ("12.9-inch upright", CGSize(width: 1024, height: 1322)),
+        ("13-inch", CGSize(width: 1376, height: 988)), ("13-inch upright", CGSize(width: 1032, height: 1332)),
+    ]
 
     init<V: View>(_ v: V, size: CGSize, test: XCTestCase) {
         // ★ 11-16: the page's hosted tests were written for a preview that keeps up by itself (Live preview). His default,
@@ -154,6 +162,26 @@ final class AppBuildHost {
             let clip = sv.contentView
             var o = clip.bounds.origin
             let dy = f.maxY > list.maxY - 8 ? f.maxY - (list.maxY - 8) : f.minY - (list.minY + SelectionsList.lineHeight + 8)
+            o.y += clip.isFlipped ? dy : -dy
+            clip.scroll(to: o); sv.reflectScrolledClipView(clip)
+            pump(0.4)
+        }
+    }
+
+    /// ★ Stage 7 step 16 follow-ups: the Setup page's rows run below its fold at 13″ landscape (Soft floor and the Finish
+    /// section joined), so a row is scrolled into the page's own scroll the way he would before it is checked or clicked.
+    func scrollIntoSetup(_ key: String) {
+        for _ in 0..<12 {
+            guard let panel = frames.all["toSettingsPanel"], let f = frames.all[key] else { return }
+            var v = view.hitTest(NSPoint(x: f.midX, y: size.height - panel.midY))
+            while let x = v, !(x is NSScrollView) { v = x.superview }
+            guard let sv = v as? NSScrollView else { return }
+            let r = sv.convert(sv.bounds, to: nil)
+            let shown = CGRect(x: r.minX, y: size.height - r.maxY, width: r.width, height: r.height)
+            if shown.insetBy(dx: -1, dy: -1).contains(f) { return }
+            let clip = sv.contentView
+            var o = clip.bounds.origin
+            let dy = f.maxY > shown.maxY - 8 ? f.maxY - (shown.maxY - 8) : f.minY - (shown.minY + 8)
             o.y += clip.isFlipped ? dy : -dy
             clip.scroll(to: o); sv.reflectScrolledClipView(clip)
             pump(0.4)

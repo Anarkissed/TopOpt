@@ -24,7 +24,11 @@ final class SettingRowHostedTests: XCTestCase {
             // ★ RE-PINNED (TO Settings page, his 11-30: "remove it from the Selections folder"): the row is on Topology's Setup
             // page, its (i) beside its name and its value at the row's right (the same menu)
             try h.tap("capsuleSetup", "\(size): the Setup page", settle: 1.5)
-            let info = try h.probe("toSettingsInfo-safetyMargin", "\(size): ★ Safety margin's (i), a 44 pt target", minHit: 44)
+            // (★ release 30, his same-ratios rule: the TO Setup page is the 13-inch's scaled evenly, so the (i) is drawn 44 x the
+            // page's scale; on the screen it still takes 44 pt, invisibly — its touch target's growth, measured in
+            // TOSampleScreenHostedTests — this host reads what is drawn)
+            let info = try h.probe("toSettingsInfo-safetyMargin", "\(size): ★ Safety margin's (i), a 44 pt target",
+                                   minHit: 44 * TOSampleLayout.scale(size))
             let value = try h.onScreen("safetyMargin", "\(size): its value")
             XCTAssertEqual(info.midY, value.midY, accuracy: 2, "\(size): the (i) on the row's line")
             let offered = try h.pickFromMenu("safetyMargin", "Everyday", what: "\(size): Safety margin")

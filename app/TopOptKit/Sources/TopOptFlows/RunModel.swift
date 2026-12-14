@@ -273,6 +273,11 @@ public struct RunRequest: Equatable, Sendable {
     /// The same request, asking a different question of core. A COPY rather than
     /// an in-place edit, so a request already handed to a runner cannot change
     /// mode underneath it.
+    /// ★ #362 (12-11): the Lattice stage's run on a shape Send to Lattice sent — its result is the Lattice stage's (`RunModel`
+    /// sets Topology's aside as a print file's run does). false on every other run.
+    public var onSentShape = false
+    public func onSentShapeRun() -> RunRequest { var copy = self; copy.onSentShape = true; return copy }
+
     public func withJobMode(_ mode: String) -> RunRequest {
         var copy = self
         copy.jobMode = mode
@@ -549,7 +554,7 @@ public enum RunFailure: Equatable, Sendable {
     /// NAMES the grace it actually waited (an honest guard admits its own timeout) and
     /// points at "Keep waiting" for a run that may simply need longer.
     public static func stalledDuringSetup(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. This can happen "
       + "on a dense load scenario or a fine resolution — try the Fast resolution or a "
       + "simpler load scenario, then run again. If you think it just needs longer, tap "
@@ -561,9 +566,9 @@ public enum RunFailure: Equatable, Sendable {
     /// work on a much larger expanded grid — so when the stalled run used one, point
     /// the user straight at it (turning it off is the reliable workaround today).
     public static func stalledWithDesignBox(graceSeconds: Double) -> String {
-        "The optimizer stalled before it could take its first step, so the run was "
+        "The run stalled before it could take its first step, so it was "
       + "stopped after \(gracePhrase(graceSeconds)) with no progress. The growth space "
-      + "(Allow growth here) makes this much more likely — try turning it off or making it "
+      + "(the design box) makes this much more likely — try turning it off or making it "
       + "smaller, or use the Fast resolution, then run again. If you think it just "
       + "needs longer, tap Keep waiting."
     }
@@ -581,13 +586,13 @@ public enum RunFailure: Equatable, Sendable {
     /// Substituted for an EMPTY core diagnostic so a genuine failure never renders
     /// a blank sheet (some core throws carry no `what()` text on device).
     public static let unknownSolverError =
-        "The optimizer stopped with an unspecified error. Please try again, or try "
+        "The run stopped with an unspecified error. Please try again, or try "
       + "a coarser resolution."
 
     /// Sheet headline.
     public var title: String {
         switch self {
-        case .solver: return "Optimization couldn’t finish"
+        case .solver: return "The run couldn’t finish"
         case .allRejectedOnMargin: return "Not strong enough to print"
         case .allRefusedAtFinalCheck: return "No print file passed the final check"
         case .trueLoads(let f): return f.title
@@ -970,7 +975,7 @@ public final class RunModel: ObservableObject {
     /// stream in (progressive results), then replaced by the authoritative final
     /// outcome when the run resolves. `@Published` so the results screen grows live.
     @Published public private(set) var outcome: OptimizeOutcome? {
-        didSet { outcomeIsPrintFile = LatticeSavedResult.isPrintFile(outcome) }   // ★ notes25: read once, not on every look
+        didSet { outcomeIsPrintFile = LatticeSavedResult.opensInLattice(outcome) }   // ★ #362: the Lattice stage's (a sent shape's too)   // ★ notes25: read once, not on every look
     }
 
     /// ★ notes25 (his iPad notes 11-23, Img 4/5: "The results tab should ONLY be in the Lattice stage so that I can ALSO run TO
@@ -981,7 +986,7 @@ public final class RunModel: ObservableObject {
     /// pair; a run that produced nothing puts them back exactly as they were. `outcome` stays the LAST run's (results.plist);
     /// this one is saved beside it (ProjectStore.otherResultsURL).
     @Published public private(set) var otherOutcome: OptimizeOutcome? {
-        didSet { otherIsPrintFile = LatticeSavedResult.isPrintFile(otherOutcome) }
+        didSet { otherIsPrintFile = LatticeSavedResult.opensInLattice(otherOutcome) }   // ★ #362
     }
     /// `outcome` is a print file's (the Lattice stage's), read once as it is set.
     public private(set) var outcomeIsPrintFile = false
@@ -1420,7 +1425,7 @@ public final class RunModel: ObservableObject {
         canKeepWaiting = false
         waitingForFlexible = false   // ★ notes29
         // ★ notes25: the other stage's result steps aside (never retired by this run); this run's own stage's comes forward
-        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode)
+        moveAsideTheOtherStage(lattice: request.jobMode == LatticeFileButton.jobMode || request.onSentShape)   // ★ #362
         // AJ1: HOLD the finished run's variants rather than dropping them. `outcome`
         // still has to be cleared (streamed variants append to it), but a run that
         // ends up producing nothing puts these back — see `preservedOutcome`.
@@ -1774,8 +1779,10 @@ public final class RunModel: ObservableObject {
         // both build outcomes that do not know where they ran).
         let machine = SolvingMachine.dispatched(remote: remote, workerName: dispatchedWorkerName)
         func stamp(_ o: OptimizeOutcome) -> OptimizeOutcome {
-            o.withTiming(o.timing ?? (remote ? nil : localTiming))
+            let s = o.withTiming(o.timing ?? (remote ? nil : localTiming))
              .withSolvedBy(machine.recordedName)
+            // ★ his 12-11: the Lattice stage's run on a sent shape — its result is the Lattice stage's
+            return request.onSentShape ? s.latticeReportMarkedOnSentShape() : s
         }
         switch result {
         case .success(let o):
@@ -1915,9 +1922,9 @@ public final class RunModel: ObservableObject {
             let n = outcome?.acceptedCount ?? 0
             return "\(request.projectName): \(n) result\(n == 1 ? "" : "s") ready"
         case .cancelled:
-            return "\(request.projectName): optimization cancelled"
+            return "\(request.projectName): run cancelled"
         case .failed:
-            return "\(request.projectName): optimization couldn’t finish"
+            return "\(request.projectName): the run couldn’t finish"
         default:
             return request.projectName
         }

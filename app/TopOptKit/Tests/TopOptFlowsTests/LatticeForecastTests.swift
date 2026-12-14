@@ -110,11 +110,11 @@ final class LatticeForecastTests: XCTestCase {
                       "F5: the honest cause is that the optimizer never left "
                       + "latticeable members: \(advice)")
         // F5's second half: the combined path is only OFFERED once it exists.
-        XCTAssertFalse(advice.contains { $0.contains("Run the combined") },
+        XCTAssertFalse(advice.contains { $0.contains("lattice together instead") },
                        "until multiscale-lattice-to lands, the limitation is STATED "
                        + "and no path is offered")
         let withPath = f.adviceLines(combinedPathAvailable: true)
-        XCTAssertTrue(withPath.contains { $0.contains("Run the combined") })
+        XCTAssertTrue(withPath.contains { $0.contains("lattice together instead") })
     }
 
     // MARK: - V2 · include regions landing on void, before the run
@@ -168,8 +168,6 @@ final class LatticeForecastTests: XCTestCase {
         func sub(_ f: LatticeForecast?) throws -> String {
             let a = LatticePageActions.compute(
                 variant: variantContext(),
-                optimizeSurface: LatticeOptimizeSurface(
-                    enabled: true, label: "Optimize", sub: "1 anchor · 1 load"),
                 running: false, forecast: f)
             return try XCTUnwrap(a.relattice).sub
         }
@@ -180,8 +178,6 @@ final class LatticeForecastTests: XCTestCase {
                       "…with the measured remedy: \(warned)")
         let a = LatticePageActions.compute(
             variant: variantContext(),
-            optimizeSurface: LatticeOptimizeSurface(enabled: true, label: "Optimize",
-                                                    sub: "1 anchor · 1 load"),
             running: false, forecast: try forecast("D_fixed2mm"))
         XCTAssertTrue(try XCTUnwrap(a.relattice).enabled,
                       "it WARNS, it does not forbid — a partial lattice can be what "
@@ -202,23 +198,14 @@ final class LatticeForecastTests: XCTestCase {
     }
 
     /// PLACEMENT. The forecast describes the `lattice_variant` job — this stored
-    /// design under these settings. "Optimize from scratch" re-runs the ladder from
-    /// the ORIGINAL part and never touches that design, so a forecast must not
-    /// appear on it: that would be a prediction about a job the button does not
-    /// start. (The first cut put it exactly there.)
-    func testTheForecastNeverAppearsOnTheOptimizeFromScratchButton() throws {
-        let base = LatticeOptimizeSurface(enabled: true, label: "Optimize",
-                                          sub: "1 anchor · 1 load")
+    /// design under these settings — so it lands on "Lattice this variant", the button
+    /// that runs it. (★ Release 30, stage 7 step 22: "Optimize from scratch", which it
+    /// must never appear on, is gone.)
+    func testTheForecastLandsOnTheButtonThatRunsIt() throws {
         let refused = try forecast("A_auto_w042")   // latticees NOTHING
-        let with = LatticePageActions.compute(variant: variantContext(),
-                                              optimizeSurface: base, running: false,
+        let with = LatticePageActions.compute(variant: variantContext(), running: false,
                                               forecast: refused)
-        let without = LatticePageActions.compute(variant: variantContext(),
-                                                 optimizeSurface: base, running: false)
-        XCTAssertEqual(with.optimize.sub, without.optimize.sub,
-                       "the ladder button must read identically with and without a "
-                       + "forecast — it does not run the job that was forecast")
-        XCTAssertFalse(with.optimize.sub.contains("NOTHING"), with.optimize.sub)
+        let without = LatticePageActions.compute(variant: variantContext(), running: false)
         XCTAssertNotEqual(try XCTUnwrap(with.relattice).sub,
                           try XCTUnwrap(without.relattice).sub,
                           "…while the button that DOES run it must change")
@@ -229,8 +216,6 @@ final class LatticeForecastTests: XCTestCase {
     func testAQueuedActionKeepsItsReasonOverTheForecast() throws {
         let a = LatticePageActions.compute(
             variant: variantContext(),
-            optimizeSurface: LatticeOptimizeSurface(enabled: true, label: "Optimize",
-                                                    sub: "1 anchor · 1 load"),
             running: true, forecast: try forecast("A_auto_w042"))
         let re = try XCTUnwrap(a.relattice)
         XCTAssertEqual(re.sub, VariantEntry.latticeQueuedReason)

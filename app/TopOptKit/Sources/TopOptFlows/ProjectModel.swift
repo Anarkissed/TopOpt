@@ -187,7 +187,10 @@ public final class ProjectModel: ObservableObject {
     /// optimizer may ADD material into, beyond the import) plus keep-out boxes. Default
     /// OFF (`box == nil`) → the run passes no box and behaves exactly as before.
     /// Persisted on the project; threaded to the core via `AppModel.makeRunRequest`.
-    @Published public var designBox = DesignBoxModel()
+    @Published public var designBox = DesignBoxModel() {
+        // ★ his 12-13 ruling (28 b): the soft floor needs a design box — removing the box turns it off
+        didSet { if !designBox.isActive, carve.softFloor { carve.softFloor = false } }
+    }
 
     /// Lattice mode (handoff 2026-07-29-lattice-mode-ui): the mode toggle, topology, cell
     /// size, density range and region. Default OFF ⇒ no lattice block reaches the job, so
@@ -205,6 +208,9 @@ public final class ProjectModel: ObservableObject {
     /// Only this version's own count (`VersionNotesSeen.version` == `id`): after a move to the next version (`becomeVersion`),
     /// or in a copied file, nothing is seen yet. Not published: never a redraw, never an undo step.
     public var notesSeen: VersionNotesSeen?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (`ProjectSnapshot.sentShape`); nil: the
+    /// stage works on the part as imported.
+    @Published public var sentShape: SendToLatticeShape?
 
     /// The note `key` was seen on this version.
     public func hasSeenNote(_ key: String) -> Bool { notesSeen?.contains(key, in: id) ?? false }
@@ -278,12 +284,23 @@ public final class ProjectModel: ObservableObject {
     /// "Minimize plastic": pursue material reduction (the variant ladder). On with
     /// no forces → self-weight removal; on with forces → removal under the forces;
     /// off with forces → one conservative force-adequate variant. Default on.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone and every project opens as Topology Optimization, so
+    /// this stays true; the run's request still reads it until step 18 builds the new job. (The true-loads report's
+    /// Strengthen button still sets it false until step 18 replaces that button.)
     @Published public var minimizePlastic = true
-    /// Release 26: "Generative" on the strengthen side (stage 6's search for the lightest part that meets the margin).
-    /// Shown only while "Redesign to strengthen" is chosen (his 11-29); off by default; saved with the project.
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone; nothing sets it, so it stays false.
     @Published public var generative = false
     /// ★ Release 27 item 2: Calm surface (Off / Manual), saved with the project.
     @Published public var calmSurface = CalmSurface()
+    /// ★ Stage 7 step 16: the Setup page's Process, Starts to try, Member size, Round tube members, Full strength check and
+    /// Exact shape, saved with the project.
+    @Published public var carve = CarveSettings()
+    /// ★ Stage 7 step 16: how this version was made before stage 7 (its file's Plastic and Generative), kept only while its
+    /// results are the ones it ran with, so the Library keeps its label. Never shown, never sent.
+    public var madeWithBeforeStage7: MadeWithBeforeStage7?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint this version's carve runs were made with; nil until
+    /// one starts. A fingerprinted edit on a version with runs makes the next version (`moveToNextVersionIfCarveSetupChanged`).
+    public var carveSetup: String?
     /// Optimize resolution / speed–quality tradeoff (Fast 64³ / Balanced 96³ /
     /// Fine 128³). Default Fast.
     @Published public var quality: RunQuality = .fast
@@ -415,12 +432,22 @@ public final class ProjectModel: ObservableObject {
         self.restoreWarning = Self.unresolvableGroupsWarning(
             selection: snapshot.selection, faceCount: importedMesh.faceCount)
         self.force = snapshot.force
-        self.minimizePlastic = snapshot.minimizePlastic ?? true
-        self.generative = snapshot.generative ?? false   // ★ release 26
+        // ★ Stage 7 step 16 (his fork 2 pick b, plan section C "What old saved projects open as"): an old file's Plastic
+        // (Strengthen) and Generative are read and ignored — the project opens as Topology Optimization. A version that RAN
+        // with them keeps them as its record (`madeWithBeforeStage7`), so the Library keeps the label it was made with.
+        self.minimizePlastic = true
+        self.generative = false
+        self.madeWithBeforeStage7 = MadeWithBeforeStage7.read(snapshot)
+        self.carve = snapshot.carve ?? CarveSettings()   // ★ stage 7 step 16
+        self.carveSetup = snapshot.carveSetup   // ★ stage 7 step 18
         self.calmSurface = snapshot.calmSurface ?? CalmSurface()   // ★ release 27
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
         self.designBox = snapshot.designBox ?? DesignBoxModel()
+        // ★ the re-review of b429705d (item 6): the design box's didSet doesn't run in an initializer, so a project saved with
+        // Soft floor on and no design box (before his 12-13 ruling 28 b) kept it, and adding a box later showed Soft floor On
+        // by itself. The rule holds on load too: no box, no soft floor.
+        if !self.designBox.isActive, self.carve.softFloor { self.carve.softFloor = false }
         self.lattice = snapshot.lattice ?? LatticeSettings()
         adoptLatticeListIfNeeded()   // ★ B6: an older project's lattice groups become the Lattice stage's own list
         // nil → TRUE. A project saved before this field existed reopens with CAD-face
@@ -430,6 +457,7 @@ public final class ProjectModel: ObservableObject {
         self.faceRegions = snapshot.faceRegions ?? FaceRegionModel()
         self.latticePageManual = snapshot.latticePageManual ?? false   // ★ 11-10 (img08)
         self.notesSeen = snapshot.notesSeen   // ★ release 29 (12-09 B): the notes seen (this version's own count only)
+        self.sentShape = snapshot.sentShape   // ★ #362: the shape the Lattice stage works on
         self.newModel = snapshot.newModel   // ★ Upload new version (decision 12): a group that found no face stays until he picks
         self.buildOrientation.plateUp = snapshot.plateUp   // ★ notes27: the face he chose for the bed, kept with the project
         if let lost = snapshot.newModel?.lostGroups, !lost.isEmpty { self.selection.keepWhenEmpty(Set(lost)) }
@@ -792,9 +820,7 @@ public final class ProjectModel: ObservableObject {
                 // out as (0, 0, −F) while the pre-flight, guessing +Y, said OK. Refused, it carries
                 // no load at all, and Optimize is blocked with the reason (`loadGroupDiagnoses`).
                 if case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f),
-                                       regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
         }
@@ -811,6 +837,43 @@ public final class ProjectModel: ObservableObject {
         return (anchors, loads, SIMD3<Double>(up), SIMD3<Double>(plate), anchorRegions)
     }
 
+    /// ★ Release 30, load placement (his 12-09 notes; core's load at a point, release 29): the job's entries for one load group.
+    /// No load moved off its faces: one entry, the group's sum (`loadDirection`), exactly as before. Otherwise the loads go by
+    /// where they act — the loads that share a place add up in one entry, a moved place carrying core's `point_offset_mm` — all
+    /// on the group's own faces (core shares each point's force and moment over them).
+    func loadGroupSpecs(_ g: SelectionGroup, total f: SIMD3<Float>) -> [TopOptKit.LoadGroupSpec] {
+        let faces = g.faces.map { Int(resolvedRunFaceID($0)) }, regions = runRegionIDs(g.regionIDs)
+        guard let parts = loadForceParts(g), parts.contains(where: { $0.offset != .zero }) else {
+            return [.init(faceIDs: faces, force: SIMD3<Double>(f), regionIDs: regions)]
+        }
+        var places: [SIMD3<Float>] = [], sums: [SIMD3<Float>] = []
+        for p in parts {
+            if let i = places.firstIndex(of: p.offset) { sums[i] += p.force } else { places.append(p.offset); sums.append(p.force) }
+        }
+        return zip(places, sums).map { o, s in
+            TopOptKit.LoadGroupSpec(faceIDs: faces, force: SIMD3<Double>(s), regionIDs: regions,
+                                    pointOffsetMM: o == .zero ? nil : SIMD3<Double>(o))
+        }
+    }
+
+    /// ★ Release 30: each of a group's loads, its own force (N, model frame) and the move it acts at; nil when refused.
+    func loadForceParts(_ g: SelectionGroup) -> [(force: SIMD3<Float>, offset: SIMD3<Float>)]? {
+        let ls = loads(of: g)
+        guard let first = ls.first, case let .load(direction, _) = force.kind(for: g.id) else { return nil }
+        func normal(_ d: LoadDirection, _ aim: LoadAim?) -> SIMD3<Float>? {
+            guard d != .gravity else { return SIMD3<Float>(0, 0, 1) }
+            if case .vector(let v) = loadNormalVerdict(g, d, aim: aim) { return v }
+            return nil
+        }
+        guard let n = normal(direction, force.aim(for: g.id)), let f0 = force.loadForceVectorModel(g.id, groupNormal: n) else { return nil }
+        var out: [(force: SIMD3<Float>, offset: SIMD3<Float>)] = [(f0, first.activeOffset)]
+        for (e, l) in zip(force.extraLoads(g.id), ls.dropFirst()) {
+            guard let en = normal(e.direction, e.aim), let ef = force.extraForceVectorModel(e, groupNormal: en) else { return nil }
+            out.append((ef, l.activeOffset))
+        }
+        return out
+    }
+
     /// ★ LOAD SCENARIOS — each scenario's ON anchors and its own loads, as `loadCase()` resolves them (job
     /// `loads.scenarios`). Empty with fewer than two scenarios, so the job stays exactly today's.
     public func scenarioWires(leavingOut: Set<UUID> = []) -> [LoadScenarioWire] {
@@ -825,8 +888,7 @@ public final class ProjectModel: ObservableObject {
                     anchors.append(contentsOf: g.faces.map { Int(resolvedRunFaceID($0)) })
                     anchorRegions.append(contentsOf: runRegionIDs(g.regionIDs))   // ★ B3: its switch now reaches core
                 } else if kind.isLoad, force.group(g.id, isIn: s.id), case .vector(let f)? = loadDirection(for: g.id) {
-                    loads.append(.init(faceIDs: g.faces.map { Int(resolvedRunFaceID($0)) },
-                                       force: SIMD3<Double>(f), regionIDs: runRegionIDs(g.regionIDs)))   // ★ B1 (note 38)
+                    loads += loadGroupSpecs(g, total: f)   // ★ B1 (note 38); ★ release 30: a load moved off its faces
                 }
             }
             return LoadScenarioWire(name: s.name, anchorFaceIDs: anchors, loadGroups: loads, anchorRegionIDs: anchorRegions)
@@ -4267,7 +4329,11 @@ public final class ProjectModel: ObservableObject {
         return ProjectSnapshot(id: id, name: name, material: material, process: process,
                                modelFileName: modelFileName, originalFileName: file.name,
                                savedAt: savedAt, selection: selection, force: force,
-                               minimizePlastic: minimizePlastic, quality: quality,
+                               // ★ stage 7 step 16: the Plastic row is gone, so a new project writes no Plastic. Only an
+                               // old version that ran with it keeps its record (its label); and until step 18 replaces the
+                               // true-loads report's Strengthen button, a run it starts is recorded as Strengthen.
+                               minimizePlastic: minimizePlastic ? madeWithBeforeStage7?.minimizePlastic : false,
+                               quality: quality,
                                optimized: hasResults, printParams: printParams,
                                designBox: designBox,
                                // ★★★ PERSIST WHAT HE CONFIGURED, NOT ONLY WHAT HE ARMED
@@ -4305,12 +4371,18 @@ public final class ProjectModel: ObservableObject {
                                newModel: newModel.map { var n = $0; n.lostGroups = lostFaceGroups.map(\.id); return n },
                                // ★ notes27: the face he chose for the bed (nil: as placed, never written)
                                plateUp: buildOrientation.plateUp.flatMap { $0 == .zero ? nil : $0 },
-                               // ★ release 26: Generative, written only when on
-                               generative: generative ? true : nil,
+                               // ★ stage 7 step 16: the Generative row is gone; only an old version that ran with it
+                               // keeps its record
+                               generative: madeWithBeforeStage7?.generative,
                                // ★ release 27: Calm surface, written only when Manual
                                calmSurface: calmSurface.manual ? calmSurface : nil,
                                // ★ release 29 (12-09 B): the notes seen on this version, written once one is (its own only)
-                               notesSeen: notesSeen.flatMap { $0.version == id && !$0.keys.isEmpty ? $0 : nil })
+                               notesSeen: notesSeen.flatMap { $0.version == id && !$0.keys.isEmpty ? $0 : nil },
+                               // ★ stage 7 step 16: written only when a row differs from his defaults
+                               carve: carve == CarveSettings() ? nil : carve,
+                               // ★ stage 7 step 18: the setup its carve runs were made with (nil until one starts)
+                               carveSetup: carveSetup,
+                               sentShape: sentShape)   // ★ #362: nil (never written) unless a shape was sent
     }
 
     /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought, if it came by

@@ -178,6 +178,9 @@ enum OutcomeCodec {
         var planByRegionJSON: Data? = nil
         // ★ B7 slice 2 (ruling 3): the receipt's finish facts in words; written only when there are any.
         var finishLines: [String]? = nil
+        // ★ #362 (12-11): a Lattice-stage run on a sent shape; written only when true, so every other outcome is stored
+        // byte-for-byte as before.
+        var onSentShape: Bool? = nil
     }
 
     struct OutcomeDTO: Codable, Sendable {
@@ -328,7 +331,8 @@ enum OutcomeCodec {
                     variantRegionsWithoutShape: r.variantRegionsWithoutShape.isEmpty ? nil : r.variantRegionsWithoutShape,
                     variantFaceWallsLeftOut: r.variantLegacyFaceWallsLeftOut > 0 ? r.variantLegacyFaceWallsLeftOut : nil,
                     planByRegionJSON: r.planLaid?.rawJSON,
-                    finishLines: r.finishLines.isEmpty ? nil : r.finishLines) },
+                    finishLines: r.finishLines.isEmpty ? nil : r.finishLines,
+                    onSentShape: r.onSentShape ? true : nil) },
             solvedBy: o.solvedBy,
             reportJSON: o.reportJSON)
         for i in d.variants.indices where i < o.variants.count { d.variants[i].marginEffective = o.variants[i].marginEffective }
@@ -435,7 +439,8 @@ enum OutcomeCodec {
                     variantRegionsWithoutShape: r.variantRegionsWithoutShape ?? [],
                     variantLegacyFaceWallsLeftOut: r.variantFaceWallsLeftOut ?? 0,
                     planLaid: r.planByRegionJSON.map { LatticeReport.PlanLaid(planByRegionJSON: $0) },
-                    finishLines: r.finishLines ?? []) },
+                    finishLines: r.finishLines ?? [],
+                    onSentShape: r.onSentShape ?? false) },
             solvedBy: d.solvedBy,
             // nil on a pre-growth blob → false → reduction, which is what it is.
             growthLadder: d.growthLadder ?? false,

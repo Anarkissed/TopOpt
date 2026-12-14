@@ -57,6 +57,8 @@ public struct ResultsScreen: View {
     /// the lattice page with THIS variant's own von Mises field as the demand field
     /// (auto density with no sim — bar B6's variants entry). Invoked with the
     /// selected variant's index. nil hides the affordance.
+    /// ★ Release 30, stage 7 step 22: it is "Send to Lattice" now (the workspace's `sendToLattice`), a TEMPORARY button
+    /// beside Details (`sendToLatticeButton`) until step 21's results screen takes it.
     var onLattice: ((Int) -> Void)?
     /// THE ENTRY GATE (task 2026-08-03-variant-entry-gating-and-retention, AJ2; ★ B4: Smooth's went with its page).
     /// Given a variant index, whether "Lattice" may be tapped for it and,
@@ -186,13 +188,15 @@ public struct ResultsScreen: View {
                 topLeftBlock: AnyView? = nil,
                 resultsModel: ResultsModel? = nil,
                 takeOpenOn: (() -> Int?)? = nil,
-                version: String? = nil, pickedVariant: Int? = nil, onPick: ((Int) -> Void)? = nil,
+                version: String? = nil, pickedVariant: Int? = nil, onBackToPath: (() -> Void)? = nil,
+                onPick: ((Int) -> Void)? = nil,
                 printOrientation: ResultsPrintOrientation? = nil,
                 printUp: SIMD3<Float>? = nil, chosenFace: Bool = false,
                 orientation: PrintOrientationHost? = nil,
                 placeName: (@MainActor (TrueLoadsReport.Pad) -> String?)? = nil,   // ★ TO rebuild: a pad's face by its plain name
                 firstSight: (@MainActor (String) -> Bool)? = nil,   // ★ release 29 (12-09 B): a note seen, kept in the version
-                certify: OrganicCertifyCard? = nil) {
+                certify: OrganicCertifyCard? = nil,
+                flexible: Bool = false) {
         // `resultsModel` is a TEST SEAM (the M7 /app/ house style — the run is tested
         // through an injected scheduler / runner / notifier the same way). The screen
         // owns its ResultsModel as a @StateObject, so a test hosting this view has no
@@ -226,20 +230,27 @@ public struct ResultsScreen: View {
         self.onFullScreen = onFullScreen
         self.scenarioLoads = scenarioLoads
         self.loadSurfacePoints = loadSurfacePoints
-        self.version = version; self.pickedVariant = pickedVariant; self.onPick = onPick
-        self.takeOpenOn = takeOpenOn
         self.printOrientation = printOrientation
         self.certify = certify
         // ★ notes27: one reference (WorkspaceBodySizeTests: Results' own size has 16 bytes of room)
-        self.printSource = printUp == nil && orientation == nil ? nil
+        let printSource = printUp == nil && orientation == nil ? nil
             : ResultsPrintSource(up: printUp, chosenFace: chosenFace, host: orientation)
+        self.held = ResultsScreenInputs(printSource: printSource, flexible: flexible, version: version,
+                                        pickedVariant: pickedVariant, onPick: onPick, onBackToPath: onBackToPath,
+                                        takeOpenOn: takeOpenOn)
     }
+
+    /// ★ The inputs that only pass through, held by ONE reference (WorkspaceBodySizeTests: "New state goes in a reference
+    /// … never as another @State here", his iPad 11-20). 12-13: three inputs the base added after the ceiling as plain
+    /// stored values (notes27's print source, #362's Flexible flag, step 21's way back) put this view at 1664 bytes, over
+    /// its 1632; held here with B4's version inputs beside them, the view is back under, with room.
+    private let held: ResultsScreenInputs
 
     /// ★ notes27 (his print orientation, SPEC 2a: "I want the part first drawn the way it prints"): the way up it prints (the
     /// part's own coordinates); the part stands on the bed that way. nil (previews, tests): drawn in the file's own frame.
     var printUp: SIMD3<Float>? { printSource?.up }
     /// ★ notes27: how it prints and what "Print orientation" runs, held by reference (the screen's size must not grow).
-    let printSource: ResultsPrintSource?
+    var printSource: ResultsPrintSource? { held.printSource }
     /// ★ notes27: he chose the face it prints on (a plate), not his placement.
     var chosenFace: Bool { printSource?.chosenFace ?? false }
     /// ★ notes27 (SPEC 2b): how the shown result prints, in his words, and what its file tells the slicer.
@@ -273,6 +284,8 @@ public struct ResultsScreen: View {
 
     /// ★ Organic cut 2 (his certify wizard, 11-19): the open pop-up (the workspace keeps the walk); nil: none.
     let certify: OrganicCertifyCard?
+    /// ★ #362 (12-11): a Flexible version — its Checks header as today (`LibraryTileWords.isFlexible`).
+    var flexible: Bool { held.flexible }
     @StateObject private var spotMemo = OrganicSpotPaintMemo()
 
     /// ★ notes27 (his 11-24: "You can colour the struts without the stress map on when the "Strengthened" row is selected and
@@ -306,12 +319,14 @@ public struct ResultsScreen: View {
     @State private var orientSize: CGSize = .zero
 
     /// ★ B4: takes (once) the accepted result to open on — the Library card's Export; nil: the screen's own pick.
-    let takeOpenOn: (() -> Int?)?
+    var takeOpenOn: (() -> Int?)? { held.takeOpenOn }
 
     /// ★ B4 (app-map §3.5): the version's name ("v7"), the accepted variant he picked, and Pick this (accepted-variant index).
-    let version: String?
-    let pickedVariant: Int?
-    let onPick: ((Int) -> Void)?
+    var version: String? { held.version }
+    var pickedVariant: Int? { held.pickedVariant }
+    /// ★ step 21 (his 12-11 words, "Place it in the '^' menu"): a picked carve shape's way back to its path.
+    var onBackToPath: (() -> Void)? { held.onBackToPath }
+    var onPick: ((Int) -> Void)? { held.onPick }
 
     /// The merge trigger, and the ONLY safe way to hand the fresh outcome to the
     /// `.onChange` action. SwiftUI runs the action closure CAPTURED BY THE PREVIOUS
@@ -531,7 +546,7 @@ public struct ResultsScreen: View {
         .sheet(isPresented: Binding(
             get: { if case .ready = videoExport.state { return true } else { return false } },
             set: { if !$0 { videoExport.reset() } })) {
-            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]) }
+            if case let .ready(url) = videoExport.state { ShareSheet(items: [url]).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: a video that couldn't be saved says so in the corner's danger line — `exportFailureLine`)
         // The real STL export share sheet (EXPORT task): AirDrop / Files / Mail via
@@ -540,7 +555,7 @@ public struct ResultsScreen: View {
         .sheet(isPresented: Binding(
             get: { !stlExportURLs.isEmpty },
             set: { if !$0 { stlExportURLs = [] } })) {
-            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs) }
+            if !stlExportURLs.isEmpty { ShareSheet(items: stlExportURLs).dsTouchSpace() }   // his 12-11 (TouchTarget.swift)
         }
         // (★ B10: an STL that couldn't be exported says so in the corner's danger line — `exportFailureLine`)
     }
@@ -717,7 +732,7 @@ public struct ResultsScreen: View {
                 } else {
                     HStack(spacing: DS.Space.s) {
                         ProgressView().controlSize(.small).tint(DS.Color.accent.color)
-                        Text("Optimizing more results…").dsStyle(DS.TypeScale.footnote)
+                        Text("Making more results…").dsStyle(DS.TypeScale.footnote)
                             .fontWeight(.semibold).foregroundStyle(DS.Color.textSecondary.color)
                     }
                     .padding(.vertical, DS.Space.s).padding(.horizontal, DS.Space.l)
@@ -1517,6 +1532,7 @@ public struct ResultsScreen: View {
                 withAnimation(DS.Motion.sheetIn) { detailsOpen.toggle() }
             }
             .accessibilityIdentifier("results-details")
+            sendToLatticeButton
         } run: {
             let line = exportLine
             // ★ notes30 (his 11-27): a print file's line is "Turn on manual supports", its (i) beside the button says where
@@ -1544,6 +1560,28 @@ public struct ResultsScreen: View {
         }
     }
 
+    /// ★ RELEASE 30, STAGE 7 STEP 22 — TEMPORARY (step 21's results screen moves it): "Send to Lattice" on the PICKED shape
+    /// (Pick this; `pickedVariant`), its (i) beside it. ★ His 12-10 words: grey until a shape is picked
+    /// (`SendToLatticeRule`). It sends that shape to the Lattice stage (`onLattice`, the workspace's `sendToLattice`), whose
+    /// own gate says, in a centred pop-up, why one can't go yet. Absent with no `onLattice` (the Lattice stage's own Results).
+    @ViewBuilder private var sendToLatticeButton: some View {
+        if let send = onLattice {
+            let picked = pickedVariant.flatMap { v in model.tabs.first { $0.variantIndex == v && !$0.isLatticed } }
+            let on = SendToLatticeRule.enabled(shapePicked: picked != nil)
+            HStack(spacing: 0) {
+                DSGlassButton(SendToLatticeCopy.title, systemImage: "square.grid.3x3.fill", key: "resultsSendToLattice") {
+                    if on, let p = picked { send(p.variantIndex) }
+                }
+                .disabled(!on)
+                .opacity(on ? 1 : 0.45)
+                .background { if !on { DSParts.publish("resultsSendToLatticeGrey") } }   // hosted tests: grey
+                .accessibilityIdentifier("results-send-to-lattice")
+                AppInfoButton(title: SendToLatticeCopy.title, text: SendToLatticeCopy.info, id: "results-send-to-lattice-info")
+                    .background(DSParts.publish("resultsSendToLatticeInfo"))
+            }
+        }
+    }
+
     /// ★ his 11-22 (img 45): the ⌃'s rows — the menu's two (Export all N results · Open in Library).
     private func resultsMoreItems(_ exportable: Int) -> [CornerMoreItem] {
         var items: [CornerMoreItem] = []
@@ -1558,6 +1596,7 @@ public struct ResultsScreen: View {
             items.append(.action(PrintOrientationWords.drawerItem, id: "results-split-orientation") { startOrientation() })
         }
         items.append(.action("Open in Library", id: "results-split-library") { onClose() })
+        if let back = onBackToPath { items.append(.action(CarveResultsWords.reselectCarvedShape, id: "results-split-carve-path") { back() }) }
         return items
     }
 
@@ -1705,7 +1744,11 @@ public struct ResultsScreen: View {
                 ResultsChecksAndDetails(checks: checks, checksOpen: $checksOpen, openCheck: $openCheck, detailsOpen: $detailsOpen,
                                         tab: $detailsTab, versionTitle: selectedRow?.title ?? "",
                                         rows: { model.printing = printing; return model.detailRows($0, version: selectedRow) }, pill: crowded,   // ★ notes27
-                                        link: { _ in startOrientation() })   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        link: { _ in startOrientation() },   // ★ notes27 P6: the orientation row's "Print orientation"
+                                        strengthStated: ResultsChecks.strengthStated(margin: selectedRow?.margin, answer: model.latticeAnswer,
+                                                                                     struts: model.reportBlocks?.latticeFile),   // ★ #362
+                                        layerStated: model.selected.map { $0.layerShear != .unknown } ?? true,   // ★ #362
+                                        flexible: flexible)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
@@ -2373,6 +2416,7 @@ public struct ResultsScreen: View {
         }
         .padding(.top, PageChrome.gizmoInset)
         .padding(.trailing, PageChrome.gizmoInset)
+        .chromeScaled(.topTrailing)   // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner
     }
 
     // MARK: - Bottom-right: orientation cube + sheet
@@ -2539,5 +2583,21 @@ public enum ResultsExportFailure: Equatable, Sendable {
     }
     public var detail: String {
         switch self { case let .stl(d), let .stlAll(d), let .video(d), let .file(d): return d }
+    }
+}
+
+/// ResultsScreen's pass-through inputs, by reference (see `ResultsScreen.held`).
+final class ResultsScreenInputs {
+    let printSource: ResultsPrintSource?
+    let flexible: Bool
+    let version: String?
+    let pickedVariant: Int?
+    let onPick: ((Int) -> Void)?
+    let onBackToPath: (() -> Void)?
+    let takeOpenOn: (() -> Int?)?
+    init(printSource: ResultsPrintSource?, flexible: Bool, version: String?, pickedVariant: Int?, onPick: ((Int) -> Void)?,
+         onBackToPath: (() -> Void)?, takeOpenOn: (() -> Int?)?) {
+        self.printSource = printSource; self.flexible = flexible; self.version = version; self.pickedVariant = pickedVariant
+        self.onPick = onPick; self.onBackToPath = onBackToPath; self.takeOpenOn = takeOpenOn
     }
 }

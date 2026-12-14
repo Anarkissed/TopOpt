@@ -36,6 +36,7 @@
 #include "topopt/orient.hpp"
 #include "topopt/production.hpp"  // knockdown_spec_for
 #include "topopt/warm_start.hpp"
+#include "../fea/fea_matfree.hpp"  // RunStateScope: the frame estimate solves on its own state (stage 7 step 8b)
 
 namespace topopt {
 
@@ -419,6 +420,41 @@ FragileJoints fragile_joints(const VoxelGrid& g, const std::vector<double>& rho,
         Vec3{0.5 * (ce.x + cf.x), 0.5 * (ce.y + cf.y), 0.5 * (ce.z + cf.z)});
   }
   return out;
+}
+
+// STAGE 7 STEP 8b: A DESIGN READ AS THE FULL CHECK READS IT (to_analyze.inc, a file analysed on the run's grid). The
+// check meshes the design's `iso` crossing on the solve grid (marching_cubes) and voxelizes that file onto the same
+// grid (voxelize_onto_grid, all or nothing by cube centre: the default re-check, TOPOPT_RECHECK unset); its design
+// grid is the file's cubes, solid, with the load and anchor tags where the file covers them, and nothing elsewhere
+// (no element). Here the same two calls and the same grid, without the file. (On the stand and the motor mount the
+// file's cubes are exactly the design over `iso`.) The run's own design is soft at its skin, a band of part-filled
+// cubes solved at part stiffness, and on thin members most of a section is that band: read as it is, the "about"
+// strength fell to half the check on the stand's late steps (12-09).
+struct CheckReading {
+  VoxelGrid grid;               // the solve grid, with the file's cubes as its solid ones
+  std::vector<double> density;  // 1 in the file's cubes, 0 elsewhere
+};
+
+CheckReading check_reading(const VoxelGrid& G, const std::vector<double>& d, double iso) {
+  CheckReading r;
+  r.grid = G;
+  r.density.assign(d.size(), 0.0);
+  const TriangleMesh m = marching_cubes(G, d, iso);
+  if (m.empty()) {
+    std::fill(r.grid.tags.begin(), r.grid.tags.end(), VoxelTag::Empty);
+    return r;
+  }
+  const VoxelGrid f = voxelize_onto_grid(m, G);
+  for (std::size_t idx = 0; idx < d.size(); ++idx) {
+    if (f.tags[idx] == VoxelTag::Empty) {
+      r.grid.tags[idx] = VoxelTag::Empty;
+      continue;
+    }
+    const VoxelTag tg = G.tags[idx];
+    r.grid.tags[idx] = tg == VoxelTag::Load || tg == VoxelTag::Fixture ? tg : f.tags[idx];
+    r.density[idx] = 1.0;
+  }
+  return r;
 }
 
 }  // namespace
@@ -2407,6 +2443,8 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
             ? lattice_cells_per_member_min(options.multiscale_topology)
             : 0.0;
     opt.density_observer = nullptr;
+    // Stage 7 step 8b: the frames' own estimate (DensitySnapshotEvent::estimate), set with the margin probe below.
+    std::function<double(const std::vector<double>&)> frame_estimate;
     if (options.on_density_snapshot || ms_floor_armed) {
       const std::size_t rung_count = ladder.size();
       opt.density_observer = [&, rung, rung_count](
@@ -2431,6 +2469,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
         ev.boundary = false;
         ev.density = &d;
         ev.grid = &G;
+        ev.estimate = frame_estimate ? &frame_estimate : nullptr;
         options.on_density_snapshot(ev);
       };
     }
@@ -2541,15 +2580,16 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       PlsmOptions plsm_opts = options.plsm;
       plsm_opts.line_width_mm = options.wall_line_width_mm;  // TO stage 3 (P-03)
       if (plsm_opts.margin_probe_every > 0 && !options.multiscale_lattice) {
-        plsm_opts.margin_probe =
-            [&](const std::vector<double>& density,
-                const FeaSolution* warm) -> PlsmMarginProbe {
+        // One reading at a solve tolerance: the probe at the certification's (kCertTol); the
+        // preview's estimate (stage 7 step 6, PlsmOptions::margin_estimate_tol) at its own.
+        const auto probe_at = [&](const std::vector<double>& density, const FeaSolution* warm,
+                                  double probe_tol) -> PlsmMarginProbe {
           PlsmMarginProbe mp;
           const auto t0 = std::chrono::steady_clock::now();
           mp.load_path_ok = load_path_connected(G, density, kIso);
           const std::unique_ptr<StressView> probe_view = drawn_stress_view(density);
           const FixedDesignAnalysis a = analyze_fixed_design(
-              G, params, density, B, loads, material, build_dir, kCertTol,
+              G, params, density, B, loads, material, build_dir, probe_tol,
               opt.cg_max_iterations, opt.solver, options.margin_stop, knockdown,
               mp.load_path_ok, part_solid, /*lattice=*/nullptr,
               /*score_build_orientation=*/false,
@@ -2557,6 +2597,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
               /*auto_apply_build_orientation=*/false, kIso,
               /*gate_on_strut_strength=*/false, /*knobs=*/nullptr, probe_view.get(), warm);
           mp.margin = a.margin.worst_case;
+          mp.effective = a.margin_effective;  // stage 7 step 8b: the reading as the full check reads it (shown only)
           if (to_stage1_on() && a.max_von_mises > 0.0 &&
               a.von_mises_field.size() == G.tags.size()) {
             // Stage 1 (ledger P-15): the margin without the load and anchor voxels,
@@ -2575,6 +2616,54 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
                           .count();
           return mp;
         };
+        plsm_opts.margin_probe = [probe_at, kCertTol](const std::vector<double>& density,
+                                                      const FeaSolution* warm) -> PlsmMarginProbe {
+          return probe_at(density, warm, kCertTol);
+        };
+        // STAGE 7 STEP 8b: THE FRAMES' OWN ESTIMATE. A frame's design read as the full check reads it
+        // (check_reading: the file's cubes, no stress view, as the check) and certified as the rung is (every load
+        // case of the job, the worst governs, certify_scenarios; the probe above reads only the main one), on a
+        // solver state of its own (the run's solves carry state from one to the next; this one leaves it as it
+        // was). An estimate's cost (main 12-09): solved to the preview's loose tolerance (cg_tolerance_loose, else
+        // 1e-4, as the step 6 estimate), each load case starting from the last frame's answer for it (this rung's;
+        // the first frame starts cold). Asked for only by a snapshot sink (the carve's frames); the probe, which
+        // the stop rule watches, is unchanged. The references below all outlive the rung (none is local to this
+        // block).
+        if (options.on_density_snapshot)
+          frame_estimate = [&, warm = std::vector<FeaSolution>()](const std::vector<double>& d) mutable -> double {
+            SolverRunState own;
+            const fea_detail::RunStateScope own_scope(&own);
+            const CheckReading r = check_reading(G, d, 0.5);
+            const double tol = options.plsm.cg_tolerance_loose > 0.0 ? options.plsm.cg_tolerance_loose : 1e-4;
+            const bool path_ok = load_path_connected(r.grid, r.density, kIso);
+            const std::size_t nu = 3 * static_cast<std::size_t>(fea_node_count(r.grid));
+            std::size_t sc_at = 0;
+            auto certify = [&](const std::vector<DirichletBC>& cb, const std::vector<NodalLoad>& cl) {
+              if (warm.size() <= sc_at) warm.resize(sc_at + 1);
+              const FeaSolution* guess = warm[sc_at].u.size() == nu ? &warm[sc_at] : nullptr;
+              FixedDesignAnalysis a = analyze_fixed_design(
+                  r.grid, params, r.density, cb, cl, material, build_dir, tol, opt.cg_max_iterations, opt.solver,
+                  options.margin_stop, knockdown, path_ok, part_solid, /*lattice=*/nullptr,
+                  /*score_build_orientation=*/false, /*build_direction_inferred=*/false,
+                  /*auto_apply_build_orientation=*/false, kIso, /*gate_on_strut_strength=*/false, /*knobs=*/nullptr,
+                  /*stress_view=*/nullptr, guess);
+              if (a.displacement_field.size() == nu) warm[sc_at].u = a.displacement_field;
+              else warm[sc_at].u.clear();
+              ++sc_at;
+              return a;
+            };
+            const FixedDesignAnalysis a =
+                run_scenarios.empty() ? certify(B, loads)
+                                      : certify_scenarios(r.grid, run_scenarios, certify, /*keep_fields=*/false).governing;
+            return path_ok && !a.non_convergent && a.margin_effective >= 0.0 ? a.margin_effective : -1.0;
+          };
+        if (plsm_opts.margin_estimate_tol > 0.0) {
+          const double est_tol = plsm_opts.margin_estimate_tol;
+          plsm_opts.margin_estimate = [probe_at, est_tol](const std::vector<double>& density,
+                                                          const FeaSolution* warm) -> PlsmMarginProbe {
+            return probe_at(density, warm, est_tol);
+          };
+        }
       } else {
         plsm_opts.margin_probe_every = 0;
       }
@@ -2583,6 +2672,9 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       variant.optimization = std::move(pr.optimization);
       // The analytic design, carried out beside the voxel field (S1(d)).
       variant.plsm_alpha = std::move(pr.alpha);
+      variant.plsm_limit = std::move(pr.limit_samples);  // remove only (trial); empty when off
+      variant.plsm_limit_slot = std::move(pr.limit_slot);
+      variant.plsm_limit_k = pr.limit_k;
       variant.plsm_lattice = pr.lattice;
       variant.plsm_basis_kind = pr.basis_kind;
       variant.plsm_eta_voxels = pr.eta_voxels;
@@ -2603,6 +2695,13 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       variant.plsm_margin_probe_wall_s = pr.margin_probe_wall_s;
       variant.plsm_margin_peak_iteration = pr.margin_peak_iteration;
       variant.plsm_margin_peak = pr.margin_peak;
+      // SHAPE SETTLED (TRIAL): the per-iteration move record; empty when off.
+      variant.plsm_settle_iterations = std::move(pr.settle_iterations);
+      variant.plsm_settle_symdiff_mm3 = std::move(pr.settle_symdiff_mm3);
+      variant.plsm_settle_skin_mm2 = std::move(pr.settle_skin_mm2);
+      variant.plsm_settle_move_mm = std::move(pr.settle_move_mm);
+      variant.plsm_settle_quiet = std::move(pr.settle_quiet);
+      variant.plsm_settle_iteration = pr.settle_iteration;
     } else {
       variant.optimization = simp_optimize(G, params, B, loads, opt, mask);
     }
@@ -3226,6 +3325,7 @@ MinimizePlasticResult minimize_plastic(const VoxelGrid& grid,
       ev.boundary = true;
       ev.density = &rho;
       ev.grid = &G;
+      ev.estimate = frame_estimate ? &frame_estimate : nullptr;
       options.on_density_snapshot(ev);
     }
 

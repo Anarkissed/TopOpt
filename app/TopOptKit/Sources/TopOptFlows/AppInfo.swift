@@ -15,6 +15,8 @@ import TopOptDesign
 /// The drawn (i): the one glyph, size and colour. `lit` (an (i) whose card is open beside it) takes the accent.
 struct AppInfoGlyph: View {
     var lit = false
+    /// ★ His screen rule (12-11): the glyph scaled with its page (1: as designed).
+    var scale: CGFloat = 1
     /// The glyph's point size, everywhere.
     static let pointSize: CGFloat = 15
     static let symbol = "info.circle"
@@ -23,7 +25,7 @@ struct AppInfoGlyph: View {
 
     var body: some View {
         Image(systemName: lit ? Self.litSymbol : Self.symbol)
-            .font(.system(size: Self.pointSize, weight: .regular))
+            .font(.system(size: Self.pointSize * scale, weight: .regular))
             .foregroundStyle((lit ? DS.Color.accent : Self.colour).color)
             .accessibilityHidden(true)
     }
@@ -39,6 +41,8 @@ struct AppInfoButton: View {
     var label: String? = nil
     /// The accessibility identifier, where a caller's tests read one.
     var id: String? = nil
+    /// ★ His screen rule (12-11): the glyph scaled with its page (1: as designed); the target stays 44 pt.
+    var scale: CGFloat = 1
     /// An action the notification offers beside its words (e.g. "Mark as tested").
     var action: (title: String, run: () -> Void)? = nil
     /// More content under the words (built at the tap: a Flexible row's core detail).
@@ -50,14 +54,17 @@ struct AppInfoButton: View {
     static let target: CGFloat = 44
 
     var body: some View {
-        Button {
-            if let tap { tap() } else { AppPopups.shared.help(title, text, action: action, extra: extra?()) }
-        } label: {
-            AppInfoGlyph(lit: lit)
-                .frame(width: Self.target, height: Self.target)
-                .contentShape(Rectangle())
+        DSTouchTarget(id ?? "info") { pad in   // his 12-11: the shared 44 pt touch area (TouchTarget.swift)
+            Button {
+                if let tap { tap() } else { AppPopups.shared.help(title, text, action: action, extra: extra?()) }
+            } label: {
+                AppInfoGlyph(lit: lit, scale: scale)
+                    .frame(width: Self.target, height: Self.target)
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(label ?? "About \(title)")
         .modifier(AppInfoID(id: id))
     }
@@ -86,7 +93,10 @@ enum AppInfoCard {
     static let margin: CGFloat = 24
     /// ★ notes30 X2: the actions' slot — each a 44 pt button, stacked.
     static let slotSpacing: CGFloat = 8
-    static func slotHeight(_ n: Int) -> CGFloat { n <= 0 ? 0 : CGFloat(n) * 44 + CGFloat(n - 1) * slotSpacing }
+    /// ★ his 12-13: one row for one or two buttons (side by side), a stack for three
+    static func slotHeight(_ n: Int) -> CGFloat {
+        n <= 0 ? 0 : PopupButtons.sideBySide(n) ? 44 : CGFloat(n) * 44 + CGFloat(n - 1) * slotSpacing
+    }
 
     /// The card's width for these words in a room this wide: about 70 characters a line for a long text, so it grows wider
     /// before it grows tall; a short one stays narrow.
