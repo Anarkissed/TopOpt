@@ -1001,7 +1001,7 @@ final class CarvePickFlowTests: XCTestCase {
         XCTAssertEqual(AppPopups.shared.current?.text, TrueLoadsWords.carveStartText(margin: 1.2, required: 1.5))
         XCTAssertFalse(run.handOffPending, "★ nothing to hand on: never \"No shape passes\" over it")
         XCTAssertNil(run.autoFlow)
-        XCTAssertEqual(AppPopups.shared.action?.title, "Allow growth here")
+        XCTAssertEqual(AppPopups.shared.action?.title, "Design box")   // ★ his 12-13 ruling
         AppPopups.shared.action?.run()
         XCTAssertEqual(grown, 1, "★ the workspace's growth box, then Setup")
         // ★ #362's B9: a run of another version (another one open) never offers a button that does nothing: Close alone

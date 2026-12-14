@@ -1,5 +1,6 @@
 import SwiftUI
 import simd
+import TopOptDesign
 
 /// THE SECOND QUESTION, as its own control (handoff 2026-08-01-build-direction-
 /// separation, bar U6).
@@ -106,35 +107,46 @@ public struct BuildOrientationView: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Which way is up on the plate?")
                 .font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 8) {
+            // ★ release 30 (his 12-13 ruling 32 b): 12 pt apart (was 8), so on the 11-inch's scaled page each side, the middle
+            // ones too, takes a 44 pt wide tap: (44 + 12) × 0.79 = 44.5 (at 8 they were 41.3, boxed in)
+            HStack(spacing: 12) {
                 ForEach(BuildOrientation.axes, id: \.label) { axis in
                     let chosen = orientation.plateUp.map {
                         simd_dot(simd_normalize($0), axis.dir) > 0.999_9
                     } ?? false
-                    Button {
-                        orientation.plateUp = axis.dir
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(axis.label)
-                                .font(.system(.subheadline, design: .monospaced))
-                            if isRecommended(axis.dir) {
-                                Text("best").font(.system(size: 9)).bold()
+                    // ★ release 30 (the re-review's must fix 1): each a shared touch target (his 12-11 44 pt rule), so in the
+                    // TO Settings panel — scaled down on the 11-inch — a finger still has 44 pt on the screen
+                    DSTouchTarget("plateAxis-\(axis.label)") { pad in
+                        Button {
+                            orientation.plateUp = axis.dir
+                        } label: {
+                            VStack(spacing: 2) {
+                                Text(axis.label)
+                                    .font(.system(.subheadline, design: .monospaced))
+                                if isRecommended(axis.dir) {
+                                    Text("best").font(.system(size: 9)).bold()
+                                }
                             }
+                            .frame(minWidth: 44).padding(.vertical, 7)
+                            .background(chosen ? Color.accentColor.opacity(0.22)
+                                               : Color.secondary.opacity(0.10),
+                                        in: RoundedRectangle(cornerRadius: 8))
+                            .overlay(RoundedRectangle(cornerRadius: 8)
+                                .strokeBorder(isRecommended(axis.dir)
+                                              ? Color.accentColor : .clear, lineWidth: 1.5))
+                            .dsTouchPadding(pad)
                         }
-                        .frame(minWidth: 44).padding(.vertical, 7)
-                        .background(chosen ? Color.accentColor.opacity(0.22)
-                                           : Color.secondary.opacity(0.10),
-                                    in: RoundedRectangle(cornerRadius: 8))
-                        .overlay(RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(isRecommended(axis.dir)
-                                          ? Color.accentColor : .clear, lineWidth: 1.5))
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
-            Button("Assume from gravity") { orientation.plateUp = nil }
-                .font(.caption)
-                .disabled(orientation.plateUp == nil)
+            // (borderless: on the iPad what a Button in a stack already wears, so its label can take the touch padding)
+            DSTouchTarget("plateAssumeFromGravity") { pad in
+                Button { orientation.plateUp = nil } label: { Text("Assume from gravity").dsTouchPadding(pad) }
+                    .buttonStyle(.borderless)
+            }
+            .font(.caption)
+            .disabled(orientation.plateUp == nil)
         }
     }
 

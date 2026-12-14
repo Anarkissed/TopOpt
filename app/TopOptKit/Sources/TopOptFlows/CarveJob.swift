@@ -79,6 +79,19 @@ public enum CarveJob {
         return job
     }
 
+    /// ★ Release 30, the TO Setup sample (TOSampleRecipe): `build` with the sample's own weight steps (`carve.rungs`, which
+    /// a project's run never sends) and its own grid, always as given: never the coarse preview's grid or its fallback.
+    public static func buildSample(base: [String: Any], settings s: CarveSettings, run: String, grid: Int,
+                                   rungs: [Double]) -> [String: Any] {
+        var job = build(base: base, settings: s, run: run, chosen: grid)
+        job["resolution"] = grid
+        var carve = job["carve"] as? [String: Any] ?? [:]
+        carve.removeValue(forKey: "resolution_fallback")
+        carve["rungs"] = rungs
+        job["carve"] = carve
+        return job
+    }
+
     /// The job's bytes (keys sorted, so the same settings always send the same bytes).
     public static func data(_ job: [String: Any]) throws -> Data {
         try JSONSerialization.data(withJSONObject: job, options: [.sortedKeys])

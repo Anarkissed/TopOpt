@@ -40,6 +40,21 @@ public struct CarveFrameStore {
         self.runsDir = store.carveRunsDir(id: projectID)
     }
 
+    /// ★ Release 30, the TO Setup sample (TOSampleRun): a store of its own, `<root>/<id>/runs`, outside every project
+    /// folder (never a project's runs, never on the project list). It has no project.json, so its writes go in while its
+    /// own folder is wanted (`holds`).
+    public init(sampleRoot root: URL, id: UUID) {
+        self.projectID = id
+        self.runsDir = ProjectStore(rootDir: root).carveRunsDir(id: id)
+        self.ownRoot = true
+    }
+
+    /// The sample's own store (`init(sampleRoot:id:)`).
+    public private(set) var ownRoot = false
+
+    /// Whether a write may go in: the version's project is still there, or this is the sample's own store.
+    private func holds(_ store: ProjectStore) -> Bool { ownRoot || store.holdsProject(id: projectID) }
+
     // MARK: naming
 
     /// A run id the engine accepts (`carve.run`): 1-64 characters of A-Z a-z 0-9 _ -.
@@ -100,7 +115,7 @@ public struct CarveFrameStore {
     /// the run's files). Refused when the version's project is gone.
     public func saveJob(run: String, data: Data) throws {
         guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
-        guard projectStore.holdsProject(id: projectID) else {
+        guard holds(projectStore) else {
             throw TopOptError(message: "this version is gone; the run's job is not kept")
         }
         try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
@@ -117,7 +132,7 @@ public struct CarveFrameStore {
         guard Self.isValidRunID(run) else { throw TopOptError(message: "not a run name: \(run)") }
         let url = appRecordURL(run: run)
         guard r != CarveRunAppRecord() else { try? fm.removeItem(at: url); return }
-        guard projectStore.holdsProject(id: projectID) else {
+        guard holds(projectStore) else {
             throw TopOptError(message: "this version is gone; the run's record is not kept")
         }
         try fm.createDirectory(at: runDir(run), withIntermediateDirectories: true)
@@ -193,7 +208,7 @@ public struct CarveFrameStore {
     /// project is gone (a write must never recreate a deleted project's folder).
     public func save(run: String, from source: URL, store: ProjectStore = ProjectStore()) throws {
         guard Self.isValidRunID(run) else { throw TopOptError(message: "\"\(run)\" is not a run name") }
-        guard store.holdsProject(id: projectID) else { throw TopOptError(message: "the version is gone") }
+        guard holds(store) else { throw TopOptError(message: "the version is gone") }
         try fm.createDirectory(at: runsDir, withIntermediateDirectories: true)
         let staging = runsDir.appendingPathComponent(".incoming-\(run)", isDirectory: true)
         try? fm.removeItem(at: staging)

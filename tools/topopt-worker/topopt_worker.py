@@ -191,6 +191,10 @@ class Job:
         self.alongside = None
         self.alongside_of = None
         self.alongside_plan = None
+        # ★ RELEASE 30 (the live TO Setup sample): for a job sent with the multipart field `sample` = "1", the sample's
+        # runs folder (<workdir>/sample-runs/<runs id>); None for every other job. A sample job posts no webhook notice,
+        # and a sample carve_path that ends done leaves only its own run there (_prune_sample_runs).
+        self.sample = None
         # Timestamps (epoch seconds). created = submit; started = promoted to
         # running; finished = terminal.
         self.created_at = time.time()
@@ -444,7 +448,7 @@ def _webhook_summary(job, state, event):
 
 def post_webhook(job, state, event):
     url = CFG.webhook_url if CFG else None
-    if not url:
+    if not url or job.sample:  # ★ release 30: the TO Setup sample's own jobs send no notice
         return
     payload = {
         "job": job.id,
@@ -772,6 +776,8 @@ def run_job_thread(job):
                         job.next = nxt.id
                     SCHED.submit(nxt)
                     print("CHAIN job=%s next=%s" % (job.id, nxt.id), flush=True)
+            if job.sample and job.carve is not None and job.carve.get("mode") == "carve_path":
+                _prune_sample_runs(job)
             meshes = sorted(os.listdir(job.out_dir)) if os.path.isdir(job.out_dir) else []
             done = {"type": "done", "returncode": 0, "artifacts": meshes}
             if job.next:
@@ -969,6 +975,45 @@ def _alongside_gate(job, log):
     job.emit({"type": "alongside", "started": False, "exact": "pick", "need_bytes": need, "free_bytes": free,
               "total_bytes": total, "message": message})
     return None
+
+
+# ★ RELEASE 30 (the live TO Setup sample): the sample's jobs (multipart `sample` = "1") run in their own folder,
+# <workdir>/sample-runs/<runs id>, apart from every project's runs folder, so the clean-up below can never reach a
+# project's runs.
+SAMPLE_RUNS_DIR = "sample-runs"
+
+
+def _prune_sample_runs(job):
+    """A sample carve_path that ended done keeps only its own run in the sample's runs folder: every other run folder
+    there (older carves, their redos and finishes) is deleted. Skipped while another job of the same sample is queued
+    or running (it may need one of them); the next done carve cleans up then. Best effort, never fails the job.
+    The check, the listing and every delete happen under SCHED.lock, the lock submit takes: a sample job sent meanwhile
+    waits until the clean-up is over, so it can never lose the run folder it makes or the older run it reads (the
+    sample's folders are grid 32 and small, so the wait is short)."""
+    if SCHED is None:
+        _prune_sample_runs_locked(job)
+        return
+    with SCHED.lock:
+        _prune_sample_runs_locked(job)
+
+
+def _prune_sample_runs_locked(job):
+    """_prune_sample_runs' work; the caller holds SCHED.lock (when there is a scheduler)."""
+    keep = job.carve["run"]
+    if SCHED is not None and any(o is not job and o.sample == job.sample and not o.done for o in SCHED.jobs.values()):
+        print("SAMPLE job=%s kept the older runs: another sample job is not done" % job.id, flush=True)
+        return
+    removed = 0
+    try:
+        names = os.listdir(job.sample)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(job.sample, name)
+        if name != keep and os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path, ignore_errors=True)
+            removed += 1
+    print("SAMPLE job=%s kept run %s, removed %d older" % (job.id, keep, removed), flush=True)
 
 
 def _final_run_id(runs_dir, preview_run):
@@ -1548,6 +1593,17 @@ class Handler(BaseHTTPRequestHandler):
         # own run's folder. The CLI checks every key (B2); the worker reads only carve.run, role, process and exact.
         carve_info = None
         runs_dir = None
+        # ★ RELEASE 30: the multipart field `sample` = "1" marks the TO Setup sample's own carve jobs (a worker field,
+        # never a job.json key: the CLI's job schema is strict). Only on a carve job.
+        sample = False
+        if "sample" in fields:
+            try:
+                sample = fields["sample"]["data"].decode("utf-8").strip() == "1"
+            except UnicodeDecodeError:
+                sample = False
+            if not sample or job_doc.get("mode") not in CARVE_MODES:
+                shutil.rmtree(tmpdir, ignore_errors=True)
+                return self._json(400, {"error": "sample must be 1, on a carve job"})
         if job_doc.get("mode") in CARVE_MODES:
             c = job_doc.get("carve")
             run = c.get("run") if isinstance(c, dict) else None
@@ -1562,7 +1618,7 @@ class Handler(BaseHTTPRequestHandler):
                 shutil.rmtree(tmpdir, ignore_errors=True)
                 return self._json(400, {"error": "a carve job names its run (carve.run) and its project's runs "
                                                  "folder (the field runs), each 1-64 of A-Z a-z 0-9 _ -"})
-            runs_dir = os.path.join(CFG.workdir, "runs", runs_id)
+            runs_dir = os.path.join(CFG.workdir, SAMPLE_RUNS_DIR if sample else "runs", runs_id)
             os.makedirs(runs_dir, exist_ok=True)
             os.rmdir(out_dir)
             os.symlink(os.path.join(runs_dir, run), out_dir)
@@ -1628,6 +1684,7 @@ class Handler(BaseHTTPRequestHandler):
         job.then_file = then_file
         if carve_info is not None:
             job.carve = carve_info
+            job.sample = runs_dir if sample else None
             rungs = job_doc["carve"].get("rungs")
             job.rungs = len(rungs) if isinstance(rungs, list) else None
             # "Whole path alongside" (Topology Optimization, on the preview): the final beside it, gated at launch.

@@ -234,6 +234,12 @@ checks every one) runs `topopt-cli run <job.json> --runs <dir>`, never `--out`:
   final too. Red: the preview runs as **"Picked step only"** (its job is marked `exact: "pick"`) and emits
   `{"type":"alongside","started":false,"exact":"pick","message":...}` for the app to show.
 - E2E (real CLI, the TO Settings sample bracket at grid 32): `e2e/carve_route_e2e.py --cli <topopt-cli>`.
+- **The live TO Setup sample (release 30)**: the app sends the sample's own carve jobs with the multipart field
+  `sample` = `1` (a worker field, never a job.json key; only on a carve job, else 400). A sample job runs in
+  `<workdir>/sample-runs/<runs>/`, apart from every project's runs folder, and posts no webhook notice. When a sample
+  `carve_path` ends done, the worker deletes every other run folder there (older carves, their redos and finishes),
+  unless another job of the same sample is still queued or running (then the next done carve cleans up).
+  E2E (stand-in CLI): `python3 -B e2e/sample_runs_e2e.py`.
 
 ### Version skew (correctness)
 

@@ -49,8 +49,36 @@ final class TouchTargetTests: XCTestCase {
         let c = CGRect(x: 164, y: 100, width: 30, height: 28)
         let t = touch(["a": a, "b": b, "c": c])
         assertApart(t["a"]!, t["b"]!, "a and b"); assertApart(t["b"]!, t["c"]!, "b and c")
-        XCTAssertEqual(t["b"]!.width, 32, accuracy: 0.02, "boxed in: it takes only its halves (the rule never overlaps)")
+        // ★ release 30 (the smarter split): a and c reach 44 from their free far sides, so b takes both gaps whole
+        XCTAssertEqual(t["b"]!.width, 34, accuracy: 0.02, "boxed in: both gaps, never past them (the rule never overlaps)")
         XCTAssertEqual(t["b"]!.height, 44, accuracy: 0.02, "its free axis still grows")
+        assertFinger(t["a"]!, "a, from its free side"); assertFinger(t["c"]!, "c, from its free side")
+    }
+
+    /// ★ Release 30 (his 12-13 ruling 32 b, the smarter split): "What these words mean" on the 11-inch — 3 pt under the
+    /// panel's header, 7.5 pt over Process's (i), each needing growth too. Half of each gap left it 40 pt; the header (free
+    /// above) and the (i) (free below) reach 44 without their halves, so they yield them: every one of the three reaches 44.
+    func testATargetShortOfFortyFourTakesTheGapItsNeighbourCanSpare() {
+        let header = CGRect(x: 0, y: 0, width: 350, height: 38), link = CGRect(x: 10, y: 41, width: 113, height: 35)
+        let info = CGRect(x: 10, y: 83.5, width: 35, height: 35)
+        let t = touch(["header": header, "link": link, "info": info])
+        assertFinger(t["link"]!, "★ the link")
+        assertFinger(t["header"]!, "the header, from its free top")
+        assertFinger(t["info"]!, "the (i), from its free bottom")
+        assertApart(t["header"]!, t["link"]!, "header and link"); assertApart(t["link"]!, t["info"]!, "link and (i)")
+        // RED CONTROL: with no room on their far sides (two more targets right against them), nobody can spare: half each
+        let above = CGRect(x: 0, y: -45, width: 350, height: 44.5), below = CGRect(x: 10, y: 119, width: 35, height: 44)
+        let u = touch(["header": header, "link": link, "info": info, "above": above, "below": below])
+        XCTAssertLessThan(u["link"]!.height, 44, "boxed in for real: the link stays short (reported, never overlapped)")
+        for (a, b) in [("above", "header"), ("header", "link"), ("link", "info"), ("info", "below")] { assertApart(u[a]!, u[b]!, "\(a) and \(b)") }
+    }
+
+    /// The smarter split never changes a gap that already serves both: the same growth as half and half.
+    func testTheSmarterSplitLeavesAGapThatServesBothAlone() {
+        let a = CGRect(x: 100, y: 100, width: 34, height: 28), b = CGRect(x: 140, y: 100, width: 34, height: 28)
+        let t = touch(["a": a, "b": b])
+        XCTAssertEqual(t["a"]!.maxX, 137, accuracy: 0.02, "a takes its half of the 6 pt gap")
+        XCTAssertEqual(t["b"]!.minX, 137, accuracy: 0.02, "b the other half")
     }
 
     func testRowsAndControlsAlreadyFortyFourNeverMove() {

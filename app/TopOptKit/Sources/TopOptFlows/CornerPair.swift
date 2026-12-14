@@ -33,9 +33,58 @@ struct ChromeKeepOutKey: PreferenceKey {
     }
 }
 
+// MARK: - ★ release 30 (his 12-13 ruling 31 b): the chrome at the page's scale
+
+/// The workspace's chrome — the top-left block (Library, the name, undo / redo), the tab row and the view cube — is drawn at
+/// the page's scale on a smaller screen, on every page: the 11-inch shows the 13-inch's chrome scaled evenly, as the TO
+/// Settings page and its sample are (his same-ratios rule), each of its controls still a 44 pt tap on the screen (the shared
+/// touch targets, under `dsTouchScale`). Never above 1: the 13-inch is unchanged, pixel for pixel, and a larger window keeps
+/// the 13-inch's chrome (the pages under it are not all scaled up). The workspace says it (`chromeScale`); 1 elsewhere.
+private struct ChromeScaleKey: EnvironmentKey { static let defaultValue: CGFloat = 1 }
+public extension EnvironmentValues {
+    var chromeScale: CGFloat {
+        get { self[ChromeScaleKey.self] }
+        set { self[ChromeScaleKey.self] = newValue }
+    }
+}
+
+public enum ChromeScale {
+    /// The chrome's scale on a page this size: the page's (the 13-inch's, held the same way up), at most 1.
+    public static func of(_ size: CGSize) -> CGFloat { Swift.min(1, TOSampleLayout.scale(size)) }
+}
+
+extension View {
+    /// Drawn at the chrome's scale about `anchor` of this view's own frame — a layer whose corner is the page's corner, so
+    /// the place scales with the size (same ratios) — its touch targets still 44 pt on the screen.
+    func chromeScaled(_ anchor: UnitPoint) -> some View { modifier(ChromeScaled(anchor: anchor)) }
+    /// Drawn at the chrome's scale about the page's top-left corner, for a piece the page puts at `origin` (13-inch points):
+    /// the tab row, which every page places under the block at the same point.
+    func chromeScaled(placedAt origin: CGPoint) -> some View { modifier(ChromeScaled(anchor: .topLeading, origin: origin)) }
+}
+
+struct ChromeScaled: ViewModifier {
+    @Environment(\.chromeScale) private var k
+    let anchor: UnitPoint
+    var origin: CGPoint = .zero
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.dsTouchScale, k)
+            .scaleEffect(k, anchor: anchor)
+            .offset(x: -(1 - k) * origin.x, y: -(1 - k) * origin.y)
+    }
+}
+
 /// The page's viewport, as its views row measures it (the pair sits inside the bar and cannot measure it).
 @MainActor
 public final class ChromeGeometry: ObservableObject {
+    /// ★ Release 30 (his 12-13 ruling 31 b): the chrome's scale on this page (ChromeScale.of its size; 1 until measured).
+    @Published public internal(set) var chromeScale: CGFloat = 1
+    @MainActor func notePage(_ size: CGSize) {
+        let k = ChromeScale.of(size)
+        guard size.width > 0, size.height > 0, abs(k - chromeScale) > 1e-4 else { return }
+        DispatchQueue.main.async { [weak self] in if let self, abs(k - self.chromeScale) > 1e-4 { self.chromeScale = k } }
+    }
     @Published public internal(set) var viewport: CGSize = .zero
     /// ★ notes28 (4a): where the workspace's safe area starts (global y). Results is drawn edge to edge, so its top row is put
     /// down by this much to sit where every stage's does.

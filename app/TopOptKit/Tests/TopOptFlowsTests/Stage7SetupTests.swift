@@ -81,8 +81,6 @@ final class Stage7SetupTests: XCTestCase {
         XCTAssertFalse(TOSettingsHelp.glossary.contains("Strengthen"), "★ … no Strengthen")
         XCTAssertTrue(TOSettingsHelp.glossary.contains("Topology Optimization:"), "★ … the two processes, in full")
         XCTAssertTrue(TOSettingsHelp.glossary.contains("Generative Design:"))
-        XCTAssertFalse(TOSettingsSample.offered.contains { $0.setting == "plastic" || $0.setting == "generative" },
-                       "★ the sample's pool asks nothing of the gone rows")
     }
 
     /// Starts to try only for Generative Design; Exact shape only for Topology Optimization; every other row always. RED

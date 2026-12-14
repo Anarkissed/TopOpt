@@ -104,26 +104,34 @@ struct ConfirmInPlace: ViewModifier {
     }
 
     @ViewBuilder private var line: some View {
-        let red = Button(action: confirm) {
-            Text(destructive).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
-                .lineLimit(1).fixedSize()
-                .padding(.horizontal, 12).frame(height: 32)
-                .background(Capsule().fill(DS.Color.danger.color))
-                .frame(minWidth: ConfirmLayout.target, minHeight: ConfirmLayout.target)
-                .contentShape(Rectangle())
+        // ★ release 30 (the re-review's must fix 1): each a shared touch target, so on a page scaled down (the TO Settings
+        // page on the 11-inch) its 44 pt frame — 44 of the PAGE's points — still takes 44 pt on the screen; nothing at scale 1
+        let red = DSTouchTarget(confirmKey) { pad in
+            Button(action: confirm) {
+                Text(destructive).font(.system(size: 13, weight: .semibold)).foregroundStyle(.white)
+                    .lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(Capsule().fill(DS.Color.danger.color))
+                    .frame(minWidth: ConfirmLayout.target, minHeight: ConfirmLayout.target)
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(Self.publish(confirmKey))
         .accessibilityIdentifier("\(idPrefix)-confirm-\(confirmKey)")
-        let keepButton = Button(action: cancel) {
-            Text(keep).font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
-                .lineLimit(1).fixedSize()
-                .frame(width: keepFrameWidth - 8, height: 32)
-                .background(Capsule().fill(DS.Color.chipSolid.color))
-                .frame(width: keepFrameWidth, height: ConfirmLayout.target)
-                .contentShape(Rectangle())
+        let keepButton = DSTouchTarget(keepKey) { pad in
+            Button(action: cancel) {
+                Text(keep).font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.textPrimary.color)
+                    .lineLimit(1).fixedSize()
+                    .frame(width: keepFrameWidth - 8, height: 32)
+                    .background(Capsule().fill(DS.Color.chipSolid.color))
+                    .frame(width: keepFrameWidth, height: ConfirmLayout.target)
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(Self.publish(keepKey))
         .accessibilityIdentifier("\(idPrefix)-keep-\(keepKey)")
         HStack(spacing: 0) {
@@ -181,16 +189,19 @@ struct CancelInPlace: ViewModifier {
             .allowsHitTesting(!asking)
             .overlay {
                 if asking {
-                    Button(action: cancel) {
-                        Text(ConfirmCopy.cancel).font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(DS.Color.textPrimary.color)
-                            .lineLimit(1).fixedSize()
-                            .frame(width: ConfirmLayout.keepWidth - 8, height: 32)
-                            .background(Capsule().fill(DS.Color.chipSolid.color))
-                            .frame(width: ConfirmLayout.keepWidth, height: ConfirmLayout.target)
-                            .contentShape(Rectangle())
+                    DSTouchTarget(keepKey) { pad in   // ★ release 30: 44 pt on the screen on a scaled page too (above)
+                        Button(action: cancel) {
+                            Text(ConfirmCopy.cancel).font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(DS.Color.textPrimary.color)
+                                .lineLimit(1).fixedSize()
+                                .frame(width: ConfirmLayout.keepWidth - 8, height: 32)
+                                .background(Capsule().fill(DS.Color.chipSolid.color))
+                                .frame(width: ConfirmLayout.keepWidth, height: ConfirmLayout.target)
+                                .contentShape(Rectangle())
+                                .dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                     .fixedSize()
                     .background(ConfirmInPlace.publish(keepKey))
                     .accessibilityIdentifier("\(idPrefix)-delete-cancel")

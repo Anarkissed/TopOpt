@@ -131,6 +131,11 @@ public final class OrbitCameraModel: ObservableObject {
     }
     static let poseWaitS: TimeInterval = 3
 
+    /// ★ Release 30 (the live TO sample, his "smooth, between the engine's real steps"): a view whose shape changes many times
+    /// a second keeps his turn, zoom and pan through every swap — the page frames it itself (`reframe`), never the viewer
+    /// (MetalMeshView draws each new shape in this camera at once; it never hands back a framing of its own).
+    public var keepsViewOnSwap = false
+
     /// The viewer framed a newly shown part: adopt its framing — with a waiting pose's turn, zoom and pan, once.
     public func adoptFramed(_ framed: OrbitCamera) {
         guard let p = pendingPose else { adopt(framed); return }

@@ -187,7 +187,10 @@ public final class ProjectModel: ObservableObject {
     /// optimizer may ADD material into, beyond the import) plus keep-out boxes. Default
     /// OFF (`box == nil`) → the run passes no box and behaves exactly as before.
     /// Persisted on the project; threaded to the core via `AppModel.makeRunRequest`.
-    @Published public var designBox = DesignBoxModel()
+    @Published public var designBox = DesignBoxModel() {
+        // ★ his 12-13 ruling (28 b): the soft floor needs a design box — removing the box turns it off
+        didSet { if !designBox.isActive, carve.softFloor { carve.softFloor = false } }
+    }
 
     /// Lattice mode (handoff 2026-07-29-lattice-mode-ui): the mode toggle, topology, cell
     /// size, density range and region. Default OFF ⇒ no lattice block reaches the job, so
@@ -441,6 +444,10 @@ public final class ProjectModel: ObservableObject {
         self.quality = snapshot.quality ?? .fast
         self.printParams = snapshot.printParams ?? .fdmDefault
         self.designBox = snapshot.designBox ?? DesignBoxModel()
+        // ★ the re-review of b429705d (item 6): the design box's didSet doesn't run in an initializer, so a project saved with
+        // Soft floor on and no design box (before his 12-13 ruling 28 b) kept it, and adding a box later showed Soft floor On
+        // by itself. The rule holds on load too: no box, no soft floor.
+        if !self.designBox.isActive, self.carve.softFloor { self.carve.softFloor = false }
         self.lattice = snapshot.lattice ?? LatticeSettings()
         adoptLatticeListIfNeeded()   // ★ B6: an older project's lattice groups become the Lattice stage's own list
         // nil → TRUE. A project saved before this field existed reopens with CAD-face

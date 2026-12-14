@@ -18,7 +18,10 @@ final class BannedWordsTests: XCTestCase {
     /// screens drop; B10's sweep holds the whole §3 list.
     struct Banned { let pattern: String; let use: String; let batch: String }
     static let banned: [Banned] = [
-        Banned(pattern: #"\b[Dd]esign primitives\b"#, use: "Allow growth here", batch: "B2"),
+        Banned(pattern: #"\b[Dd]esign primitives\b"#, use: "Design box", batch: "B2"),
+        // ★ his 12-13 ruling: "please change 'Allow growth here' to 'Design box' in the app"
+        // (★ the re-review of b429705d, item 7: in any case — "allow growth around the part" sat in his 12-12 sentence)
+        Banned(pattern: #"(?i)\ballow growth\b"#, use: "Design box (a name) · a design box / the design box (in a sentence)", batch: "R30"),
         Banned(pattern: #"\bVersion (\d|\\\()"#, use: "a · Just safe, b · +10 %, c · +20 %", batch: "B2"),
         Banned(pattern: #"^Wireframe$"#, use: "Outlines", batch: "B2"),   // the view's one name (§4.2)
     ]
@@ -70,6 +73,11 @@ final class BannedWordsTests: XCTestCase {
         XCTAssertEqual(Self.scan(["        NSLog(\"Version 2 done\")", "        // \"Design primitives\"",
                                   "        x(\"Outlines\")   // never \"Wireframe\""], file: "x"), [])
         XCTAssertEqual(Self.scan(["        Link(\"https://a.b\", label: \"Wireframe\")"], file: "x").count, 1, "a // inside a string is not a comment")
+        // ★ his 12-13 ruling: "Allow growth here" is caught, "Design box" / "a design box" pass
+        XCTAssertEqual(Self.scan(["        viewModeButton(\"cube\", label: \"Allow growth here\", on: x)"], file: "x").count, 1)
+        XCTAssertEqual(Self.scan(["        + \"material: allow growth around the part, or \""], file: "x").count, 1, "★ in any case")
+        XCTAssertEqual(Self.scan(["        Text(\"Design box\")", "        x = \"Add a design box first\""], file: "x"), [])
+        XCTAssertEqual(Self.scanSection3(["        model.toast = \"Draw a design box first\""], file: "X.swift"), [], "★ \"design box\" is the word now")
     }
 
     // MARK: ★ B10 — the whole §3 "Never" column (the reviewer's scope ruling 2026-11-11 03:50Z: fix the kept pages, list the
@@ -78,8 +86,8 @@ final class BannedWordsTests: XCTestCase {
     // the lattice pages (their rows' third word, B6).
 
     static let section3: [Banned] = [
-        Banned(pattern: #"\b[Pp]rimitives?\b"#, use: "Allow growth here (Topology) · Lattice zones (Lattice) · Box │ Cylinder", batch: "B10"),
-        Banned(pattern: #"\b[Dd]esign box\b"#, use: "Allow growth here", batch: "B10"),
+        Banned(pattern: #"\b[Pp]rimitives?\b"#, use: "Design box (Topology) · Lattice zones (Lattice) · Box │ Cylinder", batch: "B10"),
+        // (★ his 12-13 ruling: "design box" is the word now, everywhere — B10's ban on it is lifted)
         Banned(pattern: #"\b[Vv]ariants?\b|\b[Rr]ungs?\b"#, use: "result (a · Just safe, b · +10 %, c · +20 %) or version", batch: "B10"),
         Banned(pattern: #"\b[Ll]oad cases?\b"#, use: "load scenario", batch: "B10"),
         Banned(pattern: #"\bUnion of\b|\b[Rr]egion (\d|#)|^Regions$|\bFace (\d|#)"#, use: "plain face names (Faces from Cut)", batch: "B10"),
@@ -108,15 +116,17 @@ final class BannedWordsTests: XCTestCase {
     static let otherMeaning: [String: Set<String>] = [
         // the Load paths drawer's Body: X-ray │ Stress │ Solid (an opaque body) — §3's "Never: … Solid" is a lattice face role
         "LoadFlow.swift": ["Solid"],
-        // ★ TO Settings page (his 11-30 ~03:20, his own words for the button: "hidden behind a button "add design box" at the
-        // very bottom of the "Selections" modal"): Allow growth here's add row and its section say "design box"
-        "DesignBox.swift": ["Add design box"],
     ]
     /// Never on the screen: a data key, a file name, an identifier. By file, the whole string.
     static let notScreen: [String: Set<String>] = [
         "ClearanceSidecar.swift": [".clearances.json"], "ProjectStore.swift": [".clearances.json"],
         "LibraryModel.swift": ["variants"], "RedesignToStrengthen.swift": ["variants"],
         "RemoteRunner.swift": ["variant", "variants", "rung", "rungs", "clearances"],
+        // ★ release 30: the carve job's key carve.rungs (B2), never drawn (CarveJob.buildSample, the sample's own steps)
+        "CarveJob.swift": ["rungs"],
+        // ★ release 30: carve.json's and job.json's keys, read and never drawn: path_end.rung (step 21, the start that
+        // fails at its first step) and carve.rungs / rungs (step 19 part 2, the steps a carve plans)
+        "CarveRunCenter.swift": ["rung"], "CarveTimelineModel.swift": ["rungs"],
         // ★ release 29 (TO stage 5, section 7): core's refusal reasons, matched to their codes (failure_code_for_rejection),
         // never drawn — the pop-up says the code's own words
         "FailureNotice.swift": ["rung infeasible (load path lost)", "rung diverging (objective exploded)", "rung non-convergent"],
@@ -164,7 +174,7 @@ final class BannedWordsTests: XCTestCase {
     func testTheSection3ScannerCatchesAKeptPagesWord() {
         // ★ RED CONTROL: a kept page's planted words are caught; a variable's name, a listed lattice file and a key are not
         XCTAssertEqual(Self.scanSection3(["        Text(\"Optimizing more variants…\")"], file: "ResultsScreen.swift").count, 1)
-        XCTAssertEqual(Self.scanSection3(["        model.toast = \"Draw a design box first\""], file: "X.swift").count, 1)
+        XCTAssertEqual(Self.scanSection3(["        model.toast = \"Pick a load case first\""], file: "X.swift").count, 1)
         XCTAssertEqual(Self.scanSection3(["        Text(\"Union of \\(n)\")"], file: "X.swift").count, 1)
         XCTAssertEqual(Self.scanSection3(["        return \"\\(proj)-\\(mat)-\\(rung)\""], file: "X.swift"), [], "a variable's name")
         XCTAssertEqual(Self.scanSection3(["        Text(\"Regions\")"], file: "LatticePage.swift"), [], "a lattice page: listed")
@@ -172,7 +182,7 @@ final class BannedWordsTests: XCTestCase {
     }
 
     /// ★ B10 (the reviewer's ruling 11-11 08:04Z (3)(a)): a Keep clear group's own shapes are named by their kind — "+ Add"
-    /// opens Box │ Cylinder (Allow growth here's words), the labels name the kind ("Copy box", "box 2 centre"), "shapes"
+    /// opens Box │ Cylinder (the design box's words), the labels name the kind ("Copy box", "box 2 centre"), "shapes"
     /// for several. RED before: "+ primitive", "Copy primitive", "primitive 2 centre".
     func testAKeepClearGroupsShapesAreABoxOrACylinder() throws {
         XCTAssertEqual(ManualPrimitive.Kind.face.title, "Box"); XCTAssertEqual(ManualPrimitive.Kind.bolt.title, "Cylinder")

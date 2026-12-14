@@ -14,12 +14,10 @@
 //   * the Lattice Cells page's chrome (LatticeSetupWizard.latticePage: the panel on the left — portrait: on top — the sample
 //     filling the rest) WITHOUT the part / group folder tabs and WITHOUT the One cell / In the part view switch (his words:
 //     "make sure not to bring in the "part" and "group" folder tab thing ... It's completely unnecessary here");
-//   * the sample is a shelf bracket (tools/to-settings-sample/) as the ENGINE made it for each setting's value ("Definitely
-//     real engine runs"), from the pool's manifest (TOSettingsSample); a change swaps the picture with no animation (his
-//     "Live preview = no animation, just swap"). Until the pool has run, the manifest is the PLACEHOLDER one: the plain bracket.
+//   * ★ release 30 (plan 2): the sample is the live carve of a shelf bracket (TOSampleStage), no longer release 28's pool of
+//     pictures; of the pool only its bundled folder and the sample's turn are left (TOSettingsSample).
 
 import SwiftUI
-import simd
 import TopOptDesign
 
 // MARK: - the words
@@ -132,169 +130,33 @@ public enum TOSettingsHelp {
     ].joined(separator: "\n\n")
 }
 
-/// "What these words mean" (the Lattice page's link, OrganicGlossaryLink, with this page's words).
+/// "What these words mean" (the Lattice page's link, OrganicGlossaryLink, with this page's words). ★ Release 30 (the
+/// re-review's must fix 1): a shared touch target — its own 44 pt frame is 44 of the PAGE's points, so on the page scaled
+/// down on the 11-inch it drew 35 pt on the screen; the target grows it back to 44 there, invisibly (nothing at scale 1).
 struct TOSettingsGlossaryLink: View {
     var body: some View {
-        Button { AppPopups.shared.help(TOSettingsHelp.glossaryTitle, TOSettingsHelp.glossary) } label: {
-            Text(TOSettingsHelp.glossaryLink).font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(DS.Color.accent.color)
-                .frame(minHeight: 44).contentShape(Rectangle())
+        DSTouchTarget("toSettingsGlossary") { pad in
+            Button { AppPopups.shared.help(TOSettingsHelp.glossaryTitle, TOSettingsHelp.glossary) } label: {
+                Text(TOSettingsHelp.glossaryLink).font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(DS.Color.accent.color)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(DSParts.publish("toSettingsGlossary"))
         .accessibilityIdentifier("to-settings-glossary")
     }
 }
 
-// MARK: - the pool (the engine's pictures)
+// MARK: - the bundled sample folder and the sample's turn
 
-/// The pool's manifest (written by tools/to-settings-sample/make_pool.py) and the picture a row's value shows.
-///
-/// The pool runs the bracket once per value, ONE setting changed at a time from the defaults; a value the pool has not run
-/// (a typed margin of 270 %, say) shows the nearest pooled run and the caption names the value shown.
-public struct TOSettingsSample: Equatable, Sendable {
-    public struct Picture: Codable, Equatable, Sendable {
-        public let setting: String
-        public let value: String
-        public var number: Double? = nil
-        /// The mesh file beside the manifest (TOSM: see `TOSettingsSample.readMesh`).
-        public let mesh: String
-        /// The printer bed drawn under this side ("z-", "x-" …), for Plate's pictures; nil: no bed.
-        public var bed: String? = nil
-    }
-    public struct Manifest: Codable, Equatable, Sendable {
-        public var format: Int
-        /// ★ THE PLACEHOLDER: true until the pool has run (the plain bracket, no engine run). Never said on screen.
-        public var placeholder: Bool
-        /// The engine the pool ran on (`topopt-cli --version`'s fingerprint); nil on the placeholder.
-        public var engine: String? = nil
-        public var defaults: [String: String]
-        public var pictures: [Picture]
-    }
-
-    /// What the page asks for: a row's setting and its value now.
-    public struct Ask: Equatable, Sendable {
-        public let setting: String
-        public let value: String
-        public var number: Double? = nil
-        public init(setting: String, value: String, number: Double? = nil) {
-            self.setting = setting; self.value = value; self.number = number
-        }
-        public static let defaults = Ask(setting: "default", value: "")
-    }
-
-    public let manifest: Manifest
-
-    public init(manifest: Manifest) { self.manifest = manifest }
-
-    /// The picture for an ask: the setting's pooled value (the nearest number when it has one), else the default run.
-    public func picture(for ask: Ask) -> Picture? {
-        let base = manifest.pictures.first { $0.setting == "default" }
-        let same = manifest.pictures.filter { $0.setting == ask.setting && $0.value == ask.value }
-        if let n = ask.number {
-            var near = same.filter { $0.number != nil }
-            // the default run stands for the setting's default number (Safety margin's 150 %)
-            if let base, let d = manifest.defaults[ask.setting].flatMap(Double.init) {
-                near.append(Picture(setting: ask.setting, value: ask.value, number: d, mesh: base.mesh, bed: base.bed))
-            }
-            if let best = near.min(by: { abs(($0.number ?? 0) - n) < abs(($1.number ?? 0) - n) }) { return best }
-        }
-        return same.first ?? base
-    }
-
-    /// The caption over the picture: the row's name and the value shown (at most 5 words); "Shown at …" when the pool's
-    /// nearest differs from the row's value. The placeholder says "Sample bracket".
-    public func caption(for ask: Ask, title: String, words: String) -> String {
-        guard !manifest.placeholder else { return TOSettingsSample.placeholderCaption }
-        guard let n = ask.number, let p = picture(for: ask), let pn = p.number, abs(pn - n) > 1e-9 else {
-            return ask.setting == "default" ? TOSettingsSample.defaultCaption : "\(title) \u{00B7} \(words)"
-        }
-        return "Shown at \(TOSettingsSample.numberWords(ask.setting, pn))"
-    }
-
-    /// ★ His pool rulings (release 28): what the page offers that has its own picture — every value of each row but its
-    /// default (the default run's picture). Safety margin: the menu's three presets only (SafetyMargin.presets, 150 % being the
-    /// default run); no other number. Calm surface: none ("No need"): its row shows the default bracket.
-    /// ★ Stage 7 step 16: Plastic and Generative went with their rows (his fork 2 pick b). The stage 7 rows have no pictures
-    /// yet (their runs need the carve job, steps 9 and 18): they show the default bracket, as Calm surface does.
-    public static var offered: [Ask] {
-        [Ask(setting: "quality", value: "balanced"), Ask(setting: "quality", value: "fine"),
-         Ask(setting: "plate", value: "as_placed"), Ask(setting: "plate", value: "chosen_face")]
-            + SafetyMargin.presets.map(\.value).filter { abs($0 - SafetyMargin.defaultValue) > 1e-9 }
-                .map { Ask(setting: "safety_margin", value: "", number: $0) }
-    }
-
-    public static let placeholderCaption = "Sample bracket"
-    public static let defaultCaption = "Sample bracket"
-
-    static func numberWords(_ setting: String, _ n: Double) -> String {
-        setting == "safety_margin" ? String(format: "%.0f %%", n * 100) : String(format: "%.0f %%", n)
-    }
-
-    // MARK: the shipped pool
-
-    /// The pool shipped in the app (Sources/TopOptFlows/TOSettingsSample/).
+/// ★ Release 30: what is left of release 28's pool of pictures. The page's sample is the live carve now (TOSampleStage), so
+/// the pool's pictures, captions and manifest reading had no caller and went (the re-review's item 4); left are the folder
+/// shipped in the app (the (i) card's pictures) and the turn every sample shape takes to face the camera.
+enum TOSettingsSample {
+    /// The folder shipped in the app (Sources/TopOptFlows/TOSettingsSample/).
     static var folder: URL? { Bundle.module.url(forResource: "TOSettingsSample", withExtension: nil) }
-
-    /// The shipped manifest, read once; nil when unreadable.
-    static let shipped: TOSettingsSample? = {
-        guard let url = folder?.appendingPathComponent("manifest.json"), let data = try? Data(contentsOf: url),
-              let m = try? JSONDecoder().decode(Manifest.self, from: data) else { return nil }
-        return TOSettingsSample(manifest: m)
-    }()
-
-    // MARK: TOSM, the pool's mesh file
-
-    /// "TOSM" · u32 version (1) · u32 vertex count · u32 triangle count · f32 xyz per vertex · u32 three per triangle,
-    /// little-endian (make_pool.py writes it: welded and thinned, a few hundred KB a picture).
-    static func readMesh(_ data: Data) -> (positions: [Float], indices: [Int32])? {
-        guard data.count >= 16, data.prefix(4) == Data("TOSM".utf8) else { return nil }
-        func u32(_ o: Int) -> UInt32 { data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: o, as: UInt32.self) }.littleEndian }
-        guard u32(4) == 1 else { return nil }
-        let nv = Int(u32(8)), nt = Int(u32(12))
-        guard nv > 0, nt > 0, data.count == 16 + nv * 12 + nt * 12 else { return nil }
-        var pos = [Float](repeating: 0, count: nv * 3)
-        var idx = [Int32](repeating: 0, count: nt * 3)
-        data.withUnsafeBytes { raw in
-            for i in 0..<(nv * 3) { pos[i] = Float(bitPattern: raw.loadUnaligned(fromByteOffset: 16 + i * 4, as: UInt32.self).littleEndian) }
-            let o = 16 + nv * 12
-            for i in 0..<(nt * 3) { idx[i] = Int32(bitPattern: raw.loadUnaligned(fromByteOffset: o + i * 4, as: UInt32.self).littleEndian) }
-        }
-        guard idx.allSatisfy({ $0 >= 0 && Int($0) < nv }) else { return nil }
-        return (pos, idx)
-    }
-
-    /// Turn the part so `side` ("x-", "y+", …) faces down, and lay a thin bed under it (Plate's pictures).
-    static func withBed(_ positions: [Float], _ indices: [Int32], side: String) -> (positions: [Float], indices: [Int32]) {
-        guard side.count == 2, let axis = ["x": 0, "y": 1, "z": 2][String(side.prefix(1))] else { return (positions, indices) }
-        let sign: Float = side.last == "+" ? 1 : -1
-        // a quarter turn that takes the side's outward normal to −z
-        func turn(_ p: SIMD3<Float>) -> SIMD3<Float> {
-            switch (axis, sign) {
-            case (0, -1): return SIMD3(-p.z, p.y, p.x)
-            case (0, 1): return SIMD3(p.z, p.y, -p.x)
-            case (1, -1): return SIMD3(p.x, -p.z, p.y)
-            case (1, 1): return SIMD3(p.x, p.z, -p.y)
-            case (2, 1): return SIMD3(p.x, -p.y, -p.z)
-            default: return p
-            }
-        }
-        var out = [Float](); out.reserveCapacity(positions.count + 24)
-        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude), hi = -lo
-        for i in stride(from: 0, to: positions.count - 2, by: 3) {
-            let q = turn(SIMD3(positions[i], positions[i + 1], positions[i + 2]))
-            out += [q.x, q.y, q.z]; lo = simd_min(lo, q); hi = simd_max(hi, q)
-        }
-        let span = hi - lo, pad = Swift.max(span.x, span.y) * 0.15, t = Swift.max(0.5, Swift.max(span.x, span.y) * 0.03)
-        let b0 = SIMD3<Float>(lo.x - pad, lo.y - pad, lo.z - t), b1 = SIMD3<Float>(hi.x + pad, hi.y + pad, lo.z)
-        let base = Int32(out.count / 3)
-        for k in 0..<8 {
-            let c = SIMD3<Float>(k & 1 == 0 ? b0.x : b1.x, k & 2 == 0 ? b0.y : b1.y, k & 4 == 0 ? b0.z : b1.z)
-            out += [c.x, c.y, c.z]
-        }
-        let box: [Int32] = [0, 2, 3, 0, 3, 1, 4, 5, 7, 4, 7, 6, 0, 1, 5, 0, 5, 4, 2, 6, 7, 2, 7, 3, 0, 4, 6, 0, 6, 2, 1, 3, 7, 1, 7, 5]
-        return (out, indices + box.map { $0 + base })
-    }
 
     /// The bracket is Z-up (as core runs it, the wall at y = 0, the arm along +y); the viewer is Y-up and its first view looks
     /// from +x, +y, +z (OrbitCamera's 45° / 30°). Up stays up and the arm's side faces the camera, so the space under the arm,
@@ -305,52 +167,6 @@ public struct TOSettingsSample: Equatable, Sendable {
             out[i] = -p[i]; out[i + 1] = p[i + 2]; out[i + 2] = p[i + 1]
         }
         return out
-    }
-
-    /// The picture's image, rendered once per mesh and bed (MeshThumbnail, the Library's renderer) and kept.
-    @MainActor static func image(_ p: Picture) -> CGImage? {
-        let key = p.mesh + "|" + (p.bed ?? "")
-        if let hit = images[key] { return hit }
-        guard let url = folder?.appendingPathComponent(p.mesh), let data = try? Data(contentsOf: url),
-              var m = readMesh(data) else { return nil }
-        if let bed = p.bed { m = withBed(m.positions, m.indices, side: bed) }
-        let mesh = ViewerMesh(vertices: facingTheCamera(m.positions), indices: m.indices, faceIDs: [])
-        let img = MeshThumbnail.cgImage(for: mesh, size: 720, transparent: true)
-        images[key] = img
-        return img
-    }
-    @MainActor private static var images: [String: CGImage] = [:]
-}
-
-/// The sample: the pool's picture for the row last changed, swapped in one frame (no animation, no progress), with its
-/// caption. It fills the page beside (portrait: under) the panel.
-struct TOSettingsSampleView: View {
-    let ask: TOSettingsSample.Ask
-    let title: String
-    let words: String
-
-    var body: some View {
-        let pool = TOSettingsSample.shipped
-        let picture = pool?.picture(for: ask)
-        VStack(spacing: DS.Space.m) {
-            if let picture, let img = TOSettingsSample.image(picture) {
-                Image(decorative: img, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: 720, maxHeight: 720)
-                    .id(picture.mesh + "|" + (picture.bed ?? ""))
-            } else {
-                Spacer(minLength: 0)
-            }
-            if let pool {
-                Text(pool.caption(for: ask, title: title, words: words))
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(DS.Color.textSecondary.color)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("to-settings-sample-caption")
-            }
-        }
-        .transaction { $0.animation = nil }   // ★ his "no animation, just swap"
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DSParts.publish("toSettingsSample"))
-        .accessibilityIdentifier("to-settings-sample")
     }
 }
 
@@ -363,14 +179,16 @@ struct TOSettingsPage: View {
     let control: (TopologySetupRow) -> AnyView
     /// What the panel draws under a row (Plate's picture, Calm surface's Manual fields, a custom Safety margin), or nil.
     let drawer: (TopologySetupRow) -> AnyView?
-    /// The sample's ask and its caption's words (the row last changed and its value).
-    let ask: TOSettingsSample.Ask
-    let askTitle: String
-    let askWords: String
     let reset: () -> Void
+    /// ★ Release 30: the live sample (plan 2) and its Refresh.
+    var refresh: () -> Void = {}
+    /// The page's own state around the sample (Full screen, where it leaves the sample room): never the moving sample, so
+    /// the panel does not redraw while it moves (the independent review's finding 2).
+    @ObservedObject var sampleView = TOSampleViewState.shared
 
     @State private var panelOpen = true
     @State private var panelHeight: CGFloat = 0
+    @Environment(\.chromeScale) private var chromeK   // ★ release 30 (his 12-13 ruling 31 b): the chrome's scale above the page
     @State private var resetAsk = false
 
     static let panelTitle = "Settings"   // plan.md "The page": the header reads "Settings"
@@ -386,27 +204,74 @@ struct TOSettingsPage: View {
     static func noteControl(_ row: TopologySetupRow) { if FlexibleSaid.recording { drawnByPanelControl.insert(row) } }
 
     var body: some View {
+        // ★ release 30 (his same-ratios rule, plan 2's m6b): the page — the Settings panel and the sample's words and controls
+        // — is laid out at the 13-inch size and scaled evenly as ONE piece, so on the 11-inch it is the 13-inch page at 0.79
+        // (before, only the sample scaled: the panel stayed full size and was cut, and "Sample bracket" came out smaller than
+        // "Settings"). ★ His 12-13 ruling (31 b): the workspace's chrome above it is drawn at the same scale (at most 1), so
+        // the whole screen is the 13-inch's scaled evenly; every touch area stays 44 pt on the screen (dsTouchScale).
         GeometryReader { geo in
+            let k = TOSampleLayout.scale(geo.size)
+            let page = CGSize(width: geo.size.width / k, height: geo.size.height / k)
             let portrait = geo.size.width < geo.size.height
-            let band = Swift.max(DSParts.headerHeight, geo.size.height - PageChrome.panelTop - PageChrome.panelBottom)
-            ZStack {
-                TOSettingsSampleView(ask: ask, title: askTitle, words: askWords)
-                    .padding(.top, portrait ? PageChrome.panelTop + panelHeight + DS.Space.l : PageChrome.panelTop)
-                    .padding(.leading, portrait ? PageChrome.edge : PageChrome.edge + Self.panelWidth + DS.Space.l)
-                    .padding(.trailing, PageChrome.edge).padding(.bottom, PageChrome.panelBottom)
+            // ★ release 30 (his 12-13 ruling 31 b): the chrome above is drawn at its own scale c (the page's, at most 1), so the
+            // panel sits under the tab row at the 13-inch's place times c: in the page's points, c / k of it (1 on the 13-inch
+            // and the 11-inch — the 13-inch page, scaled evenly, chrome and all)
+            let c = chromeK
+            let panelTop = PageChrome.panelTop * c / k, panelLeft = PageChrome.edge * c / k
+            let band = Swift.max(DSParts.headerHeight, page.height - panelTop - PageChrome.panelBottom)
+            // where the page leaves the sample room, in screen points (the 3D layer under the chrome reads it)
+            let place = sampleView.fullScreen
+                ? TOSamplePlace(left: 0, top: TOSampleLayout.fullScreenTop * k)
+                : portrait ? Self.uprightPlace(geo.size, k: k, c: c, panelHeight: panelHeight)
+                : TOSamplePlace(left: PageChrome.edge * c + Self.panelWidth * k, top: PageChrome.panelTop * c)
+            ZStack(alignment: .topLeading) {
+                // ★ release 30 (plan 2): the live sample's words and controls; its 3D view is drawn under the workspace's
+                // chrome (TOSampleScene, in the cover's place)
+                TOSampleStage(player: .shared, left: place.left / k, top: place.top / k, refresh: refresh, k: k, page: page)
+                    .background(DSParts.publish("toSettingsSample"))
+                    .onAppear { if sampleView.place != place { sampleView.place = place } }
+                    .onChange(of: place) { if sampleView.place != $0 { sampleView.place = $0 } }
                 if Self.controlLatticeChrome {
                     Color.clear.frame(width: 44, height: 44).background(CornerPairStyle.publish("latticeViewSwitch"))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, PageChrome.panelTop)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).padding(.top, panelTop)
                 }
+                if !sampleView.fullScreen {
                 panel(hug: portrait)
                     .frame(height: portrait ? nil : band)
-                    .frame(maxHeight: portrait ? Swift.min(band, geo.size.height * 0.62) : nil, alignment: .top)
-                    .padding(.leading, PageChrome.edge).padding(.top, PageChrome.panelTop)
+                    .frame(maxHeight: portrait ? Swift.min(band, page.height * 0.62) : nil, alignment: .top)
+                    .padding(.leading, panelLeft).padding(.top, panelTop)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+                }
             }
+            .frame(width: page.width, height: page.height, alignment: .topLeading)
+            .environment(\.dsTouchScale, k)
+            .scaleEffect(k, anchor: .topLeading)
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }
+        .onDisappear { sampleView.fullScreen = false }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("to-settings-page")
+    }
+
+    /// ★ Release 30 (his 12-13 ruling 32 b): the narrowest the page's small controls sit apart, centre to centre (13-inch
+    /// points), for a 44 pt tap on the smallest screen it is drawn on — the 11-inch, at 820 / 1032 of the 13-inch: 56.
+    static let fingerPitch: CGFloat = (DSTouch.minimum * 1032 / 820).rounded(.up)
+    /// Starts to try's one-digit segments: one width, a digit's own (12 pt type, 10 pt each side), the room to `fingerPitch`
+    /// left between them.
+    static let startsWidth: CGFloat = 28
+
+    /// Upright: the words under the panel, and the model framed where the page leaves it most room — beside the panel, down to
+    /// its foot, or (the panel folded to its header) under the words, the whole width. ★ The re-review of 205e03a8 (item 1):
+    /// before, the model's area was the landscape one, capped, and ran over the panel's lower part and the words.
+    static func uprightPlace(_ size: CGSize, k: CGFloat, c: CGFloat, panelHeight: CGFloat) -> TOSamplePlace {
+        let top = PageChrome.panelTop * c + (panelHeight + DS.Space.l) * k
+        let x0 = PageChrome.edge * c + (panelWidth + DS.Space.l) * k
+        let beside = CGRect(x: x0, y: PageChrome.panelTop * c, width: max(1, size.width - PageChrome.edge * k - x0),
+                            height: max(1, panelHeight * k))
+        let under = TOSampleScene.modelArea(size, TOSamplePlace(left: 0, top: top), full: false)
+        return TOSamplePlace(left: 0, top: top,
+                             model: beside.width * beside.height >= under.width * under.height ? beside : under)
     }
 
     private var shape: RoundedRectangle {
@@ -437,8 +302,13 @@ struct TOSettingsPage: View {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
-    /// Chevron + "Settings" (design-system §4.3: nothing else). A tap folds it to this line.
+    /// Chevron + "Settings" (design-system §4.3: nothing else). A tap folds it to this line. ★ Release 30: a shared touch
+    /// target, so the page scaled down on the 11-inch still gives it 44 pt on the screen.
     private var header: some View {
+        DSTouchTarget("toSettingsHeader") { pad in headerButton(pad) }
+    }
+
+    private func headerButton(_ pad: DSTouchGrowth) -> some View {
         Button { withAnimation(DS.Motion.sheetIn) { panelOpen.toggle() } } label: {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.down").font(.system(size: 12, weight: .bold))
@@ -452,6 +322,7 @@ struct TOSettingsPage: View {
             .padding(.horizontal, 14)
             .frame(height: DSParts.headerHeight)
             .contentShape(Rectangle())
+            .dsTouchPadding(pad)
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("to-settings-header")
@@ -476,6 +347,9 @@ struct TOSettingsPage: View {
                 .padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // ★ release 30 (the re-review's must fix 1): a row's touch area counts only the part the body shows, as the
+            // shared panels' (DSPanel, TouchTarget.swift): a touch area past the body's edge never takes a tap
+            .dsTouchClip()
         }
     }
 
@@ -502,14 +376,18 @@ struct TOSettingsPage: View {
             TOSettingsGlossaryLink()
                 .opacity(resetAsk ? 0 : 1).allowsHitTesting(!resetAsk)
             Spacer(minLength: 0)
-            Button { resetAsk = true } label: {
-                Text(FlexibleSettingsExit.resetButton)
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
-                    .padding(.horizontal, 6).frame(height: 30)
-                    .frame(minWidth: FlexibleTargets.least, minHeight: FlexibleTargets.least)
-                    .contentShape(Rectangle())
+            // ★ release 30 (the re-review's must fix 1): a shared touch target, 44 pt on the screen on the scaled page too
+            DSTouchTarget("toSettingsResetAll") { pad in
+                Button { resetAsk = true } label: {
+                    Text(FlexibleSettingsExit.resetButton)
+                        .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(DS.Color.accent.color)
+                        .padding(.horizontal, 6).frame(height: 30)
+                        .frame(minWidth: FlexibleTargets.least, minHeight: FlexibleTargets.least)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
             .modifier(FlexibleConfirmInPlace(asking: resetAsk, question: FlexibleSettingsExit.resetAsk,
                                              destructive: FlexibleSettingsExit.resetConfirm, keep: FlexibleSettingsExit.resetCancel,
                                              confirmKey: "toSettingsResetConfirm", keepKey: "toSettingsResetCancel",

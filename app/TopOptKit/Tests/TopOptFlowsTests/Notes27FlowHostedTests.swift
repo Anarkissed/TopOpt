@@ -251,21 +251,26 @@ final class Notes27FlowHostedTests: XCTestCase {
     /// the right with one divider between (the stage capsule's: 2 pt, a 1 pt rule, 2 pt), each a 44 pt target, the back where
     /// it always was, the name pill and undo · redo after it, nothing under the view corner.
     private func checkPill(_ h: AppBuildHost, _ what: String) throws {
-        let back = try h.probe("backButton", "\(what): ‹ Squish Mechanism, a 44 pt target")
-        let part = try h.probe("topLeftPart", "\(what): ★ Part, a 44 pt target")
+        // ★ His 12-13 ruling (31 b): the chrome — the pill with it — is drawn at the page's scale c (ChromeScale.of: 1 on the
+        // 13-inch, 0.79 on the 820 x 1180 window), about the page's corner, so each size and gap here is its 13-inch one × c.
+        // On the screen each target still takes 44 pt, invisibly (its touch target's growth, under the app's touch space:
+        // TOSampleScreenHostedTests' chrome check measures that on every real page; this host reads what is drawn).
+        let c = ChromeScale.of(h.size)
+        let back = try h.probe("backButton", "\(what): ‹ Squish Mechanism, a 44 pt target (× \(c))", minHit: 44 * c)
+        let part = try h.probe("topLeftPart", "\(what): ★ Part, a 44 pt target (× \(c))", minHit: 44 * c)
         let pill = try h.onScreen("topLeftBackPill", "\(what): ★ the one pill")
-        XCTAssertEqual(pill.height, TopLeftBlock.height, accuracy: 0.5, "\(what): drawn 42, as before")
-        let drawn = pill.insetBy(dx: -0.5, dy: -1.5)
+        XCTAssertEqual(pill.height, TopLeftBlock.height * c, accuracy: 0.5, "\(what): drawn 42, as before (× \(c))")
+        let drawn = pill.insetBy(dx: -0.5, dy: -(1 * c + 0.5))
         XCTAssertTrue(drawn.contains(back) && drawn.contains(part), "\(what): ★ both in the one pill: \(back) \(part) in \(pill)")
-        XCTAssertEqual(part.minX - back.maxX, 5, accuracy: 0.5, "\(what): ★ Part right of it, one | between (the capsule's divider)")
+        XCTAssertEqual(part.minX - back.maxX, 5 * c, accuracy: 0.5, "\(what): ★ Part right of it, one | between (the capsule's divider, × \(c))")
         XCTAssertEqual(part.midY, back.midY, accuracy: 0.5, "\(what): one line")
-        XCTAssertEqual(back.minX, TopLeftBlock.leading, accuracy: 0.5, "\(what): the back where it always was")
+        XCTAssertEqual(back.minX, TopLeftBlock.leading * c, accuracy: 0.5, "\(what): the back where it always was (× \(c), from the corner)")
         let name = try h.onScreen("topLeftName", "\(what): the name pill")
-        let undo = try h.probe("topLeftUndo", "\(what): Undo"), redo = try h.onScreen("topLeftRedo", "\(what): Redo")
+        let undo = try h.probe("topLeftUndo", "\(what): Undo", minHit: 44 * c), redo = try h.onScreen("topLeftRedo", "\(what): Redo")
         XCTAssertLessThan(pill.maxX, name.minX, "\(what): ★ then the name pill (nothing clipped)")
         XCTAssertLessThan(name.maxX, undo.minX + 1, "\(what): then undo · redo, beside it as before")
         if let pair = h.frames.all["viewPair"] {
-            XCTAssertLessThanOrEqual(redo.maxX, pair.minX - 11, "\(what): ★ the row never runs under the view corner")
+            XCTAssertLessThanOrEqual(redo.maxX, pair.minX - 11 * c, "\(what): ★ the row never runs under the view corner (× \(c))")
         }
     }
 

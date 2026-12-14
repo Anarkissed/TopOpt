@@ -4420,4 +4420,38 @@ ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, boo
   });
 }
 
+// ★ RELEASE 30, THE LIVE TO SETUP SAMPLE (the screen side; the header's own note): a frame's values, and values meshed
+// at 0.5 by the engine's own marching cubes (the same call CarveFramesReader::mesh makes), so a blend between two real
+// frames is drawn by the engine and a real frame comes out exactly as carve_frame_mesh draws it.
+CarveFrameField carve_frame_field(const std::string& frames_path, int32_t index, bool shown, BridgeError& err) {
+  return guarded_err("carve_frame_field", err, [&]() -> CarveFrameField {
+    if (index < 0) throw std::out_of_range("carve_frame_field: no frame " + std::to_string(index));
+    const std::size_t k = static_cast<std::size_t>(index);
+    CarveFramesCache& c = carve_frames_cache();
+    std::lock_guard<std::mutex> lock(c.mu);
+    std::shared_ptr<topopt::CarveFramesReader> r = c.reader(frames_path);
+    if (k >= r->frames().size()) r->refresh();
+    CarveFrameField out;
+    out.nx = r->nx(), out.ny = r->ny(), out.nz = r->nz();
+    out.spacing = r->spacing();
+    out.ox = r->origin().x, out.oy = r->origin().y, out.oz = r->origin().z;
+    out.values = r->values(k, shown);
+    return out;
+  });
+}
+
+ImportedMesh carve_field_mesh(int32_t nx, int32_t ny, int32_t nz, double spacing, double ox, double oy, double oz,
+                              const double* values, int64_t count, BridgeError& err) {
+  return guarded_err("carve_field_mesh", err, [&]() -> ImportedMesh {
+    if (nx < 1 || ny < 1 || nz < 1 || values == nullptr ||
+        count != static_cast<int64_t>(nx) * static_cast<int64_t>(ny) * static_cast<int64_t>(nz))
+      throw std::invalid_argument("carve_field_mesh: " + std::to_string(count) + " values for a " + std::to_string(nx) +
+                                  " x " + std::to_string(ny) + " x " + std::to_string(nz) + " grid");
+    const std::vector<double> field(values, values + count);
+    topopt::Vec3 origin;
+    origin.x = ox, origin.y = oy, origin.z = oz;
+    return carve_flatten(topopt::marching_cubes(nx, ny, nz, spacing, origin, field, 0.5));
+  });
+}
+
 }  // namespace topoptbridge

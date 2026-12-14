@@ -59,7 +59,7 @@ enum LibraryVersionFacts {
         if s.selection.groups.contains(where: { f.isProtected($0.id) }) {
             rows.append(("Protect depth", "\(num(f.faceProtectDepthMM)) mm"))
         }
-        if !(s.designBox ?? DesignBoxModel()).primitives.isEmpty { rows.append(("Allow growth", "On")) }
+        if !(s.designBox ?? DesignBoxModel()).primitives.isEmpty { rows.append(("Design box", "On")) }   // ★ his 12-13 ruling (was "Allow growth")
         if !(s.faceRegions ?? FaceRegionModel()).isEmpty { rows.append(("Faces", "Edited")) }
         let p = s.printParams ?? .fdmDefault
         rows.append(("Layer height", "\(num(p.layerHeightMM)) mm"))

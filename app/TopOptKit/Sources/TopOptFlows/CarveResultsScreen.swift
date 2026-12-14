@@ -119,6 +119,8 @@ public struct CarveResultsScreen: View {
             }
             }
             .frame(width: geo.size.width / k, height: geo.size.height / k, alignment: .bottom)
+            .environment(\.chromeScale, 1)   // ★ release 30: this page scales its block and cube itself (never twice) …
+            .environment(\.dsTouchScale, k)   // … and its touch targets stay 44 pt on the screen
             .scaleEffect(k, anchor: .topLeading)
             .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
         }

@@ -318,17 +318,30 @@ import AppKit
 // pickTopologyFromTheCapsule drives the ● Flexible menu.
 extension FlexiblePressFixtures {
 
-    /// The ● of Topology's capsule (its menu's leading end, mid-height), in the hosted view's top-left points.
-    static var topologyCapsuleMenuPoint: CGPoint {
-        CGPoint(x: StageCapsuleLayout.capsuleLeft + StageCapsuleLayout.segmentInset + 20,
-                y: StageCapsuleLayout.capsuleTop + StageCapsuleLayout.capsuleHeight / 2)
+    /// The ● of Topology's capsule (its menu's leading end, mid-height), in the hosted view's top-left points, in a window
+    /// `size` big. ★ Release 30 (his 12-13 ruling 31 b): on a screen smaller than the 13-inch the tab row is drawn at the
+    /// page's scale about the page's corner (ChromeScale), so its place scales too: the 13-inch's point (48, 98) fell just
+    /// under the 834 x 1194 window's capsule (61 to 97) and no menu opened (FlexibleSetupRowsHostedTests, 12-13).
+    static func topologyCapsuleMenuPoint(_ size: CGSize) -> CGPoint {
+        let k = ChromeScale.of(size)
+        return CGPoint(x: (StageCapsuleLayout.capsuleLeft + StageCapsuleLayout.segmentInset + 20) * k,
+                       y: (StageCapsuleLayout.capsuleTop + StageCapsuleLayout.capsuleHeight / 2) * k)
+    }
+
+    /// The hosted window the click goes to: the one the harness made key (each puts its window far off screen), else the
+    /// front one of those.
+    static var hostedWindowSize: CGSize? {
+        let w = NSApp.keyWindow ?? NSApp.orderedWindows.first { $0.isVisible && $0.frame.minX < -10000 }
+        return w?.contentView?.bounds.size
     }
 
     /// From Topology to the lattice stage (the Flexible stage on a Flexible project): ● Topology ⌄, then its lattice row.
     /// `click` is the caller's own click (in the hosted view's top-left points). Throws when no menu opens there, the menu has
     /// no lattice row, or the row is greyed (its gate: gravity, an anchor, a load).
-    static func enterLatticeStage(_ project: ProjectModel, click: (CGPoint) -> Void,
+    static func enterLatticeStage(_ project: ProjectModel, size: CGSize? = nil, click: (CGPoint) -> Void,
                                   file: StaticString = #filePath, line: UInt = #line) throws {
+        let window = size ?? hostedWindowSize ?? AppBuildHost.landscape13
+        let at = topologyCapsuleMenuPoint(window)
         let rowID = "topology-menu-lattice"
         // ★ RE-PINNED (H59, the overnight release ruling 2026-10-26: "the menu says Flexible"): the row's words as the page draws
         // them — "Flexible" on a Flexible project (was #354's latticeTitle alone, "Lattice…").
@@ -349,9 +362,9 @@ extension FlexiblePressFixtures {
             }
         }
         defer { NotificationCenter.default.removeObserver(obs) }
-        click(topologyCapsuleMenuPoint)
+        click(at)
         let picked = try XCTUnwrap(pick.title, pick.rows == nil
-                                   ? "★ SYNC #354: no menu opened at the ● Topology capsule (\(topologyCapsuleMenuPoint)) — is the page on Topology?"
+                                   ? "★ SYNC #354: no menu opened at the ● Topology capsule (\(at), window \(window)) — is the page on Topology?"
                                    : "★ SYNC #354: the ● Topology menu has no lattice row ('\(title)'); rows \(pick.rows ?? [])",
                                    file: file, line: line)
         _ = try XCTUnwrap(pick.enabled ? picked : nil,

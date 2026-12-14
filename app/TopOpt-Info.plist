@@ -22,5 +22,13 @@
 	<array>
 		<string>processing</string>
 	</array>
+	<!-- Release 30 (his ruling 36, "yes, turn off second windows"): one TopOpt window only. The scene manifest is still
+	     generated (INFOPLIST_KEY_UIApplicationSceneManifest_Generation); this sets its one key here, the only place.
+	     Split View and Slide Over stay (UIRequiresFullScreen is not set). -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
 </dict>
 </plist>

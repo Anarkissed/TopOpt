@@ -222,7 +222,7 @@ public enum TopologySetupRow: String, Equatable, Sendable, CaseIterable {
         case .calmSurface: return "Calm surface"   // ★ release 27 item 2 (calm-surface.md): Off / Manual
         case .protectSkin: return "Protect skin"
         case .cadFaces: return "CAD surfaces"
-        case .designBox: return "Allow growth here"   // B6: the list of up to 6 (★ B2, U4: never "primitives")
+        case .designBox: return "Design box"   // ★ his 12-13 ruling (was "Allow growth here"). B6: the list of up to 6 (★ B2, U4: never "primitives")
         case .printParameters: return "Print parameters"
         case .material: return "Material"   // ★ B3 (app-map §3.9): the Settings panel's last row
         }
@@ -494,7 +494,7 @@ public enum TopologyRunCopy {
     /// ≤ 5 words (U6): no lattice is set on this part yet.
     public static let noLatticeYet = "No lattice set yet"
     /// ★ B3 (the reviewer, 23:05Z): ⌃ "Optimize, then lattice" while core refuses grading with a design box (TO-core next).
-    public static let growthClash = "A graded lattice can\u{2019}t use Allow growth here yet"
+    public static let growthClash = "A graded lattice can\u{2019}t use a design box yet"
 }
 
 /// ★ B3 (design-system §4.6 "blocked: grey + ≤ 5 words + a fix chip beside it", U6, ledger O2): why Topology's Optimize can't

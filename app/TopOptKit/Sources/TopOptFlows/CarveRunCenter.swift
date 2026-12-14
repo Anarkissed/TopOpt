@@ -386,6 +386,7 @@ public final class CarveRunCenter: ObservableObject {
     @discardableResult
     public func start(_ job: CarveRunJob, versionLabel: String, exact: ExactShape, runner: CarveRunning,
                       store: CarveFrameStore? = nil, resume: Bool = false) -> CarveRun {
+        TOSampleRun.realRunStarts()   // ★ release 30: a real run always comes first (the TO Setup sample stops)
         let store = store ?? CarveFrameStore(projectID: job.projectID)
         let run = CarveRun(job: job, versionLabel: versionLabel, projectExact: exact, store: store)
         run.runner = runner   // ★ step 21: a pick's jobs go to the same runner

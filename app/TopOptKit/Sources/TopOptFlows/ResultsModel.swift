@@ -483,7 +483,7 @@ public struct ResultVariantVM: Equatable, Sendable {
         var line = "+\(mass) of plastic added · \(outside)% of what prints is "
             + "new material, outside your model"
         if a.targetSaturated {
-            line += " · Allow growth here could not hold this step's full ask"
+            line += " · the design box could not hold this step's full ask"
         }
         return line
     }
@@ -1149,8 +1149,8 @@ public final class ResultsModel: ObservableObject {
             let face = c.regionID >= 0 ? "a cut piece" : "face \(c.faceID)"   // ★ E4 (j): plain words, never its number
             if !c.inGrid {
                 return "\(kind) on \(face): its region fell outside the solved area — "
-                     + "no effect. (Without Allow growth here, a Keep clear in unreachable space "
-                     + "does nothing; check the selection or add Allow growth here.)"
+                     + "no effect. (Without a design box, a Keep clear in unreachable space "
+                     + "does nothing; check the selection or add a design box.)"
             }
             if c.voxelsFrozen == 0 {
                 return "\(kind) on \(face): applied, but forbade no new material here."

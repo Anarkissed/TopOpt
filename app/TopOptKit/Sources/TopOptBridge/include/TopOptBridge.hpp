@@ -1805,4 +1805,22 @@ CarveFramesListing carve_frames_list(const std::string& frames_path, BridgeError
 // empty mesh, `err` says why.
 ImportedMesh carve_frame_mesh(const std::string& frames_path, int32_t index, bool shown, BridgeError& err);
 
+// ── ★ RELEASE 30, THE LIVE TO SETUP SAMPLE (the screen side): a frame's values, and values meshed by the engine ──
+// The sample glides from one real frame to the next (his 12-10: "animate between the engine's real steps, smooth"):
+// the app blends two frames' values (and, for the opening pour, grows the first frame out from his plates) and the
+// ENGINE meshes the blend at 0.5 with the same marching cubes as carve_frame_mesh, so at a real frame the surface is
+// exactly the engine's. Read only: nothing here writes a file or touches a run.
+struct CarveFrameField {
+  int32_t nx = 0, ny = 0, nz = 0;
+  double spacing = 0.0;                 // mm
+  double ox = 0.0, oy = 0.0, oz = 0.0;  // the grid's origin, mm
+  std::vector<double> values;           // one per cube, cube order i + nx (j + ny k); the frame as shown when `shown`
+};
+// Frame `index`'s values (CarveFramesReader::values). On failure: empty, `err` says why.
+CarveFrameField carve_frame_field(const std::string& frames_path, int32_t index, bool shown, BridgeError& err);
+// `count` values on an nx × ny × nz grid meshed at 0.5 by the engine's marching cubes (count must be nx·ny·nz).
+// On failure: an empty mesh, `err` says why.
+ImportedMesh carve_field_mesh(int32_t nx, int32_t ny, int32_t nz, double spacing, double ox, double oy, double oz,
+                              const double* values, int64_t count, BridgeError& err);
+
 }  // namespace topoptbridge

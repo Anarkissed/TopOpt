@@ -539,8 +539,6 @@ public struct WorkspacePlaceholder: View {
     @State private var latticeSampleUp = false
     /// ★ TO Settings page (release 28): Topology's Setup page (the capsule's Setup) is open.
     @State private var showTopologySetupPage = false
-    /// ★ TO Settings page: the row he changed last on it, so the sample shows that value's run.
-    @State private var topologySetupLastRow: TopologySetupRow? = nil
 
     /// ★ WHICH STAGE THE WORKSPACE IS SHOWING (task 2026-08-14-lattice-separation
     /// §1/§2/§3). The TO page and the lattice page are the SAME page — same
@@ -1586,7 +1584,12 @@ public struct WorkspacePlaceholder: View {
             }
             // ★ TO Settings page: the same cover under Topology's Setup page (its sample is the bracket, never his part)
             if topologySetupPageUp { DS.Color.background.color.ignoresSafeArea().latticeID("to-settings-cover") }
-            if !fullScreenPageUp || cellsPageKeepsChrome { chrome }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
+            // ★ release 30 (plan 2): the live sample's 3D view fills the page, under the top-left block and the tab row
+            if topologySetupPageUp { TOSampleScene(shapes: TOSamplePlayer.shared.shapes, view: .shared) }
+            if !fullScreenPageUp || cellsPageKeepsChrome {
+                // ★ release 30: the sample's Full screen hides the top-left block (his ruling 3)
+                if topologySetupPageUp { TOSampleHidesInFullScreen { chrome } } else { chrome }
+            }   // ★ B2 (note 16, IMG_0564): the Cells page keeps the top-left block
             })   // Flexible (PR #362) H58
             AnyView(Group {   // Flexible (PR #362) H58: the body in heap-boxed chunks; the 47 KB body value was copied on the iPad main thread's stack until it overflowed (crash 2026-10-25)
             if force.phase == .setup, !fullScreenPageUp {
@@ -1853,7 +1856,7 @@ public struct WorkspacePlaceholder: View {
             // ★ TO Settings page (release 28): Topology's Setup page, under its capsule (Optimize | Setup | Results | ✂)
             if topologySetupPageUp {
                 topologySetupPage.transition(.opacity)
-                topologyCapsuleOverlay
+                TOSampleHidesInFullScreen { topologyCapsuleOverlay }   // ★ release 30: and the tab row
             }
             // Round-2 L18: the ONE Selections library, mounted OVER the lattice page
             // when its Regions & faces row opens it — the SAME `selectionsPanel`
@@ -2046,6 +2049,7 @@ public struct WorkspacePlaceholder: View {
         .environment(\.latticeTurning, latticeTurning && !LatticePreviewMode.controlPageFollowsCamera)   // ★ his pick 11-16 (A)
         .cornerTapCloses(model.cornerDrawers)   // ★ his 11-22: a tap anywhere outside the open corner drawer closes it
         .certifyCardPageFrames()   // ★ notes25 B1: the fix pop-up keeps clear of the stage menu riding over Results
+        .environment(\.chromeScale, chromeGeometry.chromeScale)   // ★ release 30 (his 12-13 ruling 31 b): the chrome at the page's scale
     }
 
     /// ★ B10: the project's name, asked in the §4.11 name sheet (it was a system alert).
@@ -2072,7 +2076,8 @@ public struct WorkspacePlaceholder: View {
                     .padding(.top, (gizmoSize - ViewProjectionPair.height) / 2)   // ★ R-a2: the column, beside the cube's middle
                     .latticeBandChipKeepOut()
                 // ★ B4: the Cells page draws over the live part, so the gizmo follows the part's camera
-                OrientationGizmoView(camera: cameraModel,
+                // ★ release 30: on Topology's Setup page it turns the sample (the part is covered there)
+                OrientationGizmoView(camera: topologySetupPageUp ? TOSampleCamera.shared : cameraModel,
                                      size: gizmoSize)
                     .latticeBandChipKeepOut()
                     .background(DSParts.publish("orientationGizmo"))   // ★ B10: the corner's panel keeps off it (B10SweepHostedTests)
@@ -2082,6 +2087,7 @@ public struct WorkspacePlaceholder: View {
         }
         .padding(.top, PageChrome.gizmoInset)
         .padding(.trailing, PageChrome.gizmoInset)
+        .chromeScaled(.topTrailing)   // ★ release 30 (his 12-13 ruling 31 b): at the page's scale, about the page's corner
     }
 
     /// ★ B3 (#362's condition 2): what leaving the re-run card means — the stage changes, or any edit / Undo lands.
@@ -2622,7 +2628,6 @@ public struct WorkspacePlaceholder: View {
         if let mesh = viewerMesh { project.designBox.enable(around: mesh.bounds) }
         topoDesignBoxShown = true
         openTopologyPage(.setup)
-        topologySetupLastRow = .designBox
     }
 
     private func startRun(lattice: Bool) {
@@ -4163,8 +4168,9 @@ public struct WorkspacePlaceholder: View {
         .onChange(of: stage) { _ in keepVersionView() }
         // ★ notes28 (4a): where the safe area starts — Results (drawn edge to edge) puts its top row there too
         .background(GeometryReader { g in
-            Color.clear.onAppear { chromeGeometry.noteSafeTop(g.frame(in: .global).minY) }
+            Color.clear.onAppear { chromeGeometry.noteSafeTop(g.frame(in: .global).minY); chromeGeometry.notePage(g.size) }
                 .onChange(of: g.frame(in: .global).minY) { chromeGeometry.noteSafeTop($0) }
+                .onChange(of: g.size) { chromeGeometry.notePage($0) }   // ★ release 30 (his 12-13 ruling 31 b): the chrome's scale
         })
         // BAR 4, the other half: when a run produced nothing and the previous run's
         // variants came BACK, say so — results reappearing behind a failure sheet
@@ -7422,13 +7428,20 @@ public struct WorkspacePlaceholder: View {
     /// last run's RANKING with the recommendation marked. It never applies the
     /// recommendation — when the recommended orientation would gate differently from
     /// the one certified, the panel states BOTH verdicts and the user chooses.
-    private var buildOrientationDrawer: some View {
+    private var buildOrientationDrawer: some View { buildOrientationDrawer(fillsRow: false) }
+
+    /// ★ Release 30 (found by the re-review's 44 pt check of every control in the TO Settings panel): on the Setup page the
+    /// drawer fills its row. Its 560 pt is the chip cluster's; in the page's 440 pt panel it made every row wider than the
+    /// panel, so each row's control (Process, Quality, Safety margin, Plate's own box that shuts it, Reset all) went past the
+    /// panel's edge, clipped out of sight, and the drawer itself was cut.
+    private func buildOrientationDrawer(fillsRow: Bool) -> some View {
         BuildOrientationView(
             orientation: Binding(get: { project.buildOrientation },
                                  set: { project.buildOrientation = $0 }),
             gravity: force.gravity,
             ranking: project.orientationRanking)
-            .frame(width: 560)
+            .frame(width: fillsRow ? nil : 560)
+            .frame(maxWidth: fillsRow ? .infinity : nil, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: DS.Radius.panel)
                 .fill(DS.Surface.panel.color))
     }
@@ -7736,7 +7749,7 @@ public struct WorkspacePlaceholder: View {
                 project.designBox.disable()
             } else if let mesh = viewerMesh {
                 project.designBox.enable(around: mesh.bounds)
-                model.toast = "Allow growth here on — drag the handles to size the space the run can grow into"
+                model.toast = "Design box on — drag the handles to size the space the run can grow into"
             }
         } label: {
             HStack(spacing: DS.Space.s) {
@@ -8798,7 +8811,7 @@ public struct WorkspacePlaceholder: View {
                     viewModeButton(TopologyViewCopy.hideKeepClearsIcon, label: TopologyViewCopy.hideKeepClears,
                                    on: topoView.keepClearsHidden) { topoView.keepClearsHidden.toggle() }
                     if project.designBox.hasPrimitives {
-                        viewModeButton("cube", label: "Allow growth here", on: topoDesignBoxShown) {
+                        viewModeButton("cube", label: "Design box", on: topoDesignBoxShown) {   // ★ his 12-13 ruling
                             topoDesignBoxShown.toggle()
                         }
                     }
@@ -14306,10 +14319,15 @@ public struct WorkspacePlaceholder: View {
     /// ★ TO Settings page: the Safety margin's value and its menu, as a Settings row's value box (§4.4) on the Setup page.
     /// Its frame keeps the footer row's key ("safetyMargin").
     private var safetyMarginControl: some View {
-        Menu { safetyMarginItems } label: {
-            DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu)
+        // ★ release 30 (the re-review's must fix 1): a shared touch target (SettingRow's pattern), so on the TO Settings page
+        // scaled down on the 11-inch the box's 44 pt frame — 44 of the PAGE's points — still takes 44 pt on the screen
+        DSTouchTarget("safetyMargin") { pad in
+            Menu { safetyMarginItems } label: {
+                DSValueBox(SafetyMargin.label(for: force.safetyMarginValue), trail: .menu).dsTouchPadding(pad)
+            }
+            .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
         }
-        .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+        .fixedSize()
         .background(NumberPad.published("safetyMargin"))
         .accessibilityIdentifier("safety-margin")
     }
@@ -15581,7 +15599,6 @@ extension WorkspacePlaceholder {
         case .setup:
             viewOriginal = true
             model.cornerDrawers.close()
-            topologySetupLastRow = nil   // the sample opens on the default run
             showTopologySetupPage = true
         case .results:
             showTopologySetupPage = false; viewOriginal = false
@@ -16099,7 +16116,7 @@ extension WorkspacePlaceholder {
         switch row {
         // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine show their time as an estimate
         case .quality where project.carve.timeEstimate(project.quality) != nil: return AnyView(qualityEstimateLine)
-        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer)
+        case .plate where showBuildOrientation: return AnyView(buildOrientationDrawer(fillsRow: true))
         case .calmSurface where project.calmSurface.manual: return AnyView(calmSurfaceDrawer)
         case .safetyMargin where safetyCustomDraft != nil: return AnyView(safetyCustomField)
         case .designBox: return AnyView(designPrimitivesList)
@@ -16112,45 +16129,34 @@ extension WorkspacePlaceholder {
     /// Topology's Setup page (TOSettingsPage): his rows, each through the panel's own control and drawer. ★ Stage 7 step 16:
     /// the rows shown follow the Process (Starts to try for Generative Design, Exact shape for Topology Optimization).
     private var topologySetupPage: some View {
-        let ask = topologySetupAsk
-        return TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
-                              control: { AnyView(topologySettingsValue($0)) },
-                              drawer: { topologySetupDrawer($0) },
-                              ask: ask.ask, askTitle: ask.title, askWords: ask.words,
-                              reset: { resetTopologySetup() })
-            // the sample shows the run of the value he changed last (one setting changed at a time, as the pool ran it)
-            .onChange(of: project.quality) { _ in topologySetupLastRow = .quality }
-            .onChange(of: force.safetyMarginValue) { _ in topologySetupLastRow = .safetyMargin }
-            .onChange(of: project.buildOrientation.isInferredFromGravity) { _ in topologySetupLastRow = .plate }
-            .onChange(of: project.calmSurface) { _ in topologySetupLastRow = .calmSurface }
-            // ★ stage 7 step 16: the new rows (no pictures yet: the default bracket)
-            .onChange(of: project.carve.process) { _ in topologySetupLastRow = .process }
-            .onChange(of: project.carve.starts) { _ in topologySetupLastRow = .starts }
-            .onChange(of: project.carve.memberSize) { _ in topologySetupLastRow = .memberSize }
-            .onChange(of: project.carve.roundTubes) { _ in topologySetupLastRow = .roundTubes }
-            .onChange(of: project.carve.fullCheck) { _ in topologySetupLastRow = .fullCheck }
-            .onChange(of: project.carve.exactShape) { _ in topologySetupLastRow = .exactShape }
-            .onChange(of: project.carve.softFloor) { _ in topologySetupLastRow = .softFloor }
-            .onChange(of: project.carve.roundedEdges) { _ in topologySetupLastRow = .roundedEdges }
+        TOSettingsPage(rows: TopologySetupRow.page(process: project.carve.process, onThisIPad: compute.choice == .local),
+                       control: { AnyView(topologySettingsValue($0)) },
+                       drawer: { topologySetupDrawer($0) },
+                       reset: { resetTopologySetup() },
+                       refresh: { refreshTopologySample() })
+            // ★ release 30: the live sample hears his settings (its stops follow his margin; Refresh turns blue when the
+            // carve shown was made with other settings); leaving the page stops its carve (builder A's TOSampleRun)
+            .onAppear { TOSampleLink.shared.settingsNow(topologySampleSettings, showing: true) }
+            .onChange(of: topologySampleSettings) { TOSampleLink.shared.settingsNow($0) }
+            .onDisappear { TOSampleLink.shared.leave() }
     }
 
-    /// The sample's ask: the row changed last and its value now (the default run until a row changes), with its caption's words.
-    private var topologySetupAsk: (ask: TOSettingsSample.Ask, title: String, words: String) {
-        guard let row = topologySetupLastRow else { return (.defaults, "", "") }
-        switch row {
-        case .quality: return (.init(setting: "quality", value: project.quality.rawValue), row.title, project.quality.title)
-        case .safetyMargin:
-            let v = force.safetyMarginValue
-            return (.init(setting: "safety_margin", value: "", number: v), row.title, SafetyMargin.percent(v))
-        case .plate:
-            let placed = project.buildOrientation.isInferredFromGravity
-            return (.init(setting: "plate", value: placed ? "as_placed" : "chosen_face"), row.title,
-                    PrintOrientationWords.plateValue(project.buildOrientation))
-        // ★ his pool ruling (release 28): Calm surface has no pictures ("No need") — its row shows the default bracket
-        case .calmSurface: return (.defaults, "", "")
-        // ★ stage 7 step 16: the new rows have no pictures yet (their runs need the carve job): the default bracket
-        default: return (.defaults, "", "")
+    /// ★ Release 30: Refresh — the sample carves again with his settings now, where Optimize would run (Runs on). The
+    /// sample carves its own bracket, so it needs only the app's materials and rules (the review's finding 15: building his
+    /// part's whole run request could refuse for reasons of HIS part, and the press did nothing, unsaid).
+    private func refreshTopologySample() {
+        guard let materials = model.materialsPath, let rules = model.rulesPath else {
+            NSLog("TopOpt sample: Refresh cannot carve: the app's materials or rules file is missing")
+            assertionFailure("the app bundles materials.json and its rules")
+            return
         }
+        TOSampleLink.shared.refresh(topologySampleSettings, runner: CarveRunFlow.runner(remote: compute.activeRemote),
+                                    materialsPath: materials, rulesPath: rules)
+    }
+
+    /// His settings the sample carves with.
+    private var topologySampleSettings: TOSampleSettings {
+        TOSampleSettings(carve: project.carve, calm: project.calmSurface, margin: force.safetyMarginValue)
     }
 
     /// Reset all (asked in place on the page): his settings back to a new part's — Fast, the Safety margin every new part
@@ -16165,7 +16171,6 @@ extension WorkspacePlaceholder {
         safetyCustomDraft = nil
         project.buildOrientation.plateUp = nil
         project.calmSurface = CalmSurface()
-        topologySetupLastRow = nil
     }
 
     /// ★ Stage 7 step 16 (his fork 6 pick b): Balanced and Fine's time, as an estimate, under the Quality row.
@@ -16182,7 +16187,9 @@ extension WorkspacePlaceholder {
     /// ★ Release 27 item 2 (calm-surface.md): Manual's two lines under the Calm surface row: Strength (%) and Bump size (mm,
     /// or "Follows the grid": the engine's knot spacing). The (i) on the row explains both.
     private var calmSurfaceDrawer: some View {
-        VStack(alignment: .trailing, spacing: 0) {
+        // ★ release 30 (his 12-13 ruling 32 b): the two lines 4 pt apart (were touching), so on the 11-inch's scaled page
+        // Grid / Follows the grid takes a 44 pt tall tap under Strength's number (it took 42.9)
+        VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
                 Text("Strength").dsStyle(DS.TypeScale.footnote).foregroundStyle(DS.Color.textSecondary.color)
                 Spacer(minLength: DS.Space.s)
@@ -16204,11 +16211,19 @@ extension WorkspacePlaceholder {
                         project.calmSurface.bumpMM = Swift.min(CalmSurface.bumpRange.upperBound,
                                                                Swift.max(CalmSurface.bumpRange.lowerBound, $0))
                     }
-                    Button { project.calmSurface.bumpMM = nil } label: { DSValueBox("Grid") }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpGrid")
+                    DSTouchTarget("settings-calmBumpGrid") { pad in   // ★ release 30: 44 pt on the scaled page too
+                        Button { project.calmSurface.bumpMM = nil } label: { DSValueBox("Grid").dsTouchPadding(pad) }
+                            .buttonStyle(.plain)
+                    }
+                    .accessibilityIdentifier("settings-calmBumpGrid")
                 } else {
-                    Button { project.calmSurface.bumpMM = CalmSurface.bumpStartMM } label: { DSValueBox("Follows the grid") }
-                        .buttonStyle(.plain).accessibilityIdentifier("settings-calmBumpSet")
+                    DSTouchTarget("settings-calmBumpSet") { pad in   // ★ release 30: 44 pt on the scaled page too
+                        Button { project.calmSurface.bumpMM = CalmSurface.bumpStartMM } label: {
+                            DSValueBox("Follows the grid").dsTouchPadding(pad)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .accessibilityIdentifier("settings-calmBumpSet")
                 }
             }
             .frame(minHeight: 44)
@@ -16223,26 +16238,35 @@ extension WorkspacePlaceholder {
         switch row {
         case .safetyMargin: safetyMarginControl   // ★ TO Settings page: the footer's menu, on the Setup page
         case .quality:
-            Menu {
-                // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
-                ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
-                        id: \.self) { q in
-                    // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
-                    Button { project.quality = q } label: {
-                        Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+            // ★ release 30 (the re-review's must fix 1): each value box a shared touch target, 44 pt on the screen on the
+            // scaled page too (safetyMarginControl)
+            DSTouchTarget("toSettingsControl-quality") { pad in
+                Menu {
+                    // ★ stage 7 step 18 (step 15): on this iPad, Balanced and Fine are offered only when they fit its memory
+                    ForEach(CarveRunFlow.offeredQualities(onDevice: !compute.wantsRemote, needGB: qualityMemory.needGB),
+                            id: \.self) { q in
+                        // ★ stage 7 step 16 (his fork 6 pick b): Balanced and Fine say their time, as an estimate
+                        Button { project.quality = q } label: {
+                            Text("\(q.title) \u{00B7} \(q.detail)" + (project.carve.timeEstimate(q).map { " \u{00B7} \($0.lowercased())" } ?? ""))
+                        }
                     }
+                } label: {
+                    DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
+                               systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
+                        .dsTouchPadding(pad)
                 }
-            } label: {
-                DSValueBox("\(project.quality.title) \u{00B7} \(project.quality.resolution)\u{00B3}",
-                           systemImage: "dial.medium")   // ★ notes25 icons: Quality (the grid is Lattice alone)
+                .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain)
             }
-            .menuIndicator(.hidden).menuStyle(.button).buttonStyle(.plain).fixedSize()
+            .fixedSize()
             .task(id: qualityMemoryKey) { refreshQualityMemory() }
         case .plate:
-            Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
-                DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
+            DSTouchTarget("toSettingsControl-plate") { pad in
+                Button { withAnimation(DS.Motion.emphasized) { showBuildOrientation.toggle() } } label: {
+                    DSValueBox(PrintOrientationWords.plateValue(project.buildOrientation))   // ★ notes27: never "+Z"; the picture shows which
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
         case .gravity:
             Button {
                 setupPanelOpen = false   // re-entering gravity setup puts the gizmo up: the panel steps out of its way
@@ -16260,8 +16284,13 @@ extension WorkspacePlaceholder {
             stage7Segments(.process, DesignProcess.allCases.map { ($0, $0.title) },
                            get: { project.carve.process }, set: { project.carve.process = $0 })
         case .starts:
+            // ★ release 30 (his 12-13 ruling 32 b: "a little more space between"): the five one-digit segments drawn as
+            // before, one width, with room between them, so on the 11-inch's scaled page every one, the middle three too,
+            // takes a 44 pt wide tap (as narrow as "3" they took 25). ★ Not drawn 54 wide: that row (284 pt) ran 21 pt past
+            // the 11-inch panel and pushed every row's control off its right edge (gd_11_panel, 12-13); this one is 258.
             stage7Segments(.starts, CarveSettings.startsRange.map { ($0, "\($0)") },
-                           get: { project.carve.starts }, set: { project.carve.starts = $0 })
+                           get: { project.carve.starts }, set: { project.carve.starts = $0 },
+                           minWidth: TOSettingsPage.startsWidth, spacing: TOSettingsPage.fingerPitch - TOSettingsPage.startsWidth)
         case .memberSize:
             stage7Segments(.memberSize, MemberSize.allCases.map { ($0, $0.title) },
                            get: { project.carve.memberSize }, set: { project.carve.memberSize = $0 })
@@ -16280,11 +16309,14 @@ extension WorkspacePlaceholder {
         // shows it Off and disabled, its (i) saying when it comes)
         // and the Finish section's Rounded edges
         case .softFloor:
+            // ★ his 12-13 ruling (28 b): the soft floor pushes plastic off the design box's walls, so with no design box the
+            // row is greyed out and can't be turned on until a box exists (removing the box turns it off: ProjectModel)
+            let canSoftFloor = CarveSettings.softFloorInThisBuild && project.designBox.isActive
             stage7Segments(.softFloor, [(false, "Off"), (true, "On")],
-                           get: { project.carve.softFloor && CarveSettings.softFloorInThisBuild },
-                           set: { if CarveSettings.softFloorInThisBuild { project.carve.softFloor = $0 } })
-                .disabled(!CarveSettings.softFloorInThisBuild)
-                .opacity(CarveSettings.softFloorInThisBuild ? 1 : 0.45)
+                           get: { project.carve.softFloor && canSoftFloor },
+                           set: { if canSoftFloor { project.carve.softFloor = $0 } })
+                .disabled(!canSoftFloor)
+                .opacity(canSoftFloor ? 1 : 0.45)
         case .roundedEdges:
             stage7Segments(.roundedEdges, RoundedEdges.allCases.map { ($0, $0.title) },
                            get: { project.carve.roundedEdges }, set: { project.carve.roundedEdges = $0 })
@@ -16342,9 +16374,11 @@ extension WorkspacePlaceholder {
     /// ★ Stage 7 step 16: a stage 7 row's segments — the mockup's small segments (SegmentedGlass, as Calm surface's), its
     /// words published while a test records (hosted tests have no accessibility tree), its frame published for a real tap.
     private func stage7Segments<V: Hashable>(_ row: TopologySetupRow, _ options: [(V, String)], get: @escaping () -> V,
-                                             set: @escaping (V) -> Void) -> some View {
+                                             set: @escaping (V) -> Void, minWidth: CGFloat? = nil,
+                                             spacing: CGFloat? = nil) -> some View {
         let chosen = options.first { $0.0 == get() }?.1 ?? ""
-        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true)
+        return SegmentedGlass(options.map { .init($0.0, $0.1) }, selection: Binding(get: get, set: set), small: true,
+                              minSegmentWidth: minWidth, segmentSpacing: spacing)
             .said(options.map(\.1).joined(separator: " \u{2502} "))
             .said("\(row.title): \(chosen)")
             .background(DSParts.publish("toSettingsControl-\(row.rawValue)"))

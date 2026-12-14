@@ -72,13 +72,19 @@ struct NumberField: View {
     var body: some View {
         HStack(spacing: DS.Space.xs) {
             if steps { stepButton(-1) }
-            Button { pending = nil; setOpen(true) } label: {
-                face
-                    .frame(height: Self.target)
-                    .contentShape(Rectangle())
+            // ★ release 30 (the re-review's must fix 1): a shared touch target — its 44 pt frame is 44 of the PAGE's points, so
+            // on a page scaled down (the TO Settings page on the 11-inch) it took 35 on the screen; the target grows the tap
+            // back to 44 there, invisibly. The pad still opens beside the box as drawn (it hangs on the wrapper).
+            DSTouchTarget("numberField-\(key)") { pad in
+                Button { pending = nil; setOpen(true) } label: {
+                    face
+                        .frame(height: Self.target)
+                        .contentShape(Rectangle())
+                        .dsTouchPadding(pad)
+                }
+                .buttonStyle(.plain)
+                .highPriorityGesture(drag)
             }
-            .buttonStyle(.plain)
-            .highPriorityGesture(drag)
             .numberPad(padBinding,
                        config: .init(title: title, unit: spec.unit, allowsDecimal: spec.decimals > 0,
                                      allowsNegative: allowsNegative, range: range, clampsOnClose: false),
@@ -135,18 +141,21 @@ struct NumberField: View {
     }
 
     private func stepButton(_ dir: Double) -> some View {
-        Button {
-            let v = spec.snapped(spec.value + dir * spec.step)
-            if abs(v - spec.value) > 1e-12 { onCommit(v) }
-        } label: {
-            Image(systemName: dir < 0 ? "minus" : "plus")
-                .font(.system(size: 13, weight: .bold))
-                .foregroundStyle(DS.Color.textPrimary.color)
-                .frame(width: Self.target, height: Self.target)
-                .background(Circle().fill(DS.Color.fillSubtle.color).frame(width: 32, height: 32))
-                .contentShape(Rectangle())
+        DSTouchTarget("numberField-\(key)-\(dir < 0 ? "minus" : "plus")") { pad in   // ★ release 30: as the box (above)
+            Button {
+                let v = spec.snapped(spec.value + dir * spec.step)
+                if abs(v - spec.value) > 1e-12 { onCommit(v) }
+            } label: {
+                Image(systemName: dir < 0 ? "minus" : "plus")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(DS.Color.textPrimary.color)
+                    .frame(width: Self.target, height: Self.target)
+                    .background(Circle().fill(DS.Color.fillSubtle.color).frame(width: 32, height: 32))
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .background(NumberPad.published("numberField-\(key)-\(dir < 0 ? "minus" : "plus")"))
         .accessibilityLabel(dir < 0 ? "Less \(title)" : "More \(title)")
         .accessibilityIdentifier("numberField-\(key)-\(dir < 0 ? "minus" : "plus")")
