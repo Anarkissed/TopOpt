@@ -254,6 +254,59 @@ int main() {
     }
   }
 
+  // SHARED EDGES OVER COLUMN CENTRES (reviewer 2026-12-01). A closed box on a
+  // unit grid whose faces sit on voxel faces. The TOP is a fan around a centre
+  // vertex that is itself a column centre, so its spokes run exactly over column
+  // centres; the BOTTOM is a fan from one corner, whose edges miss most of those
+  // centres. (A box with the same triangles top and bottom hides the fault: the
+  // double counts cancel.) With a boundary-inclusive edge test a column under a
+  // top spoke counted the top crossing twice and the bottom once, and read solid
+  // from the grid floor up to the box. The voxelization must be the box, no
+  // more, no less.
+  {
+    TriangleMesh m;
+    const double x0 = 1.0, x1 = 4.0, y0 = 1.0, y1 = 4.0, z0 = 2.0, z1 = 5.0;
+    const double xs[3] = {x0, 2.5, x1}, ys[3] = {y0, 2.5, y1};
+    auto vid = [&](int i, int j, int top) { return top * 9 + j * 3 + i; };
+    for (int top = 0; top < 2; ++top)
+      for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 3; ++i)
+          m.vertices.push_back({xs[i], ys[j], top ? z1 : z0});
+    // Top (normal +z, counter-clockwise from above): eight triangles around the
+    // centre vertex (1,1). Bottom (normal -z): six triangles from corner (0,0).
+    const int ring[8][2] = {{0, 0}, {1, 0}, {2, 0}, {2, 1}, {2, 2}, {1, 2}, {0, 2}, {0, 1}};
+    for (int k = 0; k < 8; ++k) {
+      const int* p = ring[k];
+      const int* q = ring[(k + 1) % 8];
+      m.triangles.push_back({vid(1, 1, 1), vid(p[0], p[1], 1), vid(q[0], q[1], 1)});
+      if (k >= 1 && k <= 6)
+        m.triangles.push_back({vid(0, 0, 0), vid(q[0], q[1], 0), vid(p[0], p[1], 0)});
+      // The wall under this ring edge: outward normal, two triangles.
+      m.triangles.push_back({vid(p[0], p[1], 0), vid(q[0], q[1], 0), vid(q[0], q[1], 1)});
+      m.triangles.push_back({vid(p[0], p[1], 0), vid(q[0], q[1], 1), vid(p[0], p[1], 1)});
+    }
+    CHECK(std::fabs(signed_volume(m) - 27.0) < 1e-9, "edge box: the mesh is a closed 3x3x3 box");
+    VoxelGrid ref;
+    ref.nx = 5;
+    ref.ny = 5;
+    ref.nz = 7;
+    ref.spacing = 1.0;
+    ref.origin = {0.0, 0.0, 0.0};
+    ref.tags.assign(5 * 5 * 7, VoxelTag::Empty);
+    const VoxelGrid g = topopt::voxelize_onto_grid(m, ref);
+    int solid = 0, wrong = 0;
+    for (int z = 0; z < 7; ++z)
+      for (int y = 0; y < 5; ++y)
+        for (int x = 0; x < 5; ++x) {
+          const bool is = g.tags[g.index(x, y, z)] != VoxelTag::Empty;
+          const bool want = x >= 1 && x <= 3 && y >= 1 && y <= 3 && z >= 2 && z <= 4;
+          solid += is ? 1 : 0;
+          wrong += (is != want) ? 1 : 0;
+        }
+    CHECK(solid == 27, "edge box: 27 voxels are solid, no pillar above or below");
+    CHECK(wrong == 0, "edge box: every voxel matches the box exactly");
+  }
+
   if (g_failures == 0) {
     std::printf("voxelize: all %d checks passed\n", g_checks);
     return 0;

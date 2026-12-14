@@ -70,6 +70,18 @@ struct StepFaceInfo {
 // for check_watertight and the divergence-theorem signed_volume.
 struct StepModel {
   TriangleMesh mesh;
+  // TO rebuild stage 3 (ledger I-02): the part whose faces the print file draws.
+  // With the stage 3 switch on, step.cpp meshes the part at 0.01 mm chord and keeps
+  // that ONE mesh as `mesh` (grid, tags, loads and the export's cut alike), so this
+  // is `mesh` itself; the name says what the export reads it for.
+  const TriangleMesh& drawn_mesh() const { return mesh; }
+  // Stage 3 (TOReview 11-28): with the switch on, `mesh` is the 0.01 mm copy, and the
+  // import's own mesh is kept here with its face ids and chord: the frozen bodies use
+  // it only to skip the 0.01 mm distance where it is surely beyond the cap
+  // (level_surface.cpp). Empty when `mesh` is the import's own (switch off).
+  TriangleMesh coarse_mesh;
+  std::vector<int> coarse_triangle_face;
+  double coarse_chord_mm = 0.0;
   // Per-triangle B-rep face id, parallel to `mesh.triangles`
   // (triangle_face[t] is the face triangle t was tessellated from). Face ids
   // are the 0-based TopExp_Explorer(TopAbs_FACE) order, so they run

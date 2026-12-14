@@ -91,19 +91,24 @@ final class DesignBoxTests: XCTestCase {
         XCTAssertEqual(spec.max, SIMD3<Double>(21, 14, 46))
     }
 
-    func testBridgeKeepOutsConvertInOrder() {
+    /// ★ B6 (his answer 2026-10-24, "Run with just the first design box for now"): keep-outs are Negative rows of the
+    /// design-primitive list and are NOT sent until core takes the list. They stay in the model, in order.
+    /// ★ Negative BOX rows are today's keep-outs and still go out, in order, as before B6 (core takes them today): a drawn
+    /// "no mass here" is never silently dropped. Cylinders are not sent until core takes the list.
+    func testKeepOutsStayInOrderAndAreStillSent() {
         var m = DesignBoxModel()
         m.enable(around: part)
         m.keepOuts = [
             DesignBoxBounds(min: SIMD3<Float>(0, 0, 0), max: SIMD3<Float>(1, 2, 3)),
             DesignBoxBounds(min: SIMD3<Float>(4, 5, 6), max: SIMD3<Float>(7, 8, 9)),
         ]
-        let ks = m.bridgeKeepOuts
-        XCTAssertEqual(ks.count, 2)
-        XCTAssertEqual(ks[0].min, SIMD3<Double>(0, 0, 0))
-        XCTAssertEqual(ks[0].max, SIMD3<Double>(1, 2, 3))
-        XCTAssertEqual(ks[1].min, SIMD3<Double>(4, 5, 6))
-        XCTAssertEqual(ks[1].max, SIMD3<Double>(7, 8, 9))
+        XCTAssertEqual(m.bridgeKeepOuts.map(\.max), [SIMD3<Double>(1, 2, 3), SIMD3<Double>(7, 8, 9)], "★ sent, in order")
+        XCTAssertEqual(m.bridgeKeepOuts.map(\.min), [SIMD3<Double>(0, 0, 0), SIMD3<Double>(4, 5, 6)])
+        m.primitives[1].shape = .cylinder
+        XCTAssertEqual(m.bridgeKeepOuts.count, 1, "a Negative cylinder is not sent until core takes the list")
+        m.primitives[1].shape = .box
+        XCTAssertEqual(m.primitives.map(\.sign), [.positive, .negative, .negative])
+        XCTAssertEqual(m.keepOuts.map(\.max), [SIMD3<Float>(1, 2, 3), SIMD3<Float>(7, 8, 9)])
     }
 
     func testBoundsNormalizeMinMax() {
@@ -227,6 +232,44 @@ final class DesignBoxTests: XCTestCase {
         let restored = try XCTUnwrap(m2.project)
         XCTAssertEqual(restored.designBox, saved, "the design box + keep-out survive relaunch")
         XCTAssertTrue(restored.designBox.isActive)
+    }
+
+    /// ★ The re-review of b429705d (item 6; his 12-13 ruling 28 b: the soft floor needs a design box). The box's didSet that
+    /// turns Soft floor off doesn't run in the initializer that loads a project, so one saved with Soft floor on and no box
+    /// (before the rule) kept it, and adding a box later showed Soft floor On by itself. Loaded, it is off, and stays off
+    /// when a box is added; RED CONTROL: saved with a box, it loads on.
+    func testSoftFloorWithoutADesignBoxLoadsOff() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("topopt-softfloor-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        func save(box: Bool) throws -> UUID {
+            let m = AppModel(materialsPath: Self.materialsPath, rulesPath: Self.rulesPath, store: ProjectStore(rootDir: tempDir))
+            m.loadMaterials(); m.newTopOpt(); m.selectMaterial("PLA")
+            XCTAssertTrue(m.importFile(atPath: Self.cubeSTL, displayName: box ? "Boxed.stl" : "Bare.stl"))
+            m.continueToWorkspace()
+            let p = try XCTUnwrap(m.project)
+            if box { p.designBox.enable(around: try XCTUnwrap(p.viewerMesh).bounds) }
+            p.carve.softFloor = true   // (no box: as a project saved before the rule had it)
+            XCTAssertEqual(p.designBox.isActive, box, "premise")
+            XCTAssertTrue(p.carve.softFloor, "premise: saved with Soft floor on")
+            let id = try XCTUnwrap(m.recentProjects.first { $0.id == p.id }, "premise: its recent entry").id
+            m.backHome()   // autosave
+            return id
+        }
+        func load(_ id: UUID) throws -> ProjectModel {
+            let m = AppModel(materialsPath: Self.materialsPath, rulesPath: Self.rulesPath, store: ProjectStore(rootDir: tempDir))
+            m.open(try XCTUnwrap(m.recentProjects.first { $0.id == id }))
+            return try XCTUnwrap(m.project)
+        }
+        let bare = try load(try save(box: false))
+        XCTAssertFalse(bare.designBox.isActive, "premise: no design box")
+        XCTAssertFalse(bare.carve.softFloor, "★ saved with Soft floor on and no design box: it loads off")
+        bare.designBox.enable(around: try XCTUnwrap(bare.viewerMesh).bounds)
+        XCTAssertTrue(bare.designBox.isActive, "premise: a box added")
+        XCTAssertFalse(bare.carve.softFloor, "★ adding a box later never turns Soft floor on by itself")
+        let boxed = try load(try save(box: true))
+        XCTAssertTrue(boxed.designBox.isActive, "premise: saved with a design box")
+        XCTAssertTrue(boxed.carve.softFloor, "RED CONTROL: with a design box, Soft floor loads on")
     }
 
     // MARK: - drag math (screen → model-space, camera-independent)

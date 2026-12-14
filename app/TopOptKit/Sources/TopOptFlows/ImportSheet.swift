@@ -15,6 +15,7 @@ import TopOptDesign
 public struct ImportSheet: View {
     @ObservedObject var model: AppModel
     @State private var browsing = false
+    @StateObject private var flexDraft = FlexibleImportDraft(materialsPath: FlexibleResources.materialsPath)   // Flexible (PR #362) H41: New TopOpt's Flexible tab (FlexibleImportDraft.swift); inert, its gates are H42–H44
 
     public init(model: AppModel) { self.model = model }
 
@@ -42,24 +43,27 @@ public struct ImportSheet: View {
                 .dsStyle(DS.TypeScale.overline)
                 .foregroundStyle(DS.Color.textQuaternary.color)
                 .padding(.top, DS.Space.xl2)
+            Group { if flexDraft.available { FlexibleImportProcessPicker(model: model, draft: flexDraft) } else {   // Flexible (PR #362) H42: [Flexible] beside Filament and Resin when the flexible filament list loaded; else today's two segments
             SegmentedGlass(
                 [.init(ProcessKind.fdm, ProcessKind.fdm.segmentTitle),
                  .init(ProcessKind.resin, ProcessKind.resin.segmentTitle)],
                 selection: $model.process
             )
+            } }   // Flexible (PR #362) H42 end
             .padding(.top, DS.Space.sm)
 
-            materialDropdown.padding(.top, DS.Space.l)
+            Group { if flexDraft.on { FlexibleImportFilamentMenu(draft: flexDraft) } else { materialDropdown } }.padding(.top, DS.Space.l)   // Flexible (PR #362) H43: the flexible filaments when Flexible is chosen; else today's material dropdown
 
-            minimizePlasticRow.padding(.top, DS.Space.l)
+            LibraryImportProjectRow(model: model)   // Library: which project the new part joins (its own top padding, only when shown)
 
             qualityPicker.padding(.top, DS.Space.l)
 
             HStack(spacing: DS.Space.m) {
                 Spacer()
                 PillButton("Cancel", style: .secondary) { model.cancelImport() }
+                    .background(DSParts.publish("importCancel"))   // ★ B10: the sweep checks it at every window
                 PillButton("Continue", style: .primary, systemImage: "sparkles",
-                           isEnabled: model.canContinue) { model.continueToWorkspace() }
+                           isEnabled: model.canContinue && flexDraft.canContinue) { if flexDraft.on { flexDraft.continueFlexible(model) } else { model.continueToWorkspace() } }   // Flexible (PR #362) H44: Continue on Flexible lands on the Flexible Lattice stage; else today's Continue
             }
             .padding(.top, DS.Space.xl5)
         }
@@ -114,8 +118,10 @@ public struct ImportSheet: View {
                     .padding(.vertical, 9).padding(.horizontal, DS.Space.l)
                     .background(Capsule().fill(DS.Color.fillSubtle.color)
                         .overlay(Capsule().strokeBorder(DS.Color.strokeStrong.color, lineWidth: 1)))
+                    .frame(minHeight: 44).contentShape(Rectangle())   // ★ B10 (Touch): the same capsule, a 44 pt target
             }
             .buttonStyle(.plain)
+            .background(DSParts.publish("importBrowse"))   // ★ B10: the sweep checks it at every window
         }
         .padding(.vertical, DS.Space.ml)
         .padding(.horizontal, DS.Space.l)
@@ -140,39 +146,8 @@ public struct ImportSheet: View {
         }
     }
 
-    // MARK: minimize-plastic toggle
-
-    private var minimizePlasticRow: some View {
-        Button { model.minimizePlastic.toggle() } label: {
-            HStack(alignment: .top, spacing: DS.Space.m) {
-                Image(systemName: model.minimizePlastic ? "checkmark.square.fill" : "square")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle((model.minimizePlastic ? DS.Color.accent : DS.Color.textTertiary).color)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Minimize plastic").dsStyle(DS.TypeScale.bodyStrong).fontWeight(.semibold)
-                    // NAME THE MODE THE CHECKBOX PUTS YOU IN (task
-                    // 2026-08-03-growth-ladder, bar G7). This used to read "Turn
-                    // off to just handle your forces", which described neither
-                    // what off DID (one un-searched 0.9 variant) nor what it does
-                    // now (a growth ladder). Both modes come from LadderMode, so
-                    // this copy and the results screen's cannot drift.
-                    Text(LadderMode.of(minimizePlastic: model.minimizePlastic).oneLine)
-                        .dsStyle(DS.TypeScale.caption)
-                        .foregroundStyle(DS.Color.textSecondary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(model.minimizePlastic
-                         ? "Turn off to let it ADD material instead — as little as possible."
-                         : "Turn on to REMOVE material instead — as much as safely possible.")
-                        .dsStyle(DS.TypeScale.caption2)
-                        .foregroundStyle(DS.Color.textTertiary.color)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-            }
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(DS.Color.textPrimary.color)
-    }
+    // ★ Stage 7 step 16 (his fork 2 pick b): the "Minimize plastic" toggle went with the Plastic row; a new part starts as
+    // Topology Optimization, set on the Setup page.
 
     // MARK: material dropdown
 
@@ -202,6 +177,8 @@ public struct ImportSheet: View {
                         .overlay(RoundedRectangle(cornerRadius: DS.Radius.field, style: .continuous)
                             .strokeBorder(DS.Color.textPrimary.opacity(0.11).color, lineWidth: 1))
                 }
+                .frame(minHeight: 44).contentShape(Rectangle())   // ★ B10 (Touch): the same field, a 44 pt target
+                .background(DSParts.publish("importMaterial"))   // ★ B10: the sweep checks it at every window
             }
             .disabled(model.currentMaterials.isEmpty)
         }

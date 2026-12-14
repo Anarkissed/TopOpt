@@ -37,8 +37,10 @@ final class LatticePageTests: XCTestCase {
             XCTAssertEqual(row.generatable, generatable.contains(row.id), row.id)
         }
 
-        // The prototype's fabricated entries can never appear: they are in neither set.
-        for fake in ["Gyroid", "gyroid", "Schwarz-P", "schwarz-p", "Honeycomb", "honeycomb", "Voronoi", "voronoi"] {
+        // The prototype's fabricated entries can never appear: they are in neither set. ★ RE-PINNED (release (2), K1):
+        // core builds and certifies the gyroid now (its own id, "gyroid"), so it left this list; the capitalised
+        // prototype spelling still must not appear.
+        for fake in ["Gyroid", "Schwarz-P", "schwarz-p", "Honeycomb", "honeycomb", "Voronoi", "voronoi"] {
             XCTAssertFalse(ids.contains(fake), "\(fake) is not a core topology")
         }
         // The tetragonal three are in neither set today (not certifiable, not
@@ -86,12 +88,16 @@ final class LatticePageTests: XCTestCase {
         s.minRelativeDensity = 0.2; s.maxRelativeDensity = 0.4
         XCTAssertNil(s.runSpec(), "\(certOnly) certifies but has no generator — no lattice block")
 
-        let b = LatticeBounds.compute(settings: s,
-                                      limits: TopOptKit.latticeLimits(topology: certOnly),
-                                      generatable: false)
-        XCTAssertTrue(b.certifiable)
+        // ★ 2026-10-03 (the one guard): core gives a type it cannot build NO numbers — its
+        // band would sit beside octet's placeholder cells-per-member floor — and says why.
+        let limits = TopOptKit.latticeLimits(topology: certOnly)
+        XCTAssertFalse(limits.certifiable, "★ no numbers for a non-live type")
+        let b = LatticeBounds.compute(settings: s, limits: limits, generatable: false)
+        XCTAssertFalse(b.certifiable)
         XCTAssertFalse(b.generatable)
         XCTAssertFalse(b.runnableAsCertified)
+        XCTAssertTrue(b.topologyReason?.contains(TopOptKit.latticeTypeReadinessPlain(.notGeneratable)) ?? false,
+                      "★ core's words: \(b.topologyReason ?? "nil")")
         XCTAssertNotNil(b.generatableReason, "the gate says WHY")
         XCTAssertTrue(b.generatableReason!.contains("generator"))
     }
@@ -99,23 +105,31 @@ final class LatticePageTests: XCTestCase {
     // MARK: - B0b · per-topology band
 
     func testDensityBandChangesWithSelectionAndMatchesCore() {
-        let certifiable = TopOptKit.latticeCertifiableTopologies
-        XCTAssertGreaterThanOrEqual(certifiable.count, 2,
-                                    "core certifies several topologies — the band must be per-topology")
-        let a = certifiable[0], b = certifiable[1]
-        let la = TopOptKit.latticeLimits(topology: a)
-        let lb = TopOptKit.latticeLimits(topology: b)
-        XCTAssertTrue(la.certifiable && lb.certifiable)
-        XCTAssertTrue(la.rhoMin != lb.rhoMin || la.rhoMax != lb.rhoMax,
-                      "\(a) and \(b) carry different certifiable bands")
-
-        // The DISPLAYED band (LatticeBounds.bandLo/Hi) tracks the selection and
-        // equals core's numbers for that topology.
-        for (id, lim) in [(a, la), (b, lb)] {
+        // ★ 2026-10-03 (the one guard): core gives a band only for a type it calls LIVE; a
+        // certifiable type it cannot build yet gets core's reason and no band (the band would
+        // sit beside octet's placeholder floor). The DISPLAYED band equals core's numbers for
+        // every live type; the per-topology difference is asserted once a second type is live.
+        let live = TopOptKit.latticeCertifiableTopologies.filter {
+            TopOptKit.latticeGeneratableTopologies.contains($0)
+        }
+        XCTAssertFalse(live.isEmpty, "octet is live")
+        for id in live {
+            let lim = TopOptKit.latticeLimits(topology: id)
+            XCTAssertTrue(lim.certifiable && lim.rhoMax > lim.rhoMin, id)
             let s = LatticeSettings(enabled: true, topologyID: id)
             let bounds = LatticeBounds.compute(settings: s, limits: lim, generatable: true)
             XCTAssertEqual(bounds.bandLo, lim.rhoMin, accuracy: 1e-12, id)
             XCTAssertEqual(bounds.bandHi, lim.rhoMax, accuracy: 1e-12, id)
+        }
+        if live.count >= 2 {
+            let la = TopOptKit.latticeLimits(topology: live[0]), lb = TopOptKit.latticeLimits(topology: live[1])
+            XCTAssertTrue(la.rhoMin != lb.rhoMin || la.rhoMax != lb.rhoMax,
+                          "\(live[0]) and \(live[1]) carry different certifiable bands")
+        }
+        for id in TopOptKit.latticeCertifiableTopologies where !live.contains(id) {
+            let lim = TopOptKit.latticeLimits(topology: id)
+            XCTAssertFalse(lim.certifiable, "★ \(id): no band until it is live")
+            XCTAssertNotNil(lim.reason, "★ \(id): core says why")
         }
     }
 
@@ -381,18 +395,11 @@ final class LatticePageTests: XCTestCase {
         // core's run_job grades from the run's OWN field) — but B6 stands: the
         // spec it ships is GRADED, carrying NO uniform cell/radius at all, so
         // auto still never silently means uniform. Core's grading schema
-        // requires the stated line width, so WITHOUT one the spec stays nil and
-        // Optimize is gated with exactly that reason.
+        // requires the stated line width, so WITHOUT one the spec stays nil.
+        // (★ release 30, stage 7 step 22: the Lattice page's own Optimize, whose gate said so, is gone.)
         var s = LatticeSettings(enabled: true)
         s.densityMode = .sim
         XCTAssertNil(s.runSpec(), "auto without a line width has no grading floor — no spec")
-        let gated = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-            latticeEnabled: true, densityMode: .sim,
-            topologyDisplayName: "Octet", cellMM: 6, bounds: nil, running: false,
-            lineWidthMM: 0)
-        XCTAssertFalse(gated.enabled)
-        XCTAssertTrue(gated.sub.contains("line width"), "the reason names the missing input")
         // With a line width: the spec ships, GRADED, and Optimize opens (H4d).
         let spec = s.runSpec(lineWidthMM: 0.42)
         XCTAssertNotNil(spec, "H4d: auto + line width produces a run spec")
@@ -400,28 +407,47 @@ final class LatticePageTests: XCTestCase {
         XCTAssertEqual(spec?.strutRadiusMM, 0,
                        "no fabricated uniform radius on a graded spec (B6)")
         XCTAssertEqual(spec?.minExtrudableWidthMM, 0.42)
-        let open = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "1 anchor · 1 load",
-            latticeEnabled: true, densityMode: .sim,
-            topologyDisplayName: "Octet", cellMM: 6, bounds: nil, running: false,
-            lineWidthMM: 0.42)
-        XCTAssertTrue(open.enabled, "H4d: the auto gate OPENS")
-        XCTAssertTrue(open.sub.contains("graded"),
-                      "the sub-label says the lattice is graded from this run's own field")
     }
 
     // MARK: - B7 · no invalid boundary state
 
-    func testBoundaryIsAThreeWayAndSkinWithoutRimIsUnrepresentable() {
-        // The treatment is a 3-case enum mapping 1:1 onto core's job values; no
-        // sequence of taps can reach a fourth state because none exists to reach.
-        XCTAssertEqual(LatticeBoundaryTreatment.allCases.count, 3)
+    /// ★★ FOUR NOW, AND THE FOURTH IS A DIFFERENT AXIS — replaced, not weakened
+    /// (maintainer, 2026-08-19: "It might be worth adding a 'Covered' finish? For
+    /// anyone who doesn't care about seeing the lattice?").
+    ///
+    /// ★ WHAT THE ORIGINAL RULE WAS PROTECTING, and it still holds: the `skin`
+    /// field cannot express "skin without rim", because core's diagrid anchors to
+    /// the rim loops. That invariant is asserted below unchanged.
+    ///
+    /// ★ WHAT CHANGED: `covered` is not a fourth `skin` value. It rides on
+    /// `outer_finish` — a SECOND, independent field core has always had
+    /// (core/src/cli/job.cpp:1433) and the app had never sent. So the skin values
+    /// are still exactly core's three; the enum simply carries one more choice
+    /// that maps somewhere else.
+    func testBoundaryIsAFourWayAndSkinWithoutRimIsUnrepresentable() {
+        XCTAssertEqual(LatticeBoundaryTreatment.allCases.count, 4)
+        // ★ The cover leaves the skin field alone — the lattice underneath still runs to the edge.
+        XCTAssertEqual(LatticeBoundaryTreatment.covered.jobOuterFinish, "shell")
+        XCTAssertEqual(LatticeBoundaryTreatment.covered.jobSkinValue, "none")
+        // ★ RE-PINNED (B7 slice 2b, the reviewer 11-08 ruling 4; ruling 11-06 (1)): "only Covered carries an outer
+        // finish" left None and Skin under core's default SHELL. Each finish now states core's word; Rim alone stays
+        // absent (greyed). LatticeFinishWireTests holds the red control.
+        XCTAssertEqual(LatticeBoundaryTreatment.none.jobOuterFinish, "none")
+        XCTAssertEqual(LatticeBoundaryTreatment.fullSkin.jobOuterFinish, "skin")
+        // ★ RE-PINNED (release (4), 868b11bf): the linked core lays a rim on a real part, so Rim is no longer greyed
+        // and states core's open finish; the control (Rim greyed) still sends nothing.
+        XCTAssertEqual(LatticeBoundaryTreatment.rim.jobOuterFinish, "none")
+        LatticeBoundaryTreatment.controlRimGreyed = true
+        XCTAssertNil(LatticeBoundaryTreatment.rim.jobOuterFinish, "CONTROL: Rim greyed sends nothing")
+        LatticeBoundaryTreatment.controlRimGreyed = false
         XCTAssertEqual(LatticeBoundaryTreatment.none.jobSkinValue, "none")
         XCTAssertEqual(LatticeBoundaryTreatment.rim.jobSkinValue, "rim")
         XCTAssertEqual(LatticeBoundaryTreatment.fullSkin.jobSkinValue, "diagrid",
                        "full skin IS rim + faces in core (the diagrid anchors to rim loops) — skin-without-rim cannot be expressed")
         XCTAssertEqual(Set(LatticeBoundaryTreatment.allCases.map(\.jobSkinValue)),
-                       ["none", "rim", "diagrid"], "exactly core's three skin modes")
+                       ["none", "rim", "diagrid"],
+                       "★ STILL exactly core's three skin modes — Covered adds a "
+                       + "choice on the OTHER axis, not a fourth skin")
 
         // Exhaustive tap walk: from every state, every tap lands in the same 3 states.
         for start in LatticeBoundaryTreatment.allCases {

@@ -168,6 +168,54 @@ public struct DesignContainerIndex: Equatable, Sendable {
     }
 }
 
+// MARK: - a pick's own design.bin (★ release 30, stage 7 step 22: Send to Lattice)
+
+/// ★ STEP 22: WHAT ONE BLOCK OF A `design.bin` SAYS ABOUT ITS DESIGN — the numbers a pick's lattice page shows and its
+/// `lattice_variant` job names, read from the container itself (format v1, `design_store.cpp` `write_design_file`; the
+/// same file `DesignContainerIndex` indexes). The new engine's pick is ONE block (stage 7 step 14's finish writes the
+/// finished fill as one variant); today's Topology result is the run's ladder container, a block per rung.
+public struct DesignContainerBlock: Equatable, Sendable {
+    public let requestedVolumeFraction: Double
+    public let achievedVolumeFraction: Double
+    public let worstCaseMargin: Double
+    public let accepted: Bool
+    public let fingerprint: UInt64
+
+    /// The grid the container's designs live on (its header).
+    public struct Grid: Equatable, Sendable {
+        public let nx: Int, ny: Int, nz: Int
+        public let origin: SIMD3<Double>
+        public let spacingMM: Double
+    }
+
+    /// Every block's numbers, in file order, and the grid; nil when the bytes are not a container this build reads (the
+    /// same checks as `DesignContainerIndex.parse`, never a half-parsed answer).
+    public static func read(_ data: Data) -> (grid: Grid, blocks: [DesignContainerBlock])? {
+        func le<T>(_ at: Int, _ type: T.Type) -> T? {
+            guard at >= 0, at + MemoryLayout<T>.size <= data.count else { return nil }
+            return data.withUnsafeBytes { raw in raw.loadUnaligned(fromByteOffset: at, as: T.self) }
+        }
+        guard DesignContainerIndex.parse(data) != nil,
+              let nx = le(4, Int32.self), let ny = le(8, Int32.self), let nz = le(12, Int32.self),
+              let ox = le(16, Double.self), let oy = le(24, Double.self), let oz = le(32, Double.self),
+              let h = le(40, Double.self), let count = le(48, Int32.self) else { return nil }
+        var blocks: [DesignContainerBlock] = []
+        var at = DesignContainerIndex.headerBytes
+        for _ in 0..<Int(count) {
+            // the prologue: requested, achieved, margin (worst), margin (effective), max stress (5 × f64), accepted,
+            // iterations (2 × i32), build direction (3 × f64), auto-applied, baked (2 × i32), fingerprint (u64), count (i64)
+            guard let vf = le(at, Double.self), let achieved = le(at + 8, Double.self), let margin = le(at + 16, Double.self),
+                  let accepted = le(at + 40, Int32.self),
+                  let fp = le(at + DesignContainerIndex.blockPrologueBytes - 16, UInt64.self),
+                  let n = le(at + DesignContainerIndex.blockPrologueBytes - 8, Int64.self), n >= 0 else { return nil }
+            blocks.append(DesignContainerBlock(requestedVolumeFraction: vf, achievedVolumeFraction: achieved,
+                                               worstCaseMargin: margin, accepted: accepted != 0, fingerprint: fp))
+            at += DesignContainerIndex.blockPrologueBytes + Int(n) * 8
+        }
+        return (Grid(nx: Int(nx), ny: Int(ny), nz: Int(nz), origin: SIMD3(ox, oy, oz), spacingMM: h), blocks)
+    }
+}
+
 /// Why a run cannot be re-latticed. Each case names a real, checkable condition —
 /// never a generic "unavailable".
 public enum RelatticeUnavailable: Equatable, Sendable {
@@ -354,25 +402,51 @@ public struct LatticeVariantContext: Equatable {
 
     /// Whether this variant can actually be re-latticed.
     public var canRelattice: Bool { artifacts != nil }
+
+    /// ★ SEND TO LATTICE (release 30, stage 7 step 22; his 12-10 "Definitely A"): the context for a PICK, from the pick's
+    /// own files — its `design.bin`, the job it was made under (its load case) and its shape — so the Lattice stage opens
+    /// on it through the existing "Lattice this variant" path (`lattice_variant_job` reads the design.bin unchanged).
+    ///
+    /// `requestedVolumeFraction` names the block (today's Topology result: its rung in the ladder's container); nil takes
+    /// the container's ONLY block (the new engine's pick: stage 7 step 14 writes one) and refuses a container of several.
+    /// `field` is the run's own von Mises field when it kept one; the new engine's pick keeps none (design.bin holds the
+    /// peak only), so the page's Auto density then has no field of its own (`LatticeAutoDensityGate`), and this context's
+    /// `field` is an empty one on the design's grid. nil when the design cannot be read or holds no such block.
+    public static func fromPick(design: Data, job: Data, meshVertices: [Float], meshIndices: [Int32],
+                                runName: String, variantIndex: Int = 0,
+                                requestedVolumeFraction: Double? = nil, massGrams: Double = 0,
+                                field: LatticeDemandField? = nil) -> LatticeVariantContext? {
+        guard !job.isEmpty, let c = DesignContainerBlock.read(design) else { return nil }
+        let block: DesignContainerBlock?
+        if let vf = requestedVolumeFraction {
+            block = c.blocks.first { $0.requestedVolumeFraction == vf }
+        } else {
+            block = c.blocks.count == 1 ? c.blocks[0] : nil
+        }
+        guard let b = block else { return nil }
+        let none = LatticeDemandField(vonMises: [], nx: c.grid.nx, ny: c.grid.ny, nz: c.grid.nz,
+                                      origin: c.grid.origin, spacingMM: c.grid.spacingMM,
+                                      provenance: .variant(runName: runName, variantIndex: variantIndex, date: nil))
+        return LatticeVariantContext(
+            runName: runName, variantIndex: variantIndex,
+            requestedVolumeFraction: b.requestedVolumeFraction,
+            achievedVolumeFraction: b.achievedVolumeFraction,
+            designFingerprint: b.fingerprint,
+            massGrams: massGrams, worstCaseMargin: b.worstCaseMargin, accepted: b.accepted,
+            meshVertices: meshVertices, meshIndices: meshIndices,
+            field: field ?? none,
+            artifacts: RelatticeArtifacts(jobJSON: job, designBin: design), unavailable: nil)
+    }
 }
 
-// MARK: - the two actions (bar Z7)
+// MARK: - the action (bar Z7)
 
-/// What a lattice page's action row offers.
+/// What a lattice page's action row offers: `.relattice` — lattice THIS variant. No optimization ladder runs; the stored
+/// design is re-certified, graded from its own field, latticed and exported. Minutes.
 ///
-/// BAR Z7: from a variant these are TWO genuinely different jobs, and the page
-/// must never present one button that silently does the surprising one.
-///
-///   * `.relattice` — lattice THIS variant. No optimization ladder runs; the
-///     stored design is re-certified, graded from its own field, latticed and
-///     exported. Minutes.
-///   * `.optimize`  — run the WHOLE ladder again from the original part, with
-///     lattice settings applied to whatever it produces. This is the pre-existing
-///     behaviour, and it keeps existing when it is what the user wants — but it
-///     is now labelled as what it is.
-///
-/// From the workspace entry (no variant) there is only `.optimize`, exactly as
-/// before, and this type's output is the pre-existing single-button surface.
+/// ★ Release 30, stage 7 step 22 (his 12-10 "Definitely A"): the page's second job, `.optimize` ("Optimize from scratch":
+/// the WHOLE old ladder again from the original part, then the lattice, in one job) is gone, its gate and words with it.
+/// A shape comes to the Lattice stage by Send to Lattice (`WorkspacePlaceholder.sendToLattice`).
 public struct LatticePageActions: Equatable, Sendable {
     public struct Action: Equatable, Sendable {
         public let label: String
@@ -380,31 +454,27 @@ public struct LatticePageActions: Equatable, Sendable {
         public let enabled: Bool
         /// True for the action a plain tap should land on.
         public let primary: Bool
+        /// ★ ruling 4 (item 6): refused for want of an include wall — greyed, and its tap takes
+        /// him to where walls are marked instead of doing nothing.
+        public var marksWalls: Bool = false
     }
 
     /// Lattice the finished variant. nil when the page was not opened from one.
     public let relattice: Action?
-    /// Run the ladder from the original part.
-    public let optimize: Action
 
     /// `forecast` is the PRE-FLIGHT FORECAST of the `lattice_variant` job this
     /// page's primary button submits (task 2026-08-03-variant-postprocessing-fix,
     /// bar F3). It belongs on THIS action and no other: it was computed from this
     /// variant's stored design under these settings, which is exactly what
-    /// "Lattice this variant" runs and exactly what "Optimize from scratch" does
-    /// not. Absent ⇒ the button says what it always said.
+    /// "Lattice this variant" runs. Absent ⇒ the button says what it always said.
     public static func compute(variant: LatticeVariantContext?,
-                               optimizeSurface: LatticeOptimizeSurface,
                                running: Bool,
-                               forecast: LatticeForecast? = nil) -> LatticePageActions {
-        guard let v = variant else {
-            // No variant: the pre-existing single Optimize button, verbatim.
-            return LatticePageActions(
-                relattice: nil,
-                optimize: Action(label: optimizeSurface.label,
-                                 sub: optimizeSurface.sub,
-                                 enabled: optimizeSurface.enabled, primary: true))
-        }
+                               forecast: LatticeForecast? = nil,
+                               // ★ ruling (c) (2026-09-30): why this variant's job may not be
+                               // written (`ProjectModel.variantLatticeJobRefusal()`); nil ⇒ it may.
+                               jobRefusal: String? = nil) -> LatticePageActions {
+        // No variant: no action (the page is opened only on a variant now)
+        guard let v = variant else { return LatticePageActions(relattice: nil) }
         let pct = Int((v.requestedVolumeFraction * 100).rounded())
         let re: Action
         if running {
@@ -421,6 +491,13 @@ public struct LatticePageActions: Equatable, Sendable {
         } else if let why = v.unavailable {
             re = Action(label: "Lattice this variant", sub: why.reason,
                         enabled: false, primary: true)
+        } else if let why = jobRefusal {
+            // ★ RULING (c): zero include walls ⇒ no job — core would lattice the WHOLE variant.
+            // Disabled with the stage's words; after `unavailable` (setting walls cannot fix a
+            // run that kept no design), before the forecast (none is asked for).
+            re = Action(label: "Lattice this variant", sub: why,
+                        enabled: false, primary: true,
+                        marksWalls: LatticeJobIncludeGate.opensWallMarking(why))
         } else if let f = forecast, f.regionVoxels > 0, f.wouldLatticeVoxels == 0 {
             // NOTHING WOULD BE LATTICED (task
             // 2026-08-04-variant-volume-fraction-mismatch, bar B3 / L3). This is
@@ -459,15 +536,7 @@ public struct LatticePageActions: Equatable, Sendable {
                 sub: "certifies and exports variant \(v.variantIndex + 1) (\(pct)%) — no ladder re-runs",
                 enabled: true, primary: true)
         }
-        // The ladder action keeps its own gate and reason, and gains the clause
-        // that makes it distinguishable at a glance: it does NOT lattice this
-        // variant, it starts over.
-        let opt = Action(
-            label: "Optimize from scratch",
-            sub: "re-runs the whole ladder from the original part · " +
-                 optimizeSurface.sub,
-            enabled: optimizeSurface.enabled && !running, primary: false)
-        return LatticePageActions(relattice: re, optimize: opt)
+        return LatticePageActions(relattice: re)
     }
 }
 
@@ -485,7 +554,10 @@ public struct LatticePageActions: Equatable, Sendable {
 /// So on a variant, authoring is by EXPLICIT GEOMETRY PREDICATE — the bolt
 /// cylinder / bounded slab shape `resolve_clearance_manual` already carries and
 /// core's `lattice.regions` accepts verbatim. Face TAPPING is off, and the page
-/// says why instead of accepting taps that would land nowhere.
+/// says why instead of accepting taps that would land nowhere. Face walls marked on the
+/// PART travel to the variant's job as the stage's full prisms, face_id included as
+/// provenance (the face-prism route, 2026-09-29; ruling a, 2026-09-30: core's variant path
+/// imports the ORIGINAL part, where the id is real).
 public struct LatticeVariantAuthoring: Equatable, Sendable {
     /// May the user tap the viewport to select a face?
     public let faceTapEnabled: Bool
@@ -505,51 +577,183 @@ public struct LatticeVariantAuthoring: Equatable, Sendable {
         return LatticeVariantAuthoring(
             faceTapEnabled: false,
             primitivePlacementEnabled: true,
-            note: "This is an optimized variant — it has no selectable faces. "
-                + "Place a region to say where lattice goes; it lands on this "
-                + "variant’s geometry.")
+            // ★ RULING (e) (maintainer, 2026-09-30): ONE sentence on the tap refusal, his words.
+            // (Placing a region is still offered by the page's header chip.)
+            note: Self.variantTapRefusal)
     }
+
+    /// ★ Ruling (e), in the house style (ruling 5, 2026-09-30: a curly ’ and "optimized" — "His
+    /// rule was mine to phrase; the house style wins").
+    public static let variantTapRefusal =
+        "You can’t pick faces on an optimized result — the walls you marked on the part carry over."
 }
 
 // MARK: - region emission against a variant
+//
+// ★ RETIRED (2026-09-29, the face-prism route): a variant's job no longer has an emission of
+// its own. It carries the stage's walls as their explicit prisms (see
+// `ProjectModel.variantLatticeJobRegions`), so the primitives-only emission is gone.
 
-public extension LatticeRegionEmission {
-    /// The emission for a page working on a VARIANT.
-    ///
-    /// Only explicit geometry predicates are emitted (bar Z11): every entry
-    /// comes from a placed primitive, whose cylinder/slab is model-space
-    /// geometry the core resolves directly against the variant's voxels. Faces
-    /// carried over from the setup page are NOT synthesised here — their
-    /// geometry describes the ORIGINAL part's surface, which this design no
-    /// longer has, and emitting them would place regions the user has never
-    /// seen against the geometry they will actually affect. They are COUNTED so
-    /// the page can say so.
-    static func variantRegions(
-        groups: [SelectionGroup],
-        roles: [UUID: LatticeGroupRole],
-        primitives: (UUID) -> [(prim: ManualPrimitive, depthMM: Double)],
-        includePrimitives: [(prim: ManualPrimitive, depthMM: Double)],
-        groupDensities: [UUID: Double] = [:]) -> Result {
-        var out: [LatticeRegionSpec] = []
-        var skipped = 0
-        for (p, d) in includePrimitives {
-            if let s = spec(for: p, role: .include, depthMM: d) { out.append(s) }
-        }
-        for g in groups {
-            guard let role = roles[g.id] else { continue }
-            // ★ The dialled density rides the re-lattice job too (task
-            // 2026-08-16-per-sector-density-override). Through the SAME gate as
-            // the optimize path, so the two cannot disagree about which regions
-            // may carry one.
-            let rho = density(for: g.id, role: role, densities: groupDensities)
-            for (p, d) in primitives(g.id) {
-                if var s = spec(for: p, role: role, depthMM: d) {
-                    s.relativeDensity = rho
-                    out.append(s)
-                }
-            }
-            skipped += g.faces.count
-        }
-        return Result(regions: out, skippedFaces: skipped)
+/// ★★ THE VARIANT'S FACE-WALL LINE (ruling V1, 2026-09-29; the face-prism route, same day;
+/// wording accepted 2026-09-30, ruling f). A variant's job carries every face wall the stage's
+/// job carries, each as its prism, so a wall is left out only where the stage leaves it out
+/// too: a marked face with no shape to lattice (the emission's `skippedFaces`), or a face
+/// region the run cannot consume — a cut sector — NAMED (`skippedRegionNames`, ruling g).
+/// Check sizes, the forecast and the re-lattice each say so in THIS one line, never a silent
+/// result, and say nothing when every wall is carried. The sentence is the stage banner's
+/// (`LatticeWallsWithoutShape`), so the two cannot drift.
+public enum LatticeVariantFaceWalls {
+    /// The line when any marked face or face region was left out; nil otherwise.
+    public static func line(withoutShape n: Int, regions: [String] = []) -> String? {
+        LatticeWallsWithoutShape.text(faces: n, regions: regions, ending: .leftOut)
     }
+    /// A re-lattice result stored by the V1 build — its job carried placed shapes only, and its
+    /// count was every face wall — keeps a line that is still TRUE of that result, instead of
+    /// losing its notice when the key changed.
+    public static func legacyLine(leftOut n: Int) -> String? {
+        guard n > 0 else { return nil }
+        return "Made before face walls reached variants: "
+            + (n == 1 ? "1 face wall was" : "\(n) face walls were") + " left out."
+    }
+}
+
+// MARK: - nothing set to lattice (ruling c)
+
+/// ★★ RULING (c) (maintainer, 2026-09-30): a variant job with zero include walls refuses, in the
+/// stage's words — never lattice the whole variant silently. Core lattices the WHOLE printed set
+/// when a job declares no include region (run_job.cpp's candidate set; J6 of the face-prism
+/// proof), and `RelatticeJobBuilder` writes an exclude-only or empty `lattice.regions` without
+/// complaint, so the refusal is the app's, read from the EMITTED regions: a legacy include
+/// primitive is an include wall; a marked face with no shape, a cut sector, a Solid/Off wall
+/// is not.
+///
+/// ★★ RULING 4 (maintainer, 2026-09-30): ONE definition of "has an include wall", shared by the
+/// stage, a variant and Optimize — `hasIncludeWall` is the only place the question is asked of a
+/// region list (pinned by `LatticeIncludeGateTests`):
+/// - the stage: an exclude-only project greys "Lattice" with the reason it already shows;
+/// - Optimize: with lattice on and no include wall it is refused on the button, before the run
+///   starts, in the same words — never lattice every variant whole;
+/// - wherever "nothing set to lattice" shows, one tap takes him to where walls are marked
+///   (`opensWallMarking`) — navigation only, never a wall made for him.
+public enum LatticeJobIncludeGate {
+    /// The stage's own words (`WorkspacePlaceholder.latticeThisSummary`) — one home.
+    public static let latticeModeOff = "lattice mode is off"
+    public static let nothingSetToLattice = "nothing set to lattice"
+    /// ★ THE definition: an emitted region list lattices something only through an include wall.
+    /// Core lattices the WHOLE printed set when a job declares none.
+    public static func hasIncludeWall(_ regions: [LatticeRegionSpec]) -> Bool {
+        regions.contains { $0.role == .include }
+    }
+    /// Why the job may not be written; nil when it may. Lattice off first, as the stage says it.
+    public static func refusal(latticeEnabled: Bool, hasIncludeWall: Bool) -> String? {
+        guard latticeEnabled else { return latticeModeOff }
+        return hasIncludeWall ? nil : nothingSetToLattice
+    }
+    /// ★★ `wholePart` (his iPad notes 11-08: "I have selected 'All Lattice' … but there's a notification saying 'Nothing to
+    /// lattice'"): under Start from − (core's `lattice.whole_part`) the WHOLE part is latticed and the faces only take it
+    /// away, so no Lattice face is needed — the stage refused every run of the mode it offers.
+    public static func latticesSomething(_ regions: [LatticeRegionSpec], wholePart: Bool) -> Bool {
+        wholePart || hasIncludeWall(regions)
+    }
+    public static func refusal(latticeEnabled: Bool, regions: [LatticeRegionSpec], wholePart: Bool = false) -> String? {
+        refusal(latticeEnabled: latticeEnabled, hasIncludeWall: latticesSomething(regions, wholePart: wholePart))
+    }
+    /// ★ ruling 4 (item 5): why Optimize may not start. Lattice OFF is no refusal — the run is
+    /// topology only; lattice ON with no include wall is, in the same words (none needed under Start from −).
+    public static func optimizeRefusal(latticeEnabled: Bool, regions: [LatticeRegionSpec], wholePart: Bool = false) -> String? {
+        latticeEnabled && !latticesSomething(regions, wholePart: wholePart) ? nothingSetToLattice : nil
+    }
+    /// ★ ruling 4 (item 6): the refusal a wall fixes — wherever it shows, one tap takes him to
+    /// where walls are marked. Every other refusal is said without a tap.
+    public static func opensWallMarking(_ refusal: String?) -> Bool {
+        refusal == nothingSetToLattice
+    }
+}
+
+// MARK: - a retained run core refuses (ruling 3)
+
+/// ★★ RULING 3 (maintainer, 2026-09-30): an old retained run froze a wall at another depth than
+/// the wall has today — core's depth tie refuses the variant's job before any solve. The app asks
+/// core's OWN parser (never re-deriving the tie) and says it in his words. This only turns core's
+/// message into that sentence: it reads core's numbers, never computes a verdict.
+public enum LatticeVariantProtectionTie {
+    public struct Mismatch: Equatable, Sendable {
+        /// The RUN face id core names.
+        public let faceID: Int
+        /// Core's two numbers, in mm.
+        public let protectionMM: Double
+        public let wallMM: Double
+    }
+    /// Core's refusal text (job.cpp's depth tie: "face N is BOTH protected and a lattice region, at
+    /// two different depths: the protection is X mm and the lattice region is Y mm. …") → its
+    /// numbers; nil for any other message.
+    public static func parse(coreError: String) -> Mismatch? {
+        let pattern = #"face (\d+) is BOTH protected and a lattice region, at two different depths: the protection is ([0-9.]+) mm and the lattice region is ([0-9.]+) mm"#
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(in: coreError, range: NSRange(coreError.startIndex..., in: coreError)),
+              let f = Range(m.range(at: 1), in: coreError), let x = Range(m.range(at: 2), in: coreError),
+              let y = Range(m.range(at: 3), in: coreError),
+              let face = Int(coreError[f]), let prot = Double(coreError[x]), let wall = Double(coreError[y])
+        else { return nil }
+        return Mismatch(faceID: face, protectionMM: prot, wallMM: wall)
+    }
+    /// A depth as a person writes it: 5, 12.5 — core's value rounded to 0.01 mm.
+    public static func mm(_ v: Double) -> String {
+        let r = (v * 100).rounded() / 100
+        return r == r.rounded() ? String(format: "%.0f", r) : String(format: "%g", r)
+    }
+    /// His sentence. `setToMM` is the depth to set the wall to — core's protection, less the wall's
+    /// own in-plane expand when it has one (its slab reaches depth + expand; ruling 3's accepted
+    /// deviation). ★ nil ⇒ no depth can clear it (round 3, 2026-10-01: at or below zero, or below the
+    /// wall's minimum depth) — the sentence then offers Optimize again only.
+    public static func sentence(_ m: Mismatch, wallName: String, setToMM: Double?) -> String {
+        let head = "This result was optimized with a \(mm(m.protectionMM)) mm protected skin under \(wallName), "
+            + "but the wall is \(mm(m.wallMM)) mm deep. Optimize again with this wall"
+        guard let setTo = setToMM else { return head + "." }
+        return head + ", or set the wall to \(mm(setTo)) mm."
+    }
+    /// Any OTHER refusal of a variant document is said in core's own words, less its file prefix.
+    public static func coreWords(_ coreError: String) -> String {
+        coreError.hasPrefix("job.json: ") ? String(coreError.dropFirst("job.json: ".count)) : coreError
+    }
+}
+
+
+// MARK: - Send to Lattice's rule (★ release 30, stage 7 step 22)
+
+/// Which shape a send is for: the run's rung and its design's fingerprint.
+public struct SendToLatticeShape: Hashable, Sendable, Codable {
+    public let variantIndex: Int
+    public let fingerprint: UInt64?
+    public init(variantIndex: Int, fingerprint: UInt64?) { self.variantIndex = variantIndex; self.fingerprint = fingerprint }
+}
+
+/// ★ STEP 22, his 12-10 words: "the 'Send to Lattice' should be grey until you have 'Selected' a shape you want". The ONE
+/// rule every Send to Lattice button reads (today's temporary one on Results; step 21's screen).
+public enum SendToLatticeRule {
+    /// Live only once a shape is picked; grey before.
+    public static func enabled(shapePicked: Bool) -> Bool { shapePicked }
+    /// ★ his 12-11 ("Not if you've seen it before and selected one"): the Lattice splash asks only while the project has no
+    /// lattice type; once one is chosen, the send opens that lattice on the shape as a new version.
+    public static func splashAsks(typeChosen: Bool) -> Bool { !typeChosen }
+    /// ★ #362 (12-11): a send for the shape still opening (its page not up yet, or the splash still asking) is ignored — one
+    /// version, one page; any other shape, or the same one once its page is up, goes as today.
+    public static func ignoresRepeat(opening: SendToLatticeShape?, sending: SendToLatticeShape) -> Bool { opening == sending }
+}
+
+// MARK: - Send to Lattice's words (★ release 30, stage 7 step 22)
+
+/// ★ STEP 22: the words of Send to Lattice — a caption of 5 words or fewer, the detail in its (i), pop-ups centred.
+public enum SendToLatticeCopy {
+    /// The button's caption (3 words).
+    public static let title = "Send to Lattice"
+    /// Its (i): what it does, in plain words.
+    public static let info = "Opens the Lattice stage on this shape. Place the lattice with zone boxes."
+    /// The centred pop-up's words when the shape can't go yet: the entry's own reason (`VariantEntry.lattice`), as a sentence.
+    public static func blocked(_ reason: String?) -> String {
+        guard let r = reason, let first = r.first else { return unreadable }
+        return first.uppercased() + r.dropFirst() + "."
+    }
+    /// The design file of the shape was not readable as a design.
+    public static let unreadable = "This shape\u{2019}s design file is still to come. Run it again to send it."
 }

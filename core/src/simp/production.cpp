@@ -442,6 +442,7 @@ KnockdownSpec knockdown_spec_for(const MinimizePlasticOptions& opts) {
   knockdown.infill_knockdown = infill_margin_knockdown(opts.infill_percent);
   knockdown.width_aware = opts.width_aware_knockdown;
   knockdown.infill_percent = opts.infill_percent;
+  knockdown.stress_reading_mm = opts.stress_reading_mm;  // TO rebuild stage 2; 0 = today
   // Slicer wall-ring thickness (handoff line-width-plumbing). Bambu Studio / OrcaSlicer
   // deposit the single OUTER perimeter at its own line width and the remaining
   // (wall_loops - 1) INNER loops at wall_line_width_mm, so the faithful ring is
@@ -458,6 +459,8 @@ KnockdownSpec knockdown_spec_for(const MinimizePlasticOptions& opts) {
       opts.wall_loops > 0
           ? outer_w + static_cast<double>(opts.wall_loops - 1) * inner_w
           : 0.0;
+  knockdown.top_skin_mm = opts.top_skin_mm;
+  knockdown.bottom_skin_mm = opts.bottom_skin_mm;
   return knockdown;
 }
 
@@ -603,8 +606,9 @@ void configure_production_options(MinimizePlasticOptions& opts) {
   opts.gate_diagnosis = true;
 
   // Handoff 132 (D) — the MIXED-PRECISION production flip is DELIBERATELY NOT MADE
-  // HERE. It was implemented, gated, and BLOCKED BY ITS OWN GATE. Do not "finish"
-  // this by adding fea_set_matfree_mixed_precision(true) without re-measuring.
+  // HERE. It was implemented, gated, and BLOCKED BY ITS OWN GATE. (TO stage 5
+  // item 4, 11-27, then DELETED the capability and its setter: under 15 % of the
+  // solve wall with the stage-5 Chebyshev smoother. The record below stays as why.)
   //
   // The proposal (113 §D): the FP32 V-cycle capability shipped complete in handoff
   // 092 but nothing production-side ever called its setter, so production has always
@@ -636,9 +640,9 @@ void configure_production_options(MinimizePlasticOptions& opts) {
   // diag.iterations with the retry's count, so the burned FP32 cycles are invisible
   // to the very counter this gate reads.
   //
-  // The capability itself is untouched and still available opt-in via
-  // fea_set_matfree_mixed_precision — this is a decision about PRODUCTION, not a
-  // withdrawal of 092. Reviving it should mean changing what made it lose: a looser
+  // At the time the capability stayed opt-in (a decision about PRODUCTION, not a
+  // withdrawal of 092); TO stage 5 item 4 has since deleted it. Reviving it would
+  // mean re-adding it AND changing what made it lose: a looser
   // trajectory cg_tolerance for the FP32 preconditioner, or FP32 only on the early
   // slack iterations. run_info.json keeps honestly echoing mixed_precision:false.
 
@@ -809,6 +813,12 @@ void configure_production_options(MinimizePlasticOptions& opts) {
   // precision flip so "production run configured" implies one known thread count,
   // which run_info.json echoes as matfree_threads. A caller may override afterwards.
   fea_set_matfree_threads(production_matfree_thread_count());
+  // E-01 (TO rebuild stage 5): the same posture as ONE value the run carries to
+  // every solve (SimpOptions::solver_settings). Read back from the switches just
+  // set, so it is identical to them; the setters above stay until every caller
+  // passes the value.
+  opts.simp.solver_settings = fea_current_solver_settings();
+  opts.simp.use_solver_settings = true;
 }
 
 std::vector<double> production_reduction_ladder() {

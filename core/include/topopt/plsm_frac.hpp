@@ -214,6 +214,8 @@ inline double plsm_frac_eps(double gradscale, double h, int k, double eps_mult) 
 // ALONE verifies at −1.33 / +3.18% on the compliance, and adding the L1 bandwidth
 // takes it to −2.32 / +7.61%. The theory is about the asymptotic rate of a
 // quadrature; what ships is chosen on the measurement at k = 4 on this part.
+// Reached only when a job sets plsm frac_eps_l1 (off by default) and from the
+// finite-difference probe, so the border span below (P-17) changes nothing today.
 inline double plsm_frac_grad_l1(int nx, int ny, int nz,
                                 const std::vector<double>& phi, int i, int j,
                                 int k, double h) {
@@ -223,9 +225,14 @@ inline double plsm_frac_grad_l1(int nx, int ny, int nz,
     C = std::min(std::max(C, 0), nz - 1);
     return phi[plsm_at(nx, ny, A, B, C)];
   };
-  const double gx = (P(i + 1, j, k) - P(i - 1, j, k)) / (2.0 * h);
-  const double gy = (P(i, j + 1, k) - P(i, j - 1, k)) / (2.0 * h);
-  const double gz = (P(i, j, k + 1) - P(i, j, k - 1)) / (2.0 * h);
+  // The span of the clamped stencil: h, not 2h, on a border voxel (ledger P-17;
+  // plsm_grad_mag already does this).
+  auto span = [&](int a, int n) {
+    return static_cast<double>(std::min(a + 1, n - 1) - std::max(a - 1, 0)) * h;
+  };
+  const double gx = nx > 1 ? (P(i + 1, j, k) - P(i - 1, j, k)) / span(i, nx) : 0.0;
+  const double gy = ny > 1 ? (P(i, j + 1, k) - P(i, j - 1, k)) / span(j, ny) : 0.0;
+  const double gz = nz > 1 ? (P(i, j, k + 1) - P(i, j, k - 1)) / span(k, nz) : 0.0;
   return std::fabs(gx) + std::fabs(gy) + std::fabs(gz);
 }
 
@@ -448,7 +455,12 @@ inline void plsm_frac_scatter(const PlsmFracCache& C, int nx, int ny, int nz,
   const std::size_t m = L.count();
   std::fill(outA.begin(), outA.end(), 0.0);
   std::fill(outB.begin(), outB.end(), 0.0);
-  const int t = std::max(1, threads);
+  // SERIAL (reviewer, 11-28): per-thread accumulators with one chunk per thread
+  // made these sums, and so the file, depend on the machine's core count. The
+  // pass costs about 0.1 s per whole run at 128, so it runs on one thread and
+  // gives the old 1-thread bytes at every thread count.
+  (void)threads;
+  const int t = 1;
   std::vector<std::vector<double>> accA(static_cast<std::size_t>(t)),
       accB(static_cast<std::size_t>(t));
   for (int q = 0; q < t; ++q) {

@@ -38,6 +38,9 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     public var force: ForceModel
     /// The "minimize plastic" toggle. OPTIONAL so pre-existing schema-1 snapshots
     /// (written before this field) still decode — nil is treated as `true`.
+    /// ★ Stage 7 step 16 (his fork 2 pick b): the Plastic row is gone. Still READ (false: a Strengthen run); ignored, the
+    /// project opens as Topology Optimization; written back only on the version that ran with it (`MadeWithBeforeStage7`), so
+    /// that version keeps its label. A new project, draft, version or copy never writes it.
     public var minimizePlastic: Bool?
     /// The optimize resolution/quality. OPTIONAL for the same back-compat reason
     /// (nil → Fast).
@@ -82,6 +85,39 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
     /// written before this existed must decode, and nil is the empty model — no
     /// regions, so the project emits exactly the job it always did (bar R1).
     public var faceRegions: FaceRegionModel?
+    /// ★ His iPad note 11-10 (img08): the Lattice page's [Auto │ Manual] keeps his pick on every visit until Reset all.
+    /// A view choice (Manual only shows more rows; what they set holds in Auto too): true when he picked Manual, nil for
+    /// Auto, so a project that never picked it writes the bytes it always did. Never a setting: `LibrarySettings.same`
+    /// leaves it out, so it never opens a draft of a version that ran.
+    public var latticePageManual: Bool?
+    /// ★ Upload new version (his ask 2026-11-11, DATA-MODEL.md decision 12): the model this version brought and the groups
+    /// it could not carry yet (`NewModelNote`). nil — never written — on every version that came another way.
+    public var newModel: NewModelNote?
+    /// ★ notes27 (his print orientation, SPEC 2a): the face he chose for the bed (`BuildOrientation.plateUp`, the part's own
+    /// coordinates). nil — never written — when he never chose one (as placed), so older files decode and save as before. A
+    /// setting: a new face on a version with a result makes the next version (his 11-23 rule).
+    public var plateUp: SIMD3<Float>?
+    /// Release 26: "Generative" on the strengthen side. ★ Stage 7 step 16: the row is gone. Still READ, so an old file decodes;
+    /// ignored; written back only on the version that ran with it (`MadeWithBeforeStage7`), never anywhere new.
+    public var generative: Bool?
+    /// Release 27: Calm surface. Written only when Manual, so older files decode and save as before.
+    public var calmSurface: CalmSurface?
+    /// ★ Release 29 (the reviewer's 12-09 B): the notes he has seen on this version's results (each opens by itself once), so a
+    /// note he closed stays closed after a restart. A view state, never a setting (`LibrarySettings.same` leaves it out). nil —
+    /// never written — until a note is seen, so older files decode and save as before.
+    public var notesSeen: VersionNotesSeen?
+    /// ★ Stage 7 step 16: Process, Starts to try, Member size, Round tube members, Full strength check and Exact shape
+    /// (`CarveSettings`). Written only when one differs from his defaults, so older files decode and save as before; every
+    /// key inside decodes when missing.
+    public var carve: CarveSettings?
+    /// ★ Stage 7 step 18 (his 12-08 versioning): the setup fingerprint (`CarveSetupFingerprint`) this version's carve runs
+    /// were made with — the version's runs share one setup. nil (never written) until a run starts, so older files decode
+    /// and save as before; a new version, a draft and a copy never carry it (their timeline starts clear).
+    public var carveSetup: String?
+    /// ★ #362 (12-11): the shape Send to Lattice sent to this version's Lattice stage (a result of its own Topology run); the
+    /// stage works on it. nil — never written — on every version that was never sent one, so older files decode and save as
+    /// before. Not a setting (`VersionSettings.same` leaves it out): sending makes its own version by its own rule.
+    public var sentShape: SendToLatticeShape?
 
     public init(schemaVersion: Int = ProjectSnapshot.currentSchema, id: UUID, name: String,
                 material: String, process: ProcessKind, modelFileName: String,
@@ -90,7 +126,11 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
                 minimizePlastic: Bool? = nil, quality: RunQuality? = nil,
                 optimized: Bool? = nil, printParams: PrintParams? = nil,
                 designBox: DesignBoxModel? = nil, lattice: LatticeSettings? = nil,
-                projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil) {
+                projectCADFaces: Bool? = nil, faceRegions: FaceRegionModel? = nil,
+                latticePageManual: Bool? = nil, newModel: NewModelNote? = nil, plateUp: SIMD3<Float>? = nil,
+                generative: Bool? = nil, calmSurface: CalmSurface? = nil, notesSeen: VersionNotesSeen? = nil,
+                carve: CarveSettings? = nil, carveSetup: String? = nil,
+                sentShape: SendToLatticeShape? = nil) {
         self.schemaVersion = schemaVersion
         self.id = id
         self.name = name
@@ -109,7 +149,65 @@ public struct ProjectSnapshot: Codable, Equatable, Sendable {
         self.lattice = lattice
         self.projectCADFaces = projectCADFaces
         self.faceRegions = faceRegions
+        self.latticePageManual = latticePageManual
+        self.newModel = newModel
+        self.plateUp = plateUp
+        self.generative = generative
+        self.calmSurface = calmSurface
+        self.notesSeen = notesSeen
+        self.carve = carve
+        self.carveSetup = carveSetup
+        self.sentShape = sentShape
     }
+}
+
+/// ★ Release 29 (the reviewer's 12-09 B: "Remember 'seen' per version IN THE PROJECT"): the notes seen on one version's results —
+/// each result's own note (`DroppedPiecesWords.seenKey`), kept in that version's project file. `version` is the folder they
+/// were seen in: a copy of the file in another folder (a draft, the next version, a duplicate) has seen none of its own notes.
+public struct VersionNotesSeen: Codable, Equatable, Sendable {
+    public var version: UUID
+    /// Sorted, so the same notes always write the same bytes.
+    public var keys: [String]
+    public init(version: UUID, keys: [String] = []) { self.version = version; self.keys = keys.sorted() }
+    public func contains(_ key: String, in folder: UUID) -> Bool { version == folder && keys.contains(key) }
+}
+
+/// ★★ A PROJECT THE STORE CANNOT READ (maintainer, 2026-10-01, round 3 ruling c): "The project store
+/// never drops a project silently. An unreadable project shows on Home as 'Can't open' with the
+/// reason. Never modify or delete the file." It used to vanish: his 102117B9 was on disk, intact,
+/// and the app showed nothing. Reading it never writes: the store only ever reads these folders.
+public struct UnreadableProject: Identifiable, Equatable, Sendable, Error {
+    public let id: UUID
+    /// The name the file states, when it is JSON at all; nil otherwise.
+    public let name: String?
+    /// Why it cannot be opened, in one line (`ProjectReadFailure.reason`).
+    public let reason: String
+    /// When its folder last changed — the order Home lists them in.
+    public let modifiedAt: Date?
+}
+
+/// A decoding error, as one line a person can read: what is missing or wrong, and where.
+public enum ProjectReadFailure {
+    static func path(_ p: [CodingKey]) -> String {
+        p.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: " › ")
+    }
+    public static func reason(_ error: Error) -> String {
+        switch error as? DecodingError {
+        case let .keyNotFound(k, c)?:
+            let at = path(c.codingPath)
+            return at.isEmpty ? "“\(k.stringValue)” is missing" : "“\(k.stringValue)” is missing in \(at)"
+        case let .typeMismatch(_, c)?:
+            return "“\(path(c.codingPath))” has the wrong type"
+        case let .valueNotFound(_, c)?:
+            return "“\(path(c.codingPath))” is empty"
+        case let .dataCorrupted(c)?:
+            return c.codingPath.isEmpty ? "project.json is not valid JSON" : "“\(path(c.codingPath))”: \(c.debugDescription)"
+        default:
+            return error.localizedDescription
+        }
+    }
+    static let missingFile = "project.json is missing"
+    static let newerSchema = "it was saved by a newer version of TopOpt"
 }
 
 /// Reads/writes projects under a root directory (default: Application Support).
@@ -138,6 +236,14 @@ public struct ProjectStore {
         projectDir(id).appendingPathComponent("project.json")
     }
 
+    /// ★ round 3 (review, 2026-10-01): whether the folder still holds its project. The background
+    /// writes (results, re-lattice artifacts) write only into a project that still exists — a write
+    /// queued before a delete must never recreate the folder without its project.json, which Home
+    /// would then list as a "Can’t open" card nobody can remove.
+    public func holdsProject(id: UUID) -> Bool {
+        fm.fileExists(atPath: snapshotURL(id).path)
+    }
+
     /// The path (as a String, for the bridge importer) of a project's copied model.
     public func modelPath(id: UUID, fileName: String) -> String {
         projectDir(id).appendingPathComponent(fileName).path
@@ -158,6 +264,24 @@ public struct ProjectStore {
     /// Read the raw results blob, or nil if none was persisted / it's unreadable.
     public func loadResultsData(id: UUID) -> Data? {
         try? Data(contentsOf: resultsURL(id: id))
+    }
+
+    /// ★ notes25 (his iPad notes 11-23: Topology's results and the Lattice stage's "in the same version"): the version's
+    /// result of the OTHER stage, beside results.plist (which stays the last run's, as the Library reads it) — written and
+    /// removed with it (`RunModel.otherOutcome`).
+    public func otherResultsURL(id: UUID) -> URL {
+        projectDir(id).appendingPathComponent("results_other_stage.plist")
+    }
+
+    /// ★ notes28 (his "Check strength" on Results): the Organic inputs that made the version's print file, beside its results
+    /// (`OrganicResultInputs`; they name the result they made).
+    public func organicInputsDir(id: UUID) -> URL {
+        projectDir(id).appendingPathComponent(OrganicResultInputs.folderName, isDirectory: true)
+    }
+
+    /// ★ Stage 7 step 20: the version's carve runs, in the engine's layout (`CarveFrameStore`; nothing in project.json).
+    public func carveRunsDir(id: UUID) -> URL {
+        projectDir(id).appendingPathComponent("runs", isDirectory: true)
     }
 
     /// Whether a results blob EXISTS for this project — asked without reading it
@@ -190,7 +314,8 @@ public struct ProjectStore {
     /// design that was stored to drift apart.
     public func saveRelatticeArtifacts(jobJSON: Data, designBin: Data,
                                        id: UUID) throws {
-        try fm.createDirectory(at: projectDir(id), withIntermediateDirectories: true)
+        // only beside a project that still exists (see `holdsProject`)
+        guard holdsProject(id: id) else { return }
         try jobJSON.write(to: runJobURL(id: id), options: .atomic)
         // A DESIGN-LESS PAIR IS A REAL STATE (task
         // 2026-08-03-variant-postprocessing-fix): a run killed mid-ladder, or one
@@ -227,6 +352,40 @@ public struct ProjectStore {
     public func clearRelatticeArtifacts(id: UUID) {
         try? fm.removeItem(at: runJobURL(id: id))
         try? fm.removeItem(at: runDesignURL(id: id))
+    }
+
+    // MARK: ★ his 12-11 — the shape Send to Lattice sent (the version's Lattice stage works on it)
+
+    /// The sent shape's own result (one variant: its mesh and stress field), and the job and design.bin of the run that made it
+    /// — copied beside the version the send made, which holds no Topology result of its own, so its Lattice stage can draw
+    /// and lattice the shape after a reopen. The design bytes are the run's, unchanged.
+    public func sentShapeURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape.bin") }
+    public func sentShapeJobURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_job.json") }
+    public func sentShapeDesignURL(id: UUID) -> URL { projectDir(id).appendingPathComponent("sent_shape_design.bin") }
+
+    public func saveSentShape(_ shape: OptimizeOutcome, jobJSON: Data, designBin: Data, id: UUID) throws {
+        guard holdsProject(id: id) else { return }
+        try OutcomeCodec.encode(OutcomeCodec.dto(from: shape)).write(to: sentShapeURL(id: id), options: .atomic)
+        try jobJSON.write(to: sentShapeJobURL(id: id), options: .atomic)
+        try designBin.write(to: sentShapeDesignURL(id: id), options: .atomic)
+    }
+
+    /// The next version keeps the sent shape its settings carry (`ProjectSnapshot.sentShape`).
+    public func copySentShape(from: UUID, to: UUID) {
+        guard holdsProject(id: to) else { return }
+        for (a, b) in [(sentShapeURL(id: from), sentShapeURL(id: to)), (sentShapeJobURL(id: from), sentShapeJobURL(id: to)),
+                       (sentShapeDesignURL(id: from), sentShapeDesignURL(id: to))] where fm.fileExists(atPath: a.path) {
+            try? fm.removeItem(at: b)
+            try? fm.copyItem(at: a, to: b)
+        }
+    }
+
+    /// Read them back; nil unless all three are there.
+    public func loadSentShape(id: UUID) -> (shape: OptimizeOutcome, jobJSON: Data, designBin: Data)? {
+        guard let s = try? Data(contentsOf: sentShapeURL(id: id)), let o = try? OutcomeCodec.decode(s),
+              let job = try? Data(contentsOf: sentShapeJobURL(id: id)), !job.isEmpty,
+              let design = try? Data(contentsOf: sentShapeDesignURL(id: id)), !design.isEmpty else { return nil }
+        return (o, job, design)
     }
 
     /// The sidecar files that travel WITH a model file (as `<path><suffix>`), and
@@ -280,20 +439,54 @@ public struct ProjectStore {
 
     /// Load one snapshot (nil if absent, unreadable, or a newer schema).
     public func snapshot(id: UUID) -> ProjectSnapshot? {
-        guard let data = try? Data(contentsOf: snapshotURL(id)),
-              let snap = try? JSONDecoder().decode(ProjectSnapshot.self, from: data),
-              snap.schemaVersion <= ProjectSnapshot.currentSchema else { return nil }
-        return snap
+        try? read(id: id).get()
+    }
+
+    /// ★ ROUND 3 RULING (c): one project folder → its snapshot, or WHY it cannot be opened. Reads
+    /// only; never writes, moves or deletes. A newer schema is not force-decoded (as before) — it is
+    /// reported.
+    public func read(id: UUID) -> Result<ProjectSnapshot, UnreadableProject> {
+        let url = snapshotURL(id)
+        let modified = (try? fm.attributesOfItem(atPath: projectDir(id).path))?[.modificationDate] as? Date
+        func unreadable(_ name: String?, _ why: String) -> Result<ProjectSnapshot, UnreadableProject> {
+            .failure(UnreadableProject(id: id, name: name, reason: why, modifiedAt: modified))
+        }
+        guard fm.fileExists(atPath: url.path) else { return unreadable(nil, ProjectReadFailure.missingFile) }
+        let data: Data
+        do { data = try Data(contentsOf: url) } catch { return unreadable(nil, error.localizedDescription) }
+        let name = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["name"] as? String
+        struct Peek: Decodable { let schemaVersion: Int? }
+        if let v = (try? JSONDecoder().decode(Peek.self, from: data))?.schemaVersion,
+           v > ProjectSnapshot.currentSchema {
+            return unreadable(name, ProjectReadFailure.newerSchema)
+        }
+        do {
+            return .success(try JSONDecoder().decode(ProjectSnapshot.self, from: data))
+        } catch {
+            return unreadable(name, ProjectReadFailure.reason(error))
+        }
+    }
+
+    /// ★ ROUND 3 RULING (c): every project folder (a UUID-named folder), readable or not — never a
+    /// silent drop. Readable ones most-recently-saved first; unreadable ones by folder date.
+    public func loadAll() -> (readable: [ProjectSnapshot], unreadable: [UnreadableProject]) {
+        guard let entries = try? fm.contentsOfDirectory(at: rootDir,
+                                                        includingPropertiesForKeys: nil) else { return ([], []) }
+        var readable: [ProjectSnapshot] = []
+        var unreadable: [UnreadableProject] = []
+        for id in entries.compactMap({ UUID(uuidString: $0.lastPathComponent) }) {
+            switch read(id: id) {
+            case let .success(s): readable.append(s)
+            case let .failure(u): unreadable.append(u)
+            }
+        }
+        return (readable.sorted { $0.savedAt > $1.savedAt },
+                unreadable.sorted { ($0.modifiedAt ?? .distantPast) > ($1.modifiedAt ?? .distantPast) })
     }
 
     /// All readable snapshots, most-recently-saved first.
     public func loadAllSnapshots() -> [ProjectSnapshot] {
-        guard let entries = try? fm.contentsOfDirectory(at: rootDir,
-                                                        includingPropertiesForKeys: nil) else { return [] }
-        return entries
-            .compactMap { UUID(uuidString: $0.lastPathComponent) }
-            .compactMap { snapshot(id: $0) }
-            .sorted { $0.savedAt > $1.savedAt }
+        loadAll().readable
     }
 
     /// Remove a project's folder entirely.

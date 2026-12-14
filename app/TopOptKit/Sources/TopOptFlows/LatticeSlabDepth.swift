@@ -22,9 +22,11 @@
 // region emission are derived from it. There is no second number to disagree.
 //
 // Pure derivation over value types (no view, no model), so the guarantee is
-// headlessly testable — and the call sites are pinned by
-// `LatticeDepthTieTests.testEveryCallSiteReadsTheOneNumber`, because a value-type
-// test that no shipping code calls has shipped a defect five times in this repo.
+// headlessly testable. ★ This is the DRAGGED depth. What a face's slab EMITS is this
+// plus its in-plane expand (`LatticeRegionEmission`), and a protected, latticed face (ruling 2,
+// 2026-09-30) or region (round 3 ruling a, 2026-10-01) is protected to the emitted number —
+// `faceProtectionSpecs` reads `LatticeRegionEmission.Result.slabDepthMM` — so every slab has one
+// depth.
 
 import Foundation
 
@@ -74,40 +76,34 @@ public enum LatticeSlabDepth {
     public struct Slab: Equatable, Sendable {
         public let faceID: Int
         public let depthMM: Double
-        /// Whether this face is held against TO (protect) as well as latticed.
-        public let protected: Bool
-        public init(faceID: Int, depthMM: Double, protected: Bool) {
+        public init(faceID: Int, depthMM: Double) {
             self.faceID = faceID
             self.depthMM = depthMM
-            self.protected = protected
         }
     }
 
     /// Every face that carries a slab, in selection order, deduped by face id.
     ///
-    /// `roles` is `LatticeSettings.groupRoles`; a group is protected per
-    /// `isProtected`. A face contributes a slab when its group carries a lattice
-    /// role, is protected, or both — because both roles are expressed as a depth
-    /// into the part and the run needs the same number for either.
+    /// `roles` is `LatticeSettings.groupRoles`. A face contributes a slab when its
+    /// group carries a lattice role. ★ release 29 item 1 (LatticeReview's spec,
+    /// approved 12-01): Topology's Protect makes no slab — the Lattice stage reads
+    /// only Topology's loads and anchors (`ProjectModel.latticeReadsProtect`).
     public static func slabs(groups: [SelectionGroup],
                              roles: [UUID: LatticeGroupRole],
-                             isProtected: (UUID) -> Bool,
                              perGroupDepthMM: [UUID: Double],
                              fallbackMM: Double,
                              runFaceID: (FaceID) -> Int) -> [Slab] {
         var out: [Slab] = []
         var seen = Set<Int>()
         for g in groups {
-            let hasRole = roles[g.id] != nil
-            let prot = isProtected(g.id)
-            guard hasRole || prot else { continue }
+            guard roles[g.id] != nil else { continue }
             let d = depthMM(group: g.id, perGroup: perGroupDepthMM,
                             fallbackMM: fallbackMM)
             for f in g.faces {
                 let id = runFaceID(f)
                 if seen.contains(id) { continue }
                 seen.insert(id)
-                out.append(Slab(faceID: id, depthMM: d, protected: prot))
+                out.append(Slab(faceID: id, depthMM: d))
             }
         }
         return out
@@ -116,7 +112,11 @@ public enum LatticeSlabDepth {
     /// THE ASSERTION (bar R2), as a function rather than a comment: for every face
     /// that is both protected and latticed, the protection depth and the lattice
     /// region depth are the same number. Returns the faces where they are not —
-    /// EMPTY is the only shippable answer, and the run path checks it.
+    /// EMPTY is the only shippable answer.
+    ///
+    /// A TEST MIRROR ONLY. No run path calls it: core's parser refuses a job whose two depths
+    /// differ (job.cpp's depth tie, on the stage's job and a variant's alike), and the app must
+    /// not re-implement that check (maintainer, 2026-09-30, ruling a).
     public static func mismatches(protections: [(faceID: Int, depthMM: Double)],
                                   regions: [(faceID: Int, depthMM: Double)])
         -> [(faceID: Int, protectionMM: Double, regionMM: Double)] {

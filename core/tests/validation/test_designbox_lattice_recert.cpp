@@ -78,6 +78,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -625,6 +626,9 @@ static void section_no_mesh_analyze_is_the_part() {
 }
 
 int main() {
+  // AI1 rebuilds the run's certification by hand from voxel-tagged fixtures (the OLD
+  // loads), so the test names them: TOPOPT_FACE_LOADS=face is the default since 2026-11-28.
+  setenv("TOPOPT_FACE_LOADS", "voxel", 1);
   std::printf("=== design-box lattice re-certification ===\n");
   section_optimize_with_box();
   section_relattice_with_box();

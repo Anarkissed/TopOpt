@@ -271,6 +271,28 @@ int main() {
   CHECK(differing(rej.von_mises_field, a.von_mises_field) == 0,
         "raising margin_stop changes only the verdict, not the physics");
 
+  // --- certify_design_on_domain (stage 6, TOReview 11-29 12:06Z) ---------------
+  // The rung's certification on a caller's density: handed each variant's own
+  // physical_density, it returns that variant's report.margin_effective bit for bit.
+  // A declared build direction, so no orientation is chosen for the run (the
+  // function scores none).
+  {
+    MinimizePlasticOptions od = o;
+    od.volume_fraction_ladder = {0.6, 0.45};
+    od.build_direction = Vec3{0.0, 0.0, 1.0};
+    const MinimizePlasticResult rd =
+        topopt::minimize_plastic(g, material, "PLA_test", bcs, rules, od);
+    CHECK(rd.evaluated.size() == 2, "certify_design_on_domain: two rungs evaluated");
+    for (const MinimizePlasticVariant& w : rd.evaluated) {
+      const FixedDesignAnalysis c = topopt::certify_design_on_domain(
+          g, material, bcs, od, w.optimization.physical_density);
+      std::printf("[certify_design_on_domain] vf %.2f: margin_effective %.17g, run %.17g\n",
+                  w.report.volume_fraction, c.margin_effective, w.report.margin_effective);
+      CHECK(c.margin_effective == w.report.margin_effective && c.margin_effective > 0.0,
+            "certify_design_on_domain: the variant's margin_effective bit for bit");
+    }
+  }
+
   std::fprintf(stderr, "%d checks, %d failures\n", g_checks, g_failures);
   return g_failures == 0 ? 0 : 1;
 }

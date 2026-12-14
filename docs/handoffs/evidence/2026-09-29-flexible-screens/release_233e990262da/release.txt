@@ -1,0 +1,195 @@
+# Release 233e990262da - 2026-11-30: release (26) - claude/organic-1 3f9cb648, one worker swap (d28f54244275 -> 233e990262da)
+# Commits:
+#   857c20c5 Stage 3: crease-free bases (Wendland C4, cubic B-spline), surface meshed from the function, test A measures it
+#   d70c4df3 Stage 3 (switch TOPOPT_SURFACE): export meshes the optimiser's function cut by the drawn part; flow off; function carried across drawn faces; re-fit move recorded
+#   8df497d9 Stage 3: tests B, F, J on the function export; STEP tessellated to 0.01 mm under the switch
+#   fb2e69a1 test A: fit on all cores
+#   7d6b2db9 plsm: warm-bracket volume offset under the stage 3 switch (P-05)
+#   67de1428 plsm: hard count off under the switch (P-16); border stencil span in the L1 gradient (P-17)
+#   51b48e1f function surface: early exit in the stamped-voxel check
+#   040132a9 step: a 0.01 mm copy of the part for the export cut only (I-02), under the switch
+#   577867fd export: keep regions and keep clears cut with the same drawn mesh as the function surface
+#   431b6c27 minimize_plastic: hand the print line width to the optimiser (P-03; one line, TOReview's OK)
+#   2baed50c test A: three cores
+#   abcdc198 Merge commit 'be77631b' into claude/topopt-stage-3-surfaces-7f58fd
+#   711d1935 Stage 3: frozen bodies by true distance from TOReview's frozen_sets (P-04); test B checks a protected layer's inner face
+#   950829e4 test A: band-weighted fit arms in the matrix
+#   731cc5c8 stage 3 file: skeleton and the two lines for #362
+#   1ae3dc63 plsm: band-weighted re-fit as a switch field (off until measured)
+#   669f8a7d plsm: seed fit uses the same band weight
+#   434f59f5 function surface: stage audits under TOPOPT_SURFACE_DEBUG
+#   19f28e66 function surface welded as written (test J: a float-coincident sliver from the cut); tests B, F, J gate
+#   dde3268b switch: knot spacing in voxels for measurement arms; line-width rule floored at one voxel
+#   ee028e6d stage 3 file: research and ideas for discussion
+#   e43cb246 stage 3 file: implicit-3MF idea dropped; what blocks an editable STEP
+#   e2e75597 STEP export scope: draft with solid and lattice research
+#   0e6b80e5 Stage 3 default: B-spline with the band-weighted fit; test A's shipped arm follows the switch
+#   f49d669d test A gates (stage 3 export: worst 0.049 mm, the 5 mm hole)
+#   1ea8691e STEP scope: option 4, one cell instanced (his idea)
+#   467a309c STEP scope: per-CAD scripts scratched (his word); Shapr3D is the first test target
+#   a9594d02 stage 3 file: tests and the basis matrix
+#   a8e2f40e function surface: tell a design-box run by material outside the part, not by the grid's margin
+#   0e1acc65 function surface: stamped voxels smoothed as today's export does (Catmull-Rom of the indicator); slope measured on phi's own surface
+#   bbdccc72 frozen bodies: reserve so no MeshDistance points at a moved mesh (crash with more than one body)
+#   5a3db1e2 plsm re-fit: in the surface band the target is phi re-normalised (Wei 2018), so the zero set stays put
+#   8633704e plsm re-fit: normalise the carried-across phi
+#   64f502fc export: keep regions joined to the function's solid before its one cut (no nudged second union); frozen bodies merged by depth
+#   c6a64627 function surface: Manifold collapses edges under 0.2 um before anything is written (float-coincident corners on his stand)
+#   46668b01 function surface: stamped sets 0.01 mm fuller and keep regions grown 0.01 mm, so edge-touching neighbours fuse instead of meeting on a line
+#   ae854f57 function surface: pinch points (one float position, two sheets) moved 1 um into their own solids before the weld
+#   2adde5d6 debug: also write the drawn part
+#   74c53874 plsm: non_convergent_iteration is the CG count (not the design step); record the tolerance the failed solve ran at (TOReview/TOSolver)
+#   157609bc debug: TOPOPT_SURFACE_PROBE prints voxel, density, phi and field at points
+#   bab576a4 stage 3 file: stand at res 64, before and after, and what it forced
+#   3201b23d STEP scope: remeshing tools and licences; Shapr3D instancing likely not linked
+#   4c4bf478 test J: edge-touching stamps and keep regions stay one clean solid
+#   7d7e6b3a stage 3 file: speed items priced; STEP scope: patching references
+#   2ad7e9e4 export: design-box runs cut by the drawn part and the box (Stand v4 and the strengthen route took the voxel export)
+#   02db780c plsm: re-fit move measured only where phi has a slope; rms, 90th percentile and max
+#   a7c69069 plsm: with the switch on the re-fit runs just before each margin probe, so every certified design has phi re-normalised (slope held at the surface)
+#   ea406c7f stage 3 file: hold 1 results, Top Motor Mount regression and its two suspects
+#   90ac8ed5 stage 3 file: pictures before and after; why the 3 mm patch measure misreads exact files
+#   02902aee stage 3 pictures: depth-tested renders (as drawn | today | stage 3); the misleading first renders removed
+#   e27b4725 stage 3 file: area-sampled surface measure (drawn / cut / seam) replaces the corner-sampled one
+#   a7bc3f3a STEP scope: one-part prototype plan with pass marks
+#   1aed9138 plsm: report the re-fit's CG iterations and residual
+#   388d2649 plsm: re-fit convergence counters kept local (no header change)
+#   f992e12f function surface: exact frozen distances cached on the mesh's cell lattice, blended (stage 1 + 3 at res 32 spent 56-238 s in queries)
+#   e425412f test B: the bore's rim on the protected layer is an edge, measured by neither the face nor the bore (it reads the mesher's chord)
+#   72e133f1 stage 3 pictures: Top Motor Mount 0.68 from front, back and below, today against stage 3
+#   f703549a stage 3 file: fixed sampling stated; old and new ruler side by side (TOReview's conditions)
+#   6f2b3dac plsm: surface move measured as distance before against after (the re-fit rescales phi on purpose); re-fits timed; the band fit's far weight shared with test A
+#   7316214a stage 3 file: paused at 94 % weekly usage; where I stopped and what is next
+#   010bae1b plsm: the re-fit's CG starts from the current coefficients (warm start, under the switch); build after hold A
+#   620c9661 STEP scope: DOIs and free copies for the two patching papers
+#   e19dc081 stage 3 file: report section drafted, table to fill from the final batch
+#   d07e051b stage 3 file: drop an unverified claim about keep regions
+#   8a94c4fc stage 3 file: V-02's part-in step not done, and why; slope band status
+#   188f7705 plsm: narrow-band re-fit (only the knots whose reach touches the surface band are solved for; the far ones stalled the full system at its cap)
+#   733d46c6 stage 3: void stamps carried past the drawn faces (a Keep clear no longer sealed at a bolt hole); one 0.01 mm mesh for grid, tags, loads and cut (a loaded voxel no longer empty in the re-check); slope read where printed
+#   4c276331 stage 3 file: what the stage 1 + 3 batch found, the two fixes, the re-run
+#   805763d6 stage 3 file: the slope read on the printed corners (median near 2, not 3-5); margin re-check within 2 %
+#   e9924748 stage 3 file: slope notes match the printed-surface measure
+#   22bb0e22 merge TOReview's tip aa4175cc (stage 1 as reviewed: drawn-node anchors, bolt bearing areas, depth floor; stage 2 behind TOPOPT_STRENGTH, off)
+#   bc0ed005 stage 3 file: the three open items first (TOReview 11-26); old-clamp label; merged tip
+#   6845c251 stage 3 file: the CG cap claim limited to what was measured
+#   d0c5b557 stage 3: a design-box run's surface leaves out the box's keep-outs, keep regions' air and Keep clears
+#   b92e3bd0 stage 3: a frozen body is held to the part on a design-box run (no keep layer stands proud of his faces)
+#   aab5031b STEP scope: step D valid solid with his own faces (78 copied, 39 rebuilt planes); pictures
+#   c865994b STEP scope: spikes cleaned (282 -> 78 fold-backs, his faces intact); stage 3 open item 6 (fold-backs in the print file)
+#   af873be0 stage 3 file: report draft filled where the batch allows; keep-layer fix item; hold C interim
+#   7997c241 Merge TOReview's tip (a7e8523b) for the step-back: the connection rule's unheld-load counter (no new PDFs; test list kept both sides)
+#   cf6f1eac plsm: the step-back under the connection rule (TOReview 11-27 01:26Z): an unheld load goes back to the last solved design with the move limit halved, up to 3 per rung; off = today's bytes; TOPOPT_STEP_BACK=off for the off/on me
+#   3efccce0 stage 3 file: step-back written (cf6f1eac), build and measures after the batch
+#   63c7d357 Merge TOReview's tip c4d5e24a: SimpOptimizeResult::stop_cause_load_unheld for the step-back
+#   33759c26 plsm: under the connection rule, say why a rung ended non-convergent (stop_cause_load_unheld: 1 an unheld load after the step-backs, 0 a real non-convergence; also the final tight solve); -1 with the rule off
+#   02fc2b72 stage 3 file: the step-back measurement as TOReview/TOSolver set it (three ways, demo fixture and hook)
+#   77b68fa5 Merge TOReview's tip: the certification solve's refusal reason from its own counter snapshot
+#   789135df stage 3 file: knot measure re-queued with retries (its 12 h lock wait ran out)
+#   84dbef66 TOReview's pre-review, four small items: re-fit move measured only under the stage 3 switch; StepModel's never-filled export copy dropped (drawn_mesh() is mesh; dead whole-face branch gone); a step-back iteration's missing row 
+#   7dd06702 stage 3 file: lock rule clarified; the batch re-queued as one chain (queue2.sh)
+#   b23e98d4 stage 3 report: item 1 measured (median cured, share over 0.05 not), knots settled at 2, test K passes, test P fails (+120 / +167 %)
+#   ae9ef087 stage 3 report, test P: profiled; on one thread the switch costs +18 % wall / +9 % CPU; on 6 threads the optimiser loses parallel speed (3.6x off, 1.4x on): serial code under the switch
+#   316b42c8 stage 3 report sent as it stands (TOReview 19:19Z): status, M as measured on 733d46c6, reference table not filled (queued)
+#   73b6c6d0 stage 3 file: report sent; the order of what follows and TOReview's rules for the test P fixes
+#   c5d7eadb stage 3 file: stopped for the weekly limit; queue2 done, C's parts rc=0 (not yet read); resume order
+#   54e18aec stage 3 file: C's four design-box parts read (two job-limited, two built at 1.81/1.83; loose specks dropped, to compare with stage 1)
+#   d0d1ed1a stage 3 file: Stand v4 retry: version 1 at vf 0.68, margin 2.25, accepted; rung 2 cut by the 4,800 s limit
+#   32048cef stage 3 test P fixes (TOReview 11-28): one Keep-clear cutter per run (same bytes); the margin probe warm-starts from the iteration's own solution, switch on only (off: the cold probe, today's bytes); all-threads profile and the
+#   3564c9fc stage 3 test P: [timing] lines for the Keep-clear cutter and each export (stderr only); the fixes' checks in the stage file (same bytes off and on, old = new; test K at 1 and 6 threads; the stand's 1-vs-6-thread difference pred
+#   b12a983a stage 3 file: test P at the reference resolutions FAILS (stand 128 +43 %, Top Motor Mount 96 +49 % wall, +35-37 % CPU; off wall varies 17-21 % between runs); the split, the export alone 18 % on Top Motor Mount (to the reviewer 
+#   d50dc7af stage 3 file: the thread dependence traced to two per-thread sums in the volume-fraction path; the switch-off path has it too (shipped since 460aa65a); fix proposed, awaiting TOReview
+#   7ab9b300 stage 3: the same bytes at every thread count under the switch (TOReview 11-28 13:12Z): the sensitivity scatter runs on one thread and the volume sums fixed 1,024-cell chunks; off untouched. The stand at 64 on: 1 = 6 threads (f
+#   e9641e6d stage 3: take back the switch-only thread fix in plsm.cpp (the next commit makes it unconditional, the reviewer's ruling 11-28 19:07Z)
+#   2ef3c118 plsm: the same bytes at every thread count (reviewer 11-28 19:07Z, for release 25): the fraction volume sums fixed 1,024-cell chunks in order, and the sensitivity scatter runs on one thread; unconditional
+#   fe2b5509 stage 3 file: the thread fix on the shipped path (2ef3c118, test K at 1 and 6 threads); the stand-at-128 profile: extra = more solver work (matvecs +6 %), the probe, and the finish on the 0.01 mm part mesh; the re-fit is not a 
+#   e7ee8cf8 stage 3 (TOReview 11-28 19:25Z (1)): the frozen bodies' distance and the Keep-clear cutter on the import's own mesh (switch on); the cutter grown by the chords so it never lies on the file; drawn faces stay on the 0.01 mm mesh.
+#   328a8e89 TO stage 6 (Generative): the plan for approval, with a plain-words overview and one picture (docs only; nothing built)
+#   d4a26083 stage 3: take back e7ee8cf8's code (TOReview 11-28 19:37Z): the Keep-clear cutter and the frozen bodies' distance back on the 0.01 mm mesh. A Keep clear stays honoured to 2 um; the coarse frozen edge was wrong (a dent and a spi
+#   59b588c5 TO stage 6 plan, revised: the 15 fetched papers read (aggregate stays, in Kennedy's mesh-independent induced form; local constraints become the second measured setting, the same cost per step), and the reviewer's A-06 paragraph
+#   bbef25d6 stage 3 (TOReview 11-28 19:49Z): the frozen bodies skip the 0.01 mm distance where the import's own mesh proves the value is the cap anyway; the same bytes (the stand at 64 f36ae004, Top Motor Mount at 32 08964d6a); Top Motor M
+#   7d9206eb TO stage 6 plan: his decisions of 2026-11-28 (heaviest first; shapes first, then strengths, with numbered saved recipes), the picture redrawn, and the whole-path time estimate (docs only)
+#   c53c1026 TO stage 6 plan: his yes recorded; section 9 now counts working days on this stage only (his request; 6a 12.5 to 20, all of stage 6 17.5 to 28); the New Year date withdrawn (it rested on an unconfirmed stage 3 date); thin walls
+#   7257ea4d TO stage 6a.1: the strength check the optimiser will hold, and its sensitivity (stress_constraint.hpp/.cpp; test to_stage6_stress, U1 passes)
+#   0506234f TO stage 6, ahead of the loop hook (TOReview 20:30Z): shape recipes with the overlap and "the same as shape k" rule, and the saved design for "continue from a finished design" (standalone, new files; tests to_stage6_shapes and 
+#   3c316eed TO stage 6 plan: the exact loop hook for TOSurface and TOReview (4.7: two types, one PlsmOptions field, where it is called, scatter and m-constraint update), the job keys and a sample report block for #362 (5.1), and the pieces
+#   75280d41 plsm: the stage 6 constraint hook (stage-6-generative.md 4.7, TOReview 11-28): PlsmHookInput / PlsmHookOutput and PlsmOptions::constraint_hook, called once per iteration after the state solve and the volume sum; each dg_dfill p
+#   f951b1c7 plsm: under a volume-minimising stage 6 hook (TOReview 11-28 21:07Z): (A) the volume offset shifts on iteration 1 only; (B) PlsmHookOutput::feasible, and the lightest feasible iterate ships (rho, occ, alpha at evaluation), else
+#   e214a363 TO stage 6a.2, built but not passing: the driver (one shape, levels heaviest first, through the loop hook; accept, tighten, refuse; report block) and test U2 on a 16 x 6 x 6 cantilever, kept OFF in the suite until the stage 4 g
+#   c35331c5 TO stage 4a piece 2, handed over by TOReview: the general m-constraint update rescales the objective in normalised variables (max |grad| x range = 1) and its dual line search reads the slope; new check (d) (linear objective, tw
+#   a488d981 TO stage 4a piece 2: check (a2) judged with a 1e-7 bar on the subproblem objective (TOReview's ruling); new check (d6), constraint gradients 1e-6 of the objective's, printed as a KNOWN weakness (f 4.20 against 218.75), not coun
+#   bf00facc plsm, stage 6 hook (TOReview 11-28 21:43Z / 21:59Z): the compliance-plateau stop is off under a volume-minimising hook; PlsmRunResult::hook_diag, one record per iteration with hook constraints (lambda, y, obj_scale, dual iterat
+#   fb0ea3e9 TO stage 4a piece 2: the general m-constraint update solves its subproblem by Svanberg's primal-dual interior-point method (subsolv, from the equations of his 2007 notes), with a failure flag and the KKT residual in the info; n
+#   4f639155 TO stage 6a.2: option refresh_every (default 1 = as before): the stress groups and the normalisation factor frozen between refreshes, c never lowered within a level; TOReview's step 1 run: the constraint still does not hold (pl
+#   45e2a822 TO stage 6 plan: section 2b, 6a's first release as the fallback (today's stiffness loop with the hook lowering the volume target until the strength reading reaches the level), plain words first; PROPOSED, waiting for the mainta
+#   0b3c48cd stage 3 file: Top Motor Mount at 96's +438 s found (the narrow-band re-fit's CG runs to its 2,000 cap: +1.9 s per iteration of main-thread waiting in plsm_solve_normal); the stage 6 hook commits (a003a6f9, d5611075, e820c7cb) a
+#   ba974180 TO stage 6 plan: section 2b APPROVED by the maintainer ("Yes, go with the simpler version"): 6a's first release is the fallback; the strength-driven search stays off as the next improvement (docs only)
+#   463450cb stage 3 (TOReview 11-28 (b)): the band-weighted fits (the seed fit and every re-fit, switch on) by CG with a shifted IC(0) preconditioner on the assembled stencil matrix, a Jacobi CG fallback on a breakdown; off unchanged. Top 
+#   4a95eb6a TO stage 6a first release (plan 2b, the fallback): the descent, hold, raise and certify rules and the levels heaviest first as plain functions (generative_descent.hpp/.cpp), and test_to_stage6_descent on a stand-in for the loop
+#   d9351594 plsm, stage 6 (maintainer's decision; TOReview 11-28 22:32Z / 11-29 00:18Z): PlsmHookOutput::target_volume (> 0: the volume the loop holds from that iteration on, in its g0, hin.volume_target and every later solve_offset; minim
+#   da06303f TO stage 6a first release (plan 2b): the fallback mode of generative_levels (switch value "on"; "stress" keeps the strength-driven update). ONE run of today's stiffness loop carries every level heaviest first; the hook lowers P
+#   b0a21533 stage 3 file: (b)'s lock checks pass: 6 threads = 1 thread (the stand at 64 921807c0, Top Motor Mount at 32 88f8beb0); Top Motor Mount at 96 on: wall 3,851 to 2,881 s, CPU 9,445 to 5,771 s, every re-fit at most 13 iterations, s
+#   74e9148d stage 3 file: test P settled in one hold (icfit3, 6 threads, off twice): the stand at 128 wall -4 %, CPU -22 %; Top Motor Mount at 96 wall +1.4 %, CPU -17 %; the second Top Motor Mount off run stopped at 609 s when the maintain
+#   28023b59 TO stage 6a (plan 2b): the fallback on two more tiny shapes, U2's code and settings unchanged (move 0.1, holds of at most 15 iterations, last-3 hold trigger; TOReview 11-29). test_to_stage6_more_shapes L|plate. L bracket 12 x 3
+#   c5b8ee3b TO stage 6a (plan 2b), TOReview's rulings 11-29: (a) a raise is sized from the hold's MEDIAN reading, not its strongest; (b) a level never throws away a design that met it: the lightest designs read at or above the level (at mo
+#   89cb4e94 TO stage 6a (plan 2b), TOReview's ruling 11-29 04:36Z: one rule for every ending. A level ships the lightest design it has seen that certifies at or above the level, whether it ended done, at the floor or refused (descent_ship_
+#   b2cd69ca TO stage 6a tests, TOReview's ruling 11-29 04:41Z (i): per level, the shipped design certifies at or above the level; the design the level ENDED on is within 5 % over; the shipped design is no heavier than the ended one. The te
+#   967cbdcc TO stage 6a tests, TOReview's final bar (11-29 04:46Z): per level, the shipped design certifies at or above the level, is no heavier than the design the level ended on, and the shipped OR the ended design is within 5 % over. to
+#   11c5ad5d Merge origin/claude/togenerative-stage6 (967cbdcc): stage 6a first build, the fallback (generative_levels behind TOPOPT_GENERATIVE, called from no job yet), PlsmHookOutput::target_volume, the general MMA update's subsolv. plsm.
+#   72de1889 Merge 568cc0ce (origin/claude/lattice-face-forms): the drawn-face forms of test_lattice_depth_tie and test_print_frame; the TOPOPT_FACE_LOADS=voxel pin of 5ada3405 in test_lattice_depth_tie is removed (LatticeReview's version w
+#   24f81985 TO stage 6 dispatch (TOReview 11-29 04:55Z / 04:57Z): with TOPOPT_GENERATIVE=on, strengthen_versions takes its three versions' coarse designs from ONE coarse run of the bracket's own loop (minimize_plastic forwards options.plsm
+#   158be7a1 TO stage 6 dispatch, diagnostics only (TOReview 11-29 05:14Z): with the switch on and TOPOPT_GEN_DUMP=<folder>, each level's coarse design is written with the coarse grid's tags (coarse_level_<i>.bin), for the load-path and thi
+#   edebb46a TO stage 6 (TOReview 11-29 05:23Z / 05:32Z): the floor, the hand-on and the floor-limited ending. THE FLOOR, ruling (C), in generative.cpp only: an iterate counts as met only if every printed Load voxel reaches a Fixture voxel 
+#   1f9de07e Merge origin/claude/togenerative-stage6 (edebb46a): stage 6a, the dispatch in to_strengthen.inc behind generative_on() (the coarse bracket's versions come from one generative run), the 2-voxel member floor, floor-limited levels
+#   bf54d172 Merge fb5d6314 (origin/claude/lattice-face-forms): test_lattice_region_grading section 7 pinned per load mode (the reviewer's ruling of 2026-11-29 05:43Z; test-only, one file; LatticeReview's trial merge: 26 checks, 0 failed)
+#   d2a358d2 stage 3 (TOReview 11-29 05:31Z, the loose specks): the switch-on re-fit solves EVERY knot (the band-only restriction of 188f7705 dropped; weights unchanged). Knots a retreating surface left behind kept stale values and phi cros
+#   5609d8da stage 3 file: the specks traced (all from empty voxels, 31 of 55 right after a re-fit, trailing a retreating surface) and fix A (d2a358d2): the far pieces gone; near ones remain; re-fit cost and the same-bytes checks
+#   277c7e5c stage 3 file: the specks item closed with a stated limit (near loose pieces remain with the switch on; counts on/off, sizes, solved at the floor modulus each solve, every exported file one shell, margins and masses within 0.1 %
+#   daea7825 TO stage 6 (TOReview 11-29 06:26Z, the stand's fault): a plateau stop may not end a level that is over its band, above the floor and above the smallest volume. On the stand at 64 the loop's compliance went flat after 12 iterati
+#   ae745029 Merge origin/claude/togenerative-stage6 (daea7825): stage 6a, a plateau stop no longer ends a level over its band; levels held at the job's smallest volume
+#   1995701d TO stage 6 (TOReview 11-29 08:46Z, the Base): Generative's memory and its ceiling rule. MEMORY: the fallback's own certificate solves (the strength calibration on the filled box, each file check) used the assembled fea_solve_cg
+#   75b6644c analyze, face loads: a loaded node with no material in the file (the v4 stand as a strengthen job, 2026-11-29: 'load applied to a void DOF' ended the job). Up to 5 % of a group's force moves to the group's nearest loaded node w
+#   6213b49a Merge origin/claude/togenerative-stage6 (1995701d): stage 6a, the fallback's certificate solves matrix-free (Base peak 3.4 GB -> about that of off), a level above 0.95 x the ceiling refused before any run
+#   5c54939d TO stage 6 (TOReview 11-29 09:04Z): shapes first in the fallback, N = 3 at the sturdiest level. Shape 1 is today's run, unchanged in bytes (the loop's seed, every level; it carries on to the versions until the pick screen). Sha
+#   1c52a3b6 Merge origin/claude/togenerative-stage6 (5c54939d): stage 6a, shapes first in the fallback (N = 3 at the sturdiest level that runs; shape 1 = the run as before; saved .togds and shapes.json)
+#   bd651611 stage 3 file: the closing report (TOReview 11-29 06:22Z). Test P stands after fix A: Top Motor Mount at 96, on, 2,539.6 s wall against off 2,462.9 s (+3.1 %), CPU 5,229 against 6,601 s (-21 %); the stand at 128 -4 % wall, -22 %
+#   4c064988 plsm, stage 6 (TOReview 11-29 04:30Z): PlsmHookInput::alpha, the coefficients that built `fill` (the offset applied before build_fields). Empty hook = the same bytes: the stand at 64 e134c246 and Top Motor Mount at 32 c5b04829,
+#   905eccb2 TO stage 6 (TOReview 11-29 10:29Z, his order): real generative, the account and the plan (docs only). Traced in code, each claim cited file:line and marked VERIFIED or INFERRED: his marks and where they land in job.json (Protec
+#   aec226db TO stage 6, step 2 of stage-6-real-generative.md (TOReview 11-29 11:38Z): Generative's repair adds the least the miss calls for; the level aim built, OFF by default; one-shape runs. REPAIR (to_strengthen.inc, a generative_on() 
+#   131852e6 stage 6 (TOReview 11-29 12:06Z): certify_design_on_domain, one public function for a rung's certification
+#   d5d2483d Merge commit '131852e6' into claude/togenerative-stage6
+#   902abab1 TO stage 6, ONE JUDGE (TOReview 11-29 12:04Z, 14:08Z): the job path certifies every Generative level with the bracket's own coarse reading, aiming at today's x1.1.
+#   a2d7526e Merge origin/claude/togenerative-stage6 (902abab1): stage 6a, one judge. The job path's certificate is certify_design_on_domain on the coarse domain (the bracket's own reading) with today's x1.1 aim; generative_levels keeps its
+#   c7266565 Merge stage 3 (bd651611, closed by the reviewer 11-29) onto a2d7526e (TOReview 11-29 18:14Z)
+#   6b5df0b9 Organic break check: the solve tolerance is 1e-3 (was 1e-2)
+#   419efc46 Merge 6b5df0b9 (LatticeReview): the Organic break check solves to 1e-3 (was 1e-2), for release 26
+#   48e6fe9f Merge c7266565 (TOReview): release 26 branch, TO stage 3 (closed, switch off) + stage 6a Generative (off unless the job asks)
+#   fc825706 loads.generative: stage 6's Generative search asked per job (release 26 item 1, the job key)
+#   0b3582cb The Generative chip: hidden until Redesign to strengthen is chosen, then under it (release 26, his 11-29)
+#   f7247965 One strength number on every screen: the margin after the infill knockdown (release 26, his yes 11-29)
+#   02ce58ab Release (26): Generative on the strengthen side, one strength number on every screen, the Organic break check at 1e-3
+#   2381113d The Generative switch in TO's Settings panel, under Plastic, only with Strengthen (release 26, fixes 0b3582cb)
+#   25894451 Merge organic-1 2381113d: the Generative switch in TO's Settings panel (release 26)
+#   3f9cb648 notes31: the Lattice stage capsule reads Lattice | Setup | Results again (his iPad 11-30 02:22)
+#   a7dabfce Merge organic-1 3f9cb648: the Lattice stage capsule reads Lattice | Setup | Results (release 26, his 11-30)
+# Gates (this tree):
+#   21:00 his uncommitted files (left alone): app/TopOpt-Info.plist app/TopOpt.xcodeproj/project.pbxproj app/TopOpt.xcodeproj/xcshareddata/xcschemes/TopOpt.xcscheme 
+#   21:00 preflight job: /Users/nadim/.topopt-worker/ca45fc5ca5574e34 (his newest optimisation job the installed worker passes; read only)
+#   21:00 merged organic-1 as 02ce58ab (local, not pushed); app + core + tools == its; fingerprint 233e990262da
+#   ==> Manifold: /Users/nadim/dev/TopOpt/TopOpt/.vcpkg/installed-manifold (KEEP regions exported exactly)
+#   ==> building macOS slice (Eigen + OCCT, arm64)
+#   ==> building iOS simulator slice (Eigen + OCCT + lib3mf, arm64)
+#   ==> building iOS device slice (Eigen + OCCT + lib3mf, arm64)
+#   21:04 build_core green: topopt_vendored_core_233e990262da + the Install 3 entry points + lay_organic_preview and Session::sweep_limits in every slice and arch
+#   21:05 worker CLI built: topopt-cli: core 233e990262da (dirty=false), built Nov 29 2026 21:05:10; 3 data paths, all under the release worktree
+#   22:11 core suites passed: 100% tests passed out of 49 Total Test time (real) = 3890.46 sec 
+#   22:14 iPad device build green (unsigned gate build; he installs with play)
+#   22:14 preflight on his job: preflight: load path CONNECTED
+#   22:20 merged the Generative row fix 2381113d into W as 25894451 (local, not pushed); fingerprint 233e990262da
+#   02:49 merged notes31 3f9cb648 into W as a7dabfce (local, not pushed); fingerprint 233e990262da
+#   03:12 pushed a7dabfce
+#   03:12 worker script unchanged (release 11's)
+#   03:12 restarting the worker server (PID 55902; /health said "fingerprint": "233e990262da") while idle, so it runs the new script
+#   03:12 worker swapped: /health "fingerprint": "233e990262da"; data paths under the release worktree; preflight again OK; old CLI kept as build-fix/topopt-cli.d28f54244275-replaced-20261130
+#   03:12 route, demand, strength_job, organic cut 2 and chain tests vs the INSTALLED script, job_stage and orientation_recheck: ALL PASS
+#   03:12 the app_release scripts now expect 233e990262da

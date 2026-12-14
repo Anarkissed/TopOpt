@@ -78,7 +78,9 @@ public struct OrientationGizmoView: View {
     /// absolute top-right corner without reaching the other panels.
     public static let standardSize: CGFloat = 210
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    /// ★ notes29: Reduce Motion, or Settings › Skip all animations.
+    private var reduceMotion: Bool { systemReduceMotion || AppSettings.skipAllAnimations }
 
     /// The SDF cell (the shared `globalId`) currently glowing from a pointer hover, or -1.
     @State private var hoverId: Float = -1
@@ -99,6 +101,8 @@ public struct OrientationGizmoView: View {
     }
 
     private var glowId: Float { flashId >= 0 ? flashId : hoverId }
+    /// ★ notes29 (his 11-25): the cube's lens follows the camera's projection (the app's one Orthographic │ Perspective choice).
+    private var lens: GizmoConstants { .projection(orthographic: camera.camera.orthographic) }
 
     public var body: some View {
         ZStack {
@@ -123,7 +127,7 @@ public struct OrientationGizmoView: View {
             .frame(width: size, height: size)
             .contentShape(Rectangle())
             .gesture(orbitOrTap)
-            .modifier(HoverPick(size: size, rotation: camera.viewRotation, hoverId: $hoverId))
+            .modifier(HoverPick(size: size, rotation: camera.viewRotation, constants: lens, hoverId: $hoverId))
             .accessibilityLabel("Orientation cube")
             .accessibilityHint("Drag to orbit the model, or tap a face to snap to that view")
         #else
@@ -153,7 +157,7 @@ public struct OrientationGizmoView: View {
                 guard moved < 6 else { return }                         // a spin, already applied
                 switch OrientationGizmo.pick(point: g.startLocation,
                                              in: CGSize(width: size, height: size),
-                                             rotation: camera.viewRotation) {
+                                             rotation: camera.viewRotation, constants: lens) {
                 case .region(let r):
                     camera.snap(to: r, animated: true)
                     flash(OrientationGizmo.numericId(anchor: r.anchor))
@@ -245,7 +249,7 @@ public struct OrientationGizmoView: View {
     /// Project a model-space point through the gizmo's virtual camera (the SAME FOV/CAMZ the
     /// Metal shader uses), into view-space points (top-left origin, y down). Nil behind the cam.
     private func projectGizmo(_ p: SIMD3<Float>, rotation R: simd_float3x3, size: CGSize) -> CGPoint? {
-        let c = GizmoConstants.standard
+        let c = lens   // ★ notes29: the lens the shader draws with (Orthographic: the telephoto)
         let v = R * p
         let tf = tanf(c.fov * 0.5 * .pi / 180)
         let dz = c.camZ - v.z
@@ -301,6 +305,8 @@ public struct OrientationGizmoView: View {
             // spun the view the opposite way it points, and likewise the CW-glyph right
             // arrow (⟳). Flipped: left ⟲ → −rollStep (CCW image), right ⟳ → +rollStep (CW
             // image), so each arrow now rotates the view the way it points.
+            // ★ the re-review of b429705d (item 5): the arrows and Home are shared touch targets, so at the chrome's scale on
+            // a smaller screen each is still a 44 pt tap (plain buttons, they were 36.7 and 28.4 pt on the 11-inch)
             RotateButton(clockwise: false) { roll(by: -Self.rollStep, "Rolled ⟲") }
                 .frame(width: arrow, height: arrow)
                 .position(GizmoLayout.rotateLeftCenter(size))
@@ -372,6 +378,8 @@ private func smoothstep(_ a: Float, _ b: Float, _ x: Float) -> Float {
 private struct HoverPick: ViewModifier {
     let size: CGFloat
     let rotation: simd_float3x3
+    /// ★ notes29: the lens the cube is drawn with (the app's projection).
+    var constants: GizmoConstants = .standard
     @Binding var hoverId: Float
 
     func body(content: Content) -> some View {
@@ -379,7 +387,7 @@ private struct HoverPick: ViewModifier {
             switch phase {
             case .active(let p):
                 switch OrientationGizmo.pick(point: p, in: CGSize(width: size, height: size),
-                                             rotation: rotation) {
+                                             rotation: rotation, constants: constants) {
                 case .region(let r): hoverId = OrientationGizmo.numericId(anchor: r.anchor)
                 case .home:          hoverId = OrientationGizmo.homeNumericId
                 case .miss:          hoverId = -1
@@ -406,18 +414,21 @@ private struct RotateButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Canvas { ctx, sz in draw(&ctx, sz) }
-                // Mirror the pair, then spin each into its corner (mock: rotL −45°, rotR +45°).
-                .scaleEffect(x: clockwise ? -1 : 1, y: 1)
-                .rotationEffect(.degrees(clockwise ? 45 : -45))
-                .contentShape(Rectangle())
-                // Soft drop-shadow + faint blue glow (mock's `filter: drop-shadow(…)`), giving
-                // the white gloss its 3D lift off the housing.
-                .shadow(color: .black.opacity(0.55), radius: 5, x: 0, y: 4)
-                .shadow(color: Color(red: 0.55, green: 0.75, blue: 1.0).opacity(0.22), radius: 6)
+        DSTouchTarget(clockwise ? "gizmoRotateRight" : "gizmoRotateLeft") { pad in
+            Button(action: action) {
+                Canvas { ctx, sz in draw(&ctx, sz) }
+                    // Mirror the pair, then spin each into its corner (mock: rotL −45°, rotR +45°).
+                    .scaleEffect(x: clockwise ? -1 : 1, y: 1)
+                    .rotationEffect(.degrees(clockwise ? 45 : -45))
+                    .contentShape(Rectangle())
+                    // Soft drop-shadow + faint blue glow (mock's `filter: drop-shadow(…)`), giving
+                    // the white gloss its 3D lift off the housing.
+                    .shadow(color: .black.opacity(0.55), radius: 5, x: 0, y: 4)
+                    .shadow(color: Color(red: 0.55, green: 0.75, blue: 1.0).opacity(0.22), radius: 6)
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel(clockwise ? "Roll view right" : "Roll view left")
         .accessibilityHint("Rotate the view about the viewing axis")
     }
@@ -476,11 +487,14 @@ private struct RotateButton: View {
 private struct HomeButton: View {
     let action: () -> Void
     var body: some View {
-        Button(action: action) {
-            Canvas { ctx, sz in draw(&ctx, sz) }
-                .contentShape(Rectangle())
+        DSTouchTarget("gizmoHome") { pad in
+            Button(action: action) {
+                Canvas { ctx, sz in draw(&ctx, sz) }
+                    .contentShape(Rectangle())
+                    .dsTouchPadding(pad)
+            }
+            .buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
         .accessibilityLabel("Home view")
         .accessibilityHint("Return the camera to the default angle")
     }

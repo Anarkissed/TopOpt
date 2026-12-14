@@ -74,16 +74,7 @@ final class SectorDensityEvidenceGen: XCTestCase {
             lines.append("  \(label.padding(toLength: 16, withPad: " ", startingAt: 0))"
                          + "\"\(LatticeSectorDensity.summary(rows))\"")
         }
-        lines.append("")
-        lines.append("--- and the Optimize button, with a refusable density present ---")
-        let blocked = LatticeOptimizeSurface.compute(
-            baseCanOptimize: true, baseSummary: "PLA · 128", latticeEnabled: true,
-            densityMode: .sim, topologyDisplayName: "Octet", cellMM: 2.728,
-            bounds: nil, running: false, lineWidthMM: width,
-            densityRefusals: [("Sector 1",
-                               "0.27 mm strut, under the profile's extrusion width")])
-        lines.append("  enabled: \(blocked.enabled)")
-        lines.append("  sub:     \"\(blocked.sub)\"")
+        // (★ release 30, stage 7 step 22: the Lattice page's own Optimize button this printed is gone.)
 
         // ★ THE CROSS-CHECK LIVES HERE, NOT APPENDED TO THE FILE BY HAND. The
         // first version of this analysis was echoed onto the file after the fact
@@ -116,11 +107,9 @@ final class SectorDensityEvidenceGen: XCTestCase {
 
         let text = lines.joined(separator: "\n") + "\n"
         print(text)
-        var u = URL(fileURLWithPath: #filePath)
-        // …/Tests/TopOptFlowsTests/<this file> → the worktree root is FIVE up.
-        for _ in 0..<5 { u.deleteLastPathComponent() }
-        let dir = u.appendingPathComponent(
-            "evidence/2026-08-16-per-sector-density-override")
+        // The reviewer, 11-06 09:41Z: tests must not dirty tracked files. Into the repo only with TOPOPT_EVIDENCE_TO_REPO=1
+        // (EvidenceOut); on core 7d6c5dbc this rewrote 2026-08-16's numbers with K1's.
+        let dir = EvidenceOut.dir("evidence/2026-08-16-per-sector-density-override")
         // ★ NO SILENT SKIP. The first cut of this wrote the file only `if
         // fileExists(dir)` and got the depth wrong, so it PASSED while writing
         // nothing — a generator that produces no evidence and reports success is

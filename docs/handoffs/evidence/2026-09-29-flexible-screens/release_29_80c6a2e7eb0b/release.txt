@@ -1,0 +1,67 @@
+# Release 29 - 2026-12-11: claude/organic-1 197b0628; the app AND the Mac worker move c95affd9e21f -> 80c6a2e7eb0b
+# His word 12-11 (for-nadim 362.md entry 7, option a): "Update both the app and the mac".
+# Gate (b9, agent-scratch/organic1/r29/gate2): build line 2c050b47 Release REQUIRE_DEPS=ON manifold + lib3mf, four hashes SAME,
+#   ctest 255/258 (smooth + to_stage6_levels as release 27; strut_law needs its skip-worktree evidence, passes with it),
+#   app suite 5623: 5365 pass / 32 fail (31 = release 27's, same values; 1 fixed by test-only 197b0628, 3/3) / 226 skip.
+# Commits:
+#   9c4e950d Lattice types matrix, Skin cases: the made lattice has no open end; the open count against the octet is a second way to pass
+#   bdad9c0b Lattice types matrix, Skin cases: the count door keeps the skin-bar condition; the line says which door passed (independent review of 9c4e950d)
+#   dbe746a3 Lattice types matrix, Skin cases: say that check (1) holds by construction of the drop (comment only; the reviewer's ruling (a))
+#   66609a7b F1 not held: analyze refuses a solve whose pieces reach no anchor, and a part that moves more than ten times its size
+#   098e9756 F2 not held: with no Load voxel the export carries the bodies that reach an anchor
+#   a4596dbf F1b moves to analyze_job: the ten-times-its-size bound applies to the binary re-check only
+#   66a61dac F1/F2 tests: not_held, carrying_bodies_no_load, the two new notices, and cli_demo's vf 0.30 refusal
+#   c2332492 F1/F2 review rulings: the not-held rule moves to analyze_job; F2 only where Fixture voxels exist
+#   d64799ce F1/F2 tests after the review: the rule tested directly, no wall clock, no bit pins
+#   c47faba4 Release 29 item 1: the Lattice stage reads only Topology's loads and anchors
+#   95c6cfe2 Release 29 R2: not held rule (iii), a loaded piece anchored only along a line can turn
+#   e14b6ec0 Release 29 R5: a stalled bridge hold solve reads no stress field
+#   a804cd43 Release 29 R3: the smooth_factor 1 export refuses "the part reaches no anchor" too
+#   70c81b63 Release 29 C: report.json lists the bodies an export dropped
+#   52723923 Release 29 D: report.json notes a piece joined to the rest only by a kept part
+#   c878b2bf Release 29 E: a kept part loose in the file is refused (his 12-03 save rule)
+#   18850b1c Release 29 stage 6 fix 1: printed_mass_shell as written at the base again
+#   4792f422 Release 29 stage 6 fixes 2-4: the kept part, a true join, and less memory
+#   1a5039a8 Release 29 stage 6 fix 5: the CLI line for a bodies block that is there only for the dropped list
+#   2f07dbf5 Release 29 stage 6 fix 6: a baked version's pieces are in the file's frame
+#   683e2f4d Release 29 item 1 tests: re-pin the one-emission source pins
+#   5c1bf6cf Release 28: a load at a point, shared by geometry (engine half; his yes 12-01, TOReview's ruling 12-01 02:30Z)
+#   9b00536a Release 29: the job key for a load at a point (loads.groups[i].point_offset_mm)
+#   9de525e5 Release 29 item 1: LatticeReview's four fixes (Grown in the marks, M2's provenance, a non-empty skin check, the migration named)
+#   52285286 Release 29 failure pop-up, worker: the report's failure block on the error event; out_of_memory / stopped_unexpectedly when the CLI dies with no report
+#   adb46303 Release 29 failure pop-up, app: one centred pop-up for a failed run (core's block), F1/F2's not-held words, and what fell off a version
+#   40705220 Release 29 failure pop-up: his 12-09 words for not held and protected faces
+#   ad081805 F1/F2 notice words: not_held and kept_part_loose read as he worded them (12-09)
+#   15e1b189 Release 29 failure pop-up: his 12-09 words for load_unheld
+#   32aa7986 F1/F2 notice words: load_unheld reads as he worded it (12-09)
+#   b22488f8 Release 29 item 1: the reviewer's two forks (12-09) and his "remove it" for the Protect colour on the Lattice stage
+#   01a06834 Release 29 stage 7: the hinge rule refuses a line-held piece only when its loads turn it (the reviewer's ruling 12-09)
+#   bbb357da Release 29 stage 7: a test comment states the diagonal row's moment as it is (the review's finding)
+#   b2d402f9 Release 29: the job reader turns a number out of range into a JobError (the reviewer's ruling (3), 12-09)
+#   34dd17f8 Release 29: the Organic break check declines a load placed beyond its faces (the reviewer's ruling (2), 12-09)
+#   07f4693c Release 29: the fork 1 variant test covers Organic Traced and Organic Grown (LatticeReview 12-09, test only)
+#   3cd6804e Release 29 failure pop-up, follow-up A: the iPad's own run out of memory says "this iPad" (the reviewer's 12-09, his "agreed")
+#   0feea24f Release 29 failure pop-up, follow-up B: a note seen on a version is kept in its project file (the reviewer's 12-09)
+#   4451aaa6 Release 29 failure pop-up, follow-up C: Show me turns the view to face the place, underside included (the reviewer's 12-09)
+#   0a5aa54a Release 29: the Organic break check's "point_load" reads as his words (his 12-09: "Yes. Place whatever text is there now.")
+#   119526ee Release 29: no floor grid from below the plate (the reviewer's ruling 12-09)
+#   d3616fc5 Release 29: on Lattice Setup the faces wear the open panel's colours (his 12-09)
+#   ed0e9243 Release 29: merge F1/F2 not held (origin/claude/f1f2-not-held = bbb357da) into organic-1
+#   a9e76a47 Release 29: merge the failure pop-up (claude/r29-failure-popup = 119526ee) into organic-1
+#   954d22af Release 29: merge Protect, the Lattice stage reads Topology's loads and anchors (claude/r29-topology-protect = d3616fc5) into organic-1
+#   51ea074a Release 29: merge the load point engine half (claude/r29-load-point = 0a5aa54a) into organic-1
+#   2c050b47 Release 29: merge Kelvin, the lattice types matrix Skin cases (origin/claude/lattice-skin-count-test = dbe746a3) into organic-1
+#   197b0628 Release 29: GroupViewEnforcementTests reads Protect's lattice-colours condition (test only)
+#   8ef92be9 Release 29: merge claude/organic-1 (197b0628) into his install tree
+# Ship (this tree):
+#   02:34 merged 197b0628 into W as 8ef92be9 (local); app/core/tools == 197b0628; fingerprint 80c6a2e7eb0b; 29 GB free
+#   02:40 build_core green with Manifold: topopt_vendored_core_80c6a2e7eb0b in all 3 slices; the app's fingerprint is 80c6a2e7eb0b
+#   02:41 worker CLI built in W (Release, REQUIRE_DEPS=ON, manifold + lib3mf): topopt-cli: core 80c6a2e7eb0b (dirty=false), built Dec 11 2026 02:41:53; data paths all under W
+#   02:45 iPad build GREEN against the new engine
+#   02:45 preflight on his job (read only): preflight: load path CONNECTED
+#   02:45 pushed W 8ef92be9
+#   02:45 worker script changed: installed; the old one kept as /Users/nadim/dev/TopOpt/agent-scratch/organic1/r29/ship/topopt_worker.py.installed-before-release29
+#   02:45 restarting the worker server (PID 980) while idle, so it runs the new script and advertises 80c6a2e7eb0b
+#   02:45 worker swapped: /health "fingerprint": "80c6a2e7eb0b"; old CLI kept as build-fix/topopt-cli.c95affd9e21f-replaced-20261211
+#   02:45 e2e: route, demand, strength_job, organic cut 2, chain (installed script), job_stage, orientation_recheck, failure_block: ALL PASS
+#   02:45 the app_release scripts now expect 80c6a2e7eb0b

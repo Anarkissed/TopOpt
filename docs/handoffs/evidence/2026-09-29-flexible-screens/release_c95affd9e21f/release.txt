@@ -1,0 +1,70 @@
+# Release c95affd9e21f - 2026-12-01: release (27) - claude/organic-1 39e345c5, one worker swap (233e990262da -> c95affd9e21f)
+# Build line: core c95affd9e21f (dirty=false), TOPOPT_REQUIRE_DEPS=ON, manifold + lib3mf found; no "no Manifold" line.
+# Release note (reviewer 2026-12-01 22:15Z, plain words):
+#   - Smooth surfaces are on by default; Calm surface is Off or Manual.
+#   - The voxeliser fix: margins read a little lower and truer (about 5 % on the Base), and Strengthen's targets move
+#     slightly (the box-filled ceiling on the stand at 64 reads 138.1 g -> 137.2 g, margin 6.900 -> 6.826).
+#   - A face protected only in Topology is checked as solid but printed as lattice until release 28.
+#   - Known: Generative with smooth surfaces on may ship heavier than needed under a wrong label, never weaker.
+#   - Known tests: lattice_types_matrix (one test's count misreads on this case; the made part is unchanged),
+#     smooth S2 (waits for a fixture that really thins, release 28), to_stage6_levels (Generative is opt-in).
+# Gate S29: 252 of 255, only the three ruled failures; cli_demo passes; preflight on his job CONNECTED.
+# Item 4: the generative job key equals TOPOPT_GENERATIVE=on byte for byte (stand at 64).
+# Commits:
+#   5c6b5b9d Merge remote-tracking branch 'origin/claude/topopt-review-rebuild-3c317f' into claude/topopt-stage-5-faster-solves-8df866
+#   d7fdfe50 TO stage 5, section 4: the switch LANDED (his word 11-28): the 8 reference parts end the same (pass/fail, versions, volumes; margins within 0.01), 7,702 s -> 4,586 s in all (Top Motor Mount 2,868 -> 1,099 s, Stand v4 3,535 -> 2
+#   fb078846 Merge remote-tracking branch 'origin/claude/topopt-review-rebuild-3c317f' into claude/topopt-stage-5-faster-solves-8df866
+#   5d0035ec calm surface: the plan (maintainer's yes 11-29, with Auto and Manual modes; TOReview's comments 18:49Z folded in). Docs only
+#   2c805331 calm surface, steps B and G: the skin charge in plsm.cpp and the plsm.calm job block (Off / Auto / Manual)
+#   31a68fcb calm surface: his ruling 11-29, Manual stays a percentage with an (i) table measured on a pool of test parts; the self-adjusting Auto waits for the pool (docs only)
+#   1965c337 run, VARIANT line (his yes 11-29, release 26): margin= is margin_effective, the number the gate compared after the infill knockdown; raw= carries the old worst_case as a new field. The worker forwards margin to the app, which s
+#   27abc159 Revert 1965c337 (the VARIANT line's margin= back to the raw worst_case): #362 found the app's Results screen already applies the infill knockdown to the streamed margin (ResultsModel.swift:3025), so the core change alone would 
+#   3145ac81 TO stage 5: the 2x bottom only for a stalled chain (the reviewer's condition after release 25)
+#   e73ae26d Merge remote-tracking branch 'origin/claude/topopt-review-rebuild-3c317f' into claude/topopt-stage-5-faster-solves-8df866
+#   78b9852d TO stage 5, section 7: the failure-notice plan (for his yes and TOReview's; nothing built): one reason per failure in report.json, solver places for the solver's own failures, the worker's crash codes, one centred pop-up with t
+#   95cc1da7 TO stage 5, section 7: the failure-notice plan with TOReview's ruling folded in: the wrong 'Not strong enough' sheet as step 1 (none of his 26 saved reports hit it), his on-screen rules word for word, the words of all 15 pop-up
+#   6d5ed0ad calm surface, steps B and C so far: Manual 0-100 %, the ship rule and the end check on the shipped iterate
+#   86184251 TO stage 5, section 7: the failure notice, core part (his yes 11-29, "Yes, opens by itself"; TOReview's ruling)
+#   5cae8b82 Failure notice, gap 2 runs: a drawn keep-clear zone has no face (face_id -1 no longer goes into "Show me"'s faces); the three end-to-end runs recorded
+#   e444cb98 stage 3 limit 4, the neck floor (release 27 ruling, item 1; TOReview 11-30 01:59Z): with the switch on, where the optimiser's solid necks thinner than w = max(one wall line, one voxel), the voxel nearest the neck's middle is st
+#   ce539f53 Failure notice, anchor_too_small (TOReview's yes 11-30 08:14Z): declared anchors that hold no node refuse up front
+#   2c7f5b53 neck floor: TOPOPT_NECK_DIAG, one stderr line per place (TOReview 11-30 08:34Z), logging only
+#   4d9d0e40 calm surface, release 27 item 2 (TOReview 11-30 12:37Z): the job key takes "off" or "manual" only, strength_pct 0-200
+#   0bf5db35 Stage 3's two lines for #362: the iPad preview is the print file's smooth surface; .meta names every basis (release 27 item 1)
+#   6d0374b9 The Calm surface row in TO's Settings panel: Off / Manual, sent as plsm.calm (release 27 item 2)
+#   c8d7f2fb The Generative key without setenv: strengthen_versions reads loads.generative itself (release 27 item 4)
+#   661e40d8 stage 3 (TOReview 11-30 12:46Z): the box / keep-out / Keep-clear solids in ONE core function, function_surface_mesh_regions (level_surface)
+#   375d55c6 Merge origin/tosurface/calm-surface (661e40d8): release 27 core. Neck floor (switch on only), calm surface steps B/C (plsm.calm off|manual, strength_pct 0-200, bump_mm; absent block = same bytes), function_surface_mesh_regions 
+#   9f9ab97f The fixed-face skin by default: every Anchor face in a lattice job prints solid one lattice cell deep; off or depth per group (release 27 item 3)
+#   fbbc8960 Fixed-face skin: an Anchor piece that Protect also holds gets the piece skin in both engines (release 27 item 3, LatticeReview's ruling 11-30)
+#   ea55336a Fixed-face skin: a Protect-held anchor piece keeps the deeper of his Protect depth and the skin's D (LatticeReview 11-30 14:41Z)
+#   d651773c Merge origin/claude/topopt-stage-5-faster-solves-8df866 (95cc1da7): TOSolver's stage 5 line, including 3145ac81 (the 2x bottom only for a stalled chain), release 27 item 5
+#   49bcc952 plsm: the job's basis is checked whether or not the switch is on (TOReview 11-30 15:40Z). parse_basis(plsm.basis) now runs before the switch picks the stage's basis, so an unknown name ("cubic") is refused with the switch on to
+#   65735c9e Merge origin/tosurface/calm-surface (49bcc952): plsm.basis is validated with the smooth-surface switch on too
+#   7169607c Release 27, the flip: TOPOPT_SURFACE unset now means on (smooth surfaces by default); off is today's export, byte for byte. Marks on build_flip, 1 thread: the stand at 64 off e134c246 / unset 00db1403, Top Motor Mount at 32 off
+#   d2ad1505 coarsen_rule after the stage 5 close-out (TOReview 11-30): the latch checks pin the pre-stage-5 smoother
+#   2134008b test_keep: check (a)'s run without KEEP is made with TOPOPT_SURFACE off (reviewer 11-30 21:15Z)
+#   b8cd797d Release 27 phase B: merge TOReview's release 27 core (origin/claude/to-release-27 = 2134008b)
+#   bb7625fe Release 27 phase B, the app on the new core: the device preview is the print file's surface with the run's box, keep-outs, Keep clears and neck floor; Calm reaches both on-device runs
+#   e38d3b73 voxelize: half-open edge test (top-left rule), so a column centre exactly on a shared edge is crossed once (reviewer 2026-12-01)
+#   91d80dd3 Release 27: merge organic-1 (bb7625fe) into the install tree
+#   f9316dbe voxelize: the half-open edge test rounds its two products separately (no fused multiply-add)
+#   f6284722 stage 3 guard (TOReview 12-01 07:14Z, release 27 blocker): an edge on more than two triangles as written is split per fan, or the version keeps the voxel export
+#   384d451f Merge origin/tosurface/calm-surface (f6284722): the shared-edge guard for the smooth surface (release 27 candidate: 2134008b + voxeliser fix e38d3b73, f9316dbe + this guard)
+#   dc0f55ef test_cli (demo): vf 0.30 is required to be REFUSED, the other two accepted (reviewer 2026-12-01 09:12Z)
+#   39e345c5 Release 27 phase B: merge TOReview's final release 27 core (origin/claude/to-release-27 = dc0f55ef)
+#   eeaa19f6 Release 27: merge organic-1 (39e345c5) into the install tree, with TOReview's final release 27 core
+# Gates (this tree):
+#   04:45 merged organic-1 39e345c5 as eeaa19f6 (local, not pushed); app + core + tools == its; fingerprint c95affd9e21f; 30 GB free
+#   04:49 build_core green with Manifold: topopt_vendored_core_c95affd9e21f in every slice and arch
+#   04:49 worker CLI built (REQUIRE_DEPS=ON, manifold + lib3mf): topopt-cli: core c95affd9e21f (dirty=false), built Dec  1 2026 04:49:53
+#   04:50 every test built; 30 GB free; the whole suite (S28), TOPOPT_SURFACE unset
+#   06:00 whole suite: 99% tests passed, 3 tests failed out of 255
+#   06:00 failed: lattice_types_matrix smooth to_stage6_levels ; known (lattice_types_matrix|to_stage6_levels|smooth) that passed: none
+#   06:00 preflight on his job: preflight: load path CONNECTED
+#   17:22 pushed eeaa19f6
+#   17:22 worker script unchanged (release 11's)
+#   17:22 restarting the worker server (PID 35652; /health said "fingerprint": "c95affd9e21f") while idle, so it runs the new script
+#   17:22 worker swapped: /health "fingerprint": "c95affd9e21f"; data paths under the release worktree; preflight again OK; old CLI kept as build-fix/topopt-cli.233e990262da-replaced-20261201
+#   17:22 route, demand, strength_job, organic cut 2 and chain tests vs the INSTALLED script, job_stage and orientation_recheck: ALL PASS
+#   17:22 the app_release scripts now expect c95affd9e21f
